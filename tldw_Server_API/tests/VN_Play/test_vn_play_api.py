@@ -1,5 +1,6 @@
 import asyncio
 import json
+import unittest.mock
 from collections.abc import Generator, Iterator
 from typing import Any, cast
 
@@ -1340,6 +1341,117 @@ def test_setup_options_returns_script_versions_for_scripted_story(
         for warning in script_option["warning_summary"]["warnings"]
     }
     assert "character_safety_missing" in warning_codes
+
+
+@pytest.mark.parametrize("off_page", [False, True])
+def test_setup_options_share_reads_only_within_one_response(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    character_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+    off_page: bool,
+) -> None:
+    """Even a whole page of scripts should share their pack and frozen profiles."""
+    pack_id = _create_pack(chacha_db, owner_user_id=42, character_id=character_id)
+    _publish_script_version(chacha_db, owner_user_id=42, pack_id=pack_id)
+    (version,) = VNScriptsRepository.initialized(chacha_db).list_latest_versions_for_setup(owner_user_id=42)
+    versions = [dict(version, id=i, script_id=i) for i in range(1, 26)]
+    monkeypatch.setattr(VNScriptsRepository, "list_latest_versions_for_setup", lambda self, **kwargs: versions)
+    with (
+        unittest.mock.patch.object(
+            VNAssetPackService, "get_readiness", autospec=True, side_effect=VNAssetPackService.get_readiness
+        ) as readiness,
+        unittest.mock.patch.object(VNAssetPackService, "get_pack", autospec=True, side_effect=VNAssetPackService.get_pack) as packs,
+        unittest.mock.patch.object(
+            VNProfileSnapshotRepository,
+            "get_profile_snapshot",
+            autospec=True,
+            side_effect=VNProfileSnapshotRepository.get_profile_snapshot,
+        ) as snapshots,
+        unittest.mock.patch.object(chacha_db, "get_character_card_by_id", wraps=chacha_db.get_character_card_by_id) as characters,
+    ):
+        for request_count in (1, 2):
+            response = client.get(
+                "/api/v1/vn-play/setup-options",
+                params={"mode": "scripted_story", "pack_offset": int(off_page)},
+            )
+            assert response.status_code == 200
+            body = response.json()
+            assert bool(body["asset_packs"]) is not off_page
+            assert [s["id"] for s in body["script_versions"] if s["ready"]] == list(range(1, 26))
+            assert (readiness.call_count, packs.call_count, snapshots.call_count) == (
+                request_count,
+                request_count if off_page else 0,
+                2 * request_count,
+            )
+            assert characters.call_count == request_count
+            assert {call.args[1] for call in snapshots.call_args_list} == {
+                version["policy_snapshot_id"],
+                version["generation_profile_snapshot_id"],
+            }
+
+
+def test_setup_options_keep_pack_provenance_and_script_warnings_separate(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    character_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Readiness may be shared, but script requirements vary even on the same pack."""
+    pack_id = _create_pack(chacha_db, owner_user_id=42, character_id=character_id)
+    other_id = _create_pack(
+        chacha_db,
+        owner_user_id=42,
+        character_id=_add_character(chacha_db, name="Zara"),
+        title="Zara draft",
+        ready=False,
+    )
+    _publish_script_version(chacha_db, owner_user_id=42, pack_id=pack_id)
+    (version,) = VNScriptsRepository.initialized(chacha_db).list_latest_versions_for_setup(owner_user_id=42)
+    alternate = VNProfileSnapshotRepository.initialized(chacha_db).create_profile_snapshot(
+        owner_user_id=42,
+        snapshot_type="generation",
+        profile_id="alternate",
+        profile_version=1,
+        resource_type="script_version",
+        resource_id=2,
+        definition={"provider_class": "remote", "supported_output_schemas": ["choice_set"]},
+    )
+    op = {"op": "generate", "profile_key": "other", "output_schema": "scene_update"}
+    program = {"labels": {"start": [op]}}
+    versions = [
+        dict(version, id=1, script_id=1, asset_pack_id=other_id),
+        dict(version, id=2, script_id=2, program=program, generation_profile_snapshots={"other": alternate["id"]}),
+        dict(version, id=3, script_id=3),
+        dict(version, id=4, script_id=4, program=program, generation_profile_snapshots={"other": 99999}),
+        dict(
+            version, id=5, script_id=5, generation_profile_snapshots={}, generation_profile_snapshot_id=alternate["id"]
+        ),
+    ]
+    monkeypatch.setattr(VNScriptsRepository, "list_latest_versions_for_setup", lambda self, **kwargs: versions)
+    monkeypatch.setattr(
+        VNAssetPacksRepository,
+        "latest_completed_import_provenance_by_pack_ids",
+        lambda self, **kwargs: {pack_id: {"trust_mode": "untrusted_import"}},
+    )
+
+    response = client.get(
+        "/api/v1/vn-play/setup-options",
+        params={"mode": "scripted_story", "selected_character_id": character_id},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    first, second = body["asset_packs"]
+    assert (first["id"], first["trust_level"]) == (pack_id, "untrusted_import")
+    assert (second["id"], second["trust_level"]) == (other_id, "local")
+    scripts = body["script_versions"]
+    assert [(s["id"], s["ready"]) for s in scripts] == [(3, True), (5, True), (1, False), (2, False), (4, False)]
+    assert [s["provider_class"] for s in scripts[:2]] == ["local", "remote"]
+    codes = {s["id"]: {w["code"] for w in s["warning_summary"]["warnings"]} for s in scripts}
+    assert codes[3] == {"character_safety_missing"}
+    assert {"pack_not_ready", "pack_character_mismatch"} <= codes[1]
+    assert "generation_profile_output_schema_unavailable" in codes[2]
+    assert "generation_profile_snapshot_unavailable" in codes[4]
 
 
 def test_setup_options_exposes_script_generation_runtime_metadata(
