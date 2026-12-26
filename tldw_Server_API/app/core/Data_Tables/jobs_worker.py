@@ -54,7 +54,7 @@ from tldw_Server_API.app.core.Data_Tables.publication import (
     reservation_for_job,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_chacha_db_path,
     get_user_media_db_path,
@@ -811,6 +811,17 @@ def _get_media_db(user_id: str) -> Any:
     return db
 
 
+@contextlib.contextmanager
+def _chat_database_errors():
+    """The job error is shown to its owner, so database details go only to the server log."""
+    try:
+        yield
+    except CharactersRAGDBError as exc:
+        logger.error("data_tables: chat database error: {}", exc)
+        raise DataTablesJobError("chat_database_unavailable", retryable=True) from exc
+
+
+@_chat_database_errors()
 def _get_chacha_db(user_id: str) -> CharactersRAGDB:
     with _CHACHA_DB_LOCK:
         cached = _CHACHA_DB_CACHE.get(user_id)
@@ -882,6 +893,7 @@ def _extract_media_text(db: Any, media_id: int) -> str:
     return text
 
 
+@_chat_database_errors()
 def _extract_chat_text(db: CharactersRAGDB, conversation_id: str) -> str:
     messages: list[dict[str, Any]] = []
     offset = 0

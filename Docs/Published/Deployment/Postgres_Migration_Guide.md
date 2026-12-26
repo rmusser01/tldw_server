@@ -25,7 +25,7 @@ engine conversion.
 `USER_DB_BASE_DIR` is defined in `tldw_Server_API.app.core.config` (defaults to `Databases/user_databases/` under the project root). Override via environment variable or `Config_Files/config.txt` as needed.
 Replace `<content-db>.db` with your configured per-user content DB filename in the examples below.
 
-### ChaChaNotes schema 98 with a separate runtime role
+### ChaChaNotes schema upgrade with a separate runtime role
 
 PostgreSQL schema 98 and SQLite schema 92 converge the Chat and dev workspace catalogs,
 including installations already on dev's Workspace tool revision schema. The upgrade retains
@@ -44,20 +44,49 @@ existing Media claims publication tables. Check the configured target first:
 `DATABASE_URL` takes precedence over the individual database settings for this
 command. Do not depend on per-user API warm-up to upgrade the schema. Confirm
 `SELECT version FROM db_schema_version WHERE schema_name = 'rag_char_chat_schema';`
-returns 98 in the ChaChaNotes schema before proceeding.
+returns the version this release expects before proceeding. That is
+`_POSTGRES_SCHEMA_VERSION` in `ChaChaNotes_DB.py`, 110 when this guide was last updated.
 
-If the API connects as a separate role, the owner must grant that existing role
-access to the new message insertion-order ledger and its owned sequence. Use the
-schema that contains the ChaChaNotes tables and replace `content_runtime` below
-with the deployment's existing runtime role:
+If the API connects as a separate role, ChaChaNotes checks its tables each time it opens a
+user's database and refuses to open when a grant below is missing. The two message grants are
+checked only for a role that can read or write messages. The API process itself may still start,
+so open Chat as the runtime role to confirm. As the owner, run these grants in the schema that
+contains the ChaChaNotes tables, replacing `content_runtime` with the deployment's existing
+runtime role. The first line needs the owner of the schema: by default the database owner if
+the database was created on PostgreSQL 15 or later, and usually a superuser otherwise. Anyone
+else may get only a warning, and the grant is not made. Repeating a grant the role already has
+is harmless:
 
 ```sql
+GRANT USAGE ON SCHEMA public TO content_runtime;
+GRANT SELECT ON db_schema_version, conversations, message_metadata, ingestion_sink_receipts TO content_runtime;
 GRANT SELECT (id, client_id) ON messages TO content_runtime;
 GRANT SELECT ON message_insertion_order TO content_runtime;
-GRANT INSERT (message_id) ON message_insertion_order TO content_runtime;
-GRANT USAGE ON SEQUENCE message_insertion_order_sequence_seq TO content_runtime;
+GRANT SELECT ON notes, note_attachments, note_studio_documents, moodboards, moodboard_notes TO content_runtime;
+GRANT SELECT ON note_tasks, note_task_scope_authority, note_task_reconciliation_state TO content_runtime;
+GRANT SELECT ON task_note_projections, task_projection_drifts, task_events, task_event_read_state TO content_runtime;
+GRANT SELECT ON note_semantic_index_configs, note_semantic_generations, note_semantic_note_state TO content_runtime;
+GRANT SELECT ON note_semantic_chunks, note_semantic_work, note_semantic_obsolete_vectors TO content_runtime;
+GRANT SELECT ON note_semantic_operation_receipts, skill_registry TO content_runtime;
+GRANT SELECT ON chat_dictionaries, dictionary_entries TO content_runtime;
+GRANT SELECT ON dictionary_transform_activity, dictionary_version_history TO content_runtime;
+GRANT SELECT ON persona_sessions, persona_session_transcripts TO content_runtime;
 GRANT SELECT ON generation_jobs, user_prompts, user_prompt_configs, generated_documents TO content_runtime;
 ```
+
+A role that writes Chat messages or runs ingestion sources also needs the grants below.
+ChaChaNotes does not open for a role that can insert messages without the first two:
+
+```sql
+GRANT INSERT (message_id) ON message_insertion_order TO content_runtime;
+GRANT USAGE ON SEQUENCE message_insertion_order_sequence_seq TO content_runtime;
+GRANT INSERT, UPDATE ON message_metadata TO content_runtime;
+GRANT INSERT, UPDATE, DELETE ON ingestion_sink_receipts TO content_runtime;
+```
+
+These lists cover opening ChaChaNotes, message order, message metadata and ingestion receipts. Keep the
+role's existing grants for every other feature it uses. Features that write to other tables,
+such as the semantic note index, need their own write grants.
 
 ChaChaNotes readiness takes `ACCESS SHARE` locks on all four document generator
 tables even when the role does not run generation jobs. The table-level

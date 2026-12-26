@@ -57,7 +57,8 @@ def test_initializer_acquisition_deadline_discards_checkout_and_allows_later_ret
                     assert isinstance(cause, TransientContentionError)
                 else:
                     assert type(cause) is DatabaseError
-                connection, process_id = checkouts[-1]
+                # Checkouts: status read, failed lock acquisition, then the schema access check.
+                connection, process_id = checkouts[1]
                 assert connection.closed
                 assert owner_backend.execute(
                     "SELECT count(*) FROM pg_locks WHERE pid=%s AND locktype='advisory'",

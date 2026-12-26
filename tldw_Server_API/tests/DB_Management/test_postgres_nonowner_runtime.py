@@ -1,15 +1,23 @@
 """Owner-run migrations must leave PostgreSQL usable by a DML-only runtime."""
 
 import configparser
+import re
 import uuid
+from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from psycopg import sql
+from psycopg_pool import PoolTimeout
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLConnectionPool
+from tldw_Server_API.app.core.DB_Management.chacha import schema_bootstrap
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import IngestionSinkReceipts
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_distinct_media_types, get_media_by_id, search_media
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import factory
@@ -212,6 +220,194 @@ def test_missing_chat_metadata_requires_owner_repair(migrated_runtime):
         assert reopened.get_message_metadata("missing") is None  # nosec B101
     finally:
         reopened.close_all_connections()
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [
+        "ingestion_sink_receipts",
+        "db_schema_version",
+        "note_semantic_index_configs, note_semantic_generations, note_semantic_note_state, note_semantic_chunks, "
+        "note_semantic_work, note_semantic_obsolete_vectors, note_semantic_operation_receipts",
+        "generation_jobs, user_prompts, user_prompt_configs, generated_documents",
+    ],
+    ids=["receipts", "version", "semantic", "documents"],
+)
+def test_hidden_tables_refusal_names_the_missing_grant(migrated_runtime, tables):
+    """PostgreSQL hides a table the role cannot use, which must not be reported as absent."""
+    f = migrated_runtime
+    role = sql.Identifier(f.role)
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("REVOKE ALL ON " + tables + " FROM {}").format(role))
+    with pytest.raises(CharactersRAGDBError, match=f"GRANT SELECT ON {tables} (TO {f.role}|for that role)") as refused:
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    assert not re.search("missing|incomplete|unsafe|later fork", str(refused.value))  # nosec B101
+
+    # The advice in the message must be enough to open.
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("GRANT SELECT ON " + tables + " TO {}").format(role))
+    CharactersRAGDB(":memory:", client_id="101", backend=f.backend).close_all_connections()
+
+
+@pytest.mark.parametrize(
+    ("table", "message"),
+    [
+        ("ingestion_sink_receipts", "receipts table is missing; initialize ChaCha as its schema owner"),
+        ("db_schema_version", "schema 0 already contains a later fork object"),
+        ("note_semantic_work", r"schema is incomplete: \['note_semantic_work'\]"),
+    ],
+    ids=["receipts", "version", "semantic"],
+)
+def test_absent_tables_refusal_is_not_a_grant_message(migrated_runtime, table, message):
+    """A table that really is absent still needs its owner, never a grant or runtime DDL."""
+    f = migrated_runtime
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("DROP TABLE {} CASCADE").format(sql.Identifier(table)))
+    with pytest.raises(CharactersRAGDBError, match=message) as refused:
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    assert "GRANT" not in str(refused.value)  # nosec B101
+    assert not f.admin.table_exists(table)  # nosec B101
+
+
+def test_hidden_and_absent_semantic_tables_are_reported_separately(migrated_runtime):
+    """The advised GRANT must not include an absent table, or the operator's SQL would fail."""
+    f = migrated_runtime
+    role = sql.Identifier(f.role)
+    with f.admin.transaction() as conn:
+        conn.execute("DROP TABLE note_semantic_work CASCADE")
+        conn.execute(sql.SQL("REVOKE ALL ON note_semantic_chunks FROM {}").format(role))
+    with pytest.raises(CharactersRAGDBError, match=f"GRANT SELECT ON note_semantic_chunks TO {f.role}"):
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("GRANT SELECT ON note_semantic_chunks TO {}").format(role))
+    with pytest.raises(CharactersRAGDBError, match=r"schema is incomplete: \['note_semantic_work'\]"):
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+
+
+@pytest.mark.parametrize("table_grants", [True, False], ids=["with-table-grants", "without-table-grants"])
+def test_no_schema_access_refusal_names_the_schema_grant(migrated_runtime, table_grants):
+    """Table grants are useless without schema access, so the refusal must ask for that first."""
+    f = migrated_runtime
+    role = sql.Identifier(f.role)
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("REVOKE ALL ON SCHEMA public FROM PUBLIC, {}").format(role))
+        if not table_grants:
+            conn.execute(sql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {}").format(role))
+    with pytest.raises(CharactersRAGDBError, match=f"GRANT USAGE ON SCHEMA public TO {f.role}"):
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role))
+    if table_grants:
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend).close_all_connections()
+    else:
+        with pytest.raises(CharactersRAGDBError, match="GRANT SELECT ON db_schema_version"):
+            CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+
+
+@pytest.mark.parametrize("server_reachable", [True, False], ids=["access-is-fine", "server-is-down"])
+def test_schema_access_check_never_replaces_the_original_error(monkeypatch, server_reachable):
+    """The check only explains a failure, so an outage must surface as it did, and without a long wait."""
+    checkout_limits = []
+
+    @contextmanager
+    def connection(timeout=None):
+        checkout_limits.append(timeout)
+        if not server_reachable:
+            raise DatabaseError("PostgreSQL checkout unavailable")
+        yield object()
+
+    def fail(_ctx):
+        raise DatabaseError("original failure")
+
+    db = CharactersRAGDB.__new__(CharactersRAGDB)
+    db._backend = SimpleNamespace(
+        backend_type=BackendType.POSTGRESQL,
+        get_pool=lambda: SimpleNamespace(connection=connection),
+        execute=lambda *_args, **_kwargs: SimpleNamespace(scalar=True),
+    )
+    db._uses_shared_content_backend = False
+    db._backend_refresh_suspended = False
+    db._local = SimpleNamespace()
+    monkeypatch.setattr(schema_bootstrap, "_initialize_schema_postgres", fail)
+
+    with pytest.raises(DatabaseError, match="original failure"):
+        db._initialize_schema_postgres()
+    assert checkout_limits == [1.0]
+
+
+def test_limited_checkout_reports_an_exhausted_pool_as_a_database_error():
+    """The schema access check relies on this to ignore an outage."""
+    def exhausted(timeout):
+        raise PoolTimeout(f"couldn't get a connection after {timeout:.2f} sec")
+
+    pool = PostgreSQLConnectionPool.__new__(PostgreSQLConnectionPool)
+    pool._close_pool = SimpleNamespace(alive=True)
+    pool._pool = SimpleNamespace(getconn=exhausted)
+    with pytest.raises(DatabaseError, match="PostgreSQL checkout unavailable"):
+        pool.get_connection(timeout=1.0)
+
+
+def _guide_grants(role):
+    """Return the guide's read-only and writer grants exactly as printed, for this role."""
+    guide = Path(__file__).parents[3] / "Docs/Deployment/Postgres_Migration_Guide.md"
+    blocks = re.findall(r"```sql\n(GRANT .*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
+    reads, writes = (block.replace("content_runtime", role) for block in blocks)
+    return reads, writes
+
+
+def test_migration_guide_read_grants_are_enough_to_open(migrated_runtime):
+    """An operator who runs the guide's first list as written must get a role that opens."""
+    f = migrated_runtime
+    reads, _ = _guide_grants(f.role)
+    with f.admin.transaction() as conn:
+        for kind in ("TABLES", "SEQUENCES"):
+            conn.execute(
+                sql.SQL("REVOKE ALL ON ALL " + kind + " IN SCHEMA public FROM {}").format(sql.Identifier(f.role))
+            )
+        # A hardened database does not let every role into the schema.
+        conn.execute(sql.SQL("REVOKE ALL ON SCHEMA public FROM PUBLIC, {}").format(sql.Identifier(f.role)))
+        conn.execute(reads)
+    CharactersRAGDB(":memory:", client_id="101", backend=f.backend).close_all_connections()
+
+
+def test_migration_guide_writer_grants_support_chat_and_ingestion(migrated_runtime):
+    """An existing writer gets message order, metadata and receipt writes only from the guide."""
+    f = migrated_runtime
+    reads, writes = _guide_grants(f.role)
+    with f.admin.transaction() as conn:
+        for target in (
+            "message_insertion_order, message_metadata, ingestion_sink_receipts",
+            "SEQUENCE message_insertion_order_sequence_seq",
+        ):
+            conn.execute(sql.SQL("REVOKE ALL ON " + target + " FROM {}").format(sql.Identifier(f.role)))
+        conn.execute(reads)
+    # Reading alone must not let a message writer open.
+    with pytest.raises(CharactersRAGDBError, match="message insertion order"):
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+
+    with f.admin.transaction() as conn:
+        conn.execute(writes)
+    db = CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    try:
+        conversation = db.add_conversation({"title": "Guide grants"})
+        message = db.add_message({"conversation_id": conversation, "sender": "user", "content": "Saved question"})
+        for note in ("first", "second"):
+            assert db.add_message_metadata(message, extra={"note": note})  # nosec B101
+        assert db.get_message_metadata(message)["extra"]["note"] == "second"  # nosec B101
+
+        receipts = IngestionSinkReceipts(db, "notes", source_id=42)
+        first = {"path": "a.md", "receipt_id": "rec-1"}
+        second = {"path": "a.md", "receipt_id": "rec-2"}
+        for receipt in (first, second):
+            with db.transaction() as conn:
+                receipts.save(conn, receipt)
+        assert receipts.identities() == [("a.md", "rec-2")]  # nosec B101
+        with db.transaction() as conn:
+            receipts.discard_pending(conn, second)
+        assert receipts.identities() == []  # nosec B101
+    finally:
+        db.close_all_connections()
 
 
 def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated_runtime):
