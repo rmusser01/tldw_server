@@ -116,26 +116,34 @@ def test_resolve_rag_request_does_not_override_explicit_search_agent_fields() ->
     assert resolved.payload["discussion_platforms"] == ["quora"]
 
 
-def test_resolve_rag_request_preserves_explicit_user_id_before_current_user() -> None:
+def test_resolve_rag_request_keeps_explicit_user_id_but_reads_feedback_as_current_user() -> None:
     resolved = resolve_rag_request(
         {
             "query": None,
             "queries": ["fallback query"],
             "strategy": None,
             "user_id": "explicit-user",
+            "feedback_user_id": "another-user",
         },
         current_user=SimpleNamespace(id=77),
         get_profile_kwargs_fn=lambda profile: {},
     )
 
     assert resolved.user_id == "explicit-user"
-    assert resolved.feedback_user_id == "explicit-user"
+    assert resolved.feedback_user_id == "77"
     assert resolved.payload["user_id"] == "explicit-user"
-    assert resolved.payload["feedback_user_id"] == "explicit-user"
+    assert resolved.payload["feedback_user_id"] == "77"
     assert resolved.query == "fallback query"
     assert resolved.strategy == "standard"
     assert resolved.payload["query"] == "fallback query"
     assert resolved.payload["strategy"] == "standard"
+
+
+def test_resolve_rag_request_without_a_signed_in_user_keeps_the_named_feedback_user() -> None:
+    resolved = resolve_rag_request({"query": "q", "user_id": "41", "feedback_user_id": "17"}, current_user=None)
+
+    assert resolved.user_id == "41"
+    assert resolved.feedback_user_id == "17"
 
 
 def test_legacy_standard_request_payload_matches_identity_contract() -> None:
