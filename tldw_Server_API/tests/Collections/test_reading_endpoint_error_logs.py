@@ -1,12 +1,12 @@
-from unittest.mock import MagicMock
-from types import SimpleNamespace
+import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException, UploadFile
 
 from tldw_Server_API.app.api.v1.endpoints import reading
-
 
 pytestmark = pytest.mark.unit
 
@@ -683,14 +683,17 @@ async def test_export_reading_items_sanitizes_highlights_log(monkeypatch):
     logger_stub = MagicMock()
 
     class _FailingCollections:
-        def list_highlights_by_item(self, **_kwargs):
+        def reading_export_ids(self, **_kwargs):
+            return [123]
+
+        def list_content_items(self, **_kwargs):
+            return [_reading_action_row()], 1
+
+        def list_highlights_by_items(self, item_ids):
             raise RuntimeError("highlight lookup exploded at /private/highlights.db")
 
     class _Service:
         collections = _FailingCollections()
-
-        def list_items(self, **_kwargs):
-            return [_reading_action_row()], 1
 
     monkeypatch.setattr(reading, "logger", logger_stub)
     monkeypatch.setattr(reading, "_service_for_user", lambda _user: _Service())
@@ -702,4 +705,6 @@ async def test_export_reading_items_sanitizes_highlights_log(monkeypatch):
     )
 
     assert response.status_code == 200
+    [row] = [json.loads(chunk) async for chunk in response.body_iterator]
+    assert row["highlights"] == []  # nosec B101
     logger_stub.debug.assert_called_once_with("reading_export_highlights_fetch_failed")

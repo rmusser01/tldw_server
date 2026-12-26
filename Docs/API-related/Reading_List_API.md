@@ -382,6 +382,15 @@ When a worker receives the same digest job again, it returns the original active
 
 `GET /api/v1/reading/digests/outputs`
 
+Use `schedule_id` to filter the owner's active digest outputs before paging.
+`total` counts all matching outputs. Pages use `limit` (default 50, maximum 200)
+and `offset` (default 0), newest first with larger IDs first on a tie.
+Outputs with missing or unreadable metadata remain in the unfiltered list.
+The legacy filter `schedule_id=None` includes outputs without a recorded schedule ID.
+On PostgreSQL 13–15, filtering by schedule requires PL/pgSQL and permission to
+create temporary objects. A session-local function handles malformed legacy
+metadata. PostgreSQL 16 and later use built-in validation.
+
 Response:
 ```
 {
@@ -469,7 +478,15 @@ Response:
 Query params:
 - `format`: `jsonl` (default) or `zip`
 - filters: `status`, `tags`, `favorite`, `q`, `domain`
-- optional flags: `include_metadata`, `include_clean_html`, `include_text`, `include_highlights`
+- `page` starts at 1. The default `size` is 1,000 and the maximum is 10,000.
+- `include_metadata` and `include_notes` default to true. `include_clean_html`,
+  `include_text` and `include_highlights` default to false.
+
+Both formats use the same filtered page and ordering as the Reading List.
+The server selects the page's IDs once and reads content in batches. Edits made
+before a batch loads can appear in it, and removed items are skipped. JSONL
+streams as the server reads each batch. ZIP contains the same UTF-8 lines in
+`reading_export.jsonl` and starts downloading once the archive is complete.
 
 JSONL line example:
 ```

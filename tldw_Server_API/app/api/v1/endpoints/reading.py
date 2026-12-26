@@ -7,13 +7,19 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
+import zipfile
+from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from typing import BinaryIO
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from loguru import logger
+from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
+from starlette.types import Receive, Scope, Send
 
 try:
     import bleach
@@ -89,6 +95,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     ContentItemNoteLinkRow,
     ContentItemRow,
+    HighlightRow,
     SavedSearchRow,
 )
 from tldw_Server_API.app.core.feature_flags import (
@@ -1450,6 +1457,41 @@ def select_reading_archive(
     )
 
 
+_EXPORT_BATCH_SIZE = 200
+
+
+class _ReadingDownload(StreamingResponse):
+    """Release the current batch or ZIP spool even if the transport stops between chunks."""
+
+    def __init__(
+        self,
+        chunks: Iterator[bytes],
+        close: Callable[[], None],
+        media_type: str,
+        filename: str,
+    ) -> None:
+        self._close = close
+
+        async def stream() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in iterate_in_threadpool(chunks):
+                    yield chunk
+            finally:
+                close()
+
+        super().__init__(
+            stream(),
+            media_type=media_type,
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._close()
+
+
 @router.get(
     "/export",
     response_class=StreamingResponse,
@@ -1481,8 +1523,11 @@ async def export_reading_items(
     format: str = Query("jsonl", description="Export format: jsonl or zip"),
     current_user: User = Depends(get_request_user),
 ) -> StreamingResponse:
+    if format.lower() not in ("jsonl", "zip"):
+        raise HTTPException(status_code=400, detail="reading_export_format_invalid")
     service = _service_for_user(current_user)
-    rows, total = service.list_items(
+    item_ids = await run_in_threadpool(
+        service.collections.reading_export_ids,
         status=status,
         tags=tags,
         favorite=favorite,
@@ -1492,7 +1537,7 @@ async def export_reading_items(
         size=size,
     )
 
-    def _serialize_row(row: ContentItemRow) -> dict:
+    def _serialize_row(row: ContentItemRow, highlights: list[HighlightRow]) -> dict:
         metadata = {}
         if (include_metadata or include_clean_html or include_text) and getattr(row, "metadata_json", None):
             try:
@@ -1526,41 +1571,60 @@ async def export_reading_items(
         if include_text:
             payload["text"] = metadata.get("text") if isinstance(metadata, dict) else None
         if include_highlights:
-            try:
-                highlights = service.collections.list_highlights_by_item(item_id=row.id)
-            except _READING_NONCRITICAL_EXCEPTIONS:
-                logger.debug("reading_export_highlights_fetch_failed")
-                highlights = []
             payload["highlights"] = [_serialize_highlight_row(h) for h in highlights]
         return payload
 
-    export_rows = [_serialize_row(row) for row in rows]
+    def _batch_lines(batch_ids: list[int]) -> Iterator[bytes]:
+        rows, _ = service.collections.list_content_items(origin="reading", ids=batch_ids, size=len(batch_ids))
+        by_id = {row.id: row for row in rows}
+        grouped: dict[int, list[HighlightRow]] = {}
+        if include_highlights:
+            try:
+                grouped = service.collections.list_highlights_by_items(list(by_id))
+            except _READING_NONCRITICAL_EXCEPTIONS:
+                logger.debug("reading_export_highlights_fetch_failed")
+                # Keep the per-item fallback from before batching. One unreadable
+                # article must not erase its neighbours' highlights from the export.
+                if len(by_id) > 1:
+                    for item_id in by_id:
+                        try:
+                            grouped.update(service.collections.list_highlights_by_items([item_id]))
+                        except _READING_NONCRITICAL_EXCEPTIONS:
+                            logger.debug("reading_export_item_highlights_fetch_failed")
+        for item_id in batch_ids:
+            if item_id in by_id:
+                payload = _serialize_row(by_id[item_id], grouped.get(item_id, []))
+                yield (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+
+    def _iter_lines() -> Generator[bytes, None, None]:
+        for start in range(0, len(item_ids), _EXPORT_BATCH_SIZE):
+            # Drop all rows and highlight groups before opening the next batch.
+            yield from _batch_lines(item_ids[start : start + _EXPORT_BATCH_SIZE])
+
+    def _write_archive(output: BinaryIO) -> None:
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+            with archive.open("reading_export.jsonl", "w", force_zip64=True) as member:
+                for line in _iter_lines():
+                    member.write(line)
+        output.seek(0)
+
     timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-
     if format.lower() == "zip":
-        import io
-        import json as _json
-        import zipfile
+        output = tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
+        try:
+            await run_in_threadpool(_write_archive, output)
+            return _ReadingDownload(
+                iter(lambda: output.read(64 * 1024), b""),
+                output.close,
+                "application/zip",
+                f"reading_export_{timestamp}.zip",
+            )
+        except BaseException:
+            output.close()
+            raise
 
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-            payload = "".join(_json.dumps(row, ensure_ascii=False) + "\n" for row in export_rows)
-            zf.writestr("reading_export.jsonl", payload)
-        buffer.seek(0)
-        headers = {"Content-Disposition": f"attachment; filename=reading_export_{timestamp}.zip"}
-        return StreamingResponse(buffer, media_type="application/zip", headers=headers)
-
-    if format.lower() != "jsonl":
-        raise HTTPException(status_code=400, detail="reading_export_format_invalid")
-
-    import json as _json
-
-    def _iter_lines():
-        for row in export_rows:
-            yield _json.dumps(row, ensure_ascii=False) + "\n"
-
-    headers = {"Content-Disposition": f"attachment; filename=reading_export_{timestamp}.jsonl"}
-    return StreamingResponse(_iter_lines(), media_type="application/x-ndjson", headers=headers)
+    lines = _iter_lines()
+    return _ReadingDownload(lines, lines.close, "application/x-ndjson", f"reading_export_{timestamp}.jsonl")
 
 
 # -------------------------
@@ -1709,49 +1773,43 @@ async def list_reading_digest_outputs(
     _current_user: User = Depends(get_request_user),
     collections_db=Depends(get_collections_db_for_user),
 ) -> ReadingDigestOutputsListResponse:
-    batch = 200
-    matched: list[ReadingDigestOutput] = []
-    scan_offset = 0
-    total_seen = 0
-
-    while True:
-        rows, total = collections_db.list_output_artifacts(
-            limit=batch,
-            offset=scan_offset,
-            type_="reading_digest",
-            include_deleted=False,
-        )
-        total_seen = total
-        if not rows:
-            break
-        for row in rows:
-            meta: dict[str, object] = {}
-            try:
-                if row.metadata_json:
-                    meta = json.loads(row.metadata_json)
-            except (json.JSONDecodeError, TypeError, ValueError):
-                meta = {}
-            if schedule_id and str(meta.get("schedule_id")) != str(schedule_id):
-                continue
-            matched.append(
-                ReadingDigestOutput(
-                    output_id=row.id,
-                    title=row.title,
-                    format=row.format,
-                    created_at=row.created_at,
-                    download_url=f"/api/v1/outputs/{row.id}/download",
-                    schedule_id=meta.get("schedule_id"),
-                    schedule_name=meta.get("schedule_name"),
-                    item_count=meta.get("item_count"),
-                    metadata=meta or None,
-                )
+    rows, total_matches = await run_in_threadpool(
+        collections_db.list_output_artifacts,
+        type_="reading_digest",
+        schedule_id=schedule_id,
+        limit=limit,
+        offset=offset,
+        include_deleted=False,
+    )
+    page: list[ReadingDigestOutput] = []
+    for row in rows:
+        try:
+            meta = json.loads(row.metadata_json) if row.metadata_json else {}
+        except (TypeError, ValueError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        raw_id = meta.get("schedule_id")
+        stored_id = str(raw_id) if type(raw_id) in (str, int, float) else None
+        name = meta.get("schedule_name")
+        count = meta.get("item_count")
+        try:
+            item_count = int(count) if isinstance(count, (str, int, float)) else None
+        except (ValueError, OverflowError):
+            item_count = None
+        page.append(
+            ReadingDigestOutput(
+                output_id=row.id,
+                title=row.title,
+                format=row.format,
+                created_at=row.created_at,
+                download_url=f"/api/v1/outputs/{row.id}/download",
+                schedule_id=stored_id,
+                schedule_name=name if isinstance(name, str) else None,
+                item_count=item_count,
+                metadata=meta or None,
             )
-        scan_offset += batch
-        if scan_offset >= total_seen:
-            break
-
-    total_matches = len(matched)
-    page = matched[offset : offset + limit]
+        )
     return ReadingDigestOutputsListResponse(
         items=page,
         total=total_matches,
