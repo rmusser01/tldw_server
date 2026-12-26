@@ -224,11 +224,17 @@ Response:
   "negative_prompt": "low quality",
   "omitted_source_counts": { "world_book": 2 },
   "token_estimates": { "total": 512 },
-  "warnings": ["world_book_truncated"]
+  "warnings": ["world_book truncated by 2 estimated tokens"]
 }
 ```
 
-Do not log full prompt previews in production logs; world-book and scenario content may contain private user data.
+With default budgets, the preview shows the prompt and diagnostics a new batch
+would store for the same pack and slot. It includes enabled entries from every
+linked world book in priority order. A missing or unreadable linked book fails
+the preview just as it fails generation. Custom budgets affect only the preview.
+Editing a book later leaves already accepted batches unchanged.
+
+Keep previews out of production logs because they can contain private world-book and scenario content.
 
 ## Generation Lifecycle
 

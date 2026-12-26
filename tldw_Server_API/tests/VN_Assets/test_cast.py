@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.app.core.Character_Chat.world_book_manager import WorldBookService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.VN_Assets.recipe import build_authored_recipe
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
@@ -32,9 +33,13 @@ def cast_service(tmp_path: Path):
 def test_cast_generation_and_manifest(cast_service):
     """A preferred guest must never win the lead's expression."""
     service, (lead, guest) = cast_service
+    books = WorldBookService(service.repo.db)
+    book_id = books.create_world_book("Cast location")
+    books.add_entry(book_id, ["city"], "Blue doors.")
     pack = service.create_pack(
         VNAssetPackCreate(
             title="Pair",
+            source_world_book_ids=[book_id],
             primary_character_id=lead,
             cast={"lead": lead, "guest": guest},
             apply_starter_matrix=True,
@@ -52,7 +57,9 @@ def test_cast_generation_and_manifest(cast_service):
         name = "Mira" if member == "lead" else "Jules"
         assert entry["character_id"] == pack.cast[member]
         assert name in entry["prompt_snapshot"]["prompt"]
-        assert name in service.preview_prompt(pack.id, VNAssetPromptPreviewRequest(slot_id=entry["slot_id"])).prompt
+        preview = service.preview_prompt(pack.id, VNAssetPromptPreviewRequest(slot_id=entry["slot_id"]))
+        assert "Blue doors." in preview.prompt
+        assert preview.prompt == entry["prompt_snapshot"]["prompt"]
         service.repo.create_item(
             pack_id=pack.id,
             slot_id=entry["slot_id"],

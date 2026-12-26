@@ -53,8 +53,9 @@ from tldw_Server_API.app.core.VN_Assets.models import (
     VNAssetPack,
     VNAssetSlot,
 )
-from tldw_Server_API.app.core.VN_Assets.prompts import PromptBudgets, build_prompt_preview
+from tldw_Server_API.app.core.VN_Assets.prompts import PromptBudgets
 from tldw_Server_API.app.core.VN_Assets.recipe import (
+    PackPromptContext,
     build_authored_recipe,
     load_execution_recipe,
     load_recipe,
@@ -1378,19 +1379,9 @@ class VNAssetPackService:
         if character is None:
             raise ValueError("primary_character_not_found")
         budgets = _prompt_budgets_from_request(request.budgets)
-        negative_prompt = _join_prompt_parts(
-            pack["negative_prompt"],
-            slot["negative_prompt_template"],
-        )
-        preview = build_prompt_preview(
-            character=character,
-            pack_style=pack["style_prompt"],
-            pack_scenario=pack["scenario_notes"],
-            negative_prompt=negative_prompt,
-            style_lock=_loads_optional_json(pack["style_lock_json"]),
-            slot_template=slot["prompt_template"],
-            labels=_loads_json(slot["labels_json"], {}),
-            budgets=budgets,
+        context = PackPromptContext.load(self.repo, pack)
+        preview = context.preview(
+            slot, character=character, labels=_loads_json(slot["labels_json"], {}), budgets=budgets
         )
         return VNAssetPromptPreviewResponse(
             prompt=preview.prompt,
@@ -1868,12 +1859,6 @@ def _first_text(*values: Any) -> str | None:
         if text:
             return text
     return None
-
-
-def _join_prompt_parts(*values: Any) -> str | None:
-    parts = [_first_text(value) for value in values]
-    joined = "\n".join(part for part in parts if part)
-    return joined or None
 
 
 def _batch_targets_slot(batch: Mapping[str, Any], slot_id: int) -> bool:
