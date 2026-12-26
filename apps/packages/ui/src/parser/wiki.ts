@@ -1,10 +1,7 @@
 import * as cheerio from "cheerio"
 import { defaultExtractContent } from "./default"
 
-export const isWikipedia = (url: string) => {
-  const WIKI_REGEX = /wikipedia\.org\/wiki\//g
-  return WIKI_REGEX.test(url)
-}
+export { isWikipedia } from "./url-predicates"
 
 export const parseWikipedia = (html: string) => {
   if (!html) {
