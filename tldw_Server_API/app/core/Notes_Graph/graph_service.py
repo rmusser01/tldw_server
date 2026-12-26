@@ -708,7 +708,7 @@ class NoteGraphService:
                 id=nid,
                 type="note",
                 label=row["title"],
-                created_at=row.get("created_at"),
+                created_at=self._stored_utc(row.get("created_at")),
                 deleted=bool(row.get("deleted", 0)),
                 degree=0,
                 tag_count=None,
@@ -839,7 +839,7 @@ class NoteGraphService:
                 id=note_id,
                 type="note",
                 label=str(by_id[note_id]["title"]),
-                created_at=by_id[note_id].get("created_at"),
+                created_at=self._stored_utc(by_id[note_id].get("created_at")),
                 deleted=False,
                 degree=0,
                 tag_count=None,
@@ -1358,6 +1358,8 @@ class NoteGraphService:
 
         # Map field name
         field = "last_modified" if req.time_range_field == "updated_at" else "created_at"
+        start = as_utc(tr.start) if tr.start is not None else None
+        end = as_utc(tr.end) if tr.end is not None else None
 
         filtered: list[str] = []
         for nid in note_ids:
@@ -1369,9 +1371,9 @@ class NoteGraphService:
                 continue
             instant = self._stored_utc(row.get(field))
             if instant is not None:
-                if tr.start is not None and instant < tr.start:
+                if start is not None and instant < start:
                     continue
-                if tr.end is not None and instant > tr.end:
+                if end is not None and instant > end:
                     continue
             filtered.append(nid)
         return filtered
@@ -1381,7 +1383,10 @@ class NoteGraphService:
         """Use the request's UTC convention, retaining legacy notes with unusable timestamps."""
         try:
             if isinstance(value, str):
-                value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                text = value.strip()
+                if text.endswith(("Z", "z")):
+                    text = f"{text[:-1]}+00:00"
+                value = datetime.fromisoformat(text)
             return as_utc(value) if isinstance(value, datetime) else None
         except (TypeError, ValueError):
             return None
