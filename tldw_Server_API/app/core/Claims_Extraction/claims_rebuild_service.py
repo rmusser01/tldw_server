@@ -249,17 +249,11 @@ class ClaimsRebuildService:
     def _write_health(self) -> None:
         queue_size = self._queue.qsize()
         user_id = get_claims_monitoring_system_user_id()
-        db_path = None
-        try:
-            db_path = get_user_media_db_path(user_id)
-        except _CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Claims rebuild health persistence skipped: {}", exc)
-            return
         should_initialize = not self._health_db_initialized
         try:
             with managed_media_database(
                 client_id=str(settings.get("SERVER_CLIENT_ID", "SERVER_API_V1")),
-                db_path=db_path,
+                db_path=get_user_media_db_path(user_id),
                 initialize=should_initialize,
                 suppress_close_exceptions=_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS,
             ) as db:

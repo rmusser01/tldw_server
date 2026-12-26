@@ -10,6 +10,7 @@ from tldw_Server_API.app.core.Claims_Extraction import claims_rebuild_service
 from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import ClaimsRebuildService, ClaimsRebuildTask
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.exceptions import StorageUnavailableError
 
 pytestmark = pytest.mark.unit
 
@@ -57,7 +58,7 @@ def test_a_database_failure_does_not_end_the_rebuild_worker(monkeypatch, error):
     """The service never replaces a dead worker, so one failure would stop every later rebuild."""
     rebuilt = threading.Event()
 
-    def _fail_then_rebuild(*, db_path: str, media_id: int) -> dict[str, object]:  # noqa: ARG001
+    def _fail_then_rebuild(*, media_id: int, **_kwargs) -> dict[str, object]:
         if media_id == 1:
             raise error("connection lost")
         rebuilt.set()
@@ -79,6 +80,16 @@ def test_a_database_failure_does_not_end_the_rebuild_worker(monkeypatch, error):
         assert svc.get_health()["last_failure"]["media_id"] == 1
     finally:
         svc.stop()
+
+
+def test_unavailable_storage_does_not_fail_the_health_write(monkeypatch):
+    def _no_storage(_user_id):
+        raise StorageUnavailableError("data directory is missing")
+
+    monkeypatch.setattr(claims_rebuild_service, "get_user_media_db_path", _no_storage)
+    svc = ClaimsRebuildService(worker_threads=1)
+    svc.submit(media_id=1, db_path=":memory:")
+    assert svc.get_queue_length() == 1
 
 
 def test_claims_rebuild_service_process_task_delegates_to_rebuild_helper(monkeypatch, tmp_path):
