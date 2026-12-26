@@ -93,6 +93,8 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
 
     # Build a per-claim retrieval that uses MultiDatabaseRetriever and hybrid search when available
     async def _retrieve_for_claim(c_text: str, top_k: int = 5):
+        if rcfg.safety.enable_security_filter:
+            return state.result.documents[:top_k] if state.result.documents else []
         if state.latched_optional_provider_failure("per_claim") is not None:
             return state.result.documents[:top_k] if state.result.documents else []
         try:
@@ -164,7 +166,12 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
     claims_out = None  # noqa: F841 - dead store moved from unified_pipeline.py
     try:
         pre_claims: list[str] = []
-        if not rcfg.verification.answer_override and state.media_db_path and state.result.documents:
+        if (
+            not rcfg.verification.answer_override
+            and not rcfg.safety.enable_security_filter
+            and state.media_db_path
+            and state.result.documents
+        ):
             from tldw_Server_API.app.core.config import settings as _settings
             from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
 

@@ -186,6 +186,38 @@ def apply_search_agent_defaults(
             payload[field_name] = parsed_value
 
 
+@dataclass(frozen=True, slots=True)
+class DocumentPrincipal:
+    """Authenticated view identity, deliberately separate from client options."""
+
+    user_id: str
+    role: str
+
+    @classmethod
+    def from_user(cls, user: Any, single_user_id_resolver: Callable[[], Any]) -> DocumentPrincipal:
+        """Use the authenticated user and recognized RBAC claims only."""
+        identity = getattr(user, "id_int", None)
+        if identity is None:
+            identity = getattr(user, "id", None)
+        if identity is None:
+            identity = getattr(user, "user_id", None)
+        if identity == "single_user":
+            identity = single_user_id_resolver()
+        if (
+            getattr(user, "is_active", True) is not True
+            or isinstance(identity, bool)
+            or not isinstance(identity, (int, str))
+            or not str(identity).strip()
+        ):
+            raise ValueError("A protected search requires an authenticated user")
+        roles = getattr(user, "roles", ())
+        claims = roles if isinstance(roles, (tuple, list, set, frozenset)) else ()
+        role = next((r for r in ("admin", "manager", "employee") if r in claims), "guest")
+        if getattr(user, "is_admin", False) is True:
+            role = "admin"
+        return cls(str(identity).strip(), role)
+
+
 @dataclass(slots=True)
 class ResolvedRAGRequest:
     """Canonical request state used by RAG wrappers and pipeline callers."""
@@ -198,6 +230,7 @@ class ResolvedRAGRequest:
     user_id: Optional[str]
     feedback_user_id: Optional[str]
     explicit_fields: frozenset[str] = frozenset()
+    document_principal: DocumentPrincipal | None = None
 
 
 def resolve_rag_request(
@@ -280,6 +313,11 @@ def resolve_rag_request(
     else:
         resolved_feedback_user_id = resolved_storage_user_id
 
+    principal = None
+    if payload.get("enable_security_filter") and current_user is not None:
+        principal = DocumentPrincipal.from_user(current_user, single_user_id_resolver)
+        resolved_storage_user_id = resolved_feedback_user_id = principal.user_id
+
     payload["user_id"] = resolved_storage_user_id
     payload["feedback_user_id"] = resolved_feedback_user_id
     payload["query"] = str(payload.get("query") or ((payload.get("queries") or [""])[0]))
@@ -294,6 +332,7 @@ def resolve_rag_request(
         user_id=resolved_storage_user_id,
         feedback_user_id=resolved_feedback_user_id,
         explicit_fields=frozenset(explicit_fields),
+        document_principal=principal,
     )
 
 

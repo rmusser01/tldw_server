@@ -758,6 +758,7 @@ shards:
       - tldw_Server_API/tests/RAG_NEW/unit/test_pipeline*.py
       - tldw_Server_API/tests/RAG_NEW/unit/test_post*.py
       - tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval*.py
+      - tldw_Server_API/tests/RAG_NEW/unit/test_protected_pipeline.py
       - tldw_Server_API/tests/RAG_NEW/unit/test_query*.py
       - tldw_Server_API/tests/RAG_NEW/unit/test_request*.py
       - tldw_Server_API/tests/RAG_NEW/unit/test_response_writer.py
