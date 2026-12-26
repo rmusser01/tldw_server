@@ -1733,23 +1733,31 @@ class ScheduledTasksDatabase:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
             with contextlib.suppress(FileExistsError):
                 self.db_path.touch(exist_ok=False)
-        ensure_once("scheduled_tasks", self.db_path, self.ensure_schema, verify=self.schema_present)
+        ensure_once("scheduled_tasks", self.db_path, self.ensure_schema, verify=self._schema_current)
 
     def schema_present(self) -> bool:
-        """Report whether this database still has the Scheduled Tasks tables.
+        """Report whether this database has the Scheduled Tasks tables.
 
-        Cheap enough to run in place of :meth:`ensure_schema` when that has
-        already run for this database in this process -- one catalogue query
-        against roughly 175 DDL statements. Checks every table the routine
-        creates, so a partially built database reports False and is rebuilt.
+        Checks table presence without requiring post-migration indexes so
+        security/take-back sweeps still pause tasks on pre-migration or
+        restored user databases.
         """
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?, ?, ?, ?, ?, ?)",
+                _SCHEDULED_TASKS_REQUIRED_TABLES,
+            ).fetchall()
+        return len(rows) == len(_SCHEDULED_TASKS_REQUIRED_TABLES)
+
+    def _schema_current(self) -> bool:
+        """Report whether this database has all Scheduled Tasks tables and migrated indexes."""
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT name FROM sqlite_master WHERE (type='table' AND name IN (?, ?, ?, ?, ?, ?)) "
                 "OR (type='index' AND name='idx_scheduled_task_idempotency_expiry')",
                 _SCHEDULED_TASKS_REQUIRED_TABLES,
             ).fetchall()
-        # A restored pre-migration file may have all six tables.
+        # A restored pre-migration file may have all six tables without the index.
         return len(rows) == len(_SCHEDULED_TASKS_REQUIRED_TABLES) + 1
 
     def ensure_schema(self) -> None:
@@ -2377,13 +2385,13 @@ class ScheduledTasksDatabase:
 
     def create_run(self, **kwargs: Any) -> RunRow:
         """Create an owner-scoped scheduled task run record."""
-        with self._connect() as conn:
-            return ScheduledTasksTransaction(conn).create_run(**kwargs)
+        with self._write() as tx:
+            return tx.create_run(**kwargs)
 
     def update_run(self, **kwargs: Any) -> RunRow:
         """Update an owner-scoped scheduled task run record."""
-        with self._connect() as conn:
-            return ScheduledTasksTransaction(conn).update_run(**kwargs)
+        with self._write() as tx:
+            return tx.update_run(**kwargs)
 
     def get_run(self, owner_id: int, run_id: str) -> RunRow | None:
         """Return an owner-scoped scheduled task run by ID."""
@@ -2397,8 +2405,8 @@ class ScheduledTasksDatabase:
 
     def create_result(self, **kwargs: Any) -> ResultRow:
         """Create or return an owner-scoped deduplicated scheduled task result."""
-        with self._connect() as conn:
-            return ScheduledTasksTransaction(conn).create_result(**kwargs)
+        with self._write() as tx:
+            return tx.create_result(**kwargs)
 
     def get_result(self, owner_id: int, result_id: str) -> ResultRow | None:
         """Return an owner-scoped scheduled task result by ID."""
@@ -2412,24 +2420,23 @@ class ScheduledTasksDatabase:
 
     def update_result_review_state(self, **kwargs: Any) -> ResultRow:
         """Update owner-scoped scheduled task result review metadata."""
-        with self._connect() as conn:
-            return ScheduledTasksTransaction(conn).update_result_review_state(**kwargs)
+        with self._write() as tx:
+            return tx.update_result_review_state(**kwargs)
 
     def prune_run_history(self, **kwargs: Any) -> dict[str, int]:
         """Prune owner-scoped run/result history according to retention cutoffs."""
-        with self._connect() as conn:
-            begin_immediate_if_needed(conn)
-            return ScheduledTasksTransaction(conn).prune_run_history(**kwargs)
+        with self._write() as tx:
+            return tx.prune_run_history(**kwargs)
 
     def mark_definition_solved(self, **kwargs: Any) -> DefinitionRow:
         """Mark an owner-scoped recurring question definition solved."""
-        with self._connect() as conn:
-            return ScheduledTasksTransaction(conn).mark_definition_solved(**kwargs)
+        with self._write() as tx:
+            return tx.mark_definition_solved(**kwargs)
 
     def reopen_definition(self, **kwargs: Any) -> DefinitionRow:
         """Reopen an owner-scoped recurring question definition."""
-        with self._connect() as conn:
-            return ScheduledTasksTransaction(conn).reopen_definition(**kwargs)
+        with self._write() as tx:
+            return tx.reopen_definition(**kwargs)
 
     def create_audit_event(
         self,

@@ -170,6 +170,33 @@ async def test_take_back_pauses_schedules_definitions_and_triggers(lock_db, monk
     assert _triggers(other)[0]["enabled"] == 1
 
 
+async def test_take_back_pauses_pre_migration_scheduled_tasks_db(lock_db, monkeypatch, tmp_path):
+    """A pre-migration ScheduledTasks DB missing a newer index still pauses tasks on take-back."""
+    _arrange(lock_db.user_id, lock_db.user_id + 1000)
+    tasks = ScheduledTasksDatabase.for_user(lock_db.user_id)
+    tasks.ensure_schema_once()
+    db_path = tasks.db_path
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_scheduled_task_idempotency_expiry")
+        conn.commit()
+    assert tasks.schema_present() is True
+    assert tasks._schema_current() is False
+    report = await _take_back(lock_db)
+    assert (_definition(lock_db.user_id).lifecycle, _definition(lock_db.user_id).updated_by) == (
+        "paused",
+        "account-take-back",
+    )
+    assert "scheduled_task" not in report.not_checked
+    assert "scheduled_task" in {p.kind for p in report.paused}
+    tasks.ensure_schema_once()
+    assert tasks._schema_current() is True
+    with sqlite3.connect(db_path) as conn:
+        idx = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_scheduled_task_idempotency_expiry'"
+        ).fetchone()
+    assert idx is not None
+
+
 async def test_sweep_leaves_the_sqlite_scheduler_store_usable(lock_db, monkeypatch, tmp_path):
     _arrange(lock_db.user_id, lock_db.user_id + 1000)
     sid = _schedules(lock_db.user_id)[0].id
