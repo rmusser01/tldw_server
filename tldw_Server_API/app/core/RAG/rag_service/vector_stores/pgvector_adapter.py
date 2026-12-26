@@ -467,11 +467,13 @@ class PGVectorAdapter(VectorStoreAdapter):
                         cur.execute(f"DELETE FROM {tbl}{where_sql}", tuple(params))  # nosec B608
                     except Exception as exc:  # noqa: BLE001 -- treat missing pgvector table as empty collection on delete
                         pgcode = getattr(exc, "pgcode", None) or getattr(exc, "sqlstate", None)
-                        if (
+                        msg = str(exc).lower()
+                        is_missing_table = (
                             pgcode == "42P01"
                             or type(exc).__name__ == "UndefinedTable"
-                            or "does not exist" in str(exc).lower()
-                        ):
+                            or (pgcode is None and "relation" in msg and "does not exist" in msg)
+                        )
+                        if is_missing_table:
                             try:
                                 conn.rollback()
                             except Exception:  # noqa: BLE001 - rollback best-effort after missing table

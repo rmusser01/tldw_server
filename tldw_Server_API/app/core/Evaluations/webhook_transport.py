@@ -96,12 +96,15 @@ def _verify_webhook_cert_pins(
     pins = http_client._pins_for_host(pins_map, host)
     if not pins:
         return
-    port = parsed.port or 443
+    try:
+        port = parsed.port or 443
+    except ValueError as exc:
+        raise ConnectionError("Invalid webhook URL port") from exc
 
     def pin_timeout() -> float:
         remaining = min(http_client.DEFAULT_CONNECT_TIMEOUT, deadline - time.monotonic())
         if remaining <= 0:
-            raise NetworkError("TimeoutError")
+            raise TimeoutError("Webhook request timed out")
         return remaining
 
     ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
@@ -123,20 +126,15 @@ def _verify_webhook_cert_pins(
             sock.settimeout(pin_timeout())
             with ctx.wrap_socket(sock, server_hostname=host) as ssock:
                 der = ssock.getpeercert(binary_form=True)
-    except (EgressPolicyError, NetworkError):
-        raise
-    except ssl.SSLError:
+    except (EgressPolicyError, NetworkError, TimeoutError, ssl.SSLError):
         raise
     except (OSError, RuntimeError, ValueError) as exc:
         if time.monotonic() >= deadline:
-            raise NetworkError("TimeoutError") from None
-        raise EgressPolicyError(
-            f"TLS pinning verification failed: {exc}",
-            reason_code="tls_pin_error",
-        ) from exc
+            raise TimeoutError("Webhook request timed out") from None
+        raise ConnectionError(f"TLS pinning connection failed: {exc}") from exc
 
     if time.monotonic() >= deadline:
-        raise NetworkError("TimeoutError")
+        raise TimeoutError("Webhook request timed out")
     if not der:
         raise EgressPolicyError(
             "TLS pinning: no certificate presented",
@@ -200,8 +198,8 @@ async def send_webhook_request(
             raise WebhookDestinationRejected("Webhook destination rejected") from exc
         if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
             raise TimeoutError("Webhook request timed out") from exc
-        if isinstance(exc, (httpx.ConnectError, ssl.SSLError)):
-            if _is_tls_certificate_error(exc):
-                raise WebhookCertificateError("Webhook TLS certificate verification failed") from exc
+        if _is_tls_certificate_error(exc):
+            raise WebhookCertificateError("Webhook TLS certificate verification failed") from exc
+        if isinstance(exc, httpx.ConnectError):
             raise ConnectionError("Webhook connection failed") from exc
         raise ConnectionError("Webhook request failed") from exc

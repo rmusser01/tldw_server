@@ -2590,19 +2590,19 @@ def _normalize_analysis_override(value: str | None) -> str | None:
 
 
 def _check_provider_model_known(provider_key: str, normalized_model: str) -> bool | None:
-    """Validate a model override with resolved provider credentials when the helper supports them."""
+    """Validate a model override with resolved provider API key when the helper supports it."""
     checker = _chat_service.is_model_known_for_provider
-    supports_credentials = False
+    supports_api_key = False
     try:
         sig = inspect.signature(checker)
-        supports_credentials = (
-            "credentials_resolved" in sig.parameters
+        supports_api_key = (
+            "api_key" in sig.parameters
             or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
         )
     except (TypeError, ValueError):
-        supports_credentials = False
+        supports_api_key = False
 
-    if not supports_credentials:
+    if not supports_api_key:
         return checker(provider_key, normalized_model)
 
     api_key: str | None = None
@@ -2622,11 +2622,11 @@ def _check_provider_model_known(provider_key: str, normalized_model: str) -> boo
 
     try:
         if api_key:
+            # Pass api_key without credentials_resolved=True so server config/env base URLs remain active.
             return checker(
                 provider_key,
                 normalized_model,
                 api_key=api_key,
-                credentials_resolved=True,
             )
         return checker(provider_key, normalized_model)
     except auth_config_errors:

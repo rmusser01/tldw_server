@@ -65,6 +65,9 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_re
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES, content_filter_refusal
 from tldw_Server_API.app.core.LLM_Calls.sse import SSE_CONTROL_FIELD_PREFIXES, is_done_line, sse_data, sse_text
+from tldw_Server_API.app.core.Provider_Credentials import (
+    provider_credential_runtime as _provider_credential_runtime_mod,
+)
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
     record_byok_missing_credentials,
@@ -75,6 +78,14 @@ from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCredentialRuntime,
 )
+
+_ORIGINAL_PROVIDER_CREDENTIAL_RUNTIME = ProviderCredentialRuntime
+
+
+def _resolve_credential_runtime_cls() -> type[ProviderCredentialRuntime]:
+    if ProviderCredentialRuntime is not _ORIGINAL_PROVIDER_CREDENTIAL_RUNTIME:
+        return ProviderCredentialRuntime
+    return _provider_credential_runtime_mod.ProviderCredentialRuntime
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 router = APIRouter()
@@ -396,11 +407,6 @@ def _build_document_stream_cleanup(
     return cleanup
 
 
-def get_provider_credential_runtime_cls() -> type[ProviderCredentialRuntime]:
-    """Dependency returning ProviderCredentialRuntime for request-scoped credential resolution."""
-    return ProviderCredentialRuntime
-
-
 @router.post(
     "/documents/generate",
     response_model=Union[GenerateDocumentResponse, AsyncGenerationResponse],
@@ -430,7 +436,6 @@ async def generate_document(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     service_cls: type[DocumentGeneratorService] = Depends(get_document_generator_service),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    credential_runtime_cls: type[ProviderCredentialRuntime] = Depends(get_provider_credential_runtime_cls),
 ) -> GenerateDocumentResponse | AsyncGenerationResponse | StreamingResponse:
     """Generate a document from a conversation."""
     credential_runtime: ProviderCredentialRuntime | None = None
@@ -460,7 +465,7 @@ async def generate_document(
         )
         # Usage quotas (§4a), before the job branch and any generation; an own-key provider is let through unmarked.
         await enforce_llm_quota(user_id_int, provider=provider_key)
-        credential_runtime = credential_runtime_cls(
+        credential_runtime = _resolve_credential_runtime_cls()(
             user_id=user_id_int,
             team_ids=team_ids,
             org_ids=org_ids,

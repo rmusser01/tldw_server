@@ -183,7 +183,7 @@ class ClaimsRebuildService:
         """Stop admitting work to workers and spend at most one second joining the pool."""
         with self._lifecycle:
             self._stop.set()
-            workers = tuple(self._threads)
+            workers = tuple(dict.fromkeys((*self._threads, *self._retiring)))
             self._lifecycle.notify_all()
 
         deadline = time.monotonic() + 1.0

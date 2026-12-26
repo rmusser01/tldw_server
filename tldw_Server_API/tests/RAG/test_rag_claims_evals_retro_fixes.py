@@ -171,6 +171,16 @@ def test_webhook_transport_cert_pinning_skips_egress_recheck_and_handles_invalid
     assert resp.status_code == 204
     assert connected_targets == [("198.51.100.10", 443)]
 
+    # Cert-pin socket TimeoutError raises TimeoutError (retryable), NOT WebhookDestinationRejected.
+    monkeypatch.setattr(client_mod, "_get_client_cert_pins", lambda _c: {"allowlisted.internal": {pin}})
+    monkeypatch.setattr(
+        webhook_transport.socket,
+        "create_connection",
+        lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError("connect timed out")),
+    )
+    with pytest.raises(TimeoutError):
+        asyncio.run(send_webhook_request(target, method="POST", timeout=5.0))
+
     # httpx.InvalidURL is contained as ConnectionError.
     monkeypatch.setattr(client_mod, "_get_client_cert_pins", lambda _c: {})
 
@@ -289,14 +299,57 @@ def test_chroma_and_pgvector_and_rag_cache_delete_hardening(
     asyncio.run(rag_cache.delete_media_vectors(cast(Any, SimpleNamespace(id="1")), media_id=77))
 
 
+    # 4. Indexed ChromaDBAdapter routes deletion through ADR-123 media_vector_publication fencing.
+    indexed_dir = tmp_path / "u_indexed" / "chroma"
+    indexed_dir.mkdir(parents=True)
+    (indexed_dir / "chroma.sqlite3").write_bytes(b"sqlite")
+    fenced_calls: list[tuple[int, int, list[Any]]] = []
+
+    class _IndexedChroma(ChromaDBAdapter):
+        def __init__(self) -> None:
+            super().__init__(
+                VectorStoreConfig(
+                    store_type=VectorStoreType.CHROMADB,
+                    connection_params={},
+                    embedding_dim=1536,
+                    user_id="u_indexed",
+                )
+            )
+            self._initialized = True
+            self.manager = cast(Any, SimpleNamespace(media_publication_database=lambda: None, close=lambda: None))
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.db_path_utils.DatabasePaths.resolve_user_chroma_directory",
+        lambda _uid: indexed_dir,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.db_path_utils.DatabasePaths.get_user_db_base_dir",
+        lambda: tmp_path,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.media_vector_publication.reserve_media_generation",
+        lambda _uid, _cfg: 99,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.media_vector_publication.replace_media_vectors",
+        lambda _mgr, mid, gen, *, texts, **_kw: fenced_calls.append((mid, gen, list(texts))),
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.RAG.rag_service.vector_stores.factory.create_from_settings_for_user",
+        lambda *_a, **_kw: _IndexedChroma(),
+    )
+    asyncio.run(rag_cache.delete_media_vectors(cast(Any, SimpleNamespace(id="u_indexed")), media_id=88))
+    assert fenced_calls == [(88, 99, [])]
+
+
 # --- #5458: agent_orchestration.dispatch_run passes run.session_id on failed dispatch before bind ---
 
 
 def test_agent_orchestration_dispatch_cancel_before_bind_passes_none_session_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    recorded_finish: list[tuple[int, str | None, str]] = []
-    closed_sessions: list[str | None] = []
+    recorded_finish: list[tuple[int, str | None, bool]] = []
+    closed_sessions: list[str] = []
 
     task_obj = SimpleNamespace(
         id=10,
@@ -304,6 +357,7 @@ def test_agent_orchestration_dispatch_cancel_before_bind_passes_none_session_id(
         dependency_id=None,
         reviewer_agent_type=None,
         review_count=0,
+        status="pending",
     )
     unbound_run = SimpleNamespace(id=55, agent_type="codex", session_id=None)
 
@@ -326,6 +380,10 @@ def test_agent_orchestration_dispatch_cancel_before_bind_passes_none_session_id(
         def update_run_session_id(self, _rid: int, _sid: str) -> Any:
             raise asyncio.CancelledError()
 
+        def finish_dispatch(self, run_id: int, *, error: str | None = None, discard_unbound: bool = False) -> Any:
+            recorded_finish.append((run_id, error, discard_unbound))
+            return task_obj
+
     class _FakeStore:
         async def check_session_quota(self, _uid: int) -> None:
             return None
@@ -333,19 +391,20 @@ def test_agent_orchestration_dispatch_cancel_before_bind_passes_none_session_id(
         async def register_session(self, **_kw: Any) -> None:
             return None
 
+        async def close_session(self, _sid: str) -> None:
+            return None
+
     class _FakeClient:
         async def create_session(self, *_a: Any, **_kw: Any) -> str:
             return "sess-created-but-unbound"
 
-    async def _fake_finish(_db: Any, _user: Any, run_id: int, session_id: str | None, reason: str, **_kw: Any) -> None:
-        recorded_finish.append((run_id, session_id, reason))
+        async def close_session(self, session_id: str) -> None:
+            closed_sessions.append(session_id)
 
-    async def _fake_close(_client: Any, session_id: str | None, **_kw: Any) -> None:
-        closed_sessions.append(session_id)
-
-    monkeypatch.setattr(agent_orchestration._db_factory, "get_orchestration_db", lambda _uid: _FakeDB())
-    monkeypatch.setattr(agent_orchestration, "_finish_failed_dispatch", _fake_finish)
-    monkeypatch.setattr(agent_orchestration, "_close_acp_session_safely", _fake_close)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db",
+        lambda _uid: _FakeDB(),
+    )
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         lambda: asyncio.sleep(0, result=_FakeStore()),
@@ -360,11 +419,11 @@ def test_agent_orchestration_dispatch_cancel_before_bind_passes_none_session_id(
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(agent_orchestration.dispatch_run(10, payload, user=cast(Any, user), canonical_db=cast(Any, None)))
 
-    assert recorded_finish == [(55, None, agent_orchestration.SESSION_CREATE_CANCELLED)]
+    assert recorded_finish == [(55, agent_orchestration.SESSION_CREATE_CANCELLED, True)]
     assert closed_sessions == ["sess-created-but-unbound"]
 
 
-# --- #5460: DocumentGeneratorService.cancel_job propagates DB/runtime errors ---
+# --- #5460: DocumentGeneratorService.cancel_job propagates DB/runtime errors (route returns 500, not 404) ---
 
 
 def test_document_generator_cancel_job_propagates_storage_error() -> None:
@@ -376,8 +435,21 @@ def test_document_generator_cancel_job_propagates_storage_error() -> None:
     with pytest.raises(RuntimeError, match="db locked"):
         svc.cancel_job("job-1")
 
+    from tldw_Server_API.app.api.v1.endpoints import chat_documents as chat_docs
 
-# --- #5466: writing_manuscripts forwards resolved credentials to is_model_known_for_provider ---
+    class _FailingService:
+        def __init__(self, _db: Any) -> None:
+            pass
+
+        def cancel_job(self, _job_id: str) -> bool:
+            raise RuntimeError("db locked")
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(chat_docs.cancel_job("job-1", db=cast(Any, None), service_cls=cast(Any, _FailingService)))
+    assert exc_info.value.status_code == 500
+
+
+# --- #5466: writing_manuscripts forwards resolved api_key without disabling server base URLs ---
 
 
 def test_writing_manuscripts_passes_resolved_credentials_for_cloud_model_prevalidation(
@@ -386,8 +458,7 @@ def test_writing_manuscripts_passes_resolved_credentials_for_cloud_model_prevali
     captured: list[dict[str, Any]] = []
 
     monkeypatch.setattr(
-        writing_manuscripts._provider_manager,
-        "get_provider_manager",
+        "tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager",
         lambda: SimpleNamespace(providers=["openai"], primary_provider="openai"),
     )
     monkeypatch.setattr(
@@ -414,7 +485,7 @@ def test_writing_manuscripts_passes_resolved_credentials_for_cloud_model_prevali
         )
         return model == "gpt-4o-mini"
 
-    monkeypatch.setattr(writing_manuscripts._chat_service, "is_model_known_for_provider", _checker)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.is_model_known_for_provider", _checker)
 
     with pytest.raises(HTTPException) as exc_info:
         writing_manuscripts._validate_analysis_overrides(provider="openai", model="nonexistent-cloud-model")
@@ -424,6 +495,6 @@ def test_writing_manuscripts_passes_resolved_credentials_for_cloud_model_prevali
             "provider": "openai",
             "model": "nonexistent-cloud-model",
             "api_key": "sk-live-test-key",
-            "credentials_resolved": True,
+            "credentials_resolved": False,
         }
     ]

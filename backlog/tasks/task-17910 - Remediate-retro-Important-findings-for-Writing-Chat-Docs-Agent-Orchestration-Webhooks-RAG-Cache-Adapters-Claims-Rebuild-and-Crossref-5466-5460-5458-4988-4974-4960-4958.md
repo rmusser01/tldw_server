@@ -35,6 +35,7 @@ Domain-batched remediation of live Important findings from retroactive /requesti
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (8fb1f76f) 5 Important + 1 Minor findings addressed & re-verified: 103 passed, 27 skipped (PG/live), 0 failed; ruff 12 files 0 new; mypy 10 files 0 new; static_lint_suite 117/117; zero hits in function_size and endpoint_monkeypatch ratchets.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
