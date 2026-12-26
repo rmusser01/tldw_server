@@ -126,6 +126,8 @@ class ModerationService:
     def __init__(self, *, _worker_only: bool = False) -> None:
         self._config = load_and_log_configs() or {}
         self._lock = threading.RLock()
+        self._user_overrides_write_lock = threading.RLock()
+        self._blocklist_write_lock = threading.RLock()
         self._policy_evaluator = PolicyEvaluator()
         self._policy_compiler = PolicyCompiler()
         def _read_int_env(name: str, default: int) -> int:
@@ -1050,27 +1052,53 @@ class ModerationService:
         """Delete the current committed entry, or a local entry in memory-only mode."""
         return self._edit_user_override(str(user_id), None)
 
+    def _get_write_lock(self, attr: str) -> threading.RLock:
+        lock = self.__dict__.get(attr)
+        if isinstance(lock, type(self._lock)):
+            return lock
+        with self._lock:
+            lock = self.__dict__.get(attr)
+            if not isinstance(lock, type(self._lock)):
+                lock = threading.RLock()
+                setattr(self, attr, lock)
+            return lock
+
     def _edit_user_override(self, key: str, value: dict[str, object] | None) -> dict[str, object]:
         """Serialize read, merge and replacement on a stable sibling lock file."""
-        with self._lock:
-            path = getattr(self, "_user_overrides_path", None)
-            try:
-                with _policy_file_lock(path) if path else contextlib.nullcontext():
-                    updated = self._read_user_overrides(path, for_edit=True) if path else dict(self._user_overrides)
+        with self._get_write_lock("_user_overrides_write_lock"):
+            with self._lock:
+                path = getattr(self, "_user_overrides_path", None)
+                if not path:
+                    updated = dict(self._user_overrides)
                     if value is None:
                         if key not in updated:
                             return {"ok": False, "persisted": False, "error": "not found"}
                         del updated[key]
                     else:
                         updated[key] = value
-                    if path:
-                        self._persist_user_overrides(updated)
                     self._user_overrides = updated
-                    self._users_source = path
-                    self._users_stamp = _file_stamp(path)
-                    if path and value is not None:
-                        return {"ok": True, "persisted": True, "override": dict(value)}
-                    return {"ok": True, "persisted": bool(path)}
+                    self._users_source = None
+                    self._users_stamp = None
+                    return {"ok": True, "persisted": False}
+            try:
+                with _policy_file_lock(path):
+                    updated = self._read_user_overrides(path, for_edit=True)
+                    if value is None:
+                        if key not in updated:
+                            return {"ok": False, "persisted": False, "error": "not found"}
+                        del updated[key]
+                    else:
+                        updated[key] = value
+                    self._persist_user_overrides(updated)
+                    stamp = _file_stamp(path)
+                with self._lock:
+                    if getattr(self, "_user_overrides_path", None) == path:
+                        self._user_overrides = updated
+                        self._users_source = path
+                        self._users_stamp = stamp
+                if value is not None:
+                    return {"ok": True, "persisted": True, "override": dict(value)}
+                return {"ok": True, "persisted": True}
             except _MODERATION_NONCRITICAL_EXCEPTIONS:
                 logger.error("Failed to save user overrides")
                 action = "delete" if value is None else "persist"
@@ -1093,7 +1121,7 @@ class ModerationService:
         try:
             with self._lock:
                 path = getattr(self, "_blocklist_path", None)
-                return self._read_blocklist(path) if path else []
+            return self._read_blocklist(path) if path else []
         except _MODERATION_NONCRITICAL_EXCEPTIONS:
             logger.error("Failed to read blocklist")
             return []
@@ -1125,14 +1153,19 @@ class ModerationService:
         return cls._compute_version(normalized)
 
     def _publish_blocklist(self, path: str, lines: list[str]) -> dict[str, object]:
-        """Publish a complete candidate while holding both writer locks."""
-        if self._write_debounce_ms > 0:
-            elapsed = time.monotonic() - self._last_blocklist_write
-            remaining = self._write_debounce_ms / 1000.0 - elapsed
+        """Publish a complete candidate without holding self._lock across sleeps or disk I/O."""
+        with self._lock:
+            debounce_ms = self._write_debounce_ms
+            last_write = self._last_blocklist_write
+        if debounce_ms > 0:
+            elapsed = time.monotonic() - last_write
+            remaining = debounce_ms / 1000.0 - elapsed
             if remaining > 0:
                 time.sleep(remaining)
         text, normalized = self._blocklist_content(lines)
-        policy = self._with_blocklist(normalized)
+        report = PolicyCompilationReport()
+        compiled_patterns = self._policy_compiler.compile_blocklist_lines(normalized, report)
+        self._log_compilation_report(report)
         state = self._blocklist_state(normalized)
         tmp_path = None
         try:
@@ -1155,9 +1188,16 @@ class ModerationService:
             if tmp_path:
                 with contextlib.suppress(OSError):
                     os.unlink(tmp_path)
-        self._global_policy = policy
-        self._blocklist_stamp = _file_stamp(path)
-        self._last_blocklist_write = time.monotonic()
+        stamp = _file_stamp(path)
+        written_at = time.monotonic()
+        with self._lock:
+            self._last_blocklist_write = written_at
+            if getattr(self, "_blocklist_path", None) == path:
+                patterns = list(compiled_patterns)
+                if self._pii_enabled:
+                    patterns.extend(self._load_builtin_pii_rules())
+                self._global_policy = replace(self._global_policy, block_patterns=patterns)
+                self._blocklist_stamp = stamp
         return state
 
     def _edit_blocklist(
@@ -1169,8 +1209,9 @@ class ModerationService:
         delete: int | None = None,
     ) -> tuple[bool, dict[str, object]]:
         """Compare and publish while holding a lock that survives replacement."""
-        with self._lock:
-            path = getattr(self, "_blocklist_path", None)
+        with self._get_write_lock("_blocklist_write_lock"):
+            with self._lock:
+                path = getattr(self, "_blocklist_path", None)
             if not path:
                 return False, {"error": "persist failed"}
             try:

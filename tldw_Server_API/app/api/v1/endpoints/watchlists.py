@@ -7419,7 +7419,17 @@ async def create_output(
                 )
         output_groups = group_watchlist_items(items_as_dicts, payload.grouping.model_dump(), source_name_map=source_name_map)
 
-    version = await run_in_threadpool(collections_db.allocate_watchlist_output_version, payload.run_id)
+    try:
+        version = await run_in_threadpool(collections_db.allocate_watchlist_output_version, payload.run_id)
+    except _DatabaseError as exc:
+        if "exhausted" in str(exc).lower():
+            logger.warning("watchlists outputs: output version range exhausted for run_id={}", payload.run_id)
+            raise HTTPException(status_code=409, detail="output_version_exhausted") from exc
+        logger.error("watchlists outputs: failed to allocate output version for run_id={}: {}", payload.run_id, exc)
+        raise HTTPException(status_code=500, detail="db_version_allocation_failed") from exc
+    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error("watchlists outputs: failed to allocate output version for run_id={}: {}", payload.run_id, exc)
+        raise HTTPException(status_code=500, detail="db_version_allocation_failed") from exc
     job_name = getattr(job, "name", None) or f"Job-{job.id}"
     default_title = f"Combined report {version}" if combined else f"{job_name}-Output-{version}"
     title = payload.title or default_title

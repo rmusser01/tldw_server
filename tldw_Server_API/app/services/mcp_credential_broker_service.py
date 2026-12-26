@@ -591,7 +591,6 @@ class McpCredentialBrokerService:
             raise ValueError(f"Managed secret ref '{managed_secret_ref_id}' has no backend")
 
         backend = get_secret_backend(backend_name, db_pool=self.repo.db_pool)
-        await backend.ensure_tables()
         resolved = await backend.resolve_for_use(int(managed_secret_ref_id))
         material = dict(resolved.get("material") or {})
         if not material:

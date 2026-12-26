@@ -175,3 +175,84 @@ def test_lock_timeout_leaves_files_and_worker_state_untouched(tmp_path: Path) ->
         assert reader.get_blocklist_state() == state
         assert not reader.get_effective_policy("alice", surface=None).enabled
         assert len(reader.get_effective_policy(None, surface=None).block_patterns) == 1
+
+
+@pytest.mark.unit
+def test_file_lock_wait_and_debounce_do_not_stall_evaluation_limits_or_policy_reads(tmp_path: Path) -> None:
+    """#4705: holding _policy_file_lock or sleeping on debounce must not block self._lock readers."""
+    service = _worker(tmp_path)
+    assert service.set_blocklist_lines(["initial"])
+    assert service.set_user_override("alice", {"enabled": False})["persisted"]
+
+    in_lock = threading.Event()
+    release_lock = threading.Event()
+    original_lock = moderation._policy_file_lock
+
+    class _BlockingLock:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def __enter__(self) -> Any:
+            in_lock.set()
+            assert release_lock.wait(timeout=5)
+            return self._inner.__enter__()
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+            return self._inner.__exit__(exc_type, exc, tb)
+
+    def _wrapped_lock(path: str) -> Any:
+        return _BlockingLock(original_lock(path))
+
+    # 1. Blocklist edit stalled waiting for cross-process FileLock must not stall readers.
+    with patch.object(moderation, "_policy_file_lock", _wrapped_lock):
+        writer_result: list[bool] = []
+        writer = threading.Thread(target=lambda: writer_result.append(service.set_blocklist_lines(["updated"])))
+        writer.start()
+        try:
+            assert in_lock.wait(timeout=2)
+            reader_done = threading.Event()
+
+            def _read() -> None:
+                limits = service._evaluation_limits()
+                assert limits.max_scan_chars > 0
+                pol = service.get_effective_policy("alice", surface=None)
+                assert pol.enabled is False
+                reader_done.set()
+
+            reader = threading.Thread(target=_read)
+            reader.start()
+            assert reader_done.wait(timeout=1.0), "self._lock was stalled during blocklist FileLock wait"
+            reader.join(timeout=1.0)
+        finally:
+            release_lock.set()
+            writer.join(timeout=5.0)
+        assert writer_result == [True]
+
+    # 2. User-override edit stalled waiting for FileLock must also not stall readers.
+    in_lock.clear()
+    release_lock.clear()
+    with patch.object(moderation, "_policy_file_lock", _wrapped_lock):
+        override_result: list[dict[str, object]] = []
+        writer = threading.Thread(
+            target=lambda: override_result.append(service.set_user_override("bob", {"enabled": False}))
+        )
+        writer.start()
+        try:
+            assert in_lock.wait(timeout=2)
+            reader_done = threading.Event()
+
+            def _read_override() -> None:
+                limits = service._evaluation_limits()
+                assert limits.max_scan_chars > 0
+                pol = service.get_effective_policy("alice", surface=None)
+                assert pol.enabled is False
+                reader_done.set()
+
+            reader = threading.Thread(target=_read_override)
+            reader.start()
+            assert reader_done.wait(timeout=1.0), "self._lock was stalled during user-override FileLock wait"
+            reader.join(timeout=1.0)
+        finally:
+            release_lock.set()
+            writer.join(timeout=5.0)
+        assert override_result and override_result[0]["persisted"] is True

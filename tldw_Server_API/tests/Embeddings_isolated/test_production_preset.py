@@ -43,6 +43,7 @@ def test_shipped_production_preset(monkeypatch, use_environment):
         ("local", False),
     ]
     assert cfg.providers[0].api_key == "fixture-only"
+    assert cfg.providers[0].api_url is None
     assert cfg.default_model in cfg.providers[0].models
     assert cfg.resources.max_models_in_memory == 5
     assert cfg.resources.max_memory_gb == 2
@@ -71,6 +72,10 @@ def test_shipped_production_preset(monkeypatch, use_environment):
         "providers: {secret_marker: broken}",
         "security: {enable_rate_limiting: secret_marker}",
         "batching: {max_batch_size: secret_marker}",
+        "providers: [{name: openai, max_connections: 0}]",
+        "providers: [{name: openai, max_connections: -1}]",
+        "providers: [{name: openai, timeout_seconds: 0}]",
+        "providers: [{name: openai, timeout_seconds: -5}]",
     ],
 )
 def test_invalid_explicit_preset_fails_safely(content, tmp_path, monkeypatch):
@@ -90,3 +95,32 @@ def test_optional_defaults_and_minimal_provider_mapping(tmp_path):
     path.write_text("providers: {local: {enabled: true}}\ndefault_provider: local\n", encoding="utf-8")
     cfg = simplified_config.load_config(str(path))
     assert cfg.default_provider == cfg.providers[0].name == "local"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("isolated_yaml")
+async def test_shipped_production_preset_keeps_openai_batching_enabled_for_explicit_provider(monkeypatch):
+    """#4654: shipped production preset must not disable RequestBatcher when provider='openai' is explicit."""
+    from tldw_Server_API.app.core.Embeddings.async_embeddings import AsyncEmbeddingService
+
+    preset = Path(__file__).resolve().parents[2] / "Config_Files/embeddings_production_config.yaml"
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-only")
+    cfg = simplified_config.load_config(str(preset))
+    service = AsyncEmbeddingService(config=cfg)
+
+    batched_calls: list[tuple[str, str, str]] = []
+
+    async def _fake_submit(text: str, model: str, provider: str, **kwargs):
+        batched_calls.append((text, model, provider))
+        return [0.1, 0.2]
+
+    monkeypatch.setattr(service.batcher, "submit_request", _fake_submit)
+    result = await service.create_embedding(
+        "hello preset",
+        provider="openai",
+        model="text-embedding-3-small",
+        use_cache=False,
+        use_batching=True,
+    )
+    assert result == [0.1, 0.2]
+    assert batched_calls == [("hello preset", "text-embedding-3-small", "openai")]
