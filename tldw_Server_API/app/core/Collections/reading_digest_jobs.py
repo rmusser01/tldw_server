@@ -12,7 +12,11 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
+from tldw_Server_API.app.core.Collections.output_files import (
+    AmbiguousOutputRegistrationError,
+    OutputFileWriteError,
+    publish_output_text,
+)
 from tldw_Server_API.app.core.Collections.reading_service import ReadingService
 from tldw_Server_API.app.core.Collections.utils import is_supported_reading_url
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
@@ -40,6 +44,7 @@ _READING_DIGEST_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     TimeoutError,
     TypeError,
     ValueError,
+    DatabaseError,
     sqlite3.Error,
     json.JSONDecodeError,
 )
@@ -429,18 +434,31 @@ def _digest_result(
     row: CollectionsDatabase.OutputArtifactRow,
     *,
     started_at: str | None = None,
+    schedule_id: str | None = None,
 ) -> dict[str, Any]:
     """Return the committed counts even when a competing render used different inputs."""
-    metadata = json.loads(row.metadata_json or "{}")
+    metadata: dict[str, Any] = {}
+    if row.metadata_json:
+        try:
+            parsed = json.loads(row.metadata_json)
+            if isinstance(parsed, dict):
+                metadata = parsed
+        except (TypeError, ValueError, json.JSONDecodeError):
+            metadata = {}
     # The scheduler blocks new claims while a run is marked running. A replay
     # can finish an interrupted publication, but must not close a newer run.
     run_start = started_at or metadata.get("run_started_at")
-    if run_start:
+    target_schedule_id = metadata.get("schedule_id") or schedule_id
+    if run_start and target_schedule_id:
         try:
-            db.finish_reading_digest_run(metadata["schedule_id"], run_start, "succeeded")
+            db.finish_reading_digest_run(str(target_schedule_id), str(run_start), "succeeded")
         except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
             logger.exception("reading_digest: failed to record success for output {}", row.id)
-    return {"status": "succeeded", "output_id": row.id, "item_count": metadata["item_count"]}
+    item_count = metadata.get("item_count")
+    if not isinstance(item_count, int) or isinstance(item_count, bool):
+        item_ids = metadata.get("item_ids")
+        item_count = len(item_ids) if isinstance(item_ids, list) else 0
+    return {"status": "succeeded", "output_id": row.id, "item_count": item_count}
 
 
 async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -455,7 +473,9 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
     if job_id is not None:
         existing = await asyncio.to_thread(collections_db.find_reading_digest_output, job_id)
         if existing is not None:
-            return await asyncio.to_thread(_digest_result, collections_db, existing)
+            return await asyncio.to_thread(
+                _digest_result, collections_db, existing, schedule_id=str(schedule_id)
+            )
 
     try:
         schedule = collections_db.get_reading_digest_schedule(str(schedule_id))
@@ -468,12 +488,14 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
 
     started_at = datetime.now(timezone.utc).isoformat()
     try:
-        collections_db.set_reading_digest_history(
+        started_at = await asyncio.to_thread(
+            collections_db.start_reading_digest_run,
             schedule.id,
-            last_run_at=started_at,
-            last_status="running",
+            started_at,
         )
     except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as exc:
+        if schedule.last_run_at and schedule.last_status in {"running", "queued", "pending"}:
+            started_at = schedule.last_run_at
         logger.debug(
             "reading_digest: failed to mark schedule as running (schedule_id={}, user_id={}): {}",
             schedule.id,
@@ -668,7 +690,12 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
             except DatabaseError:
                 if job_id is None:
                     raise
-                committed = collections_db.find_reading_digest_output(job_id)
+                try:
+                    committed = collections_db.find_reading_digest_output(job_id)
+                except DatabaseError as reread_exc:
+                    raise AmbiguousOutputRegistrationError(
+                        "reading_digest_db_insert_ambiguous"
+                    ) from reread_exc
                 if committed is None:
                     raise
                 logger.warning("reading_digest: recovered committed output {} after insert error", committed.id)
@@ -678,19 +705,41 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
             row = await asyncio.to_thread(publish_output_text, path, content or "", register, idempotent=True)
         except OutputFileWriteError as exc:
             raise ReadingDigestJobError("reading_digest_write_failed", retryable=False) from exc
+        except AmbiguousOutputRegistrationError as exc:
+            raise ReadingDigestJobError("reading_digest_db_insert_ambiguous", retryable=True) from exc
         except Exception as exc:
             raise ReadingDigestJobError("reading_digest_db_insert_failed", retryable=False) from exc
 
-        return await asyncio.to_thread(_digest_result, collections_db, row, started_at=started_at)
-    except Exception:
-        try:
-            collections_db.finish_reading_digest_run(schedule.id, started_at, "error")
-        except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as inner_exc:
-            logger.debug(
-                "reading_digest: failed to mark schedule error (schedule_id={}, user_id={}): {}",
-                schedule.id,
-                user_id,
-                inner_exc,
-                exc_info=True,
-            )
+        return await asyncio.to_thread(
+            _digest_result, collections_db, row, started_at=started_at, schedule_id=schedule.id
+        )
+    except Exception as exc:
+        committed_already: bool | None = False
+        if job_id is not None:
+            try:
+                committed_already = (
+                    await asyncio.to_thread(collections_db.find_reading_digest_output, job_id)
+                ) is not None
+            except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
+                committed_already = None
+        if committed_already is True:
+            target_status: str | None = "succeeded"
+        elif isinstance(exc, ReadingDigestJobError) and exc.retryable:
+            target_status = None
+        else:
+            target_status = "error"
+        if target_status is not None:
+            try:
+                await asyncio.to_thread(
+                    collections_db.finish_reading_digest_run, schedule.id, started_at, target_status
+                )
+            except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as inner_exc:
+                logger.debug(
+                    "reading_digest: failed to mark schedule {} (schedule_id={}, user_id={}): {}",
+                    target_status,
+                    schedule.id,
+                    user_id,
+                    inner_exc,
+                    exc_info=True,
+                )
         raise
