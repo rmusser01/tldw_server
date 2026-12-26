@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -754,7 +755,15 @@ def test_direct_purge_shreds_previously_compacted_old_generation_rows(
         ).fetchone()
     with pytest.raises(EnvelopeAuthenticationError):
         PersonalContextPublicationJournal(keys).decrypt_row(shredded)
-    assert PersonalContextPublicationJournal(keys).decrypt_row(current_generation)[0] == "personal_context.manifest"
+    domain, body = PersonalContextPublicationJournal(keys).decrypt_row(current_generation)
+    assert domain == "personal_context.purge"
+    assert json.loads(body) == {
+        "schema_version": 1,
+        "profile_id": "profile-1",
+        "purge_generation": 1,
+    }
+    assert current_generation["role"] == "purge_barrier"
+    assert current_generation["operation"] == "tombstone"
     with database.transaction(immediate=True) as connection:
         PersonalContextPublicationJournal.cryptographically_shred_row(
             connection,
