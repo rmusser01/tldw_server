@@ -5,11 +5,13 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+import pyotp
 import pytest
 
-from tldw_Server_API.app.core.AuthNZ import account_lock
+from tldw_Server_API.app.core.AuthNZ import account_lock, identity_write_limits
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login
+from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
+from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login, turn_mfa_on
 
 pytestmark = pytest.mark.asyncio
 
@@ -188,3 +190,31 @@ async def test_sign_in_locks_after_five_wrong_passwords(two_user_client):
     assert wrong == [401, 401, 401, 401, 429]
     assert right.status_code == 429 and "Too many failed login attempts" in right.json()["detail"]
     assert login(ctx.client, "bob", ctx.password)["access_token"]
+
+
+# The wrong-MFA-code counter stands on the same counter (10 in 15 minutes) and does not need the Resource Governor.
+
+
+async def test_eleventh_mfa_code_is_refused_without_the_resource_governor(two_user_client, monkeypatch):
+    monkeypatch.delenv("RG_ENABLED", raising=False)
+    ctx = two_user_client
+    secret = turn_mfa_on(ctx)
+    challenge = ctx.client.post("/api/v1/auth/login", data={"username": "alice", "password": ctx.password})
+    assert challenge.status_code == 202, challenge.text
+    token = challenge.json()["session_token"]
+    before = len(await AuthnzSessionsRepo(await get_db_pool()).get_active_sessions_for_user(ctx.alice_id))
+
+    def mfa_login(code: str):
+        return ctx.client.post("/api/v1/auth/mfa/login", json={"session_token": token, "mfa_token": code})
+
+    assert [mfa_login("000000").status_code for _ in range(10)] == [401] * 10
+    eleventh = mfa_login(pyotp.TOTP(secret).now())
+    assert (eleventh.status_code, eleventh.json()) == (429, {"detail": "Too many MFA attempts. Please try again later."})
+    assert 1 <= int(eleventh.headers["Retry-After"]) <= 900
+    pool = await get_db_pool()  # fetched again: a pool taken before the requests can be a stale one
+    assert len(await AuthnzSessionsRepo(pool).get_active_sessions_for_user(ctx.alice_id)) == before
+    # The counter's own 429, not the Resource Governor's, whose text is the same.
+    async with pool.acquire() as conn:
+        assert await identity_write_limits.seconds_until_allowed(
+            conn, ctx.alice_id, identity_write_limits.WRONG_MFA_CODE
+        )

@@ -8,6 +8,7 @@ import hmac
 import json
 import secrets
 import string
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any, Optional
@@ -32,10 +33,26 @@ else:
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key_candidates
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, UserNotFoundError
-from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
+from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo, MFAAlreadySetError
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
+from tldw_Server_API.app.core.Utils.app_services import app_services
 
 _DB_POOL_NOT_INITIALIZED = "MFAService database pool not initialized"
+
+
+def mfa_required_by_admin(user: Mapping[str, Any] | None) -> bool:
+    """Whether an administrator flagged the account (``metadata.require_mfa``).
+
+    ``user["metadata"]`` is a dict or a JSON string. A missing or unreadable value reads as not flagged: the
+    only writer is the admin route, which stores a JSON bool.
+    """
+    metadata = (user or {}).get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return False
+    return isinstance(metadata, dict) and metadata.get("require_mfa") is True
 
 #######################################################################################################################
 #
@@ -319,6 +336,7 @@ class MFAService:
         backup_codes: list[str],
         *,
         conn: Any | None = None,
+        only_if_unset: bool = False,
     ) -> bool:
         """
         Enable MFA for a user
@@ -330,6 +348,7 @@ class MFAService:
             conn: A connection inside the caller's transaction. The write then joins that transaction, through a
                 repository on the current pool, so its backend matches the connection even when this instance
                 holds an older pool.
+            only_if_unset: Write only while the user has no secret; otherwise ``MFAAlreadySetError`` is raised.
 
         Returns:
             True if successfully enabled
@@ -349,11 +368,14 @@ class MFAService:
                 backup_codes_json=backup_codes_json,
                 updated_at=datetime.now(timezone.utc),
                 conn=conn,
+                only_if_unset=only_if_unset,
             )
 
             logger.info(f"MFA enabled for user {user_id}")
             return True
 
+        except MFAAlreadySetError:
+            raise
         except Exception as e:
             logger.error(f"Failed to enable MFA: {e}")
             return False
@@ -429,24 +451,19 @@ class MFAService:
         Returns:
             Dictionary with MFA status information
         """
-        if not self._initialized:
-            await self.initialize()
-
         try:
-            repo = self._get_repo()
-            row = await repo.get_mfa_status_row(user_id)
-
-            if row:
-                enabled_raw = row.get("two_factor_enabled")
-                has_secret_raw = row.get("has_secret")
-                has_backup_raw = row.get("has_backup_codes")
-                enabled = bool(enabled_raw)
-                return {
-                    "enabled": enabled,
-                    "has_secret": bool(has_secret_raw),
-                    "has_backup_codes": bool(has_backup_raw),
-                    "method": "totp" if enabled else None,
-                }
+            if not self._initialized:
+                await self.initialize()
+            row = await self._get_repo().get_mfa_status_row(user_id)
+            if not row or row.get("two_factor_enabled") not in (0, 1):
+                raise DatabaseError("MFA status unavailable")
+            enabled = bool(row["two_factor_enabled"])
+            return {
+                "enabled": enabled,
+                "has_secret": bool(row.get("has_secret")),
+                "has_backup_codes": bool(row.get("has_backup_codes")),
+                "method": "totp" if enabled else None,
+            }
 
         except DatabaseError:
             logger.error("Failed to get MFA status")
@@ -458,13 +475,9 @@ class MFAService:
             )
             if strict:
                 raise DatabaseError("Failed to get MFA status") from None
-            # This method is used for read-only status introspection. On
-            # unexpected failures we intentionally fall back to a "MFA
-            # disabled" snapshot instead of propagating the error, so that
-            # dashboard/profile views are not blocked by transient MFA
-            # backend issues.
 
         return {
+            "available": False,
             "enabled": False,
             "has_secret": False,
             "has_backup_codes": False,
@@ -604,10 +617,11 @@ _mfa_service: Optional[MFAService] = None
 
 
 def get_mfa_service() -> MFAService:
-    """Get MFA service singleton instance"""
+    """Get the MFA service, rebuilt when the AuthNZ database pool has been replaced."""
     global _mfa_service
-    if not _mfa_service:
-        _mfa_service = MFAService()
+    current = app_services().db_pool
+    if _mfa_service is None or (current is not None and _mfa_service.db_pool is not current):
+        _mfa_service = MFAService(db_pool=current)
     return _mfa_service
 
 
