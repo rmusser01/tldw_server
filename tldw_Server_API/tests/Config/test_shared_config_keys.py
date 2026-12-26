@@ -535,7 +535,8 @@ def test_preflight_reads_the_live_database_url_today(monkeypatch):
 
     monkeypatch.setattr("socket.create_connection", refuse)
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@dbhost:6543/x")
-    assert startup_preflight.check_database_connectivity()["message"].startswith("Cannot reach Postgres at dbhost:6543")
+    message = startup_preflight.check_database_connectivity()["message"]
+    assert message.startswith("Cannot reach Postgres at postgresql://***:***@dbhost:6543/x")
     monkeypatch.setenv("DATABASE_URL", "")
     assert startup_preflight.check_database_connectivity()["status"] == "ok"
 

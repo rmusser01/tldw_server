@@ -15,6 +15,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.config_sections.redis import redis_url_env
+from tldw_Server_API.app.core.security_utils import redact_connection_url
 
 from .governor import MemoryResourceGovernor, ResourceGovernor
 
@@ -66,8 +67,9 @@ def create_governor(
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Redis at {} unreachable ({}); falling back to in-memory backend",
-                url,
-                exc,
+                redact_connection_url(url),
+                # The text can quote part of the password when the URL is malformed.
+                type(exc).__name__,
             )
             return _create_memory_governor(
                 policy_loader=policy_loader, policies=policies, **kwargs
@@ -83,7 +85,7 @@ def create_governor(
         governor = RedisResourceGovernor(
             policy_loader=policy_loader, **redis_kwargs
         )
-        logger.info("Resource Governor: using Redis backend at {}", url)
+        logger.info("Resource Governor: using Redis backend at {}", redact_connection_url(url))
         return governor
 
     return _create_memory_governor(

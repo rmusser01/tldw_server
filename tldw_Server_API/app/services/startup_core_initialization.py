@@ -146,13 +146,13 @@ def _build_startup_sandbox_orchestrator(
         return SandboxService(enable_background_tasks=False)._orch
     except startup_guard_exceptions as exc:
         logger.warning(
-            "Startup sandbox orchestrator unavailable; continuing without startup sandbox warnings: {}",
-            exc,
+            "Startup sandbox orchestrator unavailable; continuing without startup sandbox warnings ({})",
+            type(exc).__name__,
         )
         return None
     except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "Startup sandbox orchestrator unavailable; continuing without startup sandbox warnings: {}",
-            exc,
+            "Startup sandbox orchestrator unavailable; continuing without startup sandbox warnings ({})",
+            type(exc).__name__,
         )
         return None

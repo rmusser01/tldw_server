@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.config_sections.database import database_url_env
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.UserDatabase_v2 import UserDatabase
+from tldw_Server_API.app.core.security_utils import redact_connection_url
 
 logger = logger
 
@@ -147,9 +148,11 @@ class AuthDatabaseConfig:
         if base_scheme in {"sqlite", "file", ""}:
             combined = _combine_path()
             sqlite_path = ":memory:" if combined == ":memory:" else combined
+            logged_path = sqlite_path
         else:
             # Fallback for unexpected schemes, treat as direct path
             sqlite_path = raw_url
+            logged_path = redact_connection_url(raw_url)
 
         config = DatabaseConfig(
             backend_type=BackendType.SQLITE,
@@ -159,7 +162,7 @@ class AuthDatabaseConfig:
             echo=self._get_bool_env("TLDW_DB_ECHO", False)
         )
 
-        logger.debug(f"SQLite config: path={sqlite_path}")
+        logger.debug(f"SQLite config: path={logged_path}")
         return config
 
     def _get_postgresql_config(self) -> DatabaseConfig:
@@ -194,9 +197,7 @@ class AuthDatabaseConfig:
             echo=self._get_bool_env("TLDW_DB_ECHO", False)
         )
 
-        # Mask password in log
-        parsed = urlparse(connection_string)
-        safe_url = f"{parsed.scheme}://{parsed.username}:***@{parsed.hostname}:{parsed.port}{parsed.path}"
+        safe_url = redact_connection_url(connection_string)
         logger.debug(f"PostgreSQL config: url={safe_url}, pool_size={config.pool_size}")
 
         return config
@@ -323,7 +324,7 @@ class AuthDatabaseConfig:
         }
 
         if self.backend_type == "sqlite":
-            info["database_path"] = self.settings.DATABASE_URL.replace("sqlite:///", "")
+            info["database_path"] = redact_connection_url(self.settings.DATABASE_URL).replace("sqlite:///", "")
         else:
             parsed = urlparse(self.settings.DATABASE_URL)
             info["database_host"] = parsed.hostname
