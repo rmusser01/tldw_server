@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     NOTES_LINK_KEYWORD,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.Notes_Graph.suggestion_api import SuggestionAPIError
 from tldw_Server_API.app.core.Sync.v2.notes_link_coordinator import (
     NotesLinkDatasetConflictError,
@@ -181,6 +182,7 @@ def _app(
             yield
 
     app = FastAPI(lifespan=lifespan)
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(endpoint.router, prefix="/api/v1/notes")
     principal = principal or _principal(permissions)
 

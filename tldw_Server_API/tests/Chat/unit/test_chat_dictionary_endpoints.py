@@ -20,6 +20,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas import (
     ProcessTextRequest,
 )
 from tldw_Server_API.app.core.Character_Chat.chat_dictionary import ChatDictionaryService
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 
 
@@ -58,6 +59,7 @@ def dictionary_processor(request):
     else:
         db = request.getfixturevalue("chacha_db")
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(chat_dictionary_endpoints.router, prefix="/api/v1/chat")
     app.dependency_overrides[chat_dictionary_endpoints.get_chacha_db_for_user] = lambda: db
     with TestClient(app) as client:

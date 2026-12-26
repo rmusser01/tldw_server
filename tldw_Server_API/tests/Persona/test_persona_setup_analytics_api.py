@@ -6,6 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
@@ -19,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha
 pytestmark = pytest.mark.unit
 
 fastapi_app = FastAPI()
+fastapi_app.add_middleware(ChaChaOperationMiddleware)
 fastapi_app.include_router(persona_ep.router, prefix="/api/v1/persona")
 
 
