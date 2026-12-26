@@ -1490,7 +1490,12 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     const settings = screen.getByRole("dialog", { name: "Response settings" })
     expect(settings).toContainElement(screen.getByRole("button", { name: "General chat" }))
     expect(settings).toContainElement(screen.getByRole("button", { name: "Advanced RAG settings" }))
-    expect(settings).toContainElement(screen.getByRole("combobox", { name: "Response style" }))
+    const styleSelect = screen.getByRole("combobox", { name: "Response style" })
+    const lengthSelect = screen.getByRole("combobox", { name: "Answer length" })
+    expect(settings).toContainElement(styleSelect)
+    expect(settings).toContainElement(lengthSelect)
+    expect(styleSelect).toHaveClass("appearance-auto", "bg-none")
+    expect(lengthSelect).toHaveClass("appearance-auto", "bg-none")
   })
 
   it("allows explicit general mode override even when sources are selected", async () => {

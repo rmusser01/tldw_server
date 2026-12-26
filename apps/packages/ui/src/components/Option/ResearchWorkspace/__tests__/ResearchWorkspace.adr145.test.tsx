@@ -390,7 +390,9 @@ describe("ADR-145 Research Workspace remediation regressions", () => {
     expect(withClaims?.claimsVerified).toBe(true)
   })
 
-  it("opens EvidenceDrawer at a cited passage and persists an anchored highlight via Notes API", async () => {
+  it("opens EvidenceDrawer at a cited passage without deprecated AntD width warnings and persists an anchored highlight via Notes API", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined)
     getWorkspaceSourcePreviewMock.mockResolvedValue({
       snippets: [
         { chunk_index: 4, text: "Revenue rose 14.2% year over year." }
@@ -398,51 +400,61 @@ describe("ADR-145 Research Workspace remediation regressions", () => {
     })
     createNoteMock.mockResolvedValue({ id: 99 })
 
-    render(
-      <MemoryRouter>
-        <EvidenceDrawer
-          open={true}
-          onClose={vi.fn()}
-          workspaceId="ws-1"
-          workspaceTag="workspace:test"
-          matchedSource={{
-            id: "src-1",
-            mediaId: 42,
-            title: "Annual Report 2025",
-            type: "pdf",
-            status: "ready",
-            addedAt: new Date("2026-01-01T00:00:00Z")
-          }}
-          target={{
-            mediaId: 42,
-            sourceId: "src-1",
-            title: "Annual Report 2025",
-            excerpt: "Revenue rose 14.2% year over year.",
-            chunkIndex: 4,
-            pageNumber: 7
-          }}
-        />
-      </MemoryRouter>
-    )
-
-    expect((await screen.findAllByText(/Revenue rose 14\.2%/)).length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByRole("link", { name: /Open full reader/i })).toHaveAttribute(
-      "href",
-      "/document-workspace?media_id=42&workspace_id=ws-1"
-    )
-
-    const noteInput = screen.getByLabelText(/Save anchored highlight/i)
-    fireEvent.change(noteInput, { target: { value: "Verify against Q4 table" } })
-    fireEvent.click(screen.getByRole("button", { name: /Save highlight/i }))
-
-    await waitFor(() => {
-      expect(createNoteMock).toHaveBeenCalledWith(
-        expect.stringContaining("Verify against Q4 table"),
-        expect.objectContaining({
-          title: "Highlight: Annual Report 2025",
-          keywords: expect.arrayContaining(["workspace:test", "evidence-highlight", "media:42"])
-        })
+    try {
+      render(
+        <MemoryRouter>
+          <EvidenceDrawer
+            open={true}
+            onClose={vi.fn()}
+            workspaceId="ws-1"
+            workspaceTag="workspace:test"
+            matchedSource={{
+              id: "src-1",
+              mediaId: 42,
+              title: "Annual Report 2025",
+              type: "pdf",
+              status: "ready",
+              addedAt: new Date("2026-01-01T00:00:00Z")
+            }}
+            target={{
+              mediaId: 42,
+              sourceId: "src-1",
+              title: "Annual Report 2025",
+              excerpt: "Revenue rose 14.2% year over year.",
+              chunkIndex: 4,
+              pageNumber: 7
+            }}
+          />
+        </MemoryRouter>
       )
-    })
+
+      expect((await screen.findAllByText(/Revenue rose 14\.2%/)).length).toBeGreaterThanOrEqual(1)
+      expect(screen.getByRole("link", { name: /Open full reader/i })).toHaveAttribute(
+        "href",
+        "/document-workspace?media_id=42&workspace_id=ws-1"
+      )
+
+      const deprecationCalls = [...errorSpy.mock.calls, ...warnSpy.mock.calls]
+        .map((args) => args.map(String).join(" "))
+        .filter((msg) => /\[antd:\s*Drawer\].*width.*deprecated/i.test(msg))
+      expect(deprecationCalls).toEqual([])
+
+      const noteInput = screen.getByLabelText(/Save anchored highlight/i)
+      fireEvent.change(noteInput, { target: { value: "Verify against Q4 table" } })
+      fireEvent.click(screen.getByRole("button", { name: /Save highlight/i }))
+
+      await waitFor(() => {
+        expect(createNoteMock).toHaveBeenCalledWith(
+          expect.stringContaining("Verify against Q4 table"),
+          expect.objectContaining({
+            title: "Highlight: Annual Report 2025",
+            keywords: expect.arrayContaining(["workspace:test", "evidence-highlight", "media:42"])
+          })
+        )
+      })
+    } finally {
+      errorSpy.mockRestore()
+      warnSpy.mockRestore()
+    }
   })
 })
