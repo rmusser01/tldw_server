@@ -574,6 +574,7 @@ shards:
       - tldw_Server_API/tests/Chunking/test_xml_*.py
       - tldw_Server_API/tests/Chunking/test_code_source_spans.py
       - tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
+      - tldw_Server_API/tests/Chunking/test_media_chunk_batch.py
   ai-chunking-semantic-security:
     paths:
       - tldw_Server_API/tests/Chunking/test_hierarchical_*.py
