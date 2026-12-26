@@ -7,9 +7,10 @@ import re
 from functools import lru_cache
 from typing import Any, Callable, ParamSpec, TypeVar
 
+import anyio
+from anyio.to_thread import current_default_thread_limiter
 from fastapi import HTTPException
 from loguru import logger
-from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -51,7 +52,10 @@ async def run_exemplar_worker(
         with chacha_operation():
             return action(*args, **kwargs)
 
-    return await await_owned_worker(run_in_threadpool(run))
+    async with current_default_thread_limiter():
+        return await await_owned_worker(
+            anyio.to_thread.run_sync(run, limiter=anyio.CapacityLimiter(1))
+        )
 
 
 def _is_fatal_base_exception(exc: BaseException) -> bool:

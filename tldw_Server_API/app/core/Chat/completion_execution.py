@@ -30,6 +30,7 @@ from tldw_Server_API.app.core.Chat import completion_stream_response as _stream_
 from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAuthenticationError,
+    ChatBadRequestError,
     ChatConfigurationError,
     ProviderCredentialTerminalError,
 )
@@ -330,7 +331,7 @@ async def _select_chat_provider_and_queue(
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=state.override_error)
             state.cleaned_args = state.refreshed_args
             state.model = state.refreshed_model or state.model
-        except HTTPException:
+        except (HTTPException, ChatBadRequestError):
             raise
         except (
             ByokResolutionError,

@@ -53,6 +53,7 @@ _FRAMED_ONLY_SSE_CONTROL_PREFIXES = tuple(
 )
 
 _PROVIDER_STREAM_ERROR_STATUS = {
+    "invalid_provider_request": 400,
     "model_not_available": 400,
     "provider_authentication_failed": 502,
     "provider_unavailable": 502,
@@ -67,6 +68,7 @@ ADMIN_POLICY_CODES = frozenset({"provider_disabled", "model_not_allowed", "model
 # The admin refusals the provider base class raises, with their HTTP status (an unreadable store is a 503).
 ADMIN_REFUSAL_STATUS = {**dict.fromkeys(ADMIN_POLICY_CODES, 403), "credential_store_unavailable": 503}
 _PROVIDER_STREAM_ERROR_TYPE_CODES = {
+    "chatbadrequesterror": "invalid_provider_request",
     "chatauthenticationerror": "provider_authentication_failed",
     "chatconfigurationerror": "provider_configuration_invalid",
     "chatratelimiterror": "provider_rate_limited",
