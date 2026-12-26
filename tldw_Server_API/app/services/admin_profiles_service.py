@@ -63,7 +63,7 @@ from tldw_Server_API.app.core.UserProfiles.query_service import ProfileQueryServ
 from tldw_Server_API.app.core.UserProfiles.response_mappers import (
     LegacyProfileCommandResult,
 )
-from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
+from tldw_Server_API.app.core.UserProfiles.service import DEFAULT_SECTIONS, UserProfileService
 from tldw_Server_API.app.core.UserProfiles.update_service import (
     AppliedProfileEntry,
     BulkEmailPreview,
@@ -501,7 +501,7 @@ async def list_user_profiles(
     requested = service.parse_sections(sections)
     if requested is None:
         requested = {"identity", "memberships", "quotas"}
-    api_mgr = await get_api_key_manager()
+    api_mgr = await get_api_key_manager() if "security" in requested else None
 
     repo = await AuthnzUsersRepo.from_pool()
     profiles: list[UserProfileResponse] = []
@@ -650,12 +650,13 @@ async def get_user_profile(
         service = UserProfileService(db_pool)
         query_service = ProfileQueryService(service)
         requested = service.parse_sections(sections)
-        api_mgr = await get_api_key_manager()
-        security = await service.build_security(
-            user_id=int(user_id),
-            session_manager=session_manager,
-            api_key_manager=api_mgr,
-        )
+        security = None
+        if "security" in (requested or DEFAULT_SECTIONS):
+            security = await service.build_security(
+                user_id=int(user_id),
+                session_manager=session_manager,
+                api_key_manager=await get_api_key_manager(),
+            )
         profile = await query_service.build(
             ProfileReadRequest(
                 actor_user_id=principal.user_id,

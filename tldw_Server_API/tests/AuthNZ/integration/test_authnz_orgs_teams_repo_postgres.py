@@ -98,6 +98,26 @@ async def test_authnz_orgs_teams_repo_membership_postgres(test_db_pool):
     assert owner_team_count == 1
     assert member_team_count == 1
 
+    # The combined profile uses a single display read for team eligibility.
+    from tldw_Server_API.app.core.External_Sources.connectors_service import upsert_policy
+    from tldw_Server_API.app.core.UserProfiles.overrides_repo import TeamProfileOverridesRepo
+    from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
+
+    async with pool.acquire() as conn:
+        await upsert_policy(conn, org_id, {"enabled_providers": ["drive"]})
+    overrides = TeamProfileOverridesRepo(pool)
+    await overrides.ensure_tables()
+    await overrides.upsert_override(
+        team_id=default_team_id, key="preferences.ui.theme", value="postgres", updated_by=owner_id
+    )
+    profile = await UserProfileService(pool).build_profile(
+        user={"id": member_id}, sections={"memberships", "preferences"}, include_raw=True
+    )
+    team = next(row for row in profile["memberships"]["teams"] if row["team_id"] == default_team_id)
+    assert team["policy_summary"]["connectors"]["enabled_providers"] == ["drive"]
+    assert profile["preferences"]["preferences.ui.theme"] == "postgres"
+    assert profile["raw_overrides"]["teams"][0]["team_id"] == default_team_id
+
     # Update non-owner role
     updated_member = await repo.update_org_member_role(
         org_id=org_id,

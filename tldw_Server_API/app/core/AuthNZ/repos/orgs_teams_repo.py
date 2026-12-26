@@ -1544,17 +1544,22 @@ class AuthnzOrgsTeamsRepo:
         user_id: int,
         *,
         conn: Any | None = None,
+        include_profile_status: bool = False,
     ) -> list[dict[str, Any]]:
         """
         List team memberships (including org_id) for a user.
 
         Returns dicts with ``team_id``, ``user_id``, ``role``, ``org_id``,
-        ``team_name``, and ``org_name``.
+        ``team_name``, and ``org_name``. Profile reads may also request the
+        active team and organization flag. The caller must still check the
+        user's parent organization membership before applying overrides.
         """
         try:
             if self._is_postgres():
                 query = """
-                SELECT tm.team_id, tm.user_id, tm.role, t.org_id, t.name AS team_name, o.name AS org_name
+                SELECT tm.team_id, tm.user_id, tm.role, t.org_id, t.name AS team_name, o.name AS org_name,
+                       (COALESCE(tm.status, 'active') = 'active' AND t.is_active AND o.is_active)
+                           AS override_eligible
                 FROM public.team_members tm
                 JOIN public.teams t ON tm.team_id = t.id
                 JOIN public.organizations o ON t.org_id = o.id
@@ -1566,12 +1571,18 @@ class AuthnzOrgsTeamsRepo:
                     if conn is not None
                     else await self.db_pool.fetchall(query, user_id)
                 )
-                return [dict(r) for r in rows]
+                memberships = [dict(r) for r in rows]
+                if not include_profile_status:
+                    for row in memberships:
+                        row.pop("override_eligible", None)
+                return memberships
 
             async def _read(sqlite_conn: Any) -> list[dict[str, Any]]:
                 cur = await sqlite_conn.execute(
                     """
-                    SELECT tm.team_id, tm.user_id, tm.role, t.org_id, t.name, o.name
+                    SELECT tm.team_id, tm.user_id, tm.role, t.org_id, t.name, o.name,
+                           (COALESCE(tm.status, 'active') = 'active' AND t.is_active = 1 AND o.is_active = 1)
+                               AS override_eligible
                     FROM main.team_members tm
                     JOIN main.teams t ON tm.team_id = t.id
                     JOIN main.organizations o ON t.org_id = o.id
@@ -1581,7 +1592,11 @@ class AuthnzOrgsTeamsRepo:
                     (user_id,),
                 )
                 rows = await cur.fetchall()
-                return [self._membership_row_to_dict(r) for r in rows]
+                memberships = [self._membership_row_to_dict(r) for r in rows]
+                if include_profile_status:
+                    for row, raw in zip(memberships, rows, strict=True):
+                        row["override_eligible"] = bool(raw[6])
+                return memberships
 
             if conn is not None:
                 return await _read(conn)

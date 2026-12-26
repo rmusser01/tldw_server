@@ -476,46 +476,62 @@ async def upsert_policy(db, org_id: int, policy: dict[str, Any]) -> dict[str, An
     return await get_policy(db, org_id)
 
 
-async def get_policy(db, org_id: int) -> dict[str, Any]:
+def _decode_policy(row: dict[str, Any]) -> dict[str, Any]:
+    """Normalize stored list and JSON values for single and batched policy reads."""
+    for field in (
+        "enabled_providers",
+        "allowed_export_formats",
+        "allowed_file_types",
+        "allowed_account_domains",
+        "allowed_remote_paths",
+        "denied_remote_paths",
+        "allowed_notion_workspaces",
+        "denied_notion_workspaces",
+    ):
+        row[field] = row[field].split(",") if row.get(field) else []
+    row["quotas_per_role"] = _json_object(row.get("quotas_per_role"))
+    return row
+
+
+async def get_policies(db: Any, org_ids: list[int]) -> dict[int, dict[str, Any] | None]:
+    """Map configured policies by organization, distinguishing malformed from absent rows."""
+    if not org_ids:
+        return {}
     is_pg = _is_postgres_connection(db)
-    if is_pg:
+    if not is_pg:
+        await _ensure_tables(db)
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_org_policies
+
+    rows = await fetch_org_policies(db, org_ids, is_postgres=is_pg)
+    policies: dict[int, dict[str, Any] | None] = {}
+    for row in rows:
+        org_id = int(row["org_id"])
+        try:
+            policies[org_id] = _decode_policy(row)
+        except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
+            logger.debug("Could not decode connector policy for org {}", org_id)
+            policies[org_id] = None
+    return policies
+
+
+async def get_policy(db, org_id: int) -> dict[str, Any]:
+    """Read a single policy, surfacing invalid rows and access failures."""
+    if _is_postgres_connection(db):
         if not await db.fetchval("SELECT to_regclass('public.org_connector_policy') IS NOT NULL"):
             return {}
         row = await db.fetchrow("SELECT * FROM public.org_connector_policy WHERE org_id = $1", org_id)
-        if not row:
-            return {}
-        row = dict(row)
-        row["enabled_providers"] = (row.get("enabled_providers") or "").split(",") if row.get("enabled_providers") else []
-        row["allowed_export_formats"] = (row.get("allowed_export_formats") or "").split(",") if row.get("allowed_export_formats") else []
-        row["allowed_file_types"] = (row.get("allowed_file_types") or "").split(",") if row.get("allowed_file_types") else []
-        row["allowed_account_domains"] = (row.get("allowed_account_domains") or "").split(",") if row.get("allowed_account_domains") else []
-        row["allowed_remote_paths"] = (row.get("allowed_remote_paths") or "").split(",") if row.get("allowed_remote_paths") else []
-        row["denied_remote_paths"] = (row.get("denied_remote_paths") or "").split(",") if row.get("denied_remote_paths") else []
-        row["allowed_notion_workspaces"] = (row.get("allowed_notion_workspaces") or "").split(",") if row.get("allowed_notion_workspaces") else []
-        row["denied_notion_workspaces"] = (row.get("denied_notion_workspaces") or "").split(",") if row.get("denied_notion_workspaces") else []
-        row["quotas_per_role"] = _json_object(row.get("quotas_per_role"))
-        return row
+        return _decode_policy(dict(row)) if row else {}
     await _ensure_tables(db)
     cur = await db.execute("SELECT * FROM org_connector_policy WHERE org_id = ?", (org_id,))
     r = await cur.fetchone()
     if not r:
         return {}
     try:
-        keys = [c[0] for c in getattr(cur, "description", [])]  # aiosqlite cursor
+        keys = [c[0] for c in getattr(cur, "description", [])]
         row = {k: r[i] for i, k in enumerate(keys)}
     except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-        # Fallback assuming sqlite Row-like access
         row = dict(r)
-    row["enabled_providers"] = (row.get("enabled_providers") or "").split(",") if row.get("enabled_providers") else []
-    row["allowed_export_formats"] = (row.get("allowed_export_formats") or "").split(",") if row.get("allowed_export_formats") else []
-    row["allowed_file_types"] = (row.get("allowed_file_types") or "").split(",") if row.get("allowed_file_types") else []
-    row["allowed_account_domains"] = (row.get("allowed_account_domains") or "").split(",") if row.get("allowed_account_domains") else []
-    row["allowed_remote_paths"] = (row.get("allowed_remote_paths") or "").split(",") if row.get("allowed_remote_paths") else []
-    row["denied_remote_paths"] = (row.get("denied_remote_paths") or "").split(",") if row.get("denied_remote_paths") else []
-    row["allowed_notion_workspaces"] = (row.get("allowed_notion_workspaces") or "").split(",") if row.get("allowed_notion_workspaces") else []
-    row["denied_notion_workspaces"] = (row.get("denied_notion_workspaces") or "").split(",") if row.get("denied_notion_workspaces") else []
-    row["quotas_per_role"] = _json_object(row.get("quotas_per_role"))
-    return row
+    return _decode_policy(row)
 
 
 def _sqlite_timestamp_parts(utc_dt: datetime) -> tuple[str, float]:
