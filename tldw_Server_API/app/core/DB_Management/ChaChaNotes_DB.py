@@ -5340,7 +5340,7 @@ class CharactersRAGDB:
                 row = cursor.fetchone()
                 return int(row["cnt"]) if row else 0
             except CharactersRAGDBError as exc:
-                logger.error("PostgreSQL FTS count failed for notes term '{}': {}", search_term, exc)
+                logger.error("PostgreSQL FTS note count failed ({})", type(exc).__name__)
                 raise
 
         safe_search_term = sqlite_note_search_match(search_term)
@@ -5356,7 +5356,7 @@ class CharactersRAGDB:
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
-            logger.error("SQLite FTS count failed for notes term '{}': {}", search_term, exc)
+            logger.error("SQLite FTS note count failed ({})", type(exc).__name__)
             raise
 
     def count_chatbook_scope_category(self, category: str) -> int:

@@ -8,13 +8,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    InputError,
+)
 from tldw_Server_API.app.core.Notes_Tasks.models import TaskActor
 from tldw_Server_API.app.core.Notes_Tasks.service import NotesTaskService
 
@@ -37,6 +42,12 @@ class _FailingRateLimiter:
 def notes_tasks_api_client(tmp_path: Path) -> Generator[tuple[TestClient, CharactersRAGDB], None, None]:
     db = CharactersRAGDB(str(tmp_path / "notes_tasks_rest_api.db"), client_id="1")
 
+    yield from _task_client(db)
+
+
+def _task_client(db: CharactersRAGDB) -> Generator[tuple[TestClient, CharactersRAGDB], None, None]:
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
+
     async def override_user() -> User:
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
 
@@ -46,6 +57,7 @@ def notes_tasks_api_client(tmp_path: Path) -> Generator[tuple[TestClient, Charac
         return db
 
     fastapi_app = FastAPI()
+    fastapi_app.add_middleware(ChaChaOperationMiddleware)
     notes_tasks_endpoint = importlib.import_module("tldw_Server_API.app.api.v1.endpoints.notes_tasks")
     fastapi_app.include_router(notes_tasks_endpoint.router, prefix="/api/v1/notes")
     fastapi_app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
@@ -58,7 +70,68 @@ def notes_tasks_api_client(tmp_path: Path) -> Generator[tuple[TestClient, Charac
             yield client, db
     finally:
         fastapi_app.dependency_overrides.clear()
-        db.close_connection()
+        db.close_all_connections()
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def task_page_client(request: pytest.FixtureRequest) -> Generator[tuple[TestClient, CharactersRAGDB], None, None]:
+    """Exercise both stores through the same REST dependencies."""
+    if request.param == "sqlite":
+        yield request.getfixturevalue("notes_tasks_api_client")
+        return
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    try:
+        yield from _task_client(CharactersRAGDB(":memory:", client_id="1", backend=backend))
+    finally:
+        backend.get_pool().close_all()
+
+
+def test_task_page_reads_are_constant(
+    task_page_client: tuple[TestClient, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch, record_property: Any
+) -> None:
+    """Both lists match detail reads and keep SQL bounded at the maximum page size."""
+    client, db = task_page_client
+    note_id = db.add_note("Page", "- [ ] Live @priority(high)\n")
+    NotesTaskService().reconcile_note_current(
+        db=db, note_id=note_id, owner_user_id="1", actor=TaskActor(actor_type="user", actor_id="1")
+    )
+    scope = {"owner_user_id": "1", "dataset_id": LOCAL_UNBOUND}
+    with db.transaction() as conn:
+        for i in range(499):
+            db.task_store.create_task(
+                **scope, note_id=note_id, text=f"Missing {i}", projection_status="unlinked", conn=conn
+            )
+    expected = db.list_tasks(**scope, note_id=note_id, limit=500)
+    assert len(expected) == 500
+    base = "/api/v1/notes"
+    statements: list[str] = []
+    prepare = db._prepare_backend_statement
+
+    def record(query: str, *args: Any, **kwargs: Any) -> Any:
+        statements.append(" ".join(query.lower().split()))
+        return prepare(query, *args, **kwargs)
+
+    monkeypatch.setattr(db, "_prepare_backend_statement", record)
+    for path in (f"{base}/tasks", f"{base}/{note_id}/tasks"):
+        counts = []
+        for limit in (1, 500):
+            statements.clear()
+            response = client.get(path, params={"limit": limit})
+            assert response.status_code == 200, response.text
+            page = response.json()["tasks"]
+            assert [row["id"] for row in page] == [row["id"] for row in expected[:limit]]
+            counts.append(len(statements))
+        record_property("global" if path == f"{base}/tasks" else "per_note", str(counts))
+        assert counts[0] == counts[1] > 0
+        assert not any("select * from notes " in q or "n.content" in q.split(" from ")[0] for q in statements)
+        for state in ("live", "unlinked"):
+            task = next(row for row in page if row["projection_status"] == state)
+            assert task == client.get(f"{base}/tasks/{task['id']}").json()
+            assert (task["projection"] is None) == (state == "unlinked")
+    filtered = client.get(f"{base}/tasks", params={"status": "open", "projection_status": "live"})
+    assert filtered.json()["tasks"] == [row for row in page if row["projection_status"] == "live"]
 
 
 def _create_note(client: TestClient, *, content: str, title: str = "Tasks") -> dict[str, Any]:
@@ -1053,3 +1126,48 @@ def test_activity_original_ownership_isolates_another_owners_event(
         ) is None  # nosec B101: pytest behavioral assertion.
     finally:
         foreign_db.close_connection()
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "detail"),
+    [
+        (CharactersRAGDBError("private-storage-sentinel"), 500, "Task operation failed"),
+        (InputError("Invalid task text"), 400, "Invalid task text"),
+        (ConflictError("Task version mismatch"), 409, "Task version mismatch"),
+        (RuntimeError("private-runtime-sentinel"), 500, "Task operation failed"),
+        (HTTPException(status_code=404, detail="Explicit absence"), 404, "Explicit absence"),
+    ],
+)
+def test_task_route_error_contract(
+    notes_tasks_api_client, monkeypatch: pytest.MonkeyPatch, error: Exception, status: int, detail: str
+) -> None:
+    client, db = notes_tasks_api_client
+
+    def fail(**kwargs):
+        raise error
+
+    monkeypatch.setattr(db, "list_tasks", fail)
+    response = client.get("/api/v1/notes/tasks")
+    assert response.status_code == status  # nosec B101
+    assert response.json() == {"detail": detail}  # nosec B101
+    assert "sentinel" not in response.text  # nosec B101
+
+
+def test_task_route_error_for_detail_lookup(notes_tasks_api_client, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, db = notes_tasks_api_client
+
+    def fail(**kwargs):
+        raise CharactersRAGDBError("private-detail-sentinel")
+
+    monkeypatch.setattr(db, "get_task", fail)
+    response = client.get("/api/v1/notes/tasks/absent")
+    assert response.status_code == 500  # nosec B101
+    assert response.json() == {"detail": "Task operation failed"}  # nosec B101
+
+
+@pytest.mark.parametrize(("path", "detail"), [("tasks/absent", "Task not found"), ("absent/tasks", "Note not found")])
+def test_explicit_task_not_found(notes_tasks_api_client, path: str, detail: str) -> None:
+    client, _ = notes_tasks_api_client
+    response = client.get("/api/v1/notes/" + path)
+    assert response.status_code == 404  # nosec B101
+    assert response.json() == {"detail": detail}  # nosec B101

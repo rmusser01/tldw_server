@@ -26,6 +26,9 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoints
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 pytestmark = pytest.mark.integration
@@ -41,6 +44,7 @@ class _AllowRateLimiter:
 @contextmanager
 def _notes_client(db: CharactersRAGDB) -> Iterator[TestClient]:
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(notes_endpoints.router, prefix="/api/v1/notes")
 
     async def override_user():
@@ -230,3 +234,74 @@ def test_search_rejects_a_stale_expected_user(notes_client: TestClient, suffix: 
     assert response.status_code == 412
     assert response.json()["detail"]["code"] == "request_config_scope_changed"
     assert response.headers["cache-control"] == "no-store"
+
+
+def _assert_search_pages(db: CharactersRAGDB, query: str, expected: list[str]) -> None:
+    """Direct reads and the HTTP response must describe the same sequence."""
+    total = len(expected)
+    assert db.count_notes_matching(query) == total
+    with _notes_client(db) as client:
+        for offset in range(total + 2):
+            page = expected[offset : offset + 1]
+            response = client.get("/api/v1/notes/search/", params={"query": query, "limit": 1, "offset": offset})
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert [note["id"] for note in body["items"]] == page
+            assert body["count"] == len(page)
+            assert body["total"] == total
+            assert body["pagination"] == {
+                "mode": "offset",
+                "limit": 1,
+                "offset": offset,
+                "total": total,
+                "has_more": offset + 1 < total,
+                "next_offset": offset + 1 if offset + 1 < total else None,
+            }
+            for match_any in (False, True):
+                rows = db.search_notes(query, limit=1, offset=offset, match_any=match_any)
+                assert [row["id"] for row in rows] == page, (query, offset, match_any)
+
+
+def test_postgres_search_uses_one_sequence_across_all_pages(pg_database_config: DatabaseConfig) -> None:
+    """An exhausted index page stays empty, even if more substrings exist."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(db_path=":memory:", client_id="1", backend=backend)
+    other = CharactersRAGDB(db_path=":memory:", client_id="2", backend=backend)
+    try:
+        stamp = "2026-01-01T00:00:00+00:00"
+        # Tied ranks and dates must fall back to ID order.
+        indexed = sorted(_add(db, title, "design", stamp) for title in ("First", "Second"))
+        substrings = sorted(_add(db, str(i), "redesigns", stamp) for i in range(4))
+        _add(other, "Other owner", "designs", stamp)
+        _assert_search_pages(db, "designs", indexed)
+        assert [row["id"] for row in db.search_notes("designs absent", match_any=True)] == indexed
+        _assert_search_pages(db, "!!!", [])
+
+        # A stale local index falls back even while another owner has live index hits.
+        with backend.transaction() as conn:
+            conn.execute("ALTER TABLE notes DISABLE TRIGGER update_notes_fts_tsv_trigger")
+            conn.execute("UPDATE notes SET notes_fts_tsv = NULL WHERE client_id = %s", (db.client_id,))
+            conn.execute("ALTER TABLE notes ENABLE TRIGGER update_notes_fts_tsv_trigger")
+        _assert_search_pages(db, "designs", substrings)
+    finally:
+        other.close_all_connections()
+        db.close_all_connections()
+
+
+def test_sparse_sqlite_search_only_reports_matching_notes(tmp_path: Path) -> None:
+    db = CharactersRAGDB(str(tmp_path / "library.sqlite"), client_id="1")
+    try:
+        term = "raresearchneedle"
+        with db.transaction() as conn:
+            for index in range(1000):
+                db.add_note(title=f"Background {index}", content="Unrelated content", conn=conn)
+        hit = _add(db, "Only match", term, "2026-01-01T00:00:00+00:00")
+        messages: list[str] = []
+        sink = logger.add(messages.append, level="DEBUG", filter=notes_endpoints.__name__)
+        try:
+            _assert_search_pages(db, term, [hit])
+        finally:
+            logger.remove(sink)
+        assert term not in "".join(messages)
+    finally:
+        db.close_all_connections()
