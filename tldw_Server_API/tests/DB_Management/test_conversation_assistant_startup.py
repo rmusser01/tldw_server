@@ -21,7 +21,7 @@ from tldw_Server_API.app.core.Chat.assistant_startup import (
     decode_assistant_startup,
     encode_assistant_startup,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -593,6 +593,9 @@ def test_reopen_repairs_compare_normalized_binding(
             "assistant_startup_json = ? WHERE id = ?",
             (kind, assistant_id, memory, raw, cid),
         )
+        if db.backend_type == BackendType.SQLITE:
+            # A historical file has no record of the one-time repair, so reopening must run it.
+            conn.execute("DELETE FROM db_schema_version WHERE schema_name = 'chacha_sqlite_repairs_v1'")
     db.close_all_connections()
     reopened = db_factory()
     row = reopened.get_conversation_by_id(cid)

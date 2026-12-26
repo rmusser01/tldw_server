@@ -1146,7 +1146,6 @@ class CharactersRAGDB:
             self, message_id: str, include_deleted: bool = False, *, strict_images: bool = False
         ) -> dict[str, Any] | None: ...
 
-        def count_messages_by_content(self, content_query: str, conversation_id: str) -> int: ...
 
         def search_messages_by_content(
             self, content_query: str, conversation_id: str | None = None, limit: int = 10, offset: int = 0
@@ -1804,6 +1803,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.study_assistant_store import StudyAssistantStore
         from tldw_Server_API.app.core.DB_Management.chacha.sync_outbox_store import SyncOutboxStore
         from tldw_Server_API.app.core.DB_Management.chacha.task_store import TaskStore
+        from tldw_Server_API.app.core.DB_Management.chacha.voice_store import VoiceStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceChatStartupStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
         from tldw_Server_API.app.core.DB_Management.chacha.writing_store import WritingStore
@@ -1839,6 +1839,7 @@ class CharactersRAGDB:
         self.study_assistant_store = StudyAssistantStore(self)
         self.note_clipper_store = NoteClipperStore(self)
         self.sync_outbox = SyncOutboxStore(ctx)
+        self.voice_store = VoiceStore(ctx)
 
         if self.backend_type != BackendType.SQLITE:
             self.is_memory_db = False
@@ -2625,49 +2626,6 @@ class CharactersRAGDB:
             )
             raise CharactersRAGDBError(f"Query execution failed: {exc}") from exc
 
-    def discard_voice_confirmation(
-        self, session_id: str, user_id: int, pending: dict[str, Any], history: list[dict[str, Any]]
-    ) -> None:
-        """Clear only the failed confirmation, leaving a newer or already claimed turn intact."""
-        with self.transaction() as conn:
-            row = conn.execute(
-                """SELECT pending_intent, conversation_history, last_activity FROM voice_sessions
-                   WHERE session_id = ? AND user_id = ? AND state = 'awaiting_confirmation'""",
-                (session_id, user_id),
-            ).fetchone()
-            if not row or not row["pending_intent"]:
-                return
-            # Older saves and resumed sessions can encode the same JSON with different whitespace.
-            if json.loads(row["pending_intent"]) != pending or json.loads(row["conversation_history"]) != history:
-                return
-            conn.execute(
-                """UPDATE voice_sessions SET state = 'idle', pending_intent = NULL
-                   WHERE session_id = ? AND user_id = ? AND state = 'awaiting_confirmation'
-                     AND last_activity = ? AND pending_intent = ?""",
-                (session_id, user_id, row["last_activity"], row["pending_intent"]),
-            )
-
-    def delete_owned_voice_command(
-        self, command_id: str, user_id: int, *, persona_id: str | None = None, hard_delete: bool = False
-    ) -> dict[str, Any] | None:
-        """Delete one live user command and return the actual registry bucket in the same statement."""
-        if user_id == 0:
-            return None
-        params: list[Any] = []
-        if hard_delete:
-            query = "DELETE FROM voice_commands"
-        else:
-            query = "UPDATE voice_commands SET deleted = ?, updated_at = ?"
-            params.extend((1, self._get_current_utc_timestamp_iso()))
-        query += " WHERE id = ? AND user_id = ? AND deleted = ?"
-        params.extend((command_id, user_id, 0))
-        if persona_id is not None:
-            query += " AND persona_id = ?"
-            params.append(persona_id)
-        with self.transaction() as conn:
-            row = conn.execute(query + " RETURNING id, persona_id", tuple(params)).fetchone()
-            return dict(row) if row else None
-
     def upsert_voice_command(
         self,
         *,
@@ -2732,39 +2690,6 @@ class CharactersRAGDB:
             ),
             commit=True,
         )
-
-    def transition_voice_session(
-        self, session_id: str, user_id: int, *, activity: str, previous: str, target: str
-    ) -> bool:
-        """Claim a specific snapshot for a command or cancel its pending confirmation."""
-        # Older SQLite rows can spell the same instant with different UTC offsets.
-        observed = _utc_timestamp_expr(self.backend_type, "last_activity")
-        with self.transaction() as conn:
-            row = conn.execute(
-                f"""UPDATE voice_sessions SET state = ?, pending_intent = NULL
-                   WHERE session_id = ? AND user_id = ? AND {observed} = ? AND state = ?
-                   RETURNING session_id""",  # nosec B608 - fixed last_activity expression, all values bound
-                (target, session_id, user_id, utc_iso_sort_key(activity), previous),
-            ).fetchone()
-            return row is not None
-
-    def complete_voice_turn(
-        self, session_id: str, user_id: int, *, activity: str, state: str, context: str,
-        history: str, pending: str | None, result: str | None, last_activity: str,
-    ) -> None:
-        """Finish a claimed turn without recreating a session deleted during the action."""
-        # Older SQLite rows can spell the same instant with different UTC offsets.
-        observed = _utc_timestamp_expr(self.backend_type, "last_activity")
-        with self.transaction() as conn:
-            row = conn.execute(
-                f"""UPDATE voice_sessions SET state = ?, context = ?, conversation_history = ?,
-                          pending_intent = ?, last_action_result = ?, last_activity = ?
-                   WHERE session_id = ? AND user_id = ? AND {observed} = ? AND state = 'processing'
-                   RETURNING session_id""",  # nosec B608 - fixed last_activity expression, all values bound
-                (state, context, history, pending, result, last_activity, session_id, user_id, utc_iso_sort_key(activity)),
-            ).fetchone()
-            if row is None:
-                raise CharactersRAGDBError("Voice session changed during command")
 
     @_owned_database_call
     def execute_many(
@@ -12351,7 +12276,6 @@ for _message_store_method in (
     "has_system_message_for_conversation",
     "update_message",
     "soft_delete_message",
-    "count_messages_by_content",
     "search_messages_by_content",
     "add_message_metadata",
     "get_message_metadata",

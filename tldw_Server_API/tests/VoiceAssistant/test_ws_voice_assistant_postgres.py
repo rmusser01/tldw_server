@@ -262,11 +262,11 @@ def test_discard_confirmation_matches_owner_and_turn(pg_voice_db):
     session.add_turn("user", pending.raw_text)
     save_voice_session(db, session)
     payload = pending.model_dump(mode="json")
-    db.discard_voice_confirmation(session.session_id, 2, payload, session.conversation_history)
-    db.discard_voice_confirmation(session.session_id, 1, payload, [])
+    db.voice_store.discard_voice_confirmation(session.session_id, 2, payload, session.conversation_history)
+    db.voice_store.discard_voice_confirmation(session.session_id, 1, payload, [])
     saved = get_voice_session(db, session.session_id)
     assert saved is not None and saved.pending_intent == pending
-    db.discard_voice_confirmation(session.session_id, 1, payload, session.conversation_history)
+    db.voice_store.discard_voice_confirmation(session.session_id, 1, payload, session.conversation_history)
     saved = get_voice_session(db, session.session_id)
     assert saved is not None and saved.pending_intent is None
     assert saved.state == VoiceSessionState.IDLE

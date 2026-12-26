@@ -142,7 +142,7 @@ async def _discard_stored_confirmation(db: Any, session: VoiceSessionContext, pe
     try:
         await run_quiescent_operation(
             asyncio.to_thread(
-                chacha_operation()(db.discard_voice_confirmation),
+                chacha_operation()(db.voice_store.discard_voice_confirmation),
                 session.session_id,
                 session.user_id,
                 pending.model_dump(mode="json"),
