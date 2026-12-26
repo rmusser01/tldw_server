@@ -180,7 +180,10 @@ class WorkflowsSchedulerDB:
         custom_url = os.getenv("WORKFLOWS_SCHEDULER_DATABASE_URL")
         if custom_url:
             if is_mangled_connection_string(custom_url):
-                raise ValueError("WORKFLOWS_SCHEDULER_DATABASE_URL is malformed: remove any quotes and use a full URL")
+                raise ValueError(
+                    "WORKFLOWS_SCHEDULER_DATABASE_URL is malformed: remove any quotes and use a full URL. "
+                    "Schedules saved with it are in a SQLite file named after it, in the user's workflows directory"
+                )
             parsed = urlparse(custom_url)
             scheme = (parsed.scheme or "").lower()
             if scheme in {"sqlite", ""}:

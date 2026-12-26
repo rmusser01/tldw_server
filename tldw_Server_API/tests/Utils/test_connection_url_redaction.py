@@ -266,6 +266,35 @@ def test_settings_refuse_a_mangled_database_url(url, mode):
     assert_traceback_hidden(error, "DATABASE_URL is malformed")
 
 
+@pytest.mark.parametrize(
+    ("mode", "url", "kept_accounts"),
+    [
+        ("single_user", MANGLED_URLS[0], True),
+        ("multi_user", MANGLED_URLS[0], True),
+        ("multi_user", "mysql://app:FAKEone@db.example/app", True),
+        # Single-user mode already kept the accounts in Databases/users.db here.
+        ("single_user", "app:FAKEone@db.example/app", False),
+    ],
+)
+def test_settings_refusal_points_to_existing_accounts(mode, url, kept_accounts, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    old_file = tmp_path / url
+    old_file.parent.mkdir(parents=True)
+    old_file.touch()
+    with pytest.raises(ValueError) as error:
+        Settings(AUTH_MODE=mode, DATABASE_URL=url)
+    assert_traceback_hidden(error, "DATABASE_URL")
+    assert ("holds the existing accounts" in str(error.value)) == kept_accounts
+
+
+def test_settings_refusal_survives_a_url_too_long_for_a_file_name():
+    url = f"app:FAKEone{'x' * 5000}@db.example/app"
+    with pytest.raises(ValueError) as error:
+        Settings(AUTH_MODE="multi_user", DATABASE_URL=url)
+    assert_traceback_hidden(error, "DATABASE_URL is malformed")
+    assert "existing accounts" not in str(error.value)
+
+
 def test_multi_user_settings_refuse_an_unsupported_database():
     # It would become a directory name, which the startup check and the migrations print.
     url = "mysql://app:FAKEone@db.example/app"

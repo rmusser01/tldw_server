@@ -1301,15 +1301,27 @@ class Settings(BaseSettings):
 
         # AuthNZ takes anything but PostgreSQL for a SQLite path. With a password in it, that would be logged and
         # become a file name. Single-user mode ignores other databases' URLs, so only multi-user mode refuses them.
+        scheme = url_scheme(v)
+        problem = ""
         if is_mangled_connection_string(v):
-            raise ValueError(
+            problem = (
                 "DATABASE_URL is malformed: remove any quotes around it and use the form "
                 "postgresql://user:password@host:5432/database"
             )
-        scheme = url_scheme(v)
         # A single letter is a Windows drive.
-        if auth_mode == "multi_user" and len(scheme) > 1 and not scheme.startswith(("postgres", "sqlite", "file")):
-            raise ValueError("DATABASE_URL must be a PostgreSQL or SQLite URL")
+        elif auth_mode == "multi_user" and len(scheme) > 1 and not scheme.startswith(("postgres", "sqlite", "file")):
+            problem = "DATABASE_URL must be a PostgreSQL or SQLite URL"
+        if problem:
+            # Before this check, the accounts went into that file. With any scheme, single-user mode used users.db.
+            # os.path.isfile returns False for a name that is too long; Path.is_file raises with the name.
+            if os.path.isfile(v) and (auth_mode == "multi_user" or not scheme):
+                problem += (
+                    ". An earlier start with this value created a SQLite file named after it, below the directory the "
+                    "server starts in. That file holds the existing accounts, API keys and sessions. To keep them, "
+                    "move it to Databases/recovered_users.db and set "
+                    "DATABASE_URL=sqlite:///./Databases/recovered_users.db (see TASK-18040 in CHANGELOG.md)"
+                )
+            raise ValueError(problem)
 
         if auth_mode == "multi_user" and v.startswith("sqlite"):
             # In production, disallow SQLite for multi-user mode
