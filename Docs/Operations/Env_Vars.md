@@ -595,9 +595,9 @@ Runtime overrides (non-persistent) are available via API:
 
 ### Backpressure & Quotas
 - `EMB_BACKPRESSURE_MAX_DEPTH`: Maximum depth across core embeddings queues (`embeddings:chunking`, `embeddings:embedding`, `embeddings:storage`, `embeddings:content`) before ingest/embeddings endpoints return HTTP 429 with `Retry-After`. Default: `25000`.
-- `EMB_BACKPRESSURE_MAX_AGE_SECONDS`: Maximum age (seconds) of the oldest message across core embeddings queues before HTTP 429. Default: `300`.
+- `EMB_BACKPRESSURE_MAX_AGE_SECONDS`: Maximum age (seconds) of the oldest message across core embeddings queues before HTTP 429. Default: `300`. Ingestion checks depth and age against pending and unread work for each configured worker group, including enabled priority streams. Retained acknowledgements do not count. Before a group exists, every entry counts as unread.
 - `EMBEDDINGS_TENANT_RPS`: Per-tenant requests per second limit for embeddings endpoints (multi-tenant mode only). `0` disables. Default: `0`.
-- `INGEST_TENANT_RPS`: Per-tenant requests per second limit for ingestion endpoints (multi-tenant mode). Falls back to `EMBEDDINGS_TENANT_RPS` if unset. `0` disables. Default: `0`.
+- `INGEST_TENANT_RPS`: Per-tenant requests per second limit for ingestion endpoints (multi-tenant mode). Falls back to `EMBEDDINGS_TENANT_RPS` if unset or zero. Both default to `0`. Ingest checks pressure before charging quota. Each app opens its Redis pool on first use and closes it at shutdown. If Redis cannot enforce a required quota, ingest returns HTTP 503 with `Retry-After: 1`.
 - `EMBEDDINGS_REDIS_URL`: Redis URL for embeddings Redis Streams (falls back to `REDIS_URL`).
 
 ### Redis Streams Worker (Embeddings)
