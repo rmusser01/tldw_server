@@ -18,9 +18,13 @@ Security
 import asyncio
 import json
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
+from threading import Lock
+from time import monotonic
 from typing import Any, Optional
 
+from cachetools import TTLCache  # type: ignore[import-untyped]
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from pydantic import PositiveInt, TypeAdapter, ValidationError
 
@@ -771,18 +775,26 @@ async def delete_evaluation(
 ########################################################################################################################
 # Background Task Health
 
-# Minimal in-memory ping registry for background tasks health checks
-_BG_PINGS: dict[str, dict[str, Any]] = {}
+def _new_ping_registry(*, timer: Callable[[], float] = monotonic) -> TTLCache:
+    """Keep diagnostic status local to one worker for five minutes after each change."""
+    return TTLCache(maxsize=1024, ttl=300, timer=timer)
 
 
-async def _complete_ping(ping_id: str):
+_BG_PINGS = _new_ping_registry()
+_PING_LOCK = Lock()
+
+
+async def _complete_ping(ping_id: str) -> None:
+    """Record completion only if the original ping is still retained."""
     try:
-        # Yield to event loop briefly to simulate background work
         await asyncio.sleep(0.01)
-        _BG_PINGS[ping_id]["status"] = "completed"
-        _BG_PINGS[ping_id]["completed_at"] = datetime.now().isoformat()
+        update = {"status": "completed", "completed_at": datetime.now().isoformat()}
     except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-        _BG_PINGS[ping_id]["status"] = "failed"
+        update = {"status": "failed"}
+    with _PING_LOCK:
+        current = _BG_PINGS.get(ping_id)
+        if current is not None:
+            _BG_PINGS[ping_id] = {**current, **update}
 
 
 @router.post("/background/ping", openapi_extra={
@@ -794,9 +806,11 @@ async def background_ping(
 ) -> dict[str, Any]:
     """Schedule a trivial background task to verify background execution works."""
     pid = str(uuid.uuid4())
-    _BG_PINGS[pid] = {"id": pid, "status": "processing", "created_at": datetime.now().isoformat()}
+    ping = {"id": pid, "status": "processing", "created_at": datetime.now().isoformat()}
+    with _PING_LOCK:
+        _BG_PINGS[pid] = ping
     background_tasks.add_task(_complete_ping, pid)
-    return _BG_PINGS[pid]
+    return ping
 
 
 @router.get("/background/pings/{ping_id}", openapi_extra={
@@ -806,9 +820,13 @@ async def get_ping_status(
     ping_id: str,
     _user: dict = Depends(get_prompt_studio_user),
 ) -> dict[str, Any]:
-    if ping_id not in _BG_PINGS:
+    with _PING_LOCK:
+        _BG_PINGS.expire()
+        ping: dict[str, Any] | None = _BG_PINGS.get(ping_id)
+    if ping is None:
         raise HTTPException(status_code=404, detail="Ping not found")
-    return _BG_PINGS[ping_id]
+    return ping
+
 
 async def run_evaluation_async(
     evaluation_id: int,
