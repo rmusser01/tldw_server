@@ -343,8 +343,9 @@ def test_refused_start_hides_password_when_tracebacks_show_values(from_config_fi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("url", ["postgresql://app:FAKEone@db.example/app", "postgres://app:FAKEone@db.example/app"])
-async def test_startup_integrity_check_skips_postgresql(url, log):
+@pytest.mark.parametrize("scheme", ["postgresql", "postgres", "postgresql+asyncpg", " POSTGRESQL+psycopg"])
+async def test_startup_integrity_check_skips_postgresql(scheme, log):
+    url = f"{scheme}://app:FAKEone@db.example/app"
     await startup_integrity.verify_authnz_sqlite_startup_integrity(database_url=url, auth_mode="multi_user")
     assert_hidden("".join(log), "skipped (non-SQLite or in-memory)")
 
