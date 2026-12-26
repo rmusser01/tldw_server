@@ -180,6 +180,7 @@ type MessageActionsBarProps = {
   onRegenerate: () => void
   regenerateDisabledReason?: string | null
   onNewBranch?: () => void
+  onGuidedRewrite?: () => void
   temporaryChat?: boolean
   hideContinue?: boolean
   onContinue?: () => void
@@ -249,6 +250,7 @@ export function MessageActionsBar({
   onRegenerate,
   regenerateDisabledReason,
   onNewBranch,
+  onGuidedRewrite,
   temporaryChat,
   hideContinue,
   onContinue,
@@ -314,6 +316,16 @@ export function MessageActionsBar({
           icon={<CornerUpLeft className="w-3.5 h-3.5" />}
           label={t("common:reply", "Reply")}
           onClick={onReply}
+        />
+      )
+    }
+    if (isBot && onGuidedRewrite) {
+      transform.push(
+        <OverflowMenuItem
+          key="guided-rewrite"
+          icon={<Pen className="w-3.5 h-3.5" />}
+          label={t("playground:actions.guidedRewrite", "Guided rewrite")}
+          onClick={onGuidedRewrite}
         />
       )
     }
@@ -550,7 +562,7 @@ export function MessageActionsBar({
     }
     return joinOverflowGroups([reuse, steering, transform, other, danger])
   }, [
-    canReply, onReply, isBot, onNewBranch, temporaryChat,
+    canReply, onReply, isBot, onNewBranch, onGuidedRewrite, temporaryChat,
     hideContinue, isLastMessage, onContinue, onRunSteeredContinue,
     canSaveToWorkspaceNotes, onSaveToWorkspaceNotes, canSaveToNotes, saveToNotesUnavailableReason,
     messageSteeringMode, onMessageSteeringModeChange,
