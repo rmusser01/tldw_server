@@ -23,7 +23,7 @@ class StepTypeRegistry:
     def __init__(self) -> None:
         self._steps: dict[str, StepType] = {
             "media_ingest": StepType("media_ingest", "Ingest and process media (download, extract, chunk, index)"),
-            "prompt": StepType("prompt", "Render a templated prompt without calling an LLM"),
+            "prompt": StepType("prompt", "Fill in a text template from the run inputs and earlier steps' outputs. It does not call a model."),
             "llm": StepType("llm", "Invoke an LLM chat completion and return text/output"),
             "rag_search": StepType("rag_search", "Run a unified RAG search and return documents"),
             "kanban": StepType("kanban", "Read/write Kanban boards, lists, and cards"),
@@ -90,7 +90,7 @@ class StepTypeRegistry:
             "regex_extract": StepType("regex_extract", "Extract text matching regex patterns"),
             "text_clean": StepType("text_clean", "Clean and normalize text"),
             "xml_transform": StepType("xml_transform", "Transform XML using XPath queries"),
-            "template_render": StepType("template_render", "Render Jinja2 template with variables"),
+            "template_render": StepType("template_render", "Fill in a template from the run inputs and earlier steps' outputs, as Prompt Template does; it can also load the template from a file (template_file). It does not call a model."),  # keep on one line: step-registry.test.ts reads this file line by line
             "batch": StepType("batch", "Batch items into chunks for processing"),
             # Tier 4: Workflow Orchestration
             "workflow_call": StepType("workflow_call", "Call another workflow as sub-workflow"),

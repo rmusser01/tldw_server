@@ -25,6 +25,7 @@ import ActiveSessions from "@web/pages/settings/sessions"
 import Notes from "@web/pages/notes"
 import Prompts from "@web/pages/prompts"
 import Characters from "@web/pages/characters"
+import WorkflowEditorPage from "@web/pages/workflow-editor"
 
 afterEach(() => {
   cleanup()
@@ -50,7 +51,8 @@ describe("core route title ownership", () => {
     [ActiveSessions, "Active sessions | tldw"],
     [Notes, "Notes | tldw"],
     [Prompts, "Prompts | tldw"],
-    [Characters, "Characters | tldw"]
+    [Characters, "Characters | tldw"],
+    [WorkflowEditorPage, "Workflow Editor | tldw"]
   ] as const)("replaces previous private metadata with %s", async (Page, title) => {
     const manager = initHeadManager()
     const { rerender } = render(

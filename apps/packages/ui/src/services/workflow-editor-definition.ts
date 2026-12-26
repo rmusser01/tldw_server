@@ -1,4 +1,5 @@
 import type { SavedWorkflowDefinition, ServerWorkflowDefinition, WorkflowDefinitionPayload, WorkflowNode } from "@/types/workflow-editor"
+import { getStepMetadata, stepLabel } from "@/services/workflow-editor/step-registry"
 
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -29,6 +30,7 @@ export const compileWorkflowCanvas = (canvas: ServerWorkflowDefinition, version 
   const incoming = new Map<string, number>()
   for (const edge of snapshot.edges) {
     if (!nodes.has(edge.source) || !nodes.has(edge.target)) throw new Error("A workflow connection refers to a missing node.")
+    if (edge.sourceHandle === "rejected") throw new Error("A rejection stops the run. Connect the next step from Approved.")
     if (outgoing.has(edge.source)) throw new Error("Multiple outgoing connections require unsupported graph routing.")
     if (edge.source === ends[0].id || edge.target === starts[0].id) throw new Error("Start and End connections have the wrong direction.")
     outgoing.set(edge.source, edge.target)
@@ -52,7 +54,7 @@ export const compileWorkflowCanvas = (canvas: ServerWorkflowDefinition, version 
   if (!ordered.length) throw new Error("Add at least one executable workflow step.")
   for (const node of ordered) {
     if (!object(node.data.config) || !node.data.stepType || node.data.stepType === "branch" || node.data.config.true_next || node.data.config.false_next) {
-      throw new Error(`Unsupported routing or configuration in ${node.data.label || node.id}.`)
+      throw new Error(`Unsupported routing or configuration in ${stepLabel(node)}.`)
     }
   }
   const inputSchema = starts[0].data.config.inputSchema
@@ -94,7 +96,7 @@ export const reopenWorkflowDefinition = (saved: SavedWorkflowDefinition): Server
     if (steps.some((step) => step.id === startId || step.id === endId)) throw new Error("Saved step IDs conflict with editor markers.")
     const nodes: WorkflowNode[] = [
       { id: startId, type: "start", position: { x: 0, y: 100 }, data: { label: "Start", stepType: "start", config: {} } },
-      ...steps.map((step, index) => ({ id: step.id, type: "step", position: { x: (index + 1) * 240, y: 100 }, data: { label: step.name || step.id, stepType: step.type, config: step.config || {}, retry: step.retry, timeoutSeconds: step.timeout_seconds } })),
+      ...steps.map((step, index) => ({ id: step.id, type: "step", position: { x: (index + 1) * 240, y: 100 }, data: { label: step.name || getStepMetadata(step.type)?.label || step.type, stepType: step.type, config: step.config || {}, retry: step.retry, timeoutSeconds: step.timeout_seconds } })),
       { id: endId, type: "end", position: { x: (steps.length + 1) * 240, y: 100 }, data: { label: "End", stepType: "end", config: {} } }
     ]
     canvas = { name: definition.name, description: definition.description || "", nodes, edges: nodes.slice(0, -1).map((node, index) => ({ id: `editor-edge-${index}`, source: node.id, target: nodes[index + 1].id, sourceHandle: "output", targetHandle: "input" })) }
@@ -108,4 +110,30 @@ export const workflowInputSchema = (canvas: ServerWorkflowDefinition): Record<st
   if (schema === undefined) return null
   if (!object(schema)) throw new Error("Start input schema must be a JSON object.")
   return schema
+}
+
+/**
+ * Name the canvas steps a server message quotes by id: each `'<id>'` or `"<id>"` right
+ * after "step " or "Step " (where every server message quotes a step id) becomes
+ * `"<name>"`, as `nameOf` gives it; a quoted field or value elsewhere is left as it is. Ids come from reopened or imported canvases
+ * and may hold any character, so matching is literal (split/join, never RegExp or replace).
+ */
+export const nameStepsInMessage = (text: string, nodes: WorkflowNode[], nameOf: (node: WorkflowNode) => string): { message: string; stepIds: string[] } => {
+  const quote = (id: string) => ["step ", "Step "].flatMap((word) => [`${word}'${id}'`, `${word}"${id}"`])
+  const firstAt = (id: string) => Math.min(...quote(id).map((quoted) => text.indexOf(quoted)).filter((at) => at >= 0))
+  // Longest first, so an id that prefixes another cannot claim the other's match.
+  const pairs = nodes
+    .flatMap((node) => quote(node.id).map((quoted) => ({ quoted, word: quoted.slice(0, 5), node })))
+    .filter(({ quoted }) => text.includes(quoted))
+    .sort((a, b) => b.quoted.length - a.quoted.length)
+  const named = new Set<string>()
+  // Replace only inside the original text, never inside a label already put in.
+  const name = (part: string, [pair, ...rest]: typeof pairs): string => {
+    if (!pair) return part
+    const pieces = part.split(pair.quoted)
+    if (pieces.length > 1) named.add(pair.node.id)
+    return pieces.map((piece) => name(piece, rest)).join(`${pair.word}"${nameOf(pair.node)}"`)
+  }
+  const message = name(text, pairs)
+  return { message, stepIds: [...named].sort((a, b) => firstAt(a) - firstAt(b)) }
 }

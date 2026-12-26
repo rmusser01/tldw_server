@@ -62,12 +62,12 @@ export class WorkflowEditorPage extends BasePage {
 
   /** Workflow name display (clickable to edit) */
   get workflowNameDisplay(): Locator {
-    return this.page.locator("button.text-sm.font-medium")
+    return this.page.getByRole("button", { name: /^Rename workflow/ })
   }
 
   /** Workflow name input (when editing) */
   get workflowNameInput(): Locator {
-    return this.page.locator(".min-w-\\[200px\\] input")
+    return this.page.getByRole("textbox", { name: "Workflow name" })
   }
 
   /** Dirty indicator (asterisk) */
@@ -130,16 +130,6 @@ export class WorkflowEditorPage extends BasePage {
   /** New Workflow menu item (from More actions) */
   get newWorkflowMenuItem(): Locator {
     return this.page.getByText("New Workflow")
-  }
-
-  /** Import menu item (from More actions) */
-  get importMenuItem(): Locator {
-    return this.page.locator(".ant-dropdown-menu-item").filter({ hasText: "Import" })
-  }
-
-  /** Export menu item (from More actions) */
-  get exportMenuItem(): Locator {
-    return this.page.locator(".ant-dropdown-menu-item").filter({ hasText: "Export" })
   }
 
   /** Clear Canvas menu item (from More actions) */

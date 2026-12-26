@@ -100,6 +100,9 @@ export interface ServerWorkflowRun {
   error?: string | null
   status_reason?: string | null
   definition_version?: number | null
+  created_at?: string | null
+  started_at?: string | null
+  ended_at?: string | null
 }
 
 export type WorkflowInputValidator = (data: unknown, schema: Record<string, unknown>) => Promise<string[]>
@@ -140,6 +143,11 @@ export interface WorkflowRunStepSummary {
   status?: string
   attempt_count?: number
   latest_failure?: WorkflowFailureSummary | null
+  started_at?: string | null
+  ended_at?: string | null
+  error?: string | null
+  outputs?: unknown
+  outputs_truncated?: boolean
   [key: string]: unknown
 }
 
@@ -260,12 +268,7 @@ export interface BaseStepData {
 export interface PromptStepData extends BaseStepData {
   stepType: "prompt"
   config: {
-    model?: string
-    systemPrompt?: string
-    userPromptTemplate?: string
-    temperature?: number
-    maxTokens?: number
-    stopSequences?: string[]
+    template?: string
   }
 }
 
@@ -314,7 +317,6 @@ export interface MapStepData extends BaseStepData {
 export interface WaitForHumanStepData extends BaseStepData {
   stepType: "wait_for_human"
   config: {
-    promptMessage?: string
     allowEdit?: boolean
     editableFields?: string[]
     timeoutSeconds?: number
@@ -437,6 +439,8 @@ export interface StepExecutionState {
   tokensUsed?: number
   error?: string
   output?: unknown
+  /** The server left the output out because it was over its size limit. */
+  outputTruncated?: boolean
   streamingOutput?: string // For streaming prompt outputs
   artifacts?: StepArtifact[]
 }
@@ -460,6 +464,10 @@ export interface HumanApprovalRequest {
   nodeName: string
   promptMessage: string
   dataToReview: unknown
+  /** True when the server cut the data short. */
+  dataTruncated?: boolean
+  /** Names what the data is, e.g. `Output of "Log"` or "Run inputs". */
+  reviewLabel: string
   editableFields?: string[]
   allowEdit: boolean
   createdAt: number

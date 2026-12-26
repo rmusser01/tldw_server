@@ -52,9 +52,17 @@ import type {
 import {
   BASE_STEP_REGISTRY,
   buildStepRegistry,
+  getStepMetadata,
+  stepLabel,
   humanizeStepType,
   type StepRegistry
-} from "@/components/WorkflowEditor/step-registry"
+} from "@/services/workflow-editor/step-registry"
+import {
+  isConfigFieldVisible,
+  isEmptyConfigValue,
+  resolveStepConfigFields,
+  withRequiredDefaults
+} from "@/services/workflow-editor/schema-utils"
 import {
   getWorkflowInvestigation,
   getWorkflowStepTypes
@@ -87,6 +95,11 @@ interface CanvasState {
 interface UIState extends EditorUIState {
   isLoading: boolean
   error: string | null
+  /**
+   * Steps the last failed save named; their nodes are ringed while its error shows.
+   * Not run state: resetting a run must not take the rings from the save error's banner.
+   */
+  saveErrorStepIds: string[]
 }
 
 interface ExecutionState extends WorkflowRunState {
@@ -147,6 +160,8 @@ interface CanvasActions {
   // Workflow operations
   newWorkflow: () => void
   loadWorkflow: (workflow: ServerWorkflowDefinition) => void
+  /** Load a canvas from a file: a new draft, with required defaults filled. */
+  importWorkflow: (workflow: ServerWorkflowDefinition) => void
   saveWorkflow: () => ServerWorkflowDefinition
   setWorkflowMeta: (name: string, description: string) => void
   clearCanvas: () => void
@@ -159,7 +174,7 @@ interface StepTypesActions {
 interface UIActions {
   setSelectedNodes: (nodeIds: string[]) => void
   setSelectedEdges: (edgeIds: string[]) => void
-  selectNode: (nodeId: string, addToSelection?: boolean) => void
+  selectNode: (nodeId: string, addToSelection?: boolean, openConfig?: boolean) => void
   deselectAll: () => void
   setActiveTool: (tool: EditorTool) => void
   setSidebarPanel: (panel: SidebarPanel) => void
@@ -172,6 +187,7 @@ interface UIActions {
   setLoading: (isLoading: boolean) => void
   setError: (error: string | null) => void
   fitView: () => void
+  setSaveErrorStepIds: (ids: string[]) => void
 }
 
 interface ExecutionActions {
@@ -259,7 +275,8 @@ const initialUIState: UIState = {
   isDragging: false,
   isConnecting: false,
   isLoading: false,
-  error: null
+  error: null,
+  saveErrorStepIds: []
 }
 
 const initialExecutionState: ExecutionState = {
@@ -311,29 +328,42 @@ const initialState = {
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** The state a loaded canvas starts from: a clean editor, no run, no history. */
+const loadedWorkflowState = (workflow: ServerWorkflowDefinition, viewRevision: number): Partial<WorkflowEditorState> => ({
+  ...initialExecutionState,
+  viewRevision: viewRevision + 1,
+  nodes: workflow.nodes,
+  edges: workflow.edges,
+  workflowId: workflow.id || null,
+  workflowVersion: workflow.version || null,
+  savedCanvasKey: null,
+  workflowName: workflow.name,
+  workflowDescription: workflow.description || "",
+  isDirty: false,
+  selectedNodeIds: [],
+  selectedEdgeIds: [],
+  past: [],
+  future: []
+})
+
+/** Fill each node's required defaults; returns `nodes` itself when nothing changes. */
+const seedRequiredDefaults = (nodes: WorkflowNode[], schemas: Record<string, WorkflowStepSchema>): WorkflowNode[] => {
+  const seeded = nodes.map((node) => {
+    const config = withRequiredDefaults(node.data.config, schemas[node.data.stepType])
+    return config === node.data.config ? node : { ...node, data: { ...node.data, config } }
+  })
+  return seeded.some((node, index) => node !== nodes[index]) ? seeded : nodes
+}
+
 const generateId = () =>
   `node-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
 
-const createDefaultStepData = (type: WorkflowStepType): WorkflowNodeData => {
-  const labels: Record<string, string> = {
-    prompt: "LLM Prompt",
-    rag_search: "RAG Search",
-    media_ingest: "Media Ingest",
-    branch: "Branch",
-    map: "Map",
-    wait_for_human: "Human Approval",
-    wait_for_approval: "Approval",
-    webhook: "Webhook",
-    tts: "Text to Speech",
-    stt_transcribe: "Transcribe",
-    delay: "Delay",
-    log: "Log",
-    start: "Start",
-    end: "End"
-  }
-
+const createDefaultStepData = (
+  type: WorkflowStepType,
+  registry: StepRegistry
+): WorkflowNodeData => {
   return {
-    label: labels[type] || humanizeStepType(String(type)),
+    label: getStepMetadata(type, registry)?.label ?? humanizeStepType(String(type)),
     stepType: type,
     config: {},
     isExpanded: false
@@ -412,10 +442,15 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
           if (!step?.name) continue
           schemas[step.name] = step.schema || {}
         }
-        set({
-          stepRegistry: registry,
-          stepSchemas: schemas,
-          stepTypesStatus: "ready"
+        set((state) => {
+          // Nodes added before the schemas arrived get their required defaults now.
+          // A clean canvas is the saved one: filling it would leave it unsaved yet not dirty.
+          return {
+            stepRegistry: registry,
+            stepSchemas: schemas,
+            stepTypesStatus: "ready",
+            nodes: state.isDirty ? seedRequiredDefaults(state.nodes, schemas) : state.nodes
+          }
         })
       } catch (error) {
         console.warn("Failed to load workflow step types", error)
@@ -435,12 +470,15 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
 
     addNode: ({ type, position, data }) => {
       const id = generateId()
-      const defaultData = createDefaultStepData(type)
+      const nodeData = { ...createDefaultStepData(type, get().stepRegistry), ...data }
       const newNode: WorkflowNode = {
         id,
         type,
         position,
-        data: { ...defaultData, ...data }
+        data: {
+          ...nodeData,
+          config: withRequiredDefaults(nodeData.config, get().stepSchemas[type])
+        }
       }
 
       get().pushHistory(`Add ${type} node`)
@@ -585,14 +623,14 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
         id: generateId(),
         type: "start",
         position: { x: 100, y: 200 },
-        data: createDefaultStepData("start")
+        data: createDefaultStepData("start", get().stepRegistry)
       }
 
       const endNode: WorkflowNode = {
         id: generateId(),
         type: "end",
         position: { x: 500, y: 200 },
-        data: createDefaultStepData("end")
+        data: createDefaultStepData("end", get().stepRegistry)
       }
 
       set({
@@ -604,24 +642,14 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
       })
     },
 
-    loadWorkflow: (workflow) => {
+    loadWorkflow: (workflow) => set(loadedWorkflowState(workflow, get().viewRevision)),
+
+    importWorkflow: (workflow) =>
       set({
-        ...initialExecutionState,
-        viewRevision: get().viewRevision + 1,
-        nodes: workflow.nodes,
-        edges: workflow.edges,
-        workflowId: workflow.id || null,
-        workflowVersion: workflow.version || null,
-        savedCanvasKey: null,
-        workflowName: workflow.name,
-        workflowDescription: workflow.description || "",
-        isDirty: false,
-        selectedNodeIds: [],
-        selectedEdgeIds: [],
-        past: [],
-        future: []
-      })
-    },
+        ...loadedWorkflowState(workflow, get().viewRevision),
+        nodes: seedRequiredDefaults(workflow.nodes, get().stepSchemas),
+        isDirty: true
+      }),
 
     saveWorkflow: () => {
       const { nodes, edges, workflowId, workflowName, workflowDescription } =
@@ -670,12 +698,17 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
 
     setSelectedEdges: (edgeIds) => set({ selectedEdgeIds: edgeIds }),
 
-    selectNode: (nodeId, addToSelection = false) => {
+    selectNode: (nodeId, addToSelection = false, openConfig = true) => {
       set((state) => ({
         selectedNodeIds: addToSelection
           ? [...state.selectedNodeIds, nodeId]
           : [nodeId],
-        sidebarPanel: "config"
+        // The canvas draws selection from node.selected, not selectedNodeIds.
+        nodes: state.nodes.map((node) => {
+          const selected = node.id === nodeId || (addToSelection && Boolean(node.selected))
+          return Boolean(node.selected) === selected ? node : { ...node, selected }
+        }),
+        ...(openConfig ? { sidebarPanel: "config" as const } : {})
       }))
     },
 
@@ -701,6 +734,10 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
     setLoading: (isLoading) => set({ isLoading }),
 
     setError: (error) => set({ error }),
+
+    setSaveErrorStepIds: (ids) => {
+      set({ saveErrorStepIds: ids })
+    },
 
     fitView: () => {
       // This will be called from the React Flow component
@@ -963,7 +1000,7 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
     // ─────────────────────────────────────────────────────────────────────────
 
     validate: () => {
-      const { nodes, edges } = get()
+      const { nodes, edges, stepRegistry, stepSchemas } = get()
       const issues: ValidationIssue[] = []
 
       // Check for start node
@@ -992,9 +1029,14 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
         })
       }
 
+      // A blank canvas (only Start/End) has nothing to connect yet.
+      const onlyStartEnd = nodes.every(
+        (n) => n.data.stepType === "start" || n.data.stepType === "end"
+      )
+
       // Check for disconnected nodes
       nodes.forEach((node) => {
-        if (node.data.stepType === "start") return
+        if (onlyStartEnd || node.data.stepType === "start") return
 
         const hasIncoming = edges.some((e) => e.target === node.id)
         if (!hasIncoming) {
@@ -1002,14 +1044,14 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
             id: `disconnected-${node.id}`,
             nodeId: node.id,
             severity: "warning",
-            message: `Node "${node.data.label}" has no incoming connections`
+            message: `Node "${stepLabel(node, stepRegistry)}" has no incoming connections`
           })
         }
       })
 
       // Check for nodes without outgoing (except end)
       nodes.forEach((node) => {
-        if (node.data.stepType === "end") return
+        if (onlyStartEnd || node.data.stepType === "end") return
 
         const hasOutgoing = edges.some((e) => e.source === node.id)
         if (!hasOutgoing) {
@@ -1017,7 +1059,41 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
             id: `no-output-${node.id}`,
             nodeId: node.id,
             severity: "warning",
-            message: `Node "${node.data.label}" has no outgoing connections`
+            message: `Node "${stepLabel(node, stepRegistry)}" has no outgoing connections`
+          })
+        }
+      })
+
+      // Empty required fields. Save stays enabled: the server remains authoritative.
+      nodes.forEach((node) => {
+        const schema = stepSchemas[node.data.stepType]
+        // ponytail: only the server schema's `required` keys count, so steps that accept
+        // alternative keys (input_path or image_uri) are not understood; the schema
+        // would need anyOf to say so.
+        const required = schema?.required ?? []
+        if (required.length === 0) return
+        const fields = resolveStepConfigFields(
+          getStepMetadata(node.data.stepType, stepRegistry),
+          schema
+        )
+        for (const key of required) {
+          const field = fields.find((f) => f.key === key)
+          const value = node.data.config[key]
+          if (
+            !field ||
+            !isConfigFieldVisible(field, node.data.config) ||
+            !isEmptyConfigValue(value) ||
+            // An absent key shows its schema default, as saved Translate steps lack target_lang.
+            (value === undefined && schema?.properties?.[key]?.default !== undefined)
+          ) {
+            continue
+          }
+          issues.push({
+            id: `required-${node.id}-${key}`,
+            nodeId: node.id,
+            field: key,
+            severity: "error",
+            message: `${stepLabel(node, stepRegistry)}: ${field.label} is required`
           })
         }
       })

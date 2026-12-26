@@ -1,7 +1,7 @@
 import type { Connection } from "@xyflow/react"
 import type { WorkflowNode, PortDataType } from "@/types/workflow-editor"
-import type { StepRegistry, StepTypeMetadata } from "./step-registry"
-import { getStepMetadata } from "./step-registry"
+import type { StepRegistry, StepTypeMetadata } from "@/services/workflow-editor/step-registry"
+import { getStepMetadata } from "@/services/workflow-editor/step-registry"
 
 type ValidationResult = {
   valid: boolean
@@ -32,6 +32,9 @@ const resolvePort = (
   return ports.find((port) => port.id === portId) || ports[0]
 }
 
+export const REJECTED_REASON =
+  "A rejection stops the run. Connect the next step from Approved."
+
 export const validateWorkflowConnection = (
   connection: Connection,
   nodes: WorkflowNode[],
@@ -46,6 +49,11 @@ export const validateWorkflowConnection = (
       valid: false,
       reason: "Cannot connect a node to itself. Connect to a different node."
     }
+  }
+
+  // The saved workflow is one linear chain: it cannot route a rejection anywhere.
+  if (connection.sourceHandle === "rejected") {
+    return { valid: false, reason: REJECTED_REASON }
   }
 
   const sourceNode = nodes.find((node) => node.id === connection.source)
@@ -87,3 +95,32 @@ export const validateWorkflowConnection = (
   return { valid: true }
 }
 
+type DragEnd = {
+  fromNode: { id: string } | null
+  fromHandle: { id?: string | null; type: "source" | "target" } | null
+  toNode: { id: string } | null
+  toHandle: { id?: string | null; type: "source" | "target" } | null
+}
+
+/** Why a drag released on a handle was refused, or null when there is nothing to say. */
+export const refusedDragReason = (
+  state: DragEnd,
+  nodes: WorkflowNode[],
+  stepRegistry: StepRegistry
+): string | null => {
+  const { fromNode, fromHandle, toNode, toHandle } = state
+  if (!fromNode || !fromHandle || !toNode || !toHandle) return null
+  if (fromHandle.type === toHandle.type) return "Connect an output to an input."
+  const fromIsSource = fromHandle.type === "source"
+  const result = validateWorkflowConnection(
+    {
+      source: fromIsSource ? fromNode.id : toNode.id,
+      sourceHandle: (fromIsSource ? fromHandle.id : toHandle.id) ?? null,
+      target: fromIsSource ? toNode.id : fromNode.id,
+      targetHandle: (fromIsSource ? toHandle.id : fromHandle.id) ?? null
+    },
+    nodes,
+    stepRegistry
+  )
+  return result.valid ? null : (result.reason ?? null)
+}
