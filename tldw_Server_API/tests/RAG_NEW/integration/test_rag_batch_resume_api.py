@@ -837,7 +837,7 @@ def test_rag_batch_legacy_checkpoint_uses_server_runtime_scope(
     checkpoint = cp_mod.CheckpointManager().create(
         "rag_batch",
         total_items=1,
-        config={"queries": ["resume me"], "max_concurrent": 1},
+        config={"queries": ["resume me"], "max_concurrent": 1, "user_id": "73"},
     )
     _override_principal(
         _user_principal(42, permissions=["media.read", "system.configure"])
@@ -846,7 +846,10 @@ def test_rag_batch_legacy_checkpoint_uses_server_runtime_scope(
 
     import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
 
-    async def fake_pipeline(query: str, **kwargs):  # noqa: ARG001
+    retrieved_as = []
+
+    async def fake_pipeline(query: str, **kwargs):
+        retrieved_as.append(kwargs["user_id"])
         return up.UnifiedSearchResult(documents=[], query=query, errors=[])
 
     monkeypatch.setattr(up, "unified_rag_pipeline", fake_pipeline)
@@ -856,6 +859,7 @@ def test_rag_batch_legacy_checkpoint_uses_server_runtime_scope(
     )
 
     assert response.status_code == 200, response.text
+    assert retrieved_as == ["1"]  # the signed-in user, whose databases the batch also reads
     runtime = _RecordingRuntime.instances[0]
     assert runtime.scope["user_id"] is None
     assert runtime.scope["team_ids"] == []
