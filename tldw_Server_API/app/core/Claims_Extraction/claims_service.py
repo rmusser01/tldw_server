@@ -61,6 +61,7 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
     submit_claims_notification_delivery,
 )
 from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import (
+    claims_rebuild_scope,
     get_claims_monitoring_system_user_id,
     get_claims_rebuild_service,
 )
@@ -4459,11 +4460,13 @@ def rebuild_all_media(
     )
 
     def _enqueue_for_db(query_db: Any, *, db_path: str) -> dict[str, Any]:
-        mids = list_claims_rebuild_media_ids(
-            query_db,
-            policy=normalized_policy,
-            compare_media_last_modified=True,
-        )
+        # An admin's own scope lists every account's media, but the rebuilds run as this owner.
+        with claims_rebuild_scope(owner_user_id):
+            mids = list_claims_rebuild_media_ids(
+                query_db,
+                policy=normalized_policy,
+                compare_media_last_modified=True,
+            )
         if claims_jobs.claims_jobs_enabled():
             enqueued = 0
             idempotency_scope = _claims_rebuild_all_idempotency_scope(normalized_policy)

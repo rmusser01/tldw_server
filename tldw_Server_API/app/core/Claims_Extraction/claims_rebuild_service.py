@@ -86,7 +86,9 @@ def claims_rebuild_scope(owner_user_id: int | str | None) -> AbstractContextMana
     """Let background rebuild work see its owner's media under PostgreSQL row security.
 
     SQLite gets no scope: each owner has a separate file, and a scope would hide
-    media saved under a worker's client ID and drop its review notifications.
+    claims on media saved under a worker's client ID, so their review
+    notifications would be lost. An owner that is not a number gets none either;
+    on PostgreSQL its media then stays hidden and the rebuild is skipped.
     """
     # ponytail: personal media only; add the owner's team and org ids if shared media needs rebuilds.
     user_id = as_quota_user_id(owner_user_id)

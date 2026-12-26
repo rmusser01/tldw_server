@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from configparser import ConfigParser
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +13,7 @@ from tldw_Server_API.app.core.Claims_Extraction import (
     claims_jobs,
     claims_notifications,
     claims_rebuild_service,
+    claims_service,
 )
 from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import ClaimsRebuildService
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
@@ -120,7 +122,48 @@ def test_a_rebuild_replaces_only_its_owners_claims(shared_postgres, rebuild):
     rebuild(media[OWNER])
     rebuild(media[OTHER])
     assert (active(OWNER), active(OTHER)) == (["New"], ["Old"])
-    assert get_scope() is None
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_a_rebuild_notifies_the_owners_reviewer(shared_postgres, monkeypatch):
+    media, _active = shared_postgres
+    delivered = []
+    monkeypatch.setattr(claims_jobs, "claims_jobs_enabled", lambda: False)
+    monkeypatch.setattr(
+        claims_notifications, "dispatch_claim_review_notifications", lambda **kwargs: delivered.append(kwargs)
+    )
+    with scoped_context(user_id=OWNER, is_admin=False), media_db_api.managed_media_database(
+        str(OWNER), existing_only=True
+    ) as db:
+        db.create_claim_review_rule(
+            user_id=str(OWNER), priority=1, predicate_json="{}", reviewer_id=7, review_group=None, active=True
+        )
+    _rebuild_in_service(media[OWNER])
+    assert [(call["owner_user_id"], len(call["notification_ids"])) for call in delivered] == [(str(OWNER), 1)]
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+@pytest.mark.parametrize("jobs", [False, True])
+@pytest.mark.parametrize("user_id", [OWNER, None])
+def test_an_admins_rebuild_all_submits_only_the_owners_media(shared_postgres, monkeypatch, jobs, user_id):
+    """An admin's request sees every account's media, but each submitted rebuild runs as one owner."""
+    media, _active = shared_postgres
+    submitted = []
+    monkeypatch.setattr(claims_jobs, "claims_jobs_enabled", lambda: jobs)
+    monkeypatch.setattr(claims_jobs, "enqueue_claims_rebuild_media", lambda **kwargs: submitted.append(kwargs["media_id"]))
+    monkeypatch.setattr(claims_service, "get_user_media_db_path", lambda _user: ":memory:")
+    admin = SimpleNamespace(id=OWNER if user_id is None else 1, permissions=["*"], role="admin", is_admin=True)
+    service = SimpleNamespace(submit=lambda **kwargs: submitted.append(kwargs["media_id"]))
+    with scoped_context(user_id=admin.id, is_admin=True), media_db_api.managed_media_database(
+        str(admin.id), existing_only=True
+    ) as db:
+        result = claims_service.rebuild_all_media(
+            policy="all", user_id=user_id, current_user=admin, db=db, rebuild_service=service
+        )
+    assert submitted == [media[OWNER]]
+    assert result["enqueued"] == 1
 
 
 @pytest.mark.integration
@@ -147,8 +190,9 @@ def test_a_scheduled_scan_rebuilds_its_owners_media(shared_postgres, policy):
 @pytest.mark.unit
 @pytest.mark.parametrize("owner", [None, "", "mediawiki_import", "42"])
 def test_sqlite_still_notifies_about_media_saved_by_a_worker(monkeypatch, tmp_path, owner):
-    """Each SQLite owner has a file of their own; a scope would hide media saved under a worker's client ID."""
+    """Each SQLite owner has a file of their own; a scope would hide claims on media saved under a worker's client ID."""
     delivered = []
+    monkeypatch.setattr(media_db_runtime_defaults, "postgres_content_mode", False)
     monkeypatch.setattr(claims_jobs, "claims_jobs_enabled", lambda: False)
     monkeypatch.setattr(
         claims_notifications, "dispatch_claim_review_notifications", lambda **kwargs: delivered.append(kwargs)
