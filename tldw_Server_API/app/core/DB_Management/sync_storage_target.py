@@ -6,7 +6,7 @@ import os
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlparse
 from uuid import uuid4
 from weakref import finalize
 
@@ -21,9 +21,27 @@ from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
 SYNC_DB_FILENAME = "Sync_v2.db"
 
 
+_SQLITE_LOWERCASE_QUERY_KEYS = frozenset({"mode", "cache", "immutable", "psow", "nolock"})
+
+
 def is_sqlite_file_uri(location: str) -> bool:
     """Return True when *location* uses SQLite's ``file:`` URI scheme (case-insensitive)."""
     return location.lower().startswith("file:")
+
+
+def canonicalize_sqlite_file_uri(location: str) -> str:
+    """Normalize a SQLite ``file:`` URI so SQLite's case-sensitive parser honors scheme and query flags."""
+    if not is_sqlite_file_uri(location):
+        return location
+    body = location[5:]
+    base, sep, query = body.partition("?")
+    if not sep:
+        return f"file:{base}"
+    normalized_pairs = [
+        (k.lower(), v.lower()) if k.lower() in _SQLITE_LOWERCASE_QUERY_KEYS else (k, v)
+        for k, v in parse_qsl(query, keep_blank_values=True)
+    ]
+    return f"file:{base}?{urlencode(normalized_pairs)}"
 
 
 def _uri_query_lower(query: str) -> dict[str, list[str]]:
@@ -105,7 +123,11 @@ class SyncStorageTarget:
                     and bool(decoded_name)
                     and decoded_name != ":memory:"
                 )
-            uri = self.location if named_shared else f"file:sync_v2_{uuid4().hex}?mode=memory&cache=shared"
+            uri = (
+                canonicalize_sqlite_file_uri(self.location)
+                if named_shared
+                else f"file:sync_v2_{uuid4().hex}?mode=memory&cache=shared"
+            )
             backend = SQLiteBackend(DatabaseConfig(backend_type=self.backend, sqlite_path=uri))
             anchor = sqlite3.connect(uri, uri=True, check_same_thread=False)
             finalize(backend, anchor.close)
@@ -124,7 +146,8 @@ def parse_sync_storage_target(database_url: str, sqlite_path: str, default_path:
         if scheme not in {"sqlite", "file", ""}:
             raise SyncStoreError(f"Unsupported SYNC_V2_DATABASE_URL scheme for Sync v2: {scheme}")
         if scheme == "file":
-            uri_target = SyncStorageTarget(BackendType.SQLITE, database_url, True)
+            canonical_uri = canonicalize_sqlite_file_uri(database_url)
+            uri_target = SyncStorageTarget(BackendType.SQLITE, canonical_uri, True)
             if uri_target.in_memory:
                 return uri_target
         path = unquote(url.path)
@@ -138,10 +161,15 @@ def parse_sync_storage_target(database_url: str, sqlite_path: str, default_path:
                 raise SyncStoreError("Sync v2 SQLite URL path escapes default directory")
             path = joined
         if scheme == "file" and url.query:
-            return SyncStorageTarget(BackendType.SQLITE, f"{Path(path).resolve().as_uri()}?{url.query}", True)
+            canonical_uri = canonicalize_sqlite_file_uri(f"{Path(path).resolve().as_uri()}?{url.query}")
+            return SyncStorageTarget(BackendType.SQLITE, canonical_uri, True)
         return SyncStorageTarget(BackendType.SQLITE, str(path), True)
     if sqlite_path:
-        path = sqlite_path if is_sqlite_file_uri(sqlite_path) else os.path.expanduser(sqlite_path)
+        path = (
+            canonicalize_sqlite_file_uri(sqlite_path)
+            if is_sqlite_file_uri(sqlite_path)
+            else os.path.expanduser(sqlite_path)
+        )
         return SyncStorageTarget(BackendType.SQLITE, path, True)
     return SyncStorageTarget(BackendType.SQLITE, str(default_path), False)
 

@@ -5916,7 +5916,8 @@ class SyncV2Service:
 
             object_versions = {
                 domain: [version for version in versions if domain != "attachment.ref" or version == 2]
-                for domain, versions in adapter_versions_by_domain.items() if domain in OBJECT_RESTORE_DOMAINS
+                for domain, versions in adapter_versions_by_domain.items()
+                if domain in OBJECT_RESTORE_DOMAINS and domain in ranges
             }
             remaining_actions = self.settings.restore_preview_action_limit - planned_action_count
             selected_envelopes = (

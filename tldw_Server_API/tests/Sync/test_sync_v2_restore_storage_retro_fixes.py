@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.DB_Management.notes_deletion_home import (
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.DB_Management.sync_restore_attachments import (
     list_restore_attachment_heads,
+    resolve_restore_attachment_parser,
     restore_attachment_statuses,
 )
 from tldw_Server_API.app.core.DB_Management.sync_storage_target import (
@@ -54,12 +55,18 @@ def test_storage_target_unquotes_file_uri_and_preserves_query_params(tmp_path: P
     "uri",
     [
         "FILE:mem_case?MODE=MEMORY&CACHE=SHARED",
+        "file:mem_case?MODE=MEMORY&CACHE=SHARED",
         "file:?mode=memory&cache=shared",
         "file:/:memory:?cache=shared",
         "file::memory:?cache=shared",
     ],
 )
-def test_memory_uri_detection_is_case_insensitive_and_isolates_anonymous_shared_uris(uri: str) -> None:
+def test_memory_uri_detection_is_case_insensitive_and_isolates_anonymous_shared_uris(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    uri: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
     assert is_sqlite_memory_location(uri) is True
     assert sqlite_file_path(uri) is None
     target = SyncStorageTarget(BackendType.SQLITE, uri, True)
@@ -67,12 +74,16 @@ def test_memory_uri_detection_is_case_insensitive_and_isolates_anonymous_shared_
     backend = target.open_backend()
     try:
         actual = str(backend.config.sqlite_path)
-        if uri.startswith("FILE:mem_case"):
-            assert actual == uri
+        if "mem_case" in uri:
+            assert actual == "file:mem_case?mode=memory&cache=shared"
         else:
             # Anonymous and /:memory: shared URIs are rewritten to unique private memory URIs.
             assert actual.startswith("file:sync_v2_")
             assert actual.endswith("?mode=memory&cache=shared")
+        # Confirm SQLite truly opened an in-memory database and wrote zero files to CWD.
+        db_list = backend.execute("PRAGMA database_list").rows
+        assert db_list and db_list[0]["file"] == ""
+        assert list(tmp_path.iterdir()) == []
     finally:
         backend.get_pool().close_all()
 
@@ -240,6 +251,37 @@ def test_restore_attachment_statuses_deleted_at_null_blob_id_and_upload_id_tiebr
             """
         )
 
+        # Case 4: v2 revision-bound finalized-deleted blob (status='deleted', deleted_at IS NOT NULL)
+        # still reports 'deleted', while stale status='available' with deleted_at IS NOT NULL is excluded.
+        aid_v2_del = "a1111111-1111-4111-8111-111111111111"
+        aid_v2_stale = "a2222222-2222-4222-8222-222222222222"
+        hash_v2_del = "sha256:" + "d" * 64
+        hash_v2_stale = "sha256:" + "e" * 64
+        db.execute(
+            """
+            INSERT INTO sync_blob_objects (
+                blob_id, dataset_id, owner_user_id, attachment_id, payload_hash, content_type, size_bytes,
+                encryption_policy, storage_backend, storage_key, status, created_at, updated_at, deleted_at
+            ) VALUES ('blob-v2-del', 'ds1', 'u1', ?, ?, 'image/png', 10,
+                      'server_trusted_v1', 'local_fs', 'k-v2-del', 'deleted',
+                      '2026-12-01', '2026-12-01', '2026-12-02T00:00:00Z'),
+                     ('blob-v2-stale', 'ds1', 'u1', ?, ?, 'image/png', 10,
+                      'server_trusted_v1', 'local_fs', 'k-v2-stale', 'available',
+                      '2026-12-01', '2026-12-01', '2026-12-02T00:00:00Z')
+            """,
+            (aid_v2_del, hash_v2_del, aid_v2_stale, hash_v2_stale),
+        )
+        db.execute(
+            """
+            INSERT INTO sync_attachment_revision_bindings (
+                dataset_id, attachment_id, attachment_revision, blob_hash, size_bytes,
+                establishing_server_cursor, availability_at_acceptance, resolved_blob_id, created_at
+            ) VALUES ('ds1', ?, 1, ?, 10, 1, 'available', 'blob-v2-del', '2026-12-01'),
+                     ('ds1', ?, 1, ?, 10, 2, 'available', 'blob-v2-stale', '2026-12-01')
+            """,
+            (aid_v2_del, hash_v2_del, aid_v2_stale, hash_v2_stale),
+        )
+
         statuses = restore_attachment_statuses(
             db,
             "ds1",
@@ -250,6 +292,8 @@ def test_restore_attachment_statuses_deleted_at_null_blob_id_and_upload_id_tiebr
                 ("att-null", "hash-null", None),
                 ("att-tie", "hash-a", None),
                 ("att-tie", "hash-z", None),
+                (aid_v2_del, hash_v2_del, 1),
+                (aid_v2_stale, hash_v2_stale, 1),
             ],
         )
         assert ("att-del", "hash-del", None) not in statuses
@@ -257,6 +301,8 @@ def test_restore_attachment_statuses_deleted_at_null_blob_id_and_upload_id_tiebr
         # upload_id DESC selects u-002 -> blob-z (hash-z), not blob-a (hash-a).
         assert ("att-tie", "hash-a", None) not in statuses
         assert statuses[("att-tie", "hash-z", None)] == "available"
+        assert statuses[(aid_v2_del, hash_v2_del, 1)] == "deleted"
+        assert (aid_v2_stale, hash_v2_stale, 1) not in statuses
     finally:
         db.backend.get_pool().close_all()
 
@@ -272,7 +318,7 @@ def test_restore_candidate_ranges_handles_malformed_json_and_null_apply_status_a
             VALUES ('ds1', 'u1', 'personal', 'server_trusted_v1', '2026-12-01', '2026-12-01')
             """
         )
-        # Historical row with malformed routing_metadata_json must not crash restore_candidate_ranges.
+        # Historical pending row with malformed routing_metadata_json must evaluate json_valid without crashing.
         db.execute(
             """
             INSERT INTO sync_envelopes (
@@ -280,7 +326,7 @@ def test_restore_candidate_ranges_handles_malformed_json_and_null_apply_status_a
                 client_envelope_id, server_timestamp, status, apply_status, adapter_version, schema_version,
                 mutation_group_id, mutation_step, mutation_step_count, mutation_plan_hash, routing_metadata_json
             ) VALUES (1, 'ds1', 'server-origin', 'notes.note', 'n1', 'upsert',
-                      'cid-1', '2026-12-01', 'accepted', 'applied', 1, 1, 'mg-1', 0, 1, ?, '{not-json')
+                      'cid-1', '2026-12-01', 'accepted', 'pending', 1, 1, 'mg-1', 0, 1, ?, '{not-json')
             """,
             ("a" * 64,),
         )
@@ -306,13 +352,27 @@ def test_restore_candidate_ranges_handles_malformed_json_and_null_apply_status_a
         heads = db.list_restore_object_heads("ds1", {"notes.note": [1]}, set(), limit=10, max_cursor=1)
         assert [h.entity_id for h in heads] == ["n1"]
 
+        # Seed attachment.ref envelopes at cursors 3 and 4 to verify max_cursor bounds attachment heads too.
+        for seq, eid in ((3, "att-1"), (4, "att-2")):
+            db.execute(
+                """
+                INSERT INTO sync_envelopes (
+                    server_sequence, dataset_id, device_id, domain, entity_id, operation,
+                    client_envelope_id, server_timestamp, status, apply_status, adapter_version, schema_version,
+                    payload_json
+                ) VALUES (?, 'ds1', 'dev1', 'attachment.ref', ?, 'upsert', ?, '2026-12-01',
+                          'accepted', 'applied', 2, 1, ?)
+                """,
+                (seq, eid, f"cid-att-{seq}", json.dumps({"attachment_id": eid, "blob_hash": "h", "parent_object_id": "n1"})),
+            )
+
         # initialize=False initializes _restore_attachment_parser_sql safely without AttributeError.
         lazy_db = SyncDatabase(sqlite_path=tmp_path / "sync.db", initialize=False)
         try:
             assert lazy_db._restore_attachment_parser_sql is None
             assert lazy_db._restore_attachment_parser_checked is False
-            # Also verify list_restore_attachment_heads honors max_cursor.
-            assert list_restore_attachment_heads(lazy_db, "ds1", [2], set(), set(), max_cursor=1) == []
+            bounded_atts = list_restore_attachment_heads(lazy_db, "ds1", [2], set(), set(), max_cursor=3)
+            assert [att.entity_id for att in bounded_atts] == ["att-1"]
         finally:
             lazy_db.backend.get_pool().close_all()
     finally:
@@ -360,3 +420,32 @@ def test_restore_candidate_ranges_handles_malformed_json_and_null_apply_status_a
             legacy_db.restore_candidate_ranges("ds1", {"notes.note": [1]})
     finally:
         legacy_db.backend.get_pool().close_all()
+
+
+def test_resolve_restore_attachment_parser_handles_pg16_and_legacy_modes() -> None:
+    from types import SimpleNamespace
+
+    class _FakePgDB:
+        def __init__(self, responses: list[list[dict]]) -> None:
+            self._responses = list(responses)
+            self._restore_attachment_parser_sql: str | None = None
+            self._restore_attachment_parser_checked = False
+
+        def execute(self, _sql: str, *_args, **_kwargs):
+            return SimpleNamespace(rows=self._responses.pop(0))
+
+    # PG16+ native pg_input_is_valid supported -> caches None.
+    pg16 = _FakePgDB([[{"supported": True}]])
+    assert resolve_restore_attachment_parser(pg16) is None  # type: ignore[arg-type]  # test stub DB
+    assert pg16._restore_attachment_parser_checked is True
+
+    # PG13-15 legacy function installed -> caches schema-qualified name.
+    pg15_ok = _FakePgDB([[{"supported": False}], [{"schema_name": "public", "installed": True}]])
+    assert resolve_restore_attachment_parser(pg15_ok) == "public.sync_restore_attachment_json"  # type: ignore[arg-type]  # test stub DB
+    assert pg15_ok._restore_attachment_parser_checked is True
+
+    # PG13-15 legacy function absent -> raises SyncStoreError without poisoning cache.
+    pg15_missing = _FakePgDB([[{"supported": False}], [{"schema_name": "public", "installed": False}]])
+    with pytest.raises(SyncStoreError, match="sync_restore_attachment_parser_missing"):
+        resolve_restore_attachment_parser(pg15_missing)  # type: ignore[arg-type]  # test stub DB
+    assert pg15_missing._restore_attachment_parser_checked is False

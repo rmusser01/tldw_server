@@ -8,6 +8,7 @@ from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.Sync_Contracts.models import SyncEnvelope
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
 
 from .backends.base import BackendType
 
@@ -89,9 +90,9 @@ def resolve_restore_attachment_parser(db: SyncDatabase, *, connection: Any = Non
         """,
         connection=connection,
     ).rows[0]
-    qualified_name: str | None = (
-        row["schema_name"] + ".sync_restore_attachment_json" if row["installed"] else None
-    )
+    if not row["installed"]:
+        raise SyncStoreError("sync_restore_attachment_parser_missing")
+    qualified_name: str = row["schema_name"] + ".sync_restore_attachment_json"
     db._restore_attachment_parser_sql = qualified_name
     db._restore_attachment_parser_checked = True
     return qualified_name
@@ -283,7 +284,8 @@ def restore_attachment_statuses(
           FROM wanted w CROSS JOIN scope s JOIN sync_attachment_revision_bindings r
             ON r.dataset_id=s.dataset_id AND r.attachment_id=w.attachment_id AND r.attachment_revision=w.revision
           JOIN sync_blob_objects b ON b.dataset_id=s.dataset_id AND b.blob_id=r.resolved_blob_id
-           AND b.payload_hash=r.blob_hash AND b.size_bytes=r.size_bytes AND b.deleted_at IS NULL
+           AND b.payload_hash=r.blob_hash AND b.size_bytes=r.size_bytes
+           AND (b.deleted_at IS NULL OR b.status <> 'available')
            AND (s.owner IS NULL OR b.owner_user_id=s.owner)
     """  # nosec B608 - fixed native JSON table expression, all application values are bound.
     with db.backend.transaction(connection) as conn:

@@ -9499,16 +9499,18 @@ class SyncDatabase:
 
             parse = resolve_restore_attachment_parser(self, connection=connection)
             if parse is None:
-                placement = """pg_catalog.pg_input_is_valid(e.routing_metadata_json, 'jsonb')
-                AND CAST(e.routing_metadata_json AS jsonb) -> '_research_note_placement_v1' = 'true'::jsonb
-                AND CAST(e.routing_metadata_json AS jsonb) ->> 'source' IN ('notes-api', 'research-workspace-note-edit')"""
+                placement = """(CASE WHEN pg_catalog.pg_input_is_valid(e.routing_metadata_json, 'jsonb') THEN
+                (CAST(e.routing_metadata_json AS jsonb) -> '_research_note_placement_v1' = 'true'::jsonb
+                 AND CAST(e.routing_metadata_json AS jsonb) ->> 'source' IN ('notes-api', 'research-workspace-note-edit'))
+                ELSE FALSE END)"""
             else:
-                placement = f"""{parse}(e.routing_metadata_json) -> '_research_note_placement_v1' = 'true'::jsonb
-                AND {parse}(e.routing_metadata_json) ->> 'source' IN ('notes-api', 'research-workspace-note-edit')"""
+                placement = f"""({parse}(e.routing_metadata_json) -> '_research_note_placement_v1' = 'true'::jsonb
+                AND {parse}(e.routing_metadata_json) ->> 'source' IN ('notes-api', 'research-workspace-note-edit'))"""
         else:
-            placement = """json_valid(e.routing_metadata_json)
-                AND json_type(e.routing_metadata_json, '$._research_note_placement_v1') = 'true'
-                AND json_extract(e.routing_metadata_json, '$.source') IN ('notes-api', 'research-workspace-note-edit')"""
+            placement = """(CASE WHEN json_valid(e.routing_metadata_json) THEN
+                (json_type(e.routing_metadata_json, '$._research_note_placement_v1') = 'true'
+                 AND json_extract(e.routing_metadata_json, '$.source') IN ('notes-api', 'research-workspace-note-edit'))
+                ELSE 0 END) = 1"""
         sql = f"""
             WITH allowed(domain, version) AS ({self._restore_key_pairs_sql()})
             SELECT e.domain, MIN(e.server_sequence) AS first_cursor, MAX(e.server_sequence) AS last_cursor,
