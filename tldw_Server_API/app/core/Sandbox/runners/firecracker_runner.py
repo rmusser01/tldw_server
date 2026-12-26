@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 import socket
-import subprocess
+import subprocess  # nosec B404 # Required for operator-configured Firecracker and virtiofsd tools.
 import sys
 import tempfile
 import threading
@@ -25,7 +25,8 @@ from tldw_Server_API.app.core.testing import is_truthy
 
 from ..models import RunPhase, RunSpec, RunStatus
 from ..streams import get_hub
-from .guest_entry import STATUS_FILE, read_guest_exit_code, write_guest_entry
+from .guest_entry import STATUS_FILE, read_guest_exit_code, validate_env_names, write_guest_entry
+from .guest_entry import write_env_file as _write_env_file
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
 _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS = (
@@ -40,7 +41,6 @@ _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS = (
     subprocess.SubprocessError,
 )
 
-_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _truthy(v: str | None) -> bool:
@@ -68,6 +68,14 @@ def _fc_bin() -> str:
 
 def _virtiofsd_bin() -> str:
     return os.getenv("SANDBOX_FC_VIRTIOFSD") or "virtiofsd"
+
+
+def _tool_path(program: str) -> str:
+    """Resolve the host tool before Firecracker changes its working directory."""
+    path = shutil.which(program)
+    if path is None:
+        raise FileNotFoundError(program)
+    return os.path.abspath(path)
 
 
 def _preflight_errors() -> list[str]:
@@ -103,7 +111,10 @@ def firecracker_version() -> str | None:
     if env:
         return env
     try:
-        out = subprocess.check_output([_fc_bin(), "--version"], text=True, timeout=2).strip()
+        out = subprocess.check_output(  # nosec B603 # Operator-selected binary with a fixed version flag.
+            [_tool_path(_fc_bin()), "--version"], text=True, timeout=2
+        )
+        out = out.strip()
         # Example: Firecracker v1.6.0
         parts = out.split()
         for tok in parts:
@@ -242,22 +253,6 @@ def _write_entry_script(workspace: str, command: list[str]) -> None:
     write_guest_entry(workspace, command)
 
 
-def _write_env_file(workspace: str, env: dict[str, str]) -> None:
-    import shlex
-
-    if not env:
-        return
-    lines = []
-    for k, v in env.items():
-        key = str(k).strip()
-        if not _ENV_KEY_RE.fullmatch(key):
-            continue
-        val = str(v).replace("\n", " ")
-        lines.append(f"export {key}={shlex.quote(val)}")
-    if lines:
-        Path(workspace, ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
 def _copy_tree(src: str, dst: str) -> None:
     for root, dirs, files in os.walk(src):
         rel = os.path.relpath(root, src)
@@ -338,6 +333,7 @@ class FirecrackerRunner:
         return True
 
     def start_run(self, run_id: str, spec: RunSpec, session_workspace: str | None = None) -> RunStatus:
+        validate_env_names(spec.env or {})
         if _truthy(os.getenv("TLDW_SANDBOX_FIRECRACKER_FAKE_EXEC")) or not _real_enabled():
             return self._run_fake(run_id, spec)
         # Real mode preflight
@@ -391,11 +387,12 @@ class FirecrackerRunner:
             _write_entry_script(workspace, list(spec.command or []))
 
             api_sock = os.path.join(run_dir, "fc.sock")
-            fc_proc = subprocess.Popen([
-                _fc_bin(),
-                "--api-sock",
-                api_sock,
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=run_dir)
+            fc_proc = subprocess.Popen(  # nosec B603 # Resolved host tool and server-generated socket path.
+                [_tool_path(_fc_bin()), "--api-sock", api_sock],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                cwd=run_dir,
+            )
             with self._active_lock:
                 self._active_processes[run_id] = [fc_proc]
 
@@ -429,11 +426,11 @@ class FirecrackerRunner:
 
             if _virtiofs_enabled():
                 vfs_sock = os.path.join(run_dir, "virtiofs.sock")
-                virtiofs_proc = subprocess.Popen([
-                    _virtiofsd_bin(),
-                    "--socket-path", vfs_sock,
-                    "-o", f"source={workspace}",
-                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                virtiofs_proc = subprocess.Popen(  # nosec B603 # Resolved host tool and server-generated paths.
+                    [_tool_path(_virtiofsd_bin()), "--socket-path", vfs_sock, "-o", f"source={workspace}"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
                 with self._active_lock:
                     self._active_processes[run_id].append(virtiofs_proc)
                 _fc_api_request(api_sock, "PUT", "/fs", {

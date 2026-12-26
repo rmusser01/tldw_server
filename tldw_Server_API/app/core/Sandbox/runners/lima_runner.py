@@ -4,14 +4,12 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 # Required for the host limactl CLI.
 import tempfile
 import threading
 import time
 from datetime import datetime
-from pathlib import Path
 
 from loguru import logger
 
@@ -22,7 +20,7 @@ from ..lima_image import resolve_lima_image
 from ..models import RunPhase, RunSpec, RunStatus, RuntimeType
 from ..runtime_capabilities import RuntimePreflightResult
 from ..streams import get_hub
-from .guest_entry import write_guest_entry
+from .guest_entry import guest_env, validate_env_names, write_env_file, write_guest_entry
 from .lima_enforcer import build_lima_enforcer
 from .resource_limits import collect_runner_artifacts, log_limit_counters
 
@@ -45,7 +43,6 @@ _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS = (
     subprocess.SubprocessError,
 )
 
-_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _truthy(v: str | None) -> bool:
@@ -60,15 +57,23 @@ def lima_available() -> bool:
     return shutil.which("limactl") is not None
 
 
+def _run_limactl(*args: str, timeout: int, check: bool = False) -> subprocess.CompletedProcess[str]:
+    """Run the resolved host tool with a fixed timeout and separate arguments."""
+    path = shutil.which("limactl")
+    if path is None:
+        raise FileNotFoundError("limactl")
+    return subprocess.run(  # nosec B603 # Resolved limactl with separate arguments and no host shell.
+        [os.path.abspath(path), *args], capture_output=True, text=True, timeout=timeout, check=check,
+    )
+
+
 def lima_version() -> str | None:
     """Get Lima version string."""
     env = os.getenv("TLDW_SANDBOX_LIMA_VERSION")
     if env:
         return env
     try:
-        out = subprocess.check_output(
-            ["limactl", "version"], text=True, timeout=5
-        ).strip()
+        out = _run_limactl("version", timeout=5, check=True).stdout.strip()
         # Output might be like "limactl version 0.20.0" or just "0.20.0"
         parts = out.split()
         for tok in parts:
@@ -133,7 +138,7 @@ def _generate_lima_config(
 
     # Add environment variables
     if env:
-        config["env"] = {k: str(v).replace("\n", " ") for k, v in env.items()}
+        config["env"] = guest_env(env)
 
     # Remove None values
     config = {k: v for k, v in config.items() if v is not None}
@@ -212,21 +217,13 @@ class LimaRunner:
         if not vm_name:
             return False
         try:
-            stopped = subprocess.run(
-                ["limactl", "stop", vm_name], check=False, timeout=30, capture_output=True,
-            )
+            stopped = _run_limactl("stop", vm_name, timeout=30)
             if stopped.returncode != 0:
                 return False
-            # Owned VM identifier passed as argv; no shell interpolation.
-            state = subprocess.run(  # nosec B603, B607
-                ["limactl", "list", vm_name, "--json"], check=True,
-                timeout=5, capture_output=True, text=True,
-            )
+            state = _run_limactl("list", vm_name, "--json", check=True, timeout=5)
             if str(json.loads(state.stdout).get("status", "")).lower() != "stopped":
                 return False
-            deleted = subprocess.run(
-                ["limactl", "delete", vm_name, "-f"], check=False, timeout=30, capture_output=True,
-            )
+            deleted = _run_limactl("delete", vm_name, "-f", timeout=30)
             if deleted.returncode != 0:
                 return False
         except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
@@ -243,7 +240,8 @@ class LimaRunner:
         self, run_id: str, spec: RunSpec, session_workspace: str | None = None
     ) -> RunStatus:
         """Execute a run in a Lima VM."""
-        logger.debug(f"LimaRunner.start_run called with spec: {spec}")
+        validate_env_names(spec.env or {})
+        logger.debug("LimaRunner.start_run called for run_id={}", run_id)
 
         # Fake mode for tests/CI without Lima
         if lima_fake_execution():
@@ -417,13 +415,8 @@ class LimaRunner:
         try:
             # Create the VM
             logger.info(f"Creating Lima VM: {vm_name}")
-            create_result = subprocess.run(
-                ["limactl", "create", "--name", vm_name, config_path],
-                capture_output=True,
-                text=True,
-                timeout=300,  # 5 minute timeout for VM creation (includes image download)
-            )
-
+            # Creation may include an image download.
+            create_result = _run_limactl("create", "--name", vm_name, config_path, timeout=300)
             if create_result.returncode != 0:
                 raise RuntimeError(
                     f"limactl create failed: {create_result.stderr or create_result.stdout}"
@@ -431,20 +424,13 @@ class LimaRunner:
 
             # Start the VM
             logger.info(f"Starting Lima VM: {vm_name}")
-            start_result = subprocess.run(
-                ["limactl", "start", vm_name],
-                capture_output=True,
-                text=True,
-                timeout=120,  # 2 minute timeout for VM start
-            )
-
+            start_result = _run_limactl("start", vm_name, timeout=120)
             if start_result.returncode != 0:
                 raise RuntimeError(
                     f"limactl start failed: {start_result.stderr or start_result.stdout}"
                 )
 
             # Execute the command in the VM
-            " ".join(f"'{x}'" for x in list(spec.command))
             shell_cmd = "cd /workspace && chmod +x entry.sh && ./entry.sh"
 
             timeout_sec = int(spec.timeout_sec or 300)
@@ -460,11 +446,8 @@ class LimaRunner:
 
             # Execute via limactl shell
             logger.info(f"Executing command in Lima VM: {vm_name}")
-            exec_result = subprocess.run(
-                ["limactl", "shell", vm_name, "--workdir", "/workspace", "/bin/sh", "-c", shell_cmd],
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec,
+            exec_result = _run_limactl(
+                "shell", vm_name, "--workdir", "/workspace", "/bin/sh", "-c", shell_cmd, timeout=timeout_sec,
             )
 
             exit_code = exec_result.returncode
@@ -507,20 +490,10 @@ class LimaRunner:
                     log_thread.join(timeout=2)
             # Cleanup: stop and delete VM
             with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
-                subprocess.run(
-                    ["limactl", "stop", vm_name],
-                    check=False,
-                    timeout=30,
-                    capture_output=True,
-                )
+                _run_limactl("stop", vm_name, timeout=30)
 
             with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
-                subprocess.run(
-                    ["limactl", "delete", vm_name, "-f"],
-                    check=False,
-                    timeout=30,
-                    capture_output=True,
-                )
+                _run_limactl("delete", vm_name, "-f", timeout=30)
 
             # Cleanup run directory
             with contextlib.suppress(_LIMA_RUNNER_NONCRITICAL_EXCEPTIONS):
@@ -588,22 +561,7 @@ class LimaRunner:
         # Retain one extra byte so the host can detect truncation.
         write_guest_entry(workspace, command, stored_log_bytes=LimaRunner._max_log_bytes() + 1)
 
-    @staticmethod
-    def _write_env_file(workspace: str, env: dict[str, str]) -> None:
-        """Write environment variables to a file for sourcing in the VM."""
-        import shlex
-
-        if not env:
-            return
-        lines = []
-        for k, v in env.items():
-            key = str(k).strip()
-            if not _ENV_KEY_RE.fullmatch(key):
-                continue
-            val = str(v).replace("\n", " ")
-            lines.append(f"export {key}={shlex.quote(val)}")
-        if lines:
-            Path(workspace, ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_env_file = staticmethod(write_env_file)
 
     @staticmethod
     def _tail_log(run_id: str, log_path: str, stop_flag: dict[str, bool]) -> None:
