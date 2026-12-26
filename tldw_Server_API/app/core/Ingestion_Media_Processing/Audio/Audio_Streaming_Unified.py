@@ -25,12 +25,11 @@ import sys
 import tempfile
 import time
 from abc import ABC, abstractmethod
-from collections import deque
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
-from uuid import uuid4
 
 import numpy as np
 from fastapi import WebSocketDisconnect
@@ -38,6 +37,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Audio.streaming_exceptions import QuotaExceeded
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -60,6 +60,7 @@ from .Audio_Transcription_Nemo import (
     transcribe_with_canary,
     transcribe_with_parakeet,
 )
+from .streaming_diarization import DiarizationWindow, ReplayAudio, write_window
 from .ws_control_protocol import WSControlProtocolConfig, WSControlSession
 
 try:  # pragma: no cover - optional on non-macOS or minimal test envs
@@ -839,7 +840,7 @@ class SileroTurnDetector:
 
 
 class StreamingDiarizer:
-    """Best-effort wrapper to reuse the offline DiarizationService during streaming."""
+    """Label a rolling window while preserving the complete session's interval map."""
 
     def __init__(
         self,
@@ -849,82 +850,108 @@ class StreamingDiarizer:
         storage_dir: Optional[str] = None,
         num_speakers: Optional[int] = None,
     ) -> None:
-        """
-        Initialize the streaming diarizer used to collect audio and produce speaker-aligned segments.
-
-        Parameters:
-            sample_rate (int): Audio sample rate in Hz used for buffering and diarization. Defaults to 16000 when falsy.
-            store_audio (bool): If True, persist the combined audio to disk when finalizing diarization.
-            storage_dir (Optional[str]): Untrusted directory name hint for persisted audio. Sanitized to a safe subdirectory under system temp; absolute paths and path traversal attempts are constrained to basename only.
-            num_speakers (Optional[int]): Optional hint for the expected number of speakers; passed to the underlying diarization service when available.
-        """
         self.sample_rate = int(sample_rate or 16000)
         self.store_audio = bool(store_audio)
         self.storage_dir = _safe_temp_subdir(storage_dir)
         self.num_speakers = num_speakers
-        self._audio_chunks: list[np.ndarray] = []
-        self._transcript_segments: list[dict[str, Any]] = []
-        self._mapping: dict[int, dict[str, Any]] = {}
-        self._last_result: dict[str, Any] = {}
-        self._dirty = False
-        self._persist_path: Optional[Path] = None
-        self._persist_method: Optional[str] = None  # 'soundfile' | 'scipy' | 'wave' | None
+        self._window = DiarizationWindow(self.sample_rate)
+        self._replay: Optional[ReplayAudio] = None
         self._lock = asyncio.Lock()
-        self._service = None
+        self._service: Optional[DiarizationService] = None
         self.available = False
         self._service_checked = False
         self._service_error: Optional[str] = None
 
     async def label_segment(self, audio_np: np.ndarray, segment_meta: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """Append audio/transcript and return the speaker for the latest segment."""
-        if not await self._ensure_service():
-            return None
+        """Keep the window and its temporary files owned until inference actually exits."""
         async with self._lock:
-            self._audio_chunks.append(np.array(audio_np, copy=True))
-            self._transcript_segments.append({
-                "start": float(segment_meta.get("segment_start") or segment_meta.get("chunk_start") or 0.0),
-                "end": float(segment_meta.get("segment_end") or segment_meta.get("chunk_end") or 0.0),
-                "text": segment_meta.get("text", ""),
-                "segment_id": int(segment_meta.get("segment_id", 0)),
-            })
-            self._dirty = True
-            mapping = await self._ensure_mapping()
-            segment_id = int(segment_meta.get("segment_id", 0))
-            return mapping.get(segment_id)
+            if not await self._ensure_service():
+                return None
+            return await await_owned_worker(asyncio.to_thread(self._label_sync, audio_np, segment_meta))
+
+    def _label_sync(self, samples: np.ndarray, meta: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Remove decoder overlap, then classify only the bounded live context."""
+        if self._service is None:
+            return None
+        segment_id = int(meta.get("segment_id") or 0)
+        start = meta.get("segment_start")
+        start = float(start if start is not None else meta.get("chunk_start") or 0.0)
+        chunk_start = meta.get("chunk_start")
+        if chunk_start is not None:
+            skip = max(0, round((start - float(chunk_start)) * self.sample_rate))
+            samples = samples[skip:]
+        if not samples.size:
+            return None
+        end = float(meta.get("segment_end") or meta.get("chunk_end") or start + samples.size / self.sample_rate)
+        block = self._window.limit // 2
+        durations: Counter[int] = Counter()
+        for offset in range(0, samples.size, block):
+            part = np.asarray(samples[offset:offset + block], dtype=np.float32)
+            if self.store_audio:
+                try:
+                    if self._replay is None:
+                        self._replay = ReplayAudio(self.sample_rate, self.storage_dir)
+                    self._replay.append(part)
+                except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as exc:
+                    self._disable_persistence(exc)
+            transcripts = self._window.append(part, segment_id, meta.get("text", ""))
+            try:
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "window.wav"
+                    write_window(path, self._window.samples, self.sample_rate)
+                    result = self._service.diarize(
+                        str(path), transcription_segments=transcripts, num_speakers=self.num_speakers,
+                    )
+                speaker = self._window.identify(result or {})
+                if speaker is not None:
+                    durations[speaker] += part.size
+            except DiarizationError as err:
+                logger.error("Streaming diarizer failed: {}", err)
+                self.available = False
+                return None
+            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as exc:
+                logger.exception("Streaming diarizer unexpected error: {}", exc)
+                return None
+        speaker = durations.most_common(1)[0][0] if durations else None
+        return self._window.record(segment_id, speaker, start, end)
+
+    def _disable_persistence(self, error: Exception) -> None:
+        """Keep live labeling available if the optional replay store fails."""
+        logger.warning("Audio persistence unavailable: {}", error)
+        if self._replay is not None:
+            self._replay.close()
+            self._replay = None
+        self.store_audio = False
 
     async def finalize(self) -> tuple[dict[int, dict[str, Any]], Optional[str], Optional[list[dict[str, Any]]]]:
-        """Ensure latest mapping is available and optionally persist audio."""
-        if not await self._ensure_service():
-            return {}, None, None
+        """Return all finalized labels without reprocessing the audio prefix."""
         async with self._lock:
-            self._dirty = True
-            mapping = await self._ensure_mapping()
+            if not self._window.mapping:
+                return {}, None, None
             audio_path = None
-            if self.store_audio and self._audio_chunks:
-                audio_path = await self._persist_audio()
-            speakers = self._last_result.get("speakers")
-            return mapping, audio_path, speakers
+            if self._replay is not None:
+                try:
+                    audio_path = await await_owned_worker(asyncio.to_thread(self._replay.publish))
+                except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as exc:
+                    self._disable_persistence(exc)
+            return self._window.mapping.copy(), audio_path, self._window.speakers()
 
     async def reset(self) -> None:
-        """
-        Clear all buffered audio, transcripts, and diarization state, and reset persistence metadata.
-
-        This empties the internal audio chunk and transcript segment buffers, clears any computed speaker mapping, resets the last result and dirty flag, and clears persistence path and method so the diarizer returns to an initial state.
-        """
+        """Discard temporary PCM and live identity state, retaining committed WAVs."""
         async with self._lock:
-            self._audio_chunks.clear()
-            self._transcript_segments.clear()
-            self._mapping.clear()
-            self._last_result = {}
-            self._dirty = False
-            self._persist_path = None
-            self._persist_method = None
+            self._window = DiarizationWindow(self.sample_rate)
+            if self._replay is not None:
+                replay, self._replay = self._replay, None
+                await await_owned_worker(asyncio.to_thread(replay.close))
 
     async def close(self) -> None:
-        """
-        Close the diarizer, clear buffered audio and transcripts, and release any held resources.
-        """
+        """Clear all per-session streaming state."""
         await self.reset()
+
+    @property
+    def persistence_method(self) -> Optional[str]:
+        """Report the WAV writer used during the most recent commit."""
+        return self._replay.method if self._replay is not None else None
 
     async def ensure_ready(self) -> bool:
         """Public helper to eagerly initialize the diarization backend."""
@@ -939,9 +966,8 @@ class StreamingDiarizer:
             self.available = False
             self._service = None
             return False
-        loop = asyncio.get_running_loop()
         try:
-            service = await loop.run_in_executor(None, DiarizationService)
+            service = await await_owned_worker(asyncio.to_thread(DiarizationService))
             is_available = bool(getattr(service, "is_available", True))
             if not is_available:
                 logger.warning("Streaming diarizer dependencies missing; disabling diarization.")
@@ -957,190 +983,6 @@ class StreamingDiarizer:
             self._service = None
             self._service_error = str(exc)
             return False
-
-    async def _ensure_mapping(self) -> dict[int, dict[str, Any]]:
-        if not await self._ensure_service():
-            return {}
-        if not self._dirty:
-            return self._mapping
-        loop = asyncio.get_running_loop()
-        mapping = await loop.run_in_executor(None, self._run_alignment_sync)
-        if mapping is not None:
-            self._mapping = mapping
-            self._dirty = False
-        return self._mapping
-
-    def _run_alignment_sync(self) -> Optional[dict[int, dict[str, Any]]]:
-        if not self._service or not self._audio_chunks:
-            return {}
-        combined = self._combined_audio()
-        if combined.size == 0:
-            return {}
-        tmp_path = None
-        try:
-            tmp_path = self._write_temp_wav(combined)
-            transcripts = [
-                {
-                    "start": seg["start"],
-                    "end": seg["end"],
-                    "text": seg.get("text", ""),
-                    "segment_id": seg["segment_id"],
-                }
-                for seg in self._transcript_segments
-            ]
-            result = self._service.diarize(
-                str(tmp_path),
-                transcription_segments=transcripts,
-                num_speakers=self.num_speakers,
-            )
-            self._last_result = result or {}
-            segments = self._last_result.get("segments", []) or transcripts
-            mapping: dict[int, dict[str, Any]] = {}
-            for seg in segments:
-                seg_id = seg.get("segment_id") or seg.get("id")
-                if seg_id is None:
-                    continue
-                mapping[int(seg_id)] = {
-                    "speaker_id": seg.get("speaker_id"),
-                    "speaker_label": seg.get("speaker_label"),
-            }
-            return mapping
-        except DiarizationError as err:
-            logger.error(f"Streaming diarizer failed: {err}")
-            self.available = False
-            return {}
-        except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as exc:
-            logger.exception("Streaming diarizer unexpected error: {}", exc)
-            return {}
-        finally:
-            if tmp_path:
-                with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
-                    Path(tmp_path).unlink(missing_ok=True)
-
-    def _combined_audio(self) -> np.ndarray:
-        if not self._audio_chunks:
-            return np.zeros(0, dtype=np.float32)
-        if len(self._audio_chunks) == 1:
-            return np.array(self._audio_chunks[0], copy=True)
-        return np.concatenate(self._audio_chunks)
-
-    def _write_temp_wav(self, audio_np: np.ndarray) -> Path:
-        """
-        Write a temporary WAV file from a mono audio NumPy array and return its filesystem path.
-
-        Parameters:
-            audio_np (np.ndarray): 1-D NumPy array of audio samples, expected in float32 range [-1.0, 1.0]; the method will convert to an appropriate PCM format if needed.
-
-        Returns:
-            Path: Filesystem path to the created temporary WAV file.
-        """
-        tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-        tmp_path = Path(tmp.name)
-        tmp.close()
-        # Prefer soundfile; fall back to scipy.io.wavfile or wave if unavailable
-        try:
-            import soundfile as sf  # type: ignore
-            sf.write(str(tmp_path), audio_np, self.sample_rate)
-        except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as sf_err:
-            logger.warning(f"soundfile unavailable for temp WAV write: {sf_err}; falling back")
-            # Try scipy
-            try:
-                from scipy.io import wavfile  # type: ignore
-                # Convert float32 [-1,1] to int16 for scipy
-                pcm16 = np.clip(audio_np, -1.0, 1.0)
-                pcm16 = (pcm16 * 32767.0).astype(np.int16)
-                wavfile.write(str(tmp_path), self.sample_rate, pcm16)
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as scipy_err:
-                logger.warning(f"scipy.io.wavfile write failed: {scipy_err}; using wave module")
-                # Fallback to wave module (int16 PCM)
-                import wave
-                pcm16 = np.clip(audio_np, -1.0, 1.0)
-                pcm16 = (pcm16 * 32767.0).astype(np.int16)
-                with wave.open(str(tmp_path), 'wb') as wf:
-                    wf.setnchannels(1)
-                    wf.setsampwidth(2)
-                    wf.setframerate(self.sample_rate)
-                    wf.writeframes(pcm16.tobytes())
-        return tmp_path
-
-    async def _persist_audio(self) -> Optional[str]:
-        """
-        Run the synchronous audio persistence routine in a thread executor and return the persisted file path if any.
-
-        Returns:
-            persisted_path (Optional[str]): Path to the persisted audio file if persistence succeeded, `None` if no file was written.
-        """
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._persist_audio_sync)
-
-    def _persist_audio_sync(self) -> Optional[str]:
-        """
-        Persist the currently buffered audio to a WAV file using the best available backend.
-
-        Attempts to write the concatenated buffered audio to disk (preferred backends tried in order: soundfile, scipy.io.wavfile, wave). On success sets self._persist_path to the file path and self._persist_method to the backend used and returns the file path as a string. If no audio is buffered or all backends fail, sets self._persist_method to None and returns `None`.
-
-        Returns:
-            str or None: Absolute path to the persisted WAV file on success, `None` if no audio was written.
-        """
-        audio_np = self._combined_audio()
-        if audio_np.size == 0:
-            return None
-        out_dir = self.storage_dir or Path(tempfile.gettempdir())
-        out_dir.mkdir(parents=True, exist_ok=True)
-        if not self._persist_path:
-            filename = f"stream_{uuid4().hex}.wav"
-            self._persist_path = out_dir / filename
-        # Prefer soundfile; fall back to scipy.io.wavfile or wave if unavailable
-        try:
-            try:
-                import soundfile as sf  # type: ignore
-                sf.write(str(self._persist_path), audio_np, self.sample_rate)
-                self._persist_method = "soundfile"
-                return str(self._persist_path)
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as sf_err:
-                logger.warning(f"soundfile unavailable for persistence: {sf_err}; falling back")
-                try:
-                    from scipy.io import wavfile  # type: ignore
-                    pcm16 = np.clip(audio_np, -1.0, 1.0)
-                    pcm16 = (pcm16 * 32767.0).astype(np.int16)
-                    wavfile.write(str(self._persist_path), self.sample_rate, pcm16)
-                    self._persist_method = "scipy"
-                    return str(self._persist_path)
-                except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as scipy_err:
-                    logger.warning(f"scipy.io.wavfile persistence failed: {scipy_err}; using wave module")
-                    try:
-                        import wave
-                        pcm16 = np.clip(audio_np, -1.0, 1.0)
-                        pcm16 = (pcm16 * 32767.0).astype(np.int16)
-                        with wave.open(str(self._persist_path), 'wb') as wf:
-                            wf.setnchannels(1)
-                            wf.setsampwidth(2)
-                            wf.setframerate(self.sample_rate)
-                            wf.writeframes(pcm16.tobytes())
-                        self._persist_method = "wave"
-                        return str(self._persist_path)
-                    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as wave_err:
-                        logger.warning(f"wave module persistence failed: {wave_err}")
-                        self._persist_method = None
-                        # Disable further attempts to persist for this session
-                        self.store_audio = False
-                        return None
-        except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as persist_err:
-            logger.error(f"Audio persistence failed: {persist_err}")
-            self._persist_method = None
-            # Disable further attempts to persist for this session
-            self.store_audio = False
-            return None
-
-    @property
-    def persistence_method(self) -> Optional[str]:
-        """
-        Name of the audio persistence backend selected for writing WAV files.
-
-        Returns:
-            persistence_backend (Optional[str]): The backend identifier (`'soundfile'`, `'scipy'`, or `'wave'`) if a persistence writer was selected, or `None` if no persistence backend is available.
-        """
-        return self._persist_method
 
 
 _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS = _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS + (
@@ -3339,7 +3181,7 @@ async def handle_unified_websocket(
                 return False
 
             audio_np = result.pop("_audio_chunk", None)
-            if audio_np is not None and diarizer:
+            if audio_np is not None and diarizer and result.get("is_final", result.get("type") != "partial"):
                 try:
                     speaker_info = await diarizer.label_segment(
                         audio_np,
