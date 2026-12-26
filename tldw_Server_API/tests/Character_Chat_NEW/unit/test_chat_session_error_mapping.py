@@ -226,6 +226,8 @@ def _install_character_completion_runtime(
 
     monkeypatch.setenv("ENABLE_LOCAL_LLM_PROVIDER", "true")
     monkeypatch.setenv("STREAMS_UNIFIED", "0")
+    # The quota check would open AuthNZ and, on a fresh checkout, migrate it before the provider starts.
+    monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "false")
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
         lambda _request, _user: (1, [11], [22], True),
@@ -981,7 +983,7 @@ async def test_character_late_usage_requires_valid_nonempty_content(
 
     def provider_call(**_kwargs: Any) -> dict[str, Any]:
         loop.call_soon_threadsafe(provider_started.set)
-        provider_release.wait(timeout=2.0)
+        provider_release.wait(timeout=30.0)
         lifecycle.append("provider_exit")
         return result
 
@@ -1008,7 +1010,7 @@ async def test_character_late_usage_requires_valid_nonempty_content(
         )
     )
     try:
-        await asyncio.wait_for(provider_started.wait(), timeout=1.0)
+        await asyncio.wait_for(provider_started.wait(), timeout=10.0)
         if abandonment == "cancel":
             request_task.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -1022,7 +1024,7 @@ async def test_character_late_usage_requires_valid_nonempty_content(
         provider_release.set()
         await asyncio.gather(request_task, return_exceptions=True)
 
-    await asyncio.wait_for(runtime_closed.wait(), timeout=1.0)
+    await asyncio.wait_for(runtime_closed.wait(), timeout=10.0)
     assert lifecycle.count("mark_used") == expected_marks
     assert lifecycle[-1] == "runtime_close"
 

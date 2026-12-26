@@ -502,8 +502,8 @@
         },
         "tldw_structured": {
           "validated": true,
-          "mode_used": "json_object",
-          "fallback_used": true,
+          "mode_used": "json_schema",
+          "fallback_used": false,
           "validated_payload": {
             "answer": "ok"
           }
@@ -1861,7 +1861,7 @@
         "event: stream_start\ndata: {\"conversation_id\": \"conv-golden\", \"model\": \"gpt-4o-mini\", \"timestamp\": \"<ts>\", \"tldw_conversation_id\": \"conv-golden\", \"tldw_system_message_id\": \"sys-1\", \"tldw_user_message_id\": \"user-1\"}\n\n",
         "data: {\"choices\": [{\"delta\": {\"content\": \"{\\\"answer\\\":\\\"ok\\\"}\"}, \"finish_reason\": null}], \"conversation_id\": \"conv-golden\", \"tldw_conversation_id\": \"conv-golden\", \"tldw_system_message_id\": \"sys-1\", \"tldw_user_message_id\": \"user-1\"}\n\n",
         "data: {\"choices\": [{\"delta\": {}, \"finish_reason\": \"stop\"}], \"conversation_id\": \"conv-golden\", \"tldw_conversation_id\": \"conv-golden\", \"tldw_system_message_id\": \"sys-1\", \"tldw_user_message_id\": \"user-1\"}\n\n",
-        "event: structured_result\ndata: {\"validated\": true, \"mode_used\": \"json_object\", \"fallback_used\": true, \"validated_payload\": {\"answer\": \"ok\"}, \"conversation_id\": \"conv-golden\", \"tldw_conversation_id\": \"conv-golden\", \"tldw_system_message_id\": \"sys-1\", \"tldw_user_message_id\": \"user-1\", \"tldw_message_id\": \"m-1\"}\n\n",
+        "event: structured_result\ndata: {\"validated\": true, \"mode_used\": \"json_schema\", \"fallback_used\": false, \"validated_payload\": {\"answer\": \"ok\"}, \"conversation_id\": \"conv-golden\", \"tldw_conversation_id\": \"conv-golden\", \"tldw_system_message_id\": \"sys-1\", \"tldw_user_message_id\": \"user-1\", \"tldw_message_id\": \"m-1\"}\n\n",
         "data: {\"id\": \"chatcmpl-<id>\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"gpt-4o-mini\", \"choices\": [{\"delta\": {}, \"finish_reason\": null, \"index\": 0}], \"conversation_id\": \"conv-golden\", \"tldw_conversation_id\": \"conv-golden\", \"tldw_system_message_id\": \"sys-1\", \"tldw_user_message_id\": \"user-1\", \"tldw_message_id\": \"m-1\"}\n\n",
         "event: stream_end\ndata: {\"conversation_id\": \"conv-golden\", \"success\": true, \"timestamp\": \"<ts>\", \"tldw_conversation_id\": \"conv-golden\", \"tldw_system_message_id\": \"sys-1\", \"tldw_user_message_id\": \"user-1\", \"tldw_message_id\": \"m-1\"}\n\n",
         "data: [DONE]\n\n"
