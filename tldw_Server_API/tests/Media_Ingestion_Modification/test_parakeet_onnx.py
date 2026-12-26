@@ -873,11 +873,11 @@ class TestParakeetONNX:
         'tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.'
         'Audio_Transcription_Parakeet_ONNX.load_parakeet_onnx_model'
     )
-    def test_upstream_bundle_chunking_respects_middle_merge(
+    def test_upstream_bundle_middle_merge_keeps_all_chunk_text(
         self,
         mock_load_model: MagicMock,
     ) -> None:
-        """Upstream bundle chunking should use the single-session middle trim."""
+        """Chunks do not overlap, so no recognised text may be trimmed."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Parakeet_ONNX import (
             transcribe_with_parakeet_onnx,
         )
@@ -893,7 +893,7 @@ class TestParakeetONNX:
                 self.calls.append((waveform.shape, sample_rate))
                 return self.transcripts[len(self.calls) - 1]
 
-        bundle = FakeUpstreamBundle(["abcde", "fghij", "klmno", "pqrst"])
+        bundle = FakeUpstreamBundle(["abcde", "fghij", "klmno"])
         tokenizer = MagicMock()
         mock_load_model.return_value = (bundle, tokenizer)
         audio_data = np.ones(25, dtype=np.float32)
@@ -906,8 +906,9 @@ class TestParakeetONNX:
             merge_algo="middle",
         )
 
-        assert result == "abcde ghij lmno qrst"
-        assert len(bundle.calls) == 4
+        assert result == "abcde fghij klmno"
+        assert sum(shape[0] for shape, _rate in bundle.calls) == len(audio_data)
+        assert len(bundle.calls) == 3
 
     def test_preprocessing(self):
 
@@ -982,8 +983,8 @@ class TestParakeetONNX:
         assert len(chunk_callbacks) > 0  # Callbacks were triggered
 
         # Verify chunks were processed
-        expected_chunks = int(np.ceil(duration / 25.0))  # 30s chunks with 5s overlap
-        assert len(chunk_callbacks) >= expected_chunks - 1
+        # No chunk is longer than 30 s, and each ends in its last 5 s.
+        assert np.ceil(duration / 30.0) <= len(chunk_callbacks) <= np.ceil(duration / 25.0)
 
     def test_merge_algorithms(self):
 

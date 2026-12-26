@@ -942,7 +942,8 @@ def transcribe_with_parakeet(
         sample_rate: Sample rate of the audio
         variant: Model variant to use ('standard', 'onnx', 'mlx')
         chunk_duration: Duration in seconds for chunking long audio (None = no chunking)
-        overlap_duration: Overlap between chunks in seconds (default 15.0)
+        overlap_duration: Overlap between chunks in seconds (default 15.0). The
+            'onnx' variant searches this much of each chunk's end for a pause instead.
         chunk_callback: Callback function for chunk progress (current, total)
 
     Returns:
@@ -1095,7 +1096,8 @@ def transcribe_with_nemo(
             639-1 code) or None to rely on model defaults. For Parakeet this
             parameter is currently ignored.
         chunk_duration: Duration in seconds for chunking long audio (None = no chunking)
-        overlap_duration: Overlap between chunks in seconds (default 15.0)
+        overlap_duration: Overlap between chunks in seconds (default 15.0). The
+            'onnx' variant searches this much of each chunk's end for a pause instead.
         chunk_callback: Callback function for chunk progress (current, total)
 
     Returns:
