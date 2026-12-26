@@ -300,7 +300,8 @@ async def test_register_user_system_provisioning_bypasses_disabled_registration_
     assert payload["is_verified"] is True
     assert payload["registration_code_id"] is None
     assert conn.committed is False
-    assert conn.create_savepoint.await_count == conn.release_savepoint.await_count == 2
+    # Only the audit write is optional; password history must fail the registration.
+    assert conn.create_savepoint.await_count == conn.release_savepoint.await_count == 1
     assert conn.membership_inserted is True
     assert not any("from registration_codes" in query for query, _ in conn.execute_calls)
     assert any("lower(previous_email)" in q for q, _ in conn.execute_calls)
@@ -319,7 +320,8 @@ async def test_register_user_postgres_persists_role_membership_before_returning(
     )
 
     assert payload["user_id"] == 31
-    assert conn.savepoint.start.await_count == conn.savepoint.commit.await_count == 2
+    # Only the audit write is optional; password history must fail the registration.
+    assert conn.savepoint.start.await_count == conn.savepoint.commit.await_count == 1
     assert payload["role"] == "user"
     assert conn.membership_inserted is True
     assert any("select id from roles where name = $1" in query for query, _ in conn.fetchval_calls)

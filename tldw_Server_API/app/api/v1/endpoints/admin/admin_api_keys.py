@@ -247,7 +247,7 @@ async def admin_delete_virtual_key(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> MessageResponse:
     """Delete (revoke) a virtual API key for the given user (admin)."""
-    await admin_api_keys_service.revoke_user_api_key(principal, user_id, key_id)
+    await admin_api_keys_service.revoke_user_api_key(principal, user_id, key_id, virtual_only=True)
     return MessageResponse(message=f"Virtual key {key_id} revoked")
 
 

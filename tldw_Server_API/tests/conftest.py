@@ -16,11 +16,14 @@ pytest_plugins = [
     "tldw_Server_API.tests._plugins.settings_cache_teardown",
 ]
 
+import atexit
 from collections.abc import Callable
 import os
 from collections.abc import Iterator
 from pathlib import Path
+import shutil
 import sys
+import tempfile
 try:
     # Ensure tests see provider keys from the canonical location
     # Load once at collection time, without overriding explicit env
@@ -56,6 +59,19 @@ os.environ["AUTH_MODE"] = "single_user"
 # Ensure a deterministic default AuthNZ DB for baseline restores.
 # Tests that need Postgres must override DATABASE_URL explicitly.
 os.environ.setdefault("DATABASE_URL", "sqlite:///./Databases/users.db")
+# Unpatched code defaults these to databases inside the checkout. Tests write to them, so keep
+# them out of the developer's real data. xdist workers inherit the controller's paths.
+_repo_db_defaults = {
+    "JOBS_DB_PATH": "jobs.db",
+    "ACP_SESSIONS_DB_PATH": "acp_sessions.db",
+    "ACP_AUDIT_DB_PATH": "acp_audit.db",
+}
+if any(not os.getenv(name) for name in _repo_db_defaults):
+    _suite_db_dir = tempfile.mkdtemp(prefix="tldw_suite_dbs_")
+    atexit.register(shutil.rmtree, _suite_db_dir, ignore_errors=True)
+    for _name, _filename in _repo_db_defaults.items():
+        if not os.getenv(_name):
+            os.environ[_name] = os.path.join(_suite_db_dir, _filename)
 # Ensure the AuthNZ PROFILE hint does not leak from developer shells into tests.
 # Tests that need a profile should set it explicitly via monkeypatch.
 os.environ.pop("PROFILE", None)
@@ -87,7 +103,6 @@ import logging
 import weakref
 # Dump lingering non-daemon threads at exit to avoid silent hangs
 import threading
-import atexit
 import asyncio
 from unittest import mock as unittest_mock
 try:
@@ -207,23 +222,18 @@ async def _close_tracked_aiosqlite_connections() -> None:
 def _run_coro_sync_best_effort(coro):
     """Run an async cleanup coroutine from sync pytest hooks/fixtures."""
     try:
-        loop = asyncio.get_event_loop_policy().get_event_loop()
-    except Exception:
-        loop = None
-    if loop is not None and not loop.is_closed():
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # Own the cleanup loop without replacing a loop installed by pytest.
         try:
-            if loop.is_running():
-                from loguru import logger
-
-                logger.debug("_run_coro_sync_best_effort: loop is running; cleanup skipped")
-                return None
-            return loop.run_until_complete(coro)
+            with asyncio.Runner(loop_factory=asyncio.new_event_loop) as runner:
+                return runner.run(coro)
         except Exception:
             return None
-    try:
-        return asyncio.run(coro)
-    except Exception:
-        return None
+
+    # A synchronous hook cannot wait on its own running loop.
+    coro.close()
+    return None
 
 
 _AUTH_ENV_BASELINE_KEYS = (
@@ -875,20 +885,6 @@ def pytest_sessionfinish(session, exitstatus):  # pragma: no cover - diagnostics
             shutdown_websearch_executor(wait=True, cancel_futures=True)
         except Exception:
             _ = None
-        try:
-            loop = asyncio.get_event_loop_policy().get_event_loop()
-        except Exception:
-            loop = None
-        if loop is not None and not loop.is_closed():
-            try:
-                if hasattr(loop, "shutdown_default_executor"):
-                    loop.run_until_complete(loop.shutdown_default_executor())
-            except Exception:
-                _ = None
-            try:
-                loop.close()
-            except Exception:
-                _ = None
         # Best-effort cleanup for lingering ThreadPoolExecutor workers (e.g., asyncio.to_thread)
         try:
             import concurrent.futures.thread as _cf_thread

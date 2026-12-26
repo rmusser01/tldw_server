@@ -137,6 +137,8 @@ async def test_reset_password_weak_and_success(monkeypatch):
             row = (None, None) if "security_locked_at" in str(query) else (1, None)
 
             class _C:
+                rowcount = 1
+
                 lastrowid = 1
                 rowcount = 1  # the reset's compare-and-set on the token claims one row
 
@@ -166,6 +168,9 @@ async def test_reset_password_weak_and_success(monkeypatch):
             if self.weak:
                 from tldw_Server_API.app.core.AuthNZ.exceptions import WeakPasswordError
                 raise WeakPasswordError("Password too weak")
+        async def check_password_history(self, *args, **kwargs) -> bool:
+            return True
+
         def hash_password(self, pwd: str) -> str:
             return "HASHED"
 
@@ -208,8 +213,9 @@ async def test_reset_password_weak_and_success(monkeypatch):
         )
 
     # Success path
+    request_data = _auth.ResetPasswordRequest(token="tok", new_password="Strong@12345")
     out = await _auth.reset_password(
-        data=_auth.ResetPasswordRequest(token="tok", new_password="Strong@12345"),
+        data=request_data,
         request=request,
         rg=(True, None),
         db=_StubDB(),
@@ -218,6 +224,22 @@ async def test_reset_password_weak_and_success(monkeypatch):
     )
     assert "success" in out.get("message", "").lower()
     # No request transaction owns an after-commit scope here, so the revoke runs inside the call.
+    assert revoked == [(42, "Password reset")]
+
+    async def _lost_claim(*args, **kwargs):
+        raise _auth._auth_service.InvalidPasswordReset()
+
+    monkeypatch.setattr(_auth, "_apply_password_reset", _lost_claim)
+    with pytest.raises(_auth.HTTPException) as lost:
+        await _auth.reset_password(
+            data=request_data,
+            request=request,
+            rg=(True, None),
+            db=_StubDB(),
+            jwt_service=_StubJWT(),
+            password_service=_StubPwd(weak=False),
+        )
+    assert lost.value.status_code == 400
     assert revoked == [(42, "Password reset")]
 
 
@@ -888,9 +910,9 @@ async def test_logout_uses_utc_expiry(monkeypatch):
         async def revoke_all_user_sessions(self, **kwargs):
             captured["revoked_sessions"].append(("all", kwargs))
 
-        async def revoke_session(self, *, session_id, revoked_by=None, reason=None):
+        async def revoke_session(self, *, session_id, revoked_by=None, reason=None, expected_user_id=None):
             captured["revoked_sessions"].append(
-                ("single", {"session_id": session_id, "revoked_by": revoked_by, "reason": reason})
+                ("single", {"session_id": session_id, "revoked_by": revoked_by, "reason": reason, "owner": expected_user_id})
             )
 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.jwt_service.JWTService", StubJWT)
@@ -935,6 +957,7 @@ async def test_logout_uses_utc_expiry(monkeypatch):
     assert captured["expires_at"] == datetime.utcfromtimestamp(exp_ts)
     assert captured["token_type"] == "access"
     assert captured["revoked_sessions"][0][0] == "single"
+    assert captured["revoked_sessions"][0][1]["owner"] == 99
 
 
 @pytest.mark.asyncio

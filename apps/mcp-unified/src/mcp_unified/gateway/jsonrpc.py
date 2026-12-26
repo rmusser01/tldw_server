@@ -31,9 +31,10 @@ else:
         return _pydantic_field_validator(*fields, mode="before")
 
 try:
+    # The v1 transport emits numeric decimals and ISO timestamps with +00:00.
+    from pydantic.v1.json import pydantic_encoder as _pydantic_encoder
+except ImportError:  # pragma: no cover - older pydantic v1
     from pydantic.json import pydantic_encoder as _pydantic_encoder
-except ImportError:  # pragma: no cover - defensive fallback for future pydantic changes
-    _pydantic_encoder = None
 
 from .external_runtime import GatewayExternalRuntimeError
 from .runtime import GatewayPolicyDenied, GatewayRequestContext, GatewayRuntime
@@ -216,11 +217,12 @@ def response_to_json(response: GatewayJSONRPCResponse) -> dict[str, Any]:
 def _json_default(value: Any) -> Any:
     """Serialize common non-JSON scalar values without importing FastAPI."""
 
-    if _pydantic_encoder is not None:
-        try:
-            return _pydantic_encoder(value)
-        except TypeError:
-            pass
+    if isinstance(value, BaseModel) and hasattr(value, "model_dump"):
+        return value.model_dump()
+    try:
+        return _pydantic_encoder(value)
+    except TypeError:
+        pass
     if isinstance(value, (datetime, date)):
         return value.isoformat()
     if isinstance(value, (Decimal, Path, UUID)):

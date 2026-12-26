@@ -58,15 +58,20 @@ describe("useAntdMessage", () => {
     let toast!: ReturnType<typeof result.current.success>
 
     act(() => {
-      toast = result.current.success(options, 0, onClose)
+      toast = result.current.success(options, 0.05, onClose)
       toast.then(closed)
     })
 
     expect(await screen.findByText("Note restored")).toBeInTheDocument()
     expect(screen.getByTestId("live-announcer-polite")).toBeEmptyDOMElement()
 
-    act(() => toast())
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     await waitFor(() => expect(closed).toHaveBeenCalledOnce())
+
+    // Closing from code no longer reports onClose, so check that the notice itself leaves.
+    act(() => { toast = result.current.success({ content: "Second result", announcement: "" }, 0) })
+    const notice = (await screen.findByText("Second result")).closest(".ant-message-notice")!
+    act(() => toast())
+    await waitFor(() => expect(notice.className).toContain("-leave"))
   })
 })

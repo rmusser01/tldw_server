@@ -295,7 +295,7 @@ def _prepare_run_for_execution(
     run = repo.get_run(owner_id=owner_id, run_id=run_id)
     if definition is None:
         raise ValueError(f"definition not found: {definition_id}")
-    if run is None:
+    if run is None or run.definition_id != definition.id:
         raise ValueError(f"run not found: {run_id}")
     if _job_cancelled(job):
         cancelled = repo.update_run(
@@ -336,11 +336,15 @@ def _definition_config(*, repo: ScheduledTasksDatabase, definition: DefinitionRo
 
 
 def _owner_id_from_payload(*, job: dict[str, Any], payload: dict[str, Any]) -> int:
-    raw_owner = payload.get("owner_user_id") or job.get("owner_user_id")
+    """Only the persisted job owner may select the execution database."""
     try:
-        return int(str(raw_owner))
+        owner = int(str(job.get("owner_user_id")))
+        payload_owner = int(str(payload.get("owner_user_id", owner)))
     except (TypeError, ValueError) as exc:
-        raise ValueError("missing recurring question owner_user_id") from exc
+        raise ValueError("invalid recurring question owner") from exc
+    if owner <= 0 or payload_owner != owner:
+        raise ValueError("recurring question owner mismatch")
+    return owner
 
 
 def _job_cancelled(job: dict[str, Any]) -> bool:

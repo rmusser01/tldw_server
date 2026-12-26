@@ -123,7 +123,6 @@ router = APIRouter()
     deprecated=True,
 )
 async def arxiv_search_endpoint(
-        # user: User = Depends(get_request_user), # Optional: if endpoint requires auth
         search_params: ArxivSearchRequestForm = Depends(),
         Token: Optional[str] = Query(None, alias="X-Token"),
         db: Any = Depends(get_media_db_for_user),
@@ -240,13 +239,13 @@ def process_and_ingest_arxiv_paper(paper_id, additional_keywords):
 
 @router.get(
     "/semantic-scholar-search",
+    dependencies=[Depends(get_request_user)],
     response_model=SemanticScholarSearchResponse,
     summary="DEPRECATED: Use /api/v1/paper-search/semantic-scholar",
     tags=["Research Tools - Semantic Scholar"],
     deprecated=True,
 )
 async def semantic_scholar_search_endpoint(
-        # user: User = Depends(get_request_user), # Optional: if endpoint requires auth
         search_params: SemanticScholarSearchRequestForm = Depends()
 ):
     """

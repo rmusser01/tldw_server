@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     ReminderTaskRow,
     ReminderTaskRunRow,
 )
+from tldw_Server_API.app.core.Jobs.worker_owner import resolve_worker_owner
 
 REMINDERS_DOMAIN = "notifications"
 REMINDER_JOB_TYPE = "reminder_due"
@@ -29,6 +30,10 @@ def _utc_time(value: str, zone: str = "UTC") -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=ZoneInfo(zone))
     return parsed.astimezone(timezone.utc)
+
+
+def _resolve_user_id(job: dict[str, Any], payload: dict[str, Any]) -> int:
+    return int(resolve_worker_owner(job, payload))
 
 
 def _matches_slot(task: ReminderTaskRow, slot: datetime) -> bool:
@@ -90,11 +95,13 @@ async def handle_reminder_job(
         task_id = str(payload["task_id"] or "").strip()
         if not task_id:
             raise ValueError("empty task_id")
-        owner = int(job.get("owner_user_id") or payload["user_id"])
+        owner = _resolve_user_id(job, payload)
         slot = _utc_time(payload["scheduled_for"])
     except (KeyError, AttributeError, TypeError, ValueError) as exc:
         raise InvalidReminderJob("Invalid reminder task, owner or scheduled slot") from exc
 
+    if collections_db is not None and str(collections_db.user_id) != str(owner):
+        raise InvalidReminderJob("reminder store owner mismatch")
     job_id = str(job["id"]) if job.get("id") is not None else None
     claimed_at = payload.get("claimed_at")
     storage = nullcontext(collections_db) if collections_db is not None else CollectionsDatabase.for_user(owner)

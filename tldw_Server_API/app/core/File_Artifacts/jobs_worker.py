@@ -8,7 +8,7 @@ File Artifacts Jobs worker.
 
 Payload fields:
 - file_id (required)
-- user_id (required)
+- user_id (optional, must match the required queue owner)
 - export_format (required)
 - max_bytes (optional)
 - export_ttl_seconds (optional)
@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.exceptions import (
 )
 from tldw_Server_API.app.core.File_Artifacts.file_artifacts_schemas import FileCreateOptions
 from tldw_Server_API.app.core.File_Artifacts.file_artifacts_service import FileArtifactsService
+from tldw_Server_API.app.core.Jobs.worker_owner import resolve_worker_owner
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env as _jobs_manager
@@ -66,10 +67,13 @@ _NON_RETRYABLE_FILE_ARTIFACT_CODES = {
 
 
 def _resolve_user_id(job: dict[str, Any], payload: dict[str, Any]) -> str:
-    candidate = payload.get("user_id") or job.get("owner_user_id")
-    if candidate is None or str(candidate).strip() == "":
-        raise FileArtifactsJobError("missing user_id", retryable=False)
-    return str(candidate)
+    """Reject orphaned exports before accessing a user's files."""
+    if not str(job.get("owner_user_id") or "").strip():
+        raise FileArtifactsJobError("missing owner_user_id", retryable=False)
+    try:
+        return resolve_worker_owner(job, payload)
+    except ValueError:
+        raise FileArtifactsJobError("invalid export owner", retryable=False) from None
 
 
 def _job_failure_from_exception(exc: Exception) -> FileArtifactsJobError:

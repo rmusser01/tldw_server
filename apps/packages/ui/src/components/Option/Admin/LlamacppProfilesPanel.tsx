@@ -437,7 +437,7 @@ const LlamacppProfilesPanelImpl: React.FC<LlamacppProfilesPanelProps> = ({
         okButtonProps={{ disabled: pendingSave }}
         cancelButtonProps={{ disabled: pendingSave }}
         closable={!pendingSave}
-        maskClosable={!pendingSave}
+        mask={{ closable: !pendingSave }}
         keyboard={!pendingSave}
         destroyOnHidden
       >

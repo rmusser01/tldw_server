@@ -543,8 +543,10 @@ it("navigates an accepted owned selection with the existing qualified handoff", 
     await screen.findByRole("button", { name: "Owned local chat" }),
   );
   await waitFor(() => expect(mounted.selected).toHaveBeenCalledWith("owned"));
-  expect(screen.getByTestId("route")).toHaveTextContent(
-    "/chat?historySelection=",
+  await waitFor(() =>
+    expect(screen.getByTestId("route")).toHaveTextContent(
+      "/chat?historySelection=",
+    ),
   );
   expect(useStoreMessageOption.getState().chatDraftAddress).toMatchObject({
     kind: "local",
@@ -890,9 +892,12 @@ it.each(["failed", "unmounted", "New"])(
       outcome === "New" ? current.chatDraftAddress : source.chatDraftAddress,
     );
     if (outcome === "failed")
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "Could not open this chat",
-      );
+      // The toast repeats this message, so match the inline alert.
+      expect(
+        await screen.findByText(/Could not open this chat/, {
+          selector: 'p[role="alert"]',
+        }),
+      ).toBeInTheDocument();
   },
 );
 it("keeps a settled scope-owned H1 lease when only the on-device list closes", async () => {

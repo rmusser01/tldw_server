@@ -529,9 +529,8 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     expect(mockSaveWorkspaceChatSession).toHaveBeenCalledWith(
       expect.any(String), expect.objectContaining({ serverChatId: "saved-chat" }), expect.any(Object)
     )
-    expect(
-      await screen.findByText(/saved chat could not be remembered for reload/)
-    ).toBeVisible()
+    const toast = await screen.findByText(/saved chat could not be remembered for reload/)
+    await waitFor(() => expect(toast).toBeVisible(), { timeout: 5_000 })
     expect(screen.getByTestId("playground-message")).toHaveTextContent(
       "Keep my saved answer"
     )

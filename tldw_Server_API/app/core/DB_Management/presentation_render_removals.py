@@ -2,7 +2,18 @@
 
 from typing import Any
 
-from .backends.base import BackendType, DatabaseBackend
+from .backends.base import BackendType, DatabaseBackend, DatabaseError
+from .backends.pg_rls_policies import COLLECTIONS_LEDGER_OWNER
+
+# Collections startup requires this to be the table's only policy, under this name.
+_OWNER = f"({COLLECTIONS_LEDGER_OWNER})"
+_PG_ISOLATION = (
+    "ALTER TABLE public.removed_presentation_renders ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.removed_presentation_renders FORCE ROW LEVEL SECURITY",
+    "DROP POLICY IF EXISTS collections_owner ON public.removed_presentation_renders",
+    "CREATE POLICY collections_owner ON public.removed_presentation_renders "
+    f"USING {_OWNER} WITH CHECK {_OWNER}",
+)
 
 _TABLE = """
 CREATE TABLE IF NOT EXISTS removed_presentation_renders (
@@ -93,7 +104,18 @@ def render_removals_ready(backend: DatabaseBackend, connection: Any | None = Non
     """Check the actual table and enabled delete trigger on the current catalog."""
     if backend.backend_type == BackendType.POSTGRESQL:
         query = """
-        SELECT to_regclass('public.removed_presentation_renders') IS NOT NULL AND EXISTS (
+        SELECT EXISTS (
+            SELECT 1 FROM pg_class c JOIN pg_policy p ON p.polrelid = c.oid
+            WHERE c.oid = to_regclass('public.removed_presentation_renders')
+              AND c.relrowsecurity AND c.relforcerowsecurity
+            GROUP BY c.oid
+            HAVING count(*) = 1 AND bool_and(
+                p.polname = 'collections_owner' AND p.polcmd = '*' AND p.polpermissive
+                AND p.polroles = ARRAY[0::oid]
+                AND pg_get_expr(p.polqual, c.oid) = ?
+                AND pg_get_expr(p.polwithcheck, c.oid) = ?
+            )
+        ) AND EXISTS (
             SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.outputs')
             AND tgname = 'record_removed_presentation_render' AND tgenabled IN ('O', 'A')
             AND tgtype = 9 AND tgfoid = to_regprocedure('public.record_removed_presentation_render()')
@@ -105,7 +127,8 @@ def render_removals_ready(backend: DatabaseBackend, connection: Any | None = Non
         WHERE (type = 'table' AND name = 'removed_presentation_renders')
            OR (type = 'trigger' AND tbl_name = 'outputs' AND name = 'record_removed_presentation_render')
         """
-    row = backend.execute(query, connection=connection).first
+    params = (_OWNER, _OWNER) if backend.backend_type == BackendType.POSTGRESQL else ()
+    row = backend.execute(query, params, connection=connection).first
     return row is not None and bool(row["ready"])
 
 
@@ -121,11 +144,15 @@ def ensure_render_removals(backend: DatabaseBackend) -> None:
             if render_removals_ready(backend, connection):
                 return
             backend.execute(_TABLE, connection=connection)
+            for statement in _PG_ISOLATION:
+                backend.execute(statement, connection=connection)
             backend.execute(_PG_FUNCTION, connection=connection)
             backend.execute(
                 "DROP TRIGGER IF EXISTS record_removed_presentation_render ON public.outputs", connection=connection
             )
             backend.execute(_PG_TRIGGER, connection=connection)
+            if not render_removals_ready(backend, connection):
+                raise DatabaseError("Render removal trigger or owner policy failed validation")
         else:
             backend.execute(_TABLE, connection=connection)
             backend.execute(_SQLITE_TRIGGER, connection=connection)

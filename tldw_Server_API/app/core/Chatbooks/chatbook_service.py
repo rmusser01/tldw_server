@@ -1899,6 +1899,11 @@ class ChatbookService:
                 self.db.execute_query(f"ALTER TABLE {table_name} ADD COLUMN {definition}")  # nosec B608
 
         try:
+            # The newest column marks current tables. A runtime role without schema
+            # rights is refused even CREATE TABLE IF NOT EXISTS on an existing table.
+            if all(_job_table_has_column(table, "metadata") for table in ("export_jobs", "import_jobs")):
+                return
+
             # Export jobs table
             self.db.execute_query("""
                 CREATE TABLE IF NOT EXISTS export_jobs (

@@ -2,6 +2,7 @@ import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { pressEnter } from "@/test-utils/pressEnter"
 import { beforeEach, expect, it, vi } from "vitest"
 import { HomePromptLibrary } from "../HomePromptLibrary"
 
@@ -75,7 +76,8 @@ it("replaces keywords against the membership visible when the prompt was opened"
   mount()
   fireEvent.click(await screen.findByRole("button", { name: /Notebook/ }))
   const words = await screen.findByRole("combobox", { name: "Keywords" })
-  await userEvent.type(words, "New{Enter}")
+  await userEvent.type(words, "New")
+  pressEnter(words)
   fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
   await waitFor(() =>
     expect(write).toHaveBeenCalledWith(

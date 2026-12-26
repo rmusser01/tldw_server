@@ -3551,6 +3551,8 @@ class WatchlistsDatabase:
     # Groups
     # ------------------------
     def create_group(self, name: str, description: str | None, parent_group_id: int | None) -> GroupRow:
+        if parent_group_id is not None:
+            self.get_group(parent_group_id)
         # Idempotent by (user_id, name)
         try:
             res = self._execute_insert(
@@ -3602,6 +3604,8 @@ class WatchlistsDatabase:
                 fields.append(f"{key} = ?")
                 params.append(patch[key])
         if "parent_group_id" in patch:
+            if patch["parent_group_id"] is not None:
+                self.get_group(patch["parent_group_id"])
             fields.append("parent_group_id = ?")
             params.append(patch["parent_group_id"])
         if fields:
@@ -6671,7 +6675,13 @@ class WatchlistsDatabase:
             return existing
         self.get_watchlist(int(watchlist_id))
         self.get_content_alert_rule(int(rule_id), watchlist_id=int(watchlist_id))
-        self.get_item(int(item_id))
+        item = self.get_item(int(item_id))
+        if (item.run_id, item.job_id, item.source_id) != (int(run_id), int(job_id), int(source_id)):
+            raise KeyError("item_not_found")
+        # get_item scopes the job. Check the other two parents independently.
+        self.get_source(item.source_id)
+        if self.get_run(item.run_id).job_id != item.job_id:
+            raise KeyError("run_not_found")
         clean_severity = self._validate_content_alert_severity(severity)
         clean_status = self._validate_content_alert_status(status)
         evidence_json = self._json_dict_or_none(evidence or {}, field_name="evidence")

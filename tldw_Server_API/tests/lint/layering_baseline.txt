@@ -59,7 +59,7 @@ core.Collections -> services: 1
 core.DB_Management -> core.Admin_Webhooks: 2
 core.DB_Management -> core.Agent_Client_Protocol: 1
 core.DB_Management -> core.Agent_Orchestration: 1
-core.DB_Management -> core.AuthNZ: 23
+core.DB_Management -> core.AuthNZ: 24  # bump: transaction-local provider credential scope (TASK-17965)
 core.DB_Management -> core.Character_Chat: 11
 core.DB_Management -> core.Chat: 24
 core.DB_Management -> core.CodeGraph: 1

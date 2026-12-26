@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -180,7 +181,7 @@ async def test_strict_mcp_usage_rejects_conflicting_cost_split(usage_store):
 async def test_strict_billing_limits_never_use_cached_fallback(monkeypatch):
     monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "true")
     enforcer = BillingEnforcer()
-    enforcer._limits_cache[10] = ({"llm_tokens_month": 999999}, 1e99)
+    enforcer.get_org_limits = AsyncMock(return_value={"llm_tokens_month": 999999})
 
     async def unavailable():
         raise RuntimeError("private-billing-secret")

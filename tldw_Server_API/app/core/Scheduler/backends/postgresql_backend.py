@@ -57,6 +57,7 @@ class PostgreSQLBackend(QueueBackend):
         self._listener_task: Optional[asyncio.Task] = None
         self._notifications: dict[str, asyncio.Queue] = {}
 
+        # Both asyncpg connections require the complete URI, including its scheme.
         self.dsn = config.database_url
         self._listener_connection: Optional[Connection] = None
 
@@ -95,7 +96,7 @@ class PostgreSQLBackend(QueueBackend):
         except Exception as e:
             await self.disconnect()
             logger.bind(exception_type=type(e).__name__).error("Failed to connect to PostgreSQL")
-            raise BackendError("PostgreSQL connection failed") from None
+            raise BackendError(f"PostgreSQL connection failed ({type(e).__name__})") from None
 
     async def disconnect(self) -> None:
         """
@@ -238,11 +239,18 @@ class PostgreSQLBackend(QueueBackend):
                 END;
                 $$ LANGUAGE plpgsql;
 
-                DROP TRIGGER IF EXISTS update_tasks_updated_at ON tasks;
-                CREATE TRIGGER update_tasks_updated_at
-                BEFORE UPDATE ON tasks
-                FOR EACH ROW
-                EXECUTE FUNCTION update_updated_at();
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_trigger
+                        WHERE tgrelid = 'tasks'::regclass AND tgname = 'update_tasks_updated_at'
+                    ) THEN
+                        CREATE TRIGGER update_tasks_updated_at
+                        BEFORE UPDATE ON tasks
+                        FOR EACH ROW
+                        EXECUTE FUNCTION update_updated_at();
+                    END IF;
+                END $$;
             """)
             installed = await conn.fetchval("""
                 INSERT INTO schema_version (version) VALUES (2)
@@ -923,7 +931,7 @@ class PostgreSQLBackend(QueueBackend):
                 await asyncio.sleep(30)
                 await conn.fetchval("SELECT 1")
         except Exception as exc:
-            logger.error("Notification listener error: {}", exc)
+            logger.bind(error_type=type(exc).__name__).error("Scheduler notification listener failed")
 
     def _handle_notification(self, connection, pid, channel, payload):
         """

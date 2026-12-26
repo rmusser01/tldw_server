@@ -714,7 +714,7 @@ export const SourceViewOverlayHost: React.FC<SourceViewOverlayHostProps> = ({
         open={activeRequest !== null}
         onCancel={cancel}
         closable={!controller.busy}
-        maskClosable={!controller.busy}
+        mask={{ closable: !controller.busy }}
         keyboard={!controller.busy}
         destroyOnHidden
         focusable={{ focusTriggerAfterClose: false }}

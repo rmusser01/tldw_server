@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import (
     api_key_for,
     bearer,
@@ -39,7 +40,14 @@ def test_api_key_header_cannot_log_everyone_out_with_all_devices(alice_sessions)
     assert {x["id"] for x in client.get("/api/v1/auth/sessions", headers=bearer(B)).json()} == {session_id_of(A), session_id_of(B)}
 
 
-def test_session_token_logout_ends_only_its_own_session(alice_sessions):
+def test_session_token_logout_ends_only_its_own_session(alice_sessions, monkeypatch):
+    original = SessionManager.revoke_session
+
+    async def revoke(self, **kwargs):
+        assert kwargs["expected_user_id"] == kwargs["revoked_by"]
+        return await original(self, **kwargs)
+
+    monkeypatch.setattr(SessionManager, "revoke_session", revoke)
     client, A, B = alice_sessions.client, alice_sessions.A, alice_sessions.B
     assert client.post("/api/v1/auth/logout", headers=bearer(A)).json()["message"] == "Successfully logged out"
     assert client.get("/api/v1/auth/sessions", headers=bearer(A)).status_code == 401

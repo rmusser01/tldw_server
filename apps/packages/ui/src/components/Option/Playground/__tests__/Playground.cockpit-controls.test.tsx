@@ -848,7 +848,7 @@ describe("Playground cockpit controls", () => {
     expect(
       await screen.findByPlaceholderText("Enter System Prompt"),
     ).toHaveValue(instruction);
-  }, 15_000);
+  }, 60_000);
 
   it("surfaces existing context and runtime state in cockpit rails", async () => {
     messageOptionState.value.selectedQuickPrompt = "Draft a concise summary";

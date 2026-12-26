@@ -539,15 +539,13 @@ async def setup_database():
                 ensure_api_keys_tables_pg,
                 ensure_authnz_core_tables_pg,
                 ensure_billing_tables_pg,
-                ensure_byok_oauth_state_pg,
                 ensure_generated_files_table_pg,
                 ensure_notification_permissions_pg,
-                ensure_org_provider_secrets_pg,
                 ensure_org_stt_settings_pg,
+                ensure_provider_credentials_pg,
                 ensure_sharing_tables_pg,
                 ensure_storage_quota_overrides_backfill_pg,
                 ensure_usage_tables_pg,
-                ensure_user_provider_secrets_pg,
                 ensure_virtual_key_counters_pg,
             )
 
@@ -596,10 +594,7 @@ async def setup_database():
             ok_api_keys = await ensure_api_keys_tables_pg(pool)
             if not ok_api_keys:
                 raise RuntimeError("Failed to ensure Postgres api_keys tables")
-            # Ensure BYOK secrets tables
-            await ensure_user_provider_secrets_pg(pool)
-            await ensure_org_provider_secrets_pg(pool)
-            await ensure_byok_oauth_state_pg(pool)
+            await ensure_provider_credentials_pg(pool)
 
             # Ensure usage/LLM usage tables and virtual-key counters for Postgres.
             # The SQLite path is covered by AuthNZ migrations; on Postgres we rely

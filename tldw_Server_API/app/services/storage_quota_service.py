@@ -1474,9 +1474,12 @@ class StorageQuotaService:
             yield bound, repo, current[0] if current else None
 
     async def purge_generated_files(
-        self, records: list[dict[str, Any]], *, trash_only: bool = False,
+        self, records: list[dict[str, Any]], *, trash_only: bool = False, expired_only: bool = False,
     ) -> int:
-        """Retire each authorized file independently so a bulk request can safely retry."""
+        """Retire each authorized file independently so a bulk request can safely retry.
+
+        ``expired_only`` skips a file whose owner trashed it or changed its expiry after the scan.
+        """
         from tldw_Server_API.app.services.storage_cleanup_service import (
             _mark_tts_history_artifact_deleted,
             remove_unshared_file_bytes,
@@ -1491,13 +1494,17 @@ class StorageQuotaService:
             async with self._purge_transaction(selected) as (bound, repo, current):
                 if not current:
                     continue
+                if expired_only and (current["is_deleted"] or current["expires_at"] != selected["expires_at"]):
+                    continue
                 if not current["is_deleted"]:
                     if trash_only:
                         raise StorageError("File is no longer in trash")
                     if not await bound._unregister_generated_file_record(repo, current, hard_delete=False):
                         raise StorageError("Could not move generated file to trash")
                 if current.get("retention_policy") != RETENTION_POLICY_PURGE_PENDING:
-                    await repo.update_file(file_id, retention_policy=RETENTION_POLICY_PURGE_PENDING)
+                    await repo.update_file(
+                        file_id, user_id=current["user_id"], retention_policy=RETENTION_POLICY_PURGE_PENDING,
+                    )
 
             # If unlink or the final commit fails, the entry remains available for retry.
             async with self._purge_transaction(selected) as (_, repo, pending):

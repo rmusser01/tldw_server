@@ -7,13 +7,13 @@ from unittest.mock import Mock, patch, MagicMock
 from typing import Dict, Any, List
 import uuid
 
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager import TestCaseManager
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager import TestCaseManager as StudioTestCaseManager
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
     DatabaseError, ConflictError, InputError
 )
 
 # Mock TestCase and TestResult models for testing
-class TestCase:
+class StubTestCase:
     """Mock TestCase model."""
     def __init__(self, id=None, name="", description="", inputs=None, expected_outputs=None,
                 tags=None, is_golden=False, metadata=None):
@@ -43,7 +43,7 @@ class TestCase:
     def from_dict(cls, data):
         return cls(**data)
 
-class TestResult:
+class StubTestResult:
     """Mock TestResult model."""
     def __init__(self, test_case_id, actual_outputs, passed, execution_time,
                 error_message=None, metadata=None):
@@ -89,12 +89,12 @@ class TestTestCaseManager:
     @pytest.fixture
     def manager(self, mock_db):
         """Create a TestCaseManager instance."""
-        return TestCaseManager(mock_db)
+        return StudioTestCaseManager(mock_db)
 
     def test_manager_initialization(self, mock_db):
 
         """Test TestCaseManager initialization."""
-        manager = TestCaseManager(mock_db)
+        manager = StudioTestCaseManager(mock_db)
         assert manager.db == mock_db
         assert hasattr(manager, 'test_cases')
         assert hasattr(manager, 'results')
@@ -277,7 +277,7 @@ class TestTestCaseManager:
 
         """Test running a test case."""
         # Mock test case
-        test_case = TestCase(
+        test_case = StubTestCase(
             id="test-1",
             name="Test",
             inputs={"x": 1},
@@ -289,7 +289,7 @@ class TestTestCaseManager:
             return {"y": inputs["x"] * 2}
 
         # Mock the run_test_case method
-        manager.run_test_case = Mock(return_value=TestResult(
+        manager.run_test_case = Mock(return_value=StubTestResult(
             test_case_id="test-1",
             actual_outputs={"y": 2},
             passed=True,
@@ -305,7 +305,7 @@ class TestTestCaseManager:
     def test_run_test_case_with_failure(self, manager, mock_db):
 
         """Test running a test case that fails."""
-        test_case = TestCase(
+        test_case = StubTestCase(
             id="test-2",
             name="Failing Test",
             inputs={"x": 1},
@@ -317,7 +317,7 @@ class TestTestCaseManager:
             return {"y": inputs["x"] * 2}
 
         # Mock the run_test_case method
-        manager.run_test_case = Mock(return_value=TestResult(
+        manager.run_test_case = Mock(return_value=StubTestResult(
             test_case_id="test-2",
             actual_outputs={"y": 2},
             passed=False,
@@ -332,7 +332,7 @@ class TestTestCaseManager:
     def test_run_test_case_with_exception(self, manager, mock_db):
 
         """Test running a test case that raises exception."""
-        test_case = TestCase(
+        test_case = StubTestCase(
             id="test-3",
             name="Error Test",
             inputs={"x": 1},
@@ -344,7 +344,7 @@ class TestTestCaseManager:
             raise ValueError("Execution error")
 
         # Mock the run_test_case method
-        manager.run_test_case = Mock(return_value=TestResult(
+        manager.run_test_case = Mock(return_value=StubTestResult(
             test_case_id="test-3",
             actual_outputs={},
             passed=False,
@@ -361,9 +361,9 @@ class TestTestCaseManager:
 
         """Test running multiple test cases."""
         test_cases = [
-            TestCase(id="1", name="Test1", inputs={"x": 1}, expected_outputs={"y": 2}),
-            TestCase(id="2", name="Test2", inputs={"x": 2}, expected_outputs={"y": 4}),
-            TestCase(id="3", name="Test3", inputs={"x": 3}, expected_outputs={"y": 6}),
+            StubTestCase(id="1", name="Test1", inputs={"x": 1}, expected_outputs={"y": 2}),
+            StubTestCase(id="2", name="Test2", inputs={"x": 2}, expected_outputs={"y": 4}),
+            StubTestCase(id="3", name="Test3", inputs={"x": 3}, expected_outputs={"y": 6}),
         ]
 
         def mock_executor(inputs):
@@ -372,9 +372,9 @@ class TestTestCaseManager:
 
         # Mock the run_batch_tests method
         manager.run_batch_tests = Mock(return_value=[
-            TestResult("1", {"y": 2}, True, 0.1),
-            TestResult("2", {"y": 4}, True, 0.1),
-            TestResult("3", {"y": 6}, True, 0.1),
+            StubTestResult("1", {"y": 2}, True, 0.1),
+            StubTestResult("2", {"y": 4}, True, 0.1),
+            StubTestResult("3", {"y": 6}, True, 0.1),
         ])
 
         results = manager.run_batch_tests(test_cases, mock_executor)
@@ -386,10 +386,10 @@ class TestTestCaseManager:
 
         """Test calculating test metrics."""
         results = [
-            TestResult("1", {"y": 2}, True, 1.0),
-            TestResult("2", {"y": 4}, True, 1.5),
-            TestResult("3", {"y": 5}, False, 2.0, "Mismatch"),
-            TestResult("4", {"y": 8}, True, 0.5),
+            StubTestResult("1", {"y": 2}, True, 1.0),
+            StubTestResult("2", {"y": 4}, True, 1.5),
+            StubTestResult("3", {"y": 5}, False, 2.0, "Mismatch"),
+            StubTestResult("4", {"y": 8}, True, 0.5),
         ]
 
         # Mock the calculate_metrics method
@@ -415,8 +415,8 @@ class TestTestCaseManager:
 
         """Test exporting test cases to JSON."""
         test_cases = [
-            TestCase(id="1", name="Test1", inputs={"x": 1}, expected_outputs={"y": 2}),
-            TestCase(id="2", name="Test2", inputs={"x": 2}, expected_outputs={"y": 4}),
+            StubTestCase(id="1", name="Test1", inputs={"x": 1}, expected_outputs={"y": 2}),
+            StubTestCase(id="2", name="Test2", inputs={"x": 2}, expected_outputs={"y": 4}),
         ]
 
         # Mock the export_test_cases method
@@ -450,8 +450,8 @@ class TestTestCaseManager:
 
         # Mock the import_test_cases method
         imported_cases = [
-            TestCase(name="Imported1", inputs={"a": 1}, expected_outputs={"b": 2}, tags=["import"]),
-            TestCase(name="Imported2", inputs={"a": 2}, expected_outputs={"b": 4}, is_golden=True)
+            StubTestCase(name="Imported1", inputs={"a": 1}, expected_outputs={"b": 2}, tags=["import"]),
+            StubTestCase(name="Imported2", inputs={"a": 2}, expected_outputs={"b": 4}, is_golden=True)
         ]
         manager.import_test_cases = Mock(return_value=imported_cases)
 
@@ -563,8 +563,8 @@ class TestTestCaseManager:
 
         """Test generating test report."""
         results = [
-            TestResult("1", {"y": 2}, True, 1.0),
-            TestResult("2", {"y": 4}, False, 1.5, "Mismatch"),
+            StubTestResult("1", {"y": 2}, True, 1.0),
+            StubTestResult("2", {"y": 4}, False, 1.5, "Mismatch"),
         ]
 
         # Mock the generate_report method
@@ -581,8 +581,8 @@ class TestTestCaseManager:
 
         """Test saving test results to database."""
         results = [
-            TestResult("test-1", {"y": 2}, True, 1.0),
-            TestResult("test-2", {"y": 4}, False, 1.5, "Error"),
+            StubTestResult("test-1", {"y": 2}, True, 1.0),
+            StubTestResult("test-2", {"y": 4}, False, 1.5, "Error"),
         ]
 
         # Mock the save_results method
@@ -598,8 +598,8 @@ class TestTestCaseManager:
         """Test loading test results from database."""
         # Mock the load_results method
         manager.load_results = Mock(return_value=[
-            TestResult("test-1", {"y": 2}, True, 1.0),
-            TestResult("test-2", {"y": 4}, False, 1.5, "Error")
+            StubTestResult("test-1", {"y": 2}, True, 1.0),
+            StubTestResult("test-2", {"y": 4}, False, 1.5, "Error")
         ])
 
         results = manager.load_results(run_id="run-123")
@@ -619,7 +619,7 @@ class TestErrorHandling:
         """Create manager with mock database."""
         mock_db = Mock()
         mock_db.create_test_case = Mock()
-        return TestCaseManager(mock_db)
+        return StudioTestCaseManager(mock_db)
 
     def test_database_error_handling(self, manager):
 
@@ -668,11 +668,8 @@ class TestThreadSafety:
         import threading
         from concurrent.futures import ThreadPoolExecutor
 
-        mock_db = Mock()
-        manager = TestCaseManager(mock_db)
-
         test_cases = [
-            TestCase(id=f"test-{i}", name=f"Test{i}", inputs={"x": i}, expected_outputs={"y": i*2})
+            StubTestCase(id=f"test-{i}", name=f"Test{i}", inputs={"x": i}, expected_outputs={"y": i*2})
             for i in range(10)
         ]
 
@@ -688,9 +685,9 @@ class TestThreadSafety:
         def run_test(test_case):
 
             # Mock result for thread safety test
-            result = TestResult(
+            result = StubTestResult(
                 test_case_id=test_case.id,
-                actual_outputs={"y": test_case.inputs["x"] * 2},
+                actual_outputs=executor(test_case.inputs),
                 passed=True,
                 execution_time=0.01
             )
@@ -698,7 +695,7 @@ class TestThreadSafety:
                 results.append(result)
 
         with ThreadPoolExecutor(max_workers=5) as pool:
-            pool.map(run_test, test_cases)
+            list(pool.map(run_test, test_cases))
 
         assert len(results) == 10
         assert all(r.passed for r in results)

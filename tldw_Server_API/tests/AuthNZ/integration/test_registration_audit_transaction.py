@@ -23,7 +23,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
 async def _check_registration(pool: DatabasePool, observer: Any, root: Path, failure: str) -> None:
-    """An optional write may fail. A lost transaction must never report success."""
+    """Only the audit write is optional. A lost transaction must never report success."""
     users = UsersDB(pool)
     await users.initialize(ensure_schema=False)
     creator = await users.create_user("invite-owner", "owner@example.org", "fixture-hash", role="admin")
@@ -60,13 +60,14 @@ async def _check_registration(pool: DatabasePool, observer: Any, root: Path, fai
         "SELECT times_used FROM registration_codes "
         "WHERE created_by = (SELECT id FROM users WHERE username = 'invite-owner')"
     )
-    if failure == "transaction":
+    if failure in ("transaction", "history"):
+        # Password history is mandatory: a missing row would let the password be reused.
         with pytest.raises(TransactionError):
             await registration
         assert await rows(account_query) == []
         assert await rows(uses_query) == [(0,)]
-        assert not list(settings.USER_DATA_BASE_PATH.iterdir())
-        assert not list(settings.CHROMADB_BASE_PATH.iterdir())
+        assert not list(settings.USER_DATA_BASE_PATH.glob("*"))
+        assert not list(settings.CHROMADB_BASE_PATH.glob("*"))
         return
 
     account = await registration
@@ -81,7 +82,7 @@ async def _check_registration(pool: DatabasePool, observer: Any, root: Path, fai
     ) == [("user",)]
     assert await rows(
         "SELECT h.user_id FROM password_history h JOIN users u ON u.id = h.user_id WHERE u.username = 'audit-member'"
-    ) == ([] if failure == "history" else [(user_id,)])
+    ) == [(user_id,)]
     events = await rows(
         "SELECT a.user_id, a.resource_type, a.resource_id, a.status, a.details "
         "FROM audit_logs a JOIN users u ON u.id = a.user_id "

@@ -517,7 +517,7 @@ async def _issue_multi_user_tokens(
             access_token=access_token,
             refresh_token=refresh_token,
         )
-        await _auth_service.update_user_last_login(db, user_id, datetime.utcnow())
+        await _auth_service.update_user_last_login(db, user_id)
     await _safe_audit_log_login_event(
         user_id=user_id,
         username=username,
@@ -719,13 +719,16 @@ async def federation_callback(
 
     db_pool = provisioning_service.db_pool
     credential_checked_at = int(time.time())  # before the read: a take-back after it refuses the session
-    user = await provisioning_service.resolve_user_for_login(
-        provider=provider,
-        mapped_claims=mapped_claims,
-    )
+    try:
+        user = await provisioning_service.resolve_user_for_login(
+            provider=provider,
+            mapped_claims=mapped_claims,
+        )
+    except FederatedIdentityConflict:
+        raise HTTPException(status_code=403, detail="Federated account unavailable") from None
     if not user:
         policy = provider.get("provisioning_policy") or {}
-        if not bool(policy.get("jit_create")):
+        if policy.get("jit_create") is not True:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Federated account is not linked to a local user",
@@ -987,6 +990,9 @@ async def _provision_federated_user(
             detail="OIDC claims did not resolve an email for JIT provisioning",
         )
 
+    if mapped_claims.get("email_verified") is not True:
+        raise HTTPException(status_code=403, detail="Federated provisioning requires a verified email")
+
     username_base = _derive_username_from_claims(mapped_claims)
     password = registration_service.password_service.generate_secure_password(
         username=username_base,
@@ -1121,7 +1127,8 @@ def _log_auth_rg_diagnostics_only_shim(
     )
 
 
-def _auth_rg_policy_defined(request: Request, policy_id: str, governor: Any) -> bool:
+def _auth_rg_policy_defined(request: Request, policy_id: str, governor: Any, fail_open: bool = True) -> bool:
+    """Strict reservations require a usable entity bucket, even when ingress already charged."""
     if not policy_id:
         return False
     loader = None
@@ -1132,11 +1139,22 @@ def _auth_rg_policy_defined(request: Request, policy_id: str, governor: Any) -> 
     if loader is None:
         loader = getattr(governor, "_policy_loader", None)
     if loader is None:
-        return True
+        return fail_open
     try:
         policy = loader.get_policy(policy_id)
+        if not fail_open:
+            if not policy:
+                return False
+            scopes = policy.get("scopes", ())
+            request_policy = policy.get("requests", {})
+            return (
+                "entity" in scopes
+                and (policy_id != "authnz.resend_verification" or "global" in scopes)
+                and float(request_policy.get("rpm", 0)) > 0
+                and request_policy.get("fail_mode", policy.get("fail_mode")) == "fail_closed"
+            )
     except _AUTH_NONCRITICAL_EXCEPTIONS:
-        return True
+        return fail_open
     return bool(policy)
 
 
@@ -1193,7 +1211,12 @@ async def _reserve_auth_rg_requests(
     tags: Optional[dict[str, str]] = None,
     fail_open: bool = True,
 ) -> tuple[bool, Optional[int]]:
-    _ = fail_open  # Compatibility parameter; legacy fallback limiter is retired.
+    def unavailable(reason: str) -> tuple[bool, None]:
+        if fail_open:
+            _log_auth_rg_diagnostics_only_shim(reason=reason, policy_id=policy_id)
+        else:
+            logger.warning("Auth throttle unavailable for {} ({}), request suppressed", policy_id, reason)
+        return fail_open, None
 
     rg_entity = entity or f"ip:{_auth_request_client_ip(request)}"
 
@@ -1208,16 +1231,22 @@ async def _reserve_auth_rg_requests(
     # limit when ingress charged the IP) still apply.
     state = getattr(request, "state", None)
     ingress_entity = getattr(state, "rg_ingress_entity", None)
-    if getattr(state, "rg_policy_id", None) == policy_id and ingress_entity and rg_entity == ingress_entity:
+    charged = getattr(state, "rg_policy_id", None) == policy_id and ingress_entity == rg_entity
+    if charged and fail_open:
         return True, None
 
     governor = await _get_auth_endpoint_rg_governor(request)
     if governor is None:
-        _log_auth_rg_diagnostics_only_shim(reason="governor_unavailable", policy_id=policy_id)
-        return True, None
-
-    if not _auth_rg_policy_defined(request, policy_id, governor):
-        _log_auth_rg_diagnostics_only_shim(reason="policy_missing", policy_id=policy_id)
+        return unavailable("governor_unavailable")
+    if (
+        not fail_open
+        and _testing.is_production_like_env()
+        and governor is getattr(request.app.state, "auth_endpoint_rg_governor", None)
+    ):
+        return unavailable("local_fallback")
+    if not _auth_rg_policy_defined(request, policy_id, governor, fail_open):
+        return unavailable("policy_missing")
+    if charged:
         return True, None
 
     op_id = f"auth-rg-{policy_id}-{time.time_ns()}"
@@ -1238,15 +1267,13 @@ async def _reserve_auth_rg_requests(
             ),
             op_id=op_id,
         )
+        if not decision.allowed:
+            return False, int(decision.retry_after or 1)
         if handle_id:
-            with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
-                await governor.commit(handle_id, actuals={"requests": 1}, op_id=op_id)
-        if decision.allowed:
-            return True, None
-        return False, int(decision.retry_after or 1)
-    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
-        _log_auth_rg_diagnostics_only_shim(reason="rg_reserve_failed", policy_id=policy_id, exc=exc)
+            await governor.commit(handle_id, actuals={"requests": 1}, op_id=op_id)
         return True, None
+    except _AUTH_NONCRITICAL_EXCEPTIONS:
+        return unavailable("rg_reserve_failed")
 
 
 def _auth_rg_before_transaction(
@@ -1449,6 +1476,7 @@ async def delete_single_user_cookie_session(
             await session_manager.revoke_session(
                 session_id=identity.session_id,
                 revoked_by=identity.user_id,
+                expected_user_id=identity.user_id,
                 reason="Single-user cookie logout",
             )
     except SessionError as exc:
@@ -2209,6 +2237,7 @@ async def logout(
                 await session_manager.revoke_session(
                     session_id=session_id,
                     revoked_by=user_id,
+                    expected_user_id=user_id,
                     reason="User logout",
                 )
             except _AUTH_NONCRITICAL_EXCEPTIONS as cleanup_exc:
@@ -2789,8 +2818,8 @@ async def forgot_password(
         # Always return success for security
         return {"message": "If the email exists, a reset link has been sent"}
 
-    except _AUTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Password reset error: {e}")
+    except _AUTH_NONCRITICAL_EXCEPTIONS:
+        logger.error("Password reset failed")
         # Still return success for security
         return {"message": "If the email exists, a reset link has been sent"}
 
@@ -2888,7 +2917,8 @@ async def reset_password(
                 detail=str(e),
             ) from e
 
-        # Hash new password
+        if not await password_service.check_password_history(user_id, data.new_password, db, is_postgres=is_pg):
+            raise HTTPException(status_code=400, detail="Choose a password different from recent passwords")
         new_password_hash = password_service.hash_password(data.new_password)
 
         now_utc = datetime.utcnow()
@@ -2913,6 +2943,8 @@ async def reset_password(
 
     except HTTPException:
         raise
+    except _auth_service.InvalidPasswordReset:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset token") from None
     except _AUTH_NONCRITICAL_EXCEPTIONS as e:
         logger.bind(error_type=type(e).__name__).error("Password reset failed")
         raise HTTPException(
@@ -2999,14 +3031,24 @@ async def resend_verification(
     Sends a new verification email if the account exists and is not verified.
     """
     try:
-        # Per-IP throttling to mitigate verification email abuse.
+        # Charge by IP first so an IP denial cannot exhaust the recipient bucket.
         client_ip = _auth_request_client_ip(request)
         allowed, _retry_after = await _reserve_auth_rg_requests(
             request,
             policy_id="authnz.resend_verification",
             entity=f"ip:{client_ip}",
             tags={"auth_endpoint": "resend_verification"},
+            fail_open=False,
         )
+        if allowed:
+            recipient = hash_entity(_normalize_magic_email(data.email))
+            allowed, _retry_after = await _reserve_auth_rg_requests(
+                request,
+                policy_id="authnz.resend_verification.email",
+                entity=f"email:{recipient}",
+                tags={"auth_endpoint": "resend_verification"},
+                fail_open=False,
+            )
         if not allowed:
             return {"message": "If the account exists and needs verification, an email has been sent"}
         # Check if user exists and needs verification
@@ -3033,8 +3075,8 @@ async def resend_verification(
         # Always return success for security
         return {"message": "If the account exists and needs verification, an email has been sent"}
 
-    except _AUTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Resend verification error: {e}")
+    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error("Resend verification failed ({})", type(exc).__name__)
         return {"message": "If the account exists and needs verification, an email has been sent"}
 
 

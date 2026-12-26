@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, ge
 from tldw_Server_API.app.api.v1.endpoints import storage, storage_trash, storage_user_files
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import RETENTION_POLICY_PURGE_PENDING
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -222,6 +224,81 @@ async def test_purge_keeps_equal_names_in_distinct_storage_roots_independent(fil
     assert voice.read_bytes() == b"data"
 
 
+async def _expire(files, file_id: int, hours: int = -1) -> None:
+    """Move one registration's deadline through the repository's own date handling."""
+    await files.repo.update_file(
+        file_id, user_id=files.owner, expires_at=datetime.now(timezone.utc) + timedelta(hours=hours)
+    )
+
+
+@pytest.mark.parametrize("trash", [False, True], ids=["active", "restorable"])
+async def test_expiry_keeps_bytes_another_registration_uses(files, trash: bool) -> None:
+    """Automatic expiry retires only its own record while the file is still referenced."""
+    expired, target = await files.register("images/shared.png")
+    kept, _ = await files.register("images/./shared.png")
+    if trash:
+        assert (await files.client.delete(f"{ROOT}/files/{kept}")).status_code == 200
+    await _expire(files, expired)
+    assert await storage_cleanup_service.cleanup_expired_files(files.service, files.repo) == 1
+    assert await files.repo.get_file_by_id(expired) is None
+    assert target.read_bytes() == b"data"
+    assert await files.balances() == ((0, 0, 0) if trash else (4, 4, 4))
+    if trash:
+        assert (await files.client.post(f"{ROOT}/trash/restore/{kept}")).status_code == 200
+    await _expire(files, kept)
+    assert await storage_cleanup_service.cleanup_expired_files(files.service, files.repo) == 1
+    assert not target.exists() and await files.balances() == (0, 0, 0)
+
+
+async def test_failed_expiry_waits_in_trash_without_stopping_the_others(files, monkeypatch) -> None:
+    """A file that can't be removed is charged back once and doesn't hold up the next one."""
+    stuck, target = await files.register("audio/stuck.wav", "tts_audio")
+    other, removed = await files.register("audio/other.wav", "tts_audio")
+    await _expire(files, stuck, hours=-2)
+    await _expire(files, other)
+    original = Path.unlink
+
+    def deny(path, *args, **kwargs):
+        """Refuse only the first file."""
+        if path == target:
+            raise PermissionError("private path")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as denial:
+        denial.setattr(Path, "unlink", deny)
+        assert await storage_cleanup_service.cleanup_expired_files(files.service, files.repo) == 1
+    record = await files.repo.get_file_by_id(stuck)
+    assert record["is_deleted"] and record["retention_policy"] == RETENTION_POLICY_PURGE_PENDING
+    assert target.exists() and not removed.exists() and files.history == [(files.owner, other)]
+    assert await files.balances() == (0, 0, 0)
+    assert (await files.client.delete(f"{ROOT}/trash/{stuck}")).status_code == 200
+    assert not target.exists() and await files.balances() == (0, 0, 0)
+
+
+@pytest.mark.parametrize("change", ["extended", "trashed"])
+async def test_expiry_rechecks_the_file_it_selected(files, monkeypatch, change: str) -> None:
+    """A file its owner keeps or trashes after the scan is no longer due for removal."""
+    fid, target = await files.register("audio/late.wav", "tts_audio")
+    await _expire(files, fid)
+    scan = files.repo.get_expired_files
+
+    async def scan_then_change(limit: int = 100):
+        """Change the selected file between the scan and its removal."""
+        selected = await scan(limit=limit)
+        if change == "extended":
+            await _expire(files, fid, hours=48)
+        else:
+            await files.service.unregister_generated_file(fid)
+        return selected
+
+    monkeypatch.setattr(files.repo, "get_expired_files", scan_then_change)
+    assert await storage_cleanup_service.cleanup_expired_files(files.service, files.repo) == 0
+    assert target.read_bytes() == b"data" and not files.history
+    record = await files.repo.get_file_by_id(fid)
+    assert bool(record["is_deleted"]) is (change == "trashed")
+    assert record["retention_policy"] != RETENTION_POLICY_PURGE_PENDING
+
+
 async def test_shared_path_survives_until_final_delete(files):
     first, target = await files.register("images/shared.png")
     second, _ = await files.register("images/shared.png")
@@ -262,7 +339,7 @@ async def test_rollback_after_unlink_cannot_resurrect_missing_bytes(files, monke
     assert await files.balances() == (0, 0, 0)
     patch = await files.client.patch(f"{ROOT}/files/{fid}", json={"retention_policy": "permanent"})
     assert patch.status_code == 409
-    await files.repo.update_file(fid, retention_policy="permanent")
+    await files.repo.update_file(fid, user_id=files.owner, retention_policy="permanent")
     assert not await files.repo.restore_file(fid)
     assert (await files.client.post(f"{ROOT}/trash/restore/{fid}")).status_code == 409
     assert (await files.client.delete(f"{ROOT}/trash/{fid}")).status_code == 200

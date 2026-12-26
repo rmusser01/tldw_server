@@ -33,6 +33,7 @@
   - Alerts persistence via `TopicMonitoringDB` (SQLite, WAL, indexes on timestamps/users/watchlists); shape defined in module docstring: tldw_Server_API/app/core/DB_Management/TopicMonitoring_DB.py:1
   - NotificationService: JSONL file sink for topic alerts with optional best-effort webhook/email attempts: tldw_Server_API/app/core/Monitoring/notification_service.py:1
   - NotificationService also serves **guardian alert dispatch** — `dispatch_guardian_notification()` in `supervised_policy.py` calls `notify_or_batch()` to route guardian alerts through the same JSONL/webhook pipeline.
+  - Watchlist content alerts retain their evidence in the account inbox. Shared monitoring receives identifiers, severity, rule kind and route tags. Historical Watchlist events are filtered when the recent-events API reads the file. Raw logs and earlier deliveries can still contain private text.
   - Webhook and email share a bounded FIFO queue per process. Each channel takes one slot. The alert database insert and JSONL append run before remote dispatch. The return value reports local processing, even if the queue drops a send.
   - A full queue drops the newest channel attempt without waiting. The service counts these in `dropped_deliveries` and logs the first drop and every hundredth drop. Accepted sends retain three attempts with exponential backoff.
   - After application workers stop, shutdown closes remote admission and drains for up to five seconds, then cancels pending sends. Running calls can finish under their transport timeouts. A new lifespan resumes remote delivery lazily after the previous workers exit. The in-memory queue does not survive a process exit.
@@ -40,7 +41,7 @@
   - `notify()` topic-alert notifications remain immediate. Digest mode applies to generic/guardian payloads passed through `notify_or_batch()`.
   - `notify_or_batch()` buffers generic/guardian payloads by recipient in `hourly`/`daily` digest modes.
   - `flush_digest()` emits one compiled `monitoring_digest` payload per recipient through the generic notification path.
-  - `flush_digest()` returns the number of buffered items successfully processed. Failed digest deliveries are requeued for a later flush instead of being dropped.
+  - `flush_digest()` returns the number of buffered items successfully processed. Failed digest deliveries are requeued for a later flush instead of being dropped. A digest counts as processed once the file or the webhook queue has accepted it, so it is lost if the file write and every webhook attempt fail.
   - The API lifecycle worker checks for overdue items at startup and every UTC minute. Hourly digests become due on the next UTC hour and daily digests at midnight UTC. A manual flush includes the current interval.
   - The monitoring database (`MONITORING_ALERTS_DB`) stores sanitized items across restarts. Workers claim one recipient at a time. Claims expire after five minutes, so interruption after a sink write but before acknowledgement can cause a duplicate. Failed deliveries retry on the next tick, subject to the per-recipient cap.
 
@@ -71,7 +72,9 @@
   - Application shutdown cancels queued evaluations and lets the running one finish. New background submissions are declined during shutdown. A subsequent lifespan starts a fresh worker on demand.
   - Scanning uses overlapping windows. A streaming chunk computes one SimHash after the first match, and each watchlist and rule keeps independent deduplication history.
   - Webhook/email sends use daemon threads and tenacity retries; failures are non‑blocking.
-  - JSONL writes use a file lock; tails are bounded in the API.
+  - JSONL writes use a process-local lock. Newly created files request owner-only permissions. Existing file permissions and external log forwarding require operator review.
+  - Changing the enabled state, file or webhook invalidates queued webhook sends and retries in that process. An already started request may finish. Each stored digest item keeps a fingerprint of its file and webhook, and only a service with the same destination delivers it, also after a restart or in another process. Disabling keeps waiting digests, and enabling again with the same destination sends them. Items for other destinations, and those stored before this field existed, are removed when digests are next sent, once they are a week past due; a warning gives their count.
+  - See the [Watchlist delivery checklist](../../../../Docs/Operations/Phase_11_access_review.md) before enabling shared monitoring.
 
 - Error Handling & Safety
   - Rule compilation is guarded; invalid rules are skipped with warnings.
@@ -98,7 +101,7 @@
   - Metrics JSON/Prometheus shape (observability): tldw_Server_API/tests/Monitoring/test_metrics_endpoints.py:1
 - Local Dev Tips
   - Enable notifications locally with `MONITORING_NOTIFY_ENABLED=true` and set `MONITORING_NOTIFY_FILE` to a temp path to inspect JSONL.
-  - Use `/api/v1/monitoring/*` APIs to manage watchlists, alerts, and notification settings with a principal that has the `system.logs` permission.
+  - Reading recent events and settings requires `system.logs`. Updating notification settings and sending tests also require `system.configure` and write scope for an API key. A returned webhook mask preserves the destination on update. An empty string clears it.
   - Use `/api/v1/admin/monitoring/*` only for shared admin-only alert rules, overlay mutations, and alert history.
   - In local AuthNZ tests, grant `SYSTEM_LOGS` from `tldw_Server_API.app.core.AuthNZ.permissions`; reload via `/api/v1/monitoring/reload` after file edits.
 - Pitfalls & Gotchas

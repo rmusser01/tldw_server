@@ -199,9 +199,11 @@ async def bulk_move_files(
         raise HTTPException(status_code=400, detail="Invalid folder name") from None
 
     file_records = await _load_owned_file_records(files_repo, request.file_ids, user.id)
-    await _require_import_files_published(file_records, _storage_owner_id(user))
+    owner_id = _storage_owner_id(user)
+    await _require_import_files_published(file_records, owner_id)
 
-    moved_count = await files_repo.bulk_move_to_folder(request.file_ids, folder_tag)
+    verified_ids = [record["id"] for record in file_records]
+    moved_count = await files_repo.bulk_move_to_folder(verified_ids, folder_tag, user_id=owner_id)
 
     return BulkMoveResponse(
         moved_count=moved_count,
@@ -303,6 +305,7 @@ async def update_file(
         raise HTTPException(status_code=409, detail="File is pending permanent deletion")
     updated = await files_repo.update_file(
         file_id,
+        user_id=file_record["user_id"],
         folder_tag=update.folder_tag,
         tags=update.tags,
         retention_policy=update.retention_policy,

@@ -56,11 +56,13 @@ async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
             validation_mode="block",
             enabled=True,
         )
-        definition = services[0]._cron_definition(services[0].get(sid))
-
         async def fire(service, instant):
             execute = service._run_acp_schedule if kind == "acp" else service._run_schedule
-            await execute(sid, 1, expected_cron=definition, scheduled_for=instant)
+            # A callback only runs for the owner and tenant it was registered with.
+            current = service._get_db(47).get_schedule(sid)
+            await execute(
+                sid, int(current.user_id), expected_cron=service._cron_definition(current), scheduled_for=instant,
+            )
 
         await asyncio.gather(*(fire(service, slot) for service in services))
         stored = await cores[0].backend.fetch("SELECT * FROM tasks")
@@ -82,8 +84,9 @@ async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
         # Imported schedules can reuse IDs. Each stored ownership scope has
         # its own receipt even for the very same UTC occurrence.
         db = services[0]._get_db(47)
-        for count, changes in ((5, {"tenant_id": "tenant-two"}), (6, {"user_id": "48"})):
-            db.update_schedule(sid, changes)
+        for count, column, value in ((5, "tenant_id", "tenant-two"), (6, "user_id", "48")):
+            # Ownership is not editable through the store.
+            db.backend.execute(f"UPDATE workflow_schedules SET {column} = ? WHERE id = ?", (value, sid))
             await fire(services[1], slot)
             assert await cores[0].backend.fetchval("SELECT COUNT(*) FROM tasks") == count
     finally:

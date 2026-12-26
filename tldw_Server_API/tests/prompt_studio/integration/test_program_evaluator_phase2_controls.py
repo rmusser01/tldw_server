@@ -3,7 +3,7 @@ import os
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner as StudioTestRunner
 
 
 pytestmark = pytest.mark.integration
@@ -86,9 +86,9 @@ async def test_program_evaluator_flag_precedence_via_test_runner(
             "tokens_used": 1,
         }
 
-    monkeypatch.setattr(TestRunner, "run_test_case", _fake_run_test_case, raising=True)
+    monkeypatch.setattr(StudioTestRunner, "run_test_case", _fake_run_test_case, raising=True)
 
-    runner = TestRunner(temp_ps_db)
+    runner = StudioTestRunner(temp_ps_db)
     result = await runner.run_single_test(
         prompt_id=prompt_id,
         test_case_id=test_case_id,
@@ -136,9 +136,9 @@ async def test_program_evaluator_timeout_maps_to_zero_score(temp_ps_db, monkeypa
             "tokens_used": 1,
         }
 
-    monkeypatch.setattr(TestRunner, "run_test_case", _fake_run_test_case, raising=True)
+    monkeypatch.setattr(StudioTestRunner, "run_test_case", _fake_run_test_case, raising=True)
 
-    runner = TestRunner(temp_ps_db)
+    runner = StudioTestRunner(temp_ps_db)
     result = await runner.run_single_test(
         prompt_id=prompt_id,
         test_case_id=test_case_id,
@@ -167,8 +167,8 @@ async def test_program_score_and_visible_output_are_stored(prompt_studio_dual_ba
     async def model_response(*args, **kwargs):
         return {"actual": {"response": "side = 20\nprint(3)"}, "inputs": {}, "expected": spec}
 
-    monkeypatch.setattr(TestRunner, "run_test_case", model_response)
-    run = await TestRunner(db).run_single_test(
+    monkeypatch.setattr(StudioTestRunner, "run_test_case", model_response)
+    run = await StudioTestRunner(db).run_single_test(
         prompt_id=prompt_id, test_case_id=case_id, model_config={"model": "dummy"},
     )
     persisted = db.get_test_run(run["id"])

@@ -592,9 +592,20 @@ async def test_external_federation_module_brokers_managed_secret_ref_at_call_tim
         created_by=1,
         updated_by=1,
     )
+    # The grant is honoured only for an assignment that still covers this user (TASK-17966).
+    assignment = await repo.create_policy_assignment(
+        target_type="default",
+        target_id=None,
+        owner_scope_type="user",
+        owner_scope_id=1,
+        profile_id=None,
+        inline_policy_document={},
+        approval_policy_id=None,
+        actor_id=1,
+    )
     await repo.upsert_credential_binding(
         binding_target_type="assignment",
-        binding_target_id="7",
+        binding_target_id=str(assignment["id"]),
         external_server_id="docs",
         slot_name="token_readonly",
         credential_ref=f"managed_secret_ref:{int(ref['id'])}",
@@ -616,8 +627,8 @@ async def test_external_federation_module_brokers_managed_secret_ref_at_call_tim
                 "_mcp_effective_tool_policy": {
                     "enabled": True,
                     "capabilities": ["network.external"],
-                    "sources": [{"assignment_id": 7, "profile_id": None}],
-                    "selected_assignment_id": 7,
+                    "sources": [{"assignment_id": assignment["id"], "profile_id": None}],
+                    "selected_assignment_id": assignment["id"],
                 },
                 "mcp_policy_context_enabled": True,
             },

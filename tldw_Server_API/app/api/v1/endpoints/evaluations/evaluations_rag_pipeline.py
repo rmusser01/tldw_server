@@ -56,7 +56,8 @@ async def create_or_update_pipeline_preset(
         if db is None:
             raise ValueError("Database not available")
         stable_user_id = getattr(current_user, "id_str", None) or str(current_user.id)
-        db.upsert_pipeline_preset(preset.name, preset.config, user_id=stable_user_id)
+        if db.upsert_pipeline_preset(preset.name, preset.config, user_id=stable_user_id) is False:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Preset name unavailable")
         row = db.get_pipeline_preset(preset.name, user_id=stable_user_id)
 
         return PipelinePresetResponse(

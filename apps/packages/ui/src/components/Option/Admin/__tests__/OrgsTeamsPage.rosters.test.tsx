@@ -61,7 +61,7 @@ describe.each(panels)("$name", { timeout: 20_000 }, (panel) => {
       .mockImplementationOnce(() => new Promise(resolve => { finishReopened = resolve }))
     const section = await openPanel(panel)
     await section.findByText("55", { selector: "td" })
-    fireEvent.click(section.getByTitle("2"))
+    fireEvent.click(section.getByRole("button", { name: "Page 2" }))
     await section.findByText("76", { selector: "td" })
     section.getByRole("button", { name: /Refresh$/ }).focus()
     await user.keyboard("{Enter}")
@@ -192,7 +192,7 @@ it("rechecks the selected team member page when its organization reopens", async
     .mockResolvedValueOnce({ items: [{ user_id: 101, role: "owner" }], total: 40 })
   const section = await openPanel(panels[1])
   await section.findByText("55", { selector: "td" })
-  fireEvent.click(section.getByTitle("2"))
+  fireEvent.click(section.getByRole("button", { name: "Page 2" }))
   await section.findByText("97", { selector: "td" })
   const org = screen.getByText("Research org").closest("tr")!
   fireEvent.click(within(org).getByLabelText("Collapse row"))

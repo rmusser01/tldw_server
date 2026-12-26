@@ -60,6 +60,9 @@ def test_postgres_constructor_initializes_grammars_via_transient_transaction(mon
         raise AssertionError("CharactersRAGDB PostgreSQL bootstrap must not check out a thread-local pool connection")
 
     monkeypatch.setattr(schema_bootstrap, "_initialize_schema_postgres", lambda ctx: None)
+    monkeypatch.setattr(schema_bootstrap, "ensure_chat_auxiliary_tables_postgres", lambda ctx: None)
+    # The later independent schema steps need a real catalog; this test covers the chat step.
+    monkeypatch.setattr(CharactersRAGDB, "_initialize_schema", CharactersRAGDB._initialize_schema_postgres)
     monkeypatch.setattr(backend, "transaction", _transient_transaction)
     monkeypatch.setattr(backend, "execute", _execute)
     monkeypatch.setattr(backend, "get_pool", _forbid_pool)

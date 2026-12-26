@@ -286,7 +286,7 @@ def test_validate_postgres_content_backend_reports_unreadable_policy_as_validati
     )
     monkeypatch.setattr(runtime_factory, "_load_media_database_cls", lambda: StubMediaDatabase)
 
-    with pytest.raises(RuntimeError, match="media_visibility_access.*is missing or could not be inspected"):
+    with pytest.raises(RuntimeError, match="policy '.*is missing or could not be inspected"):
         runtime_factory.validate_postgres_content_backend(
             runtime=runtime,
             get_content_backend_instance=lambda: StubBackend(),

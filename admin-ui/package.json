@@ -24,7 +24,8 @@
   "author": "",
   "license": "SEE LICENSE IN LICENSE",
   "overrides": {
-    "baseline-browser-mapping": "2.9.19"
+    "baseline-browser-mapping": "^2.11.46",
+    "glob": "^14.0.9"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",
@@ -35,7 +36,7 @@
     "@radix-ui/react-slot": "^1.2.4",
     "@radix-ui/react-tabs": "^1.1.13",
     "@radix-ui/react-toast": "^1.2.15",
-    "@sentry/nextjs": "^10.46.0",
+    "@sentry/nextjs": "^10.75.2",
     "@tailwindcss/postcss": "^4.1.18",
     "@types/node": "^24.10.9",
     "@types/react": "^19.2.9",
@@ -45,8 +46,8 @@
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
     "lucide-react": "^0.468.0",
-    "next": "^16.2.0",
-    "postcss": "^8.5.6",
+    "next": "^16.5.3",
+    "postcss": "^8.5.35",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "react-hook-form": "^7.71.1",
@@ -54,18 +55,18 @@
     "tailwind-merge": "^2.6.0",
     "tailwindcss": "^4.1.18",
     "typescript": "^5.9.3",
-    "zod": "^4.3.6"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
-    "@next/bundle-analyzer": "^16.2.1",
+    "@next/bundle-analyzer": "^16.5.3",
     "@playwright/test": "^1.65.1",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
-    "baseline-browser-mapping": "^2.9.19",
+    "baseline-browser-mapping": "^2.11.46",
     "eslint": "9.39.2",
     "eslint-config-next": "16.1.0",
     "jsdom": "^27.4.0",
-    "vitest": "^4.0.18"
+    "vitest": "^4.1.11"
   }
 }

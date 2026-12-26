@@ -236,3 +236,20 @@ async def test_connection_rejects_uncurated_url(monkeypatch: pytest.MonkeyPatch)
 
     assert resp.reachable is False
     assert resp.error == "URL must match a curated MCP catalog entry"
+
+
+def test_connection_requires_same_identity_as_catalog():
+    """Refuse anonymous requests before validation or outbound work."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    def deny():
+        raise HTTPException(status_code=401)
+
+    app = FastAPI()
+    app.include_router(mcp_endpoint.router)
+    app.dependency_overrides[mcp_endpoint.enforce_http_security] = lambda: None
+    app.dependency_overrides[mcp_endpoint.get_mcp_auth_context] = deny
+    path = next(route.path for route in mcp_endpoint.router.routes if route.path.endswith("/catalog/test-connection"))
+    with TestClient(app) as client:
+        assert client.post(path, json={}).status_code == 401

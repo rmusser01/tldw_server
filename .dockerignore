@@ -15,6 +15,12 @@
 .codex/
 
 # Local env/secrets (never bake setup credentials into images)
+**/.env
+**/.env.*
+**/.ENV
+**/.ENV.*
+!**/.env.example
+!**/.ENV.example
 .env
 .env.*
 !.env.example

@@ -218,7 +218,7 @@ def _count_row_total(row: Any) -> int:
 
 
 def _utcnow_iso() -> str:
-    return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _output_instant(value: object) -> datetime | None:
@@ -6053,6 +6053,7 @@ class CollectionsDatabase:
         context_after: str | None = None,
         state: str = "active",
     ) -> HighlightRow:
+        self.get_content_item(item_id)
         now = _utcnow_iso()
         q = (
             "INSERT INTO reading_highlights (user_id, item_id, quote, start_offset, end_offset, color, note, created_at, "
@@ -9898,7 +9899,10 @@ class CollectionsDatabase:
             "INSERT INTO reminder_task_runs ("
             "task_id, user_id, scheduled_for, job_id, run_slot_utc, run_slot_key, status, error, "
             "created_at, started_at, completed_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
+            # Deleted tasks deliberately retain skipped runs. A foreign task must
+            # never reserve the (task_id, run_slot_key) slot of its real owner.
+            "WHERE NOT EXISTS (SELECT 1 FROM reminder_tasks WHERE id = ? AND user_id <> ?) "
             "ON CONFLICT(task_id, run_slot_key) DO NOTHING"
         )
         params = (
@@ -9913,6 +9917,8 @@ class CollectionsDatabase:
             now,
             started_at,
             completed_at,
+            task_id,
+            self.user_id,
         )
         self.backend.execute(q, params, connection=connection)
         return self.get_reminder_task_run_by_slot(task_id=task_id, run_slot_key=run_slot_key, connection=connection)

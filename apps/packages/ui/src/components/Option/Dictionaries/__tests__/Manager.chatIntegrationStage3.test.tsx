@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { DictionariesManager } from "../Manager"
+import { pressEnter } from "@/test-utils/pressEnter"
 
 async function openDictionaryOverflowMenuItem(
   user: ReturnType<typeof userEvent.setup>,
@@ -373,8 +374,11 @@ describe("DictionariesManager chat integration stage-3", () => {
     await user.click(screen.getByRole("button", { name: "New Dictionary" }))
     await user.type(screen.getByRole("textbox", { name: "Name" }), "Tagged Dictionary")
     await user.type(screen.getByRole("textbox", { name: "Category" }), "Operations")
-    await user.click(screen.getByRole("combobox", { name: "Tags" }))
-    await user.keyboard("oncall{Enter}triage{Enter}")
+    const tags = screen.getByRole("combobox", { name: "Tags" })
+    for (const tag of ["oncall", "triage"]) {
+      await user.type(tags, tag)
+      pressEnter(tags)
+    }
     await user.click(screen.getByRole("button", { name: "Create" }))
 
     await waitFor(() => {

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from threading import Barrier
 
@@ -12,6 +13,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
 )
 from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 
@@ -47,6 +49,19 @@ def persona_db(tmp_path, request):
     )
     yield db
     db.close_connection()
+
+
+@contextmanager
+def _second_user(db: CharactersRAGDB):
+    """Yield a handle that may write user 2's rows: PostgreSQL policies refuse them to user 1."""
+    if db.backend_type != BackendType.POSTGRESQL:
+        yield db
+        return
+    other = CharactersRAGDB(":memory:", client_id="2", backend=db.backend)
+    try:
+        yield other
+    finally:
+        other.close_connection()
 
 
 def _create_persona(client: TestClient, *, name: str) -> str:
@@ -292,7 +307,7 @@ def test_simultaneous_replays_have_one_canonical_event(persona_db, monkeypatch, 
 def test_setup_event_identity_collisions_scope_and_rollback(persona_db):
     db = persona_db
 
-    def write(event_id, key=None, *, user_id=1, persona_id="p"):
+    def write(event_id, key=None, *, user_id=1, persona_id="p", db=db):
         return db.record_persona_setup_event(
             user_id=user_id, persona_id=persona_id, event_id=event_id, run_id="r",
             event_type="step_viewed", event_key=key,
@@ -300,10 +315,17 @@ def test_setup_event_identity_collisions_scope_and_rollback(persona_db):
 
     assert not write("mine", "first")["deduped"]
     assert not write("other-local", "second")["deduped"]
-    assert not write("foreign", "first", user_id=2, persona_id="elsewhere")["deduped"]
-    for event_id in ("foreign", "other-local"):
+    with _second_user(db) as other:
+        assert not write("foreign", "first", user_id=2, persona_id="elsewhere", db=other)["deduped"]
+    if db.backend_type == BackendType.POSTGRESQL:
+        # The owner policy hides the foreign row, so only this user's own replay is visible.
+        replay = write("foreign", "first")
+        assert (replay["deduped"], replay["event_id"], replay["persona_id"]) == (True, "mine", "p")
+    else:
         with pytest.raises(ConflictError):
-            write(event_id, "first")
+            write("foreign", "first")
+    with pytest.raises(ConflictError):
+        write("other-local", "first")
     with pytest.raises(ConflictError):
         write("foreign")
     assert not write("null-one")["deduped"]
@@ -369,13 +391,16 @@ def test_complete_setup_window_and_metadata_free_recent_runs(persona_db, monkeyp
         add("split", "step_viewed", early, step="persona")  # last inserted step, not last timestamp
         add("\t\u2005", "setup_started")
         add("outside", "setup_started", expired)
-        add("foreign", "setup_started", owner=2)
         add("another", "setup_started", persona="another")
-        db.execute_many("""
+        insert = """
             INSERT INTO persona_setup_events(event_id, user_id, persona_id, run_id, event_type,
                 created_at, step, completion_type, detour_source, action_target, metadata_json)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, rows, commit=True)
+        """
+        db.execute_many(insert, rows, commit=True)
+        add("foreign", "setup_started", owner=2)
+        with _second_user(db) as other:
+            other.execute_many(insert, rows[-1:], commit=True)
         response = client.get(path, params={"days": 1, "limit": 2})
         assert response.status_code == 200, response.text
         result = response.json()

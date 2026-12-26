@@ -97,7 +97,7 @@ def test_add_source_success(connectors_client, monkeypatch):
     client, headers = connectors_client
 
     # Patch the service call used by the endpoint to avoid DB work
-    async def _fake_create_source(db, *, account_id, provider, remote_id, type_, path, options, enabled=True):
+    async def _fake_create_source(db, *, user_id, account_id, provider, remote_id, type_, path, options, enabled=True):
         return {
             "id": 101,
             "account_id": account_id,
@@ -141,7 +141,7 @@ def test_add_onedrive_source_provisions_webhook_subscription(connectors_client, 
     subscribe_calls: list[dict] = []
     sync_state_updates: list[dict] = []
 
-    async def _fake_create_source(db, *, account_id, provider, remote_id, type_, path, options, enabled=True):
+    async def _fake_create_source(db, *, user_id, account_id, provider, remote_id, type_, path, options, enabled=True):
         return {
             "id": 501,
             "account_id": account_id,
@@ -229,7 +229,7 @@ def test_add_drive_source_provisions_webhook_subscription_and_cursor(connectors_
     subscribe_calls: list[dict] = []
     sync_state_updates: list[dict] = []
 
-    async def _fake_create_source(db, *, account_id, provider, remote_id, type_, path, options, enabled=True):
+    async def _fake_create_source(db, *, user_id, account_id, provider, remote_id, type_, path, options, enabled=True):
         return {
             "id": 601,
             "account_id": account_id,
@@ -1087,7 +1087,7 @@ def test_add_zotero_source_accepts_collection_type(connectors_client, monkeypatc
 
     import tldw_Server_API.app.api.v1.endpoints.connectors as ep
 
-    async def _fake_create_source(db, *, account_id, provider, remote_id, type_, path, options, enabled=True):
+    async def _fake_create_source(db, *, user_id, account_id, provider, remote_id, type_, path, options, enabled=True):
         return {
             "id": 202,
             "account_id": account_id,

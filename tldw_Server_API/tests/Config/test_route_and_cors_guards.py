@@ -20,8 +20,6 @@ os.environ["ALLOWED_ORIGINS"] = "http://localhost:3000"
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.core import config as config_mod
 
-importlib.reload(config_mod)
-
 from tldw_Server_API.app import main as app_main
 from tldw_Server_API.app.core.Security.drain_gate_middleware import CORS_EXPOSE_HEADERS
 from tldw_Server_API.app.core.Security.standalone_html_request_guard import (
@@ -33,18 +31,23 @@ from tldw_Server_API.app.core.Security.standalone_html_request_guard import (
 
 @pytest.fixture(scope="module", autouse=True)
 def _reloaded_app_main():
-    """Reload app.main for this module only, and put it back afterwards."""
+    """Reload config and app.main for this module only, and put both back afterwards."""
     from tldw_Server_API.tests.helpers.app_main_state import (
         restore_app_main_namespace,
         snapshot_app_main_namespace,
     )
 
+    # Config first: a reload replaces config.settings, and modules imported earlier keep the
+    # original object, so leaving the new one behind detaches later monkeypatching from them.
+    saved_config = snapshot_app_main_namespace(config_mod)
     saved = snapshot_app_main_namespace(app_main)
-    importlib.reload(app_main)
     try:
+        importlib.reload(config_mod)
+        importlib.reload(app_main)
         yield
     finally:
         restore_app_main_namespace(app_main, saved)
+        restore_app_main_namespace(config_mod, saved_config)
 
 
 def test_main_app_route_guard_passes_for_current_routes() -> None:

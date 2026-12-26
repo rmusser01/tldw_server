@@ -17,8 +17,8 @@ from tldw_Server_API.app.core.Collections.reading_service import ReadingService
 from tldw_Server_API.app.core.Collections.utils import is_supported_reading_url
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exceptions import ReadingDigestJobError
+from tldw_Server_API.app.core.Jobs.worker_owner import resolve_worker_owner
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.services.outputs_service import (
@@ -81,18 +81,15 @@ def _parse_payload(payload: Any) -> dict[str, Any]:
     if isinstance(payload, str):
         try:
             parsed = json.loads(payload)
-        except json.JSONDecodeError as exc:
-            LOGGER.debug("Failed to parse reading digest payload {}: {}", payload, exc)
+        except json.JSONDecodeError:
+            LOGGER.debug("Failed to parse reading digest payload")
             return {}
         return parsed if isinstance(parsed, dict) else {}
     return {}
 
 
 def _resolve_user_id(job: dict[str, Any], payload: dict[str, Any]) -> int:
-    owner = job.get("owner_user_id") or payload.get("user_id")
-    if owner is None or str(owner).strip() == "":
-        return int(DatabasePaths.get_single_user_id())
-    return int(owner)
+    return int(resolve_worker_owner(job, payload))
 
 
 def _safe_int(value: Any, default: int) -> int:

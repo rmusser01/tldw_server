@@ -10,6 +10,15 @@ import { formatAxeViolations, getCriticalAndSeriousAxeViolations } from '@/test-
 
 const confirmMock = vi.hoisted(() => vi.fn());
 
+vi.mock('@/lib/use-url-state', async () => {
+  const React = await import('react');
+
+  return {
+    useUrlState: <T,>(_key: string, options?: { defaultValue?: T }) =>
+      React.useState<T | undefined>(options?.defaultValue),
+  };
+});
+
 vi.mock('next/navigation', () => ({
   usePathname: () => '/monitoring',
   useSearchParams: () => new URLSearchParams(),

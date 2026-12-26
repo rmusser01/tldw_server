@@ -3508,11 +3508,32 @@ class McpHubRepo:
         return await self.get_approval_policy(approval_policy_id, conn=conn)
 
     async def delete_approval_policy(self, approval_policy_id: int) -> bool:
-        cursor = await self.db_pool.execute(
-            "DELETE FROM mcp_approval_policies WHERE id = ?",
-            (int(approval_policy_id),),
-        )
-        return self._command_touched_rows(cursor)
+        """Expire grants before ON DELETE SET NULL erases their policy identity."""
+        params = (int(approval_policy_id),)
+        now = datetime.now(timezone.utc)
+        async with self.db_pool.transaction() as conn:
+            if getattr(self.db_pool, "pool", None) is not None:
+                # Block concurrent FK inserts until the policy has been removed.
+                await self._conn_fetchone(
+                    conn, "SELECT id FROM mcp_approval_policies WHERE id = ? FOR UPDATE", params,
+                )
+                expiry: datetime | str = now
+                unexpired = "expires_at > ?"
+            else:
+                await conn.enable_utc_timestamp_comparison()
+                expiry = now.isoformat(timespec="microseconds")
+                unexpired = _SQLITE_APPROVAL_UNEXPIRED
+            await self._conn_execute(
+                conn,
+                """
+                UPDATE mcp_approval_decisions SET expires_at = ?
+                WHERE approval_policy_id = ? AND consumed_at IS NULL
+                  AND (expires_at IS NULL OR {unexpired})
+                """.replace("{unexpired}", unexpired),
+                (expiry, *params, expiry),
+            )
+            deleted = await self._conn_execute(conn, "DELETE FROM mcp_approval_policies WHERE id = ?", params)
+            return self._command_touched_rows(deleted)
 
     async def create_approval_decision(
         self,
@@ -3602,7 +3623,7 @@ class McpHubRepo:
             SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                    decision, consume_on_match, expires_at, consumed_at, created_by, created_at
             FROM mcp_approval_decisions
-            WHERE (CAST(? AS INTEGER) IS NULL OR approval_policy_id = ?)
+            WHERE ((CAST(? AS INTEGER) IS NULL AND approval_policy_id IS NULL) OR approval_policy_id = ?)
               AND context_key = ?
               AND (
                 (CAST(? AS TEXT) IS NULL AND conversation_id IS NULL)
@@ -3653,7 +3674,7 @@ class McpHubRepo:
                     SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                            decision, consume_on_match, expires_at, consumed_at, created_by, created_at
                     FROM mcp_approval_decisions
-                    WHERE ($1::INTEGER IS NULL OR approval_policy_id = $1)
+                    WHERE approval_policy_id IS NOT DISTINCT FROM $1::INTEGER
                       AND context_key = $2
                       AND (
                         ($3::TEXT IS NULL AND conversation_id IS NULL)
@@ -3704,7 +3725,7 @@ class McpHubRepo:
                 SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                        decision, consume_on_match, expires_at, consumed_at, created_by, created_at
                 FROM mcp_approval_decisions
-                WHERE (CAST(? AS INTEGER) IS NULL OR approval_policy_id = ?)
+                WHERE ((CAST(? AS INTEGER) IS NULL AND approval_policy_id IS NULL) OR approval_policy_id = ?)
                   AND context_key = ?
                   AND (
                     (CAST(? AS TEXT) IS NULL AND conversation_id IS NULL)

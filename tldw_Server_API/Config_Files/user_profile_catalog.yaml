@@ -275,6 +275,16 @@ entries:
     sensitivity: internal
     ui: number
 
+  - key: limits.llm_calls_per_day
+    label: LLM Calls Per Day
+    description: Server-funded chat provider calls per user per UTC day. Zero blocks calls. Unset means unlimited.
+    type: integer
+    minimum: 0
+    default: null
+    editable_by: [platform_admin]
+    sensitivity: internal
+    ui: number
+
   - key: limits.llm_tokens_per_month
     label: LLM Tokens Per Month
     description: LLM tokens per calendar month (UTC), counted from llm_usage_log. Checked before LLM work; embeddings do not count.

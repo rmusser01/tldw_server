@@ -43,7 +43,7 @@ class _FakeApprovalRepo:
     ) -> dict | None:
         current = now or datetime.now(timezone.utc)
         for row in reversed(self.decisions):
-            if approval_policy_id is not None and int(row.get("approval_policy_id") or 0) != int(approval_policy_id):
+            if row.get("approval_policy_id") != approval_policy_id:
                 continue
             if row.get("context_key") != context_key:
                 continue
@@ -80,7 +80,7 @@ class _FakeApprovalRepo:
     ) -> dict | None:
         current = now or datetime.now(timezone.utc)
         for row in reversed(self.decisions):
-            if approval_policy_id is not None and int(row.get("approval_policy_id") or 0) != int(approval_policy_id):
+            if row.get("approval_policy_id") != approval_policy_id:
                 continue
             if row.get("context_key") != context_key:
                 continue
@@ -640,3 +640,19 @@ async def test_approval_service_requires_approval_for_sensitive_write_tool() -> 
 
     assert result["status"] == "approval_required"
     assert result["approval"]["reason"] == "sensitive_action"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active", [False, None])
+async def test_missing_or_inactive_policy_does_not_grant_access(active):
+    from tldw_Server_API.app.services.mcp_hub_approval_service import McpHubApprovalService
+
+    repo = _FakeApprovalRepo()
+    if active is False:
+        repo.policies[87] = {"is_active": False}
+    result = await McpHubApprovalService(repo=repo).evaluate_tool_call(
+        effective_policy={"approval_policy_id": 87, "approval_mode": "allow_silently"},
+        tool_name="notes.search", tool_args={}, context=SimpleNamespace(user_id="7"),
+        tool_def=None, is_write=False, within_effective_policy=True,
+    )
+    assert result["status"] == "deny"

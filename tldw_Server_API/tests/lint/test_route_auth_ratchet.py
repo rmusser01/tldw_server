@@ -288,10 +288,10 @@ def test_rate_limiters_are_not_authentication() -> None:
 
 @pytest.mark.unit
 def test_locality_guards_are_not_authentication() -> None:
-    """`require_local_setup_access` authorizes by loopback, not by identity.
+    """Conditional setup guards allow local development bootstrap.
 
-    An anonymous caller reaching loopback passes it, so routes relying on it are
-    anonymous-capable and must stay visible in the baseline.
+    Routes with an anonymous path must stay visible in the baseline even
+    when production writes require administrator credentials.
     """
     assert "require_local_setup_access" not in AUTHENTICATORS
     assert not is_authenticated(_FakeDependant(_named("require_local_setup_access")))

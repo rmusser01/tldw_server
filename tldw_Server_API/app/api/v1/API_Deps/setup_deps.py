@@ -20,7 +20,7 @@ from fastapi import HTTPException, Request, status
 from loguru import logger
 
 from tldw_Server_API.app.core.Setup import setup_manager
-from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.testing import env_flag_enabled, is_production_like_env
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 
 LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
@@ -114,7 +114,7 @@ def _set_remote_access_cache(value: bool | None) -> None:
 def _should_trust_proxy() -> bool:
     """Decide whether to honor proxy headers for locality checks.
 
-    We default to trusting local reverse proxies unless ops explicitly
+    For read-only metadata we trust local reverse proxies unless ops explicitly
     disable it by setting ``TLDW_SETUP_TRUST_PROXY`` to a false-like value
     (e.g. ``0`` or ``false``). This preserves the historical behaviour where
     ``X-Forwarded-For`` was always honored, preventing proxy bypasses by
@@ -353,8 +353,8 @@ async def require_local_setup_access(request: Request) -> None:
 
     Special-case: Allow GET /api/v1/setup/config when the request targets
     localhost (by Host header or client IP), even if proxy headers are present.
-    This keeps the Setup UI functional behind common local reverse proxies,
-    while keeping POST/PUT restricted.
+    Production writes also require admin claims. Forwarded writes require
+    explicit proxy trust and a single, consistent client chain for local access.
     """
     allow_remote_env = env_flag_enabled("TLDW_SETUP_ALLOW_REMOTE")
     allow_remote_config = _config_allows_remote()
@@ -378,6 +378,23 @@ async def require_local_setup_access(request: Request) -> None:
         forwarded_is_local=forwarded_is_local,
         host_header_is_local=host_header_is_local,
     )
+
+    if method not in {"GET", "HEAD", "OPTIONS"}:
+        # A reverse proxy can look identical to a direct loopback connection.
+        # Production writes therefore always need the operator's credentials.
+        if has_proxy_headers:
+            is_local_request = (
+                is_local_request
+                and env_flag_enabled("TLDW_SETUP_TRUST_PROXY")
+                and has_proxy_client_ip_headers
+                and forwarded_is_local
+                and all(len(request.headers.getlist(key)) <= 1 for key in _SETUP_PROXY_HEADERS)
+            )
+        if not is_local_request and not (allow_remote_env or allow_remote_config):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_REMOTE_SETUP_WRITE_DENIED_DETAIL)
+        if not is_local_request or is_production_like_env():
+            await _require_admin_for_remote(request)
+        return
 
     if allow_remote_env or allow_remote_config:
         if allow_remote_config and not allow_remote_env:

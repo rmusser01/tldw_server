@@ -146,11 +146,14 @@ async def revoke_user_api_key(
     principal: AuthPrincipal,
     user_id: int,
     key_id: int,
+    *,
+    virtual_only: bool = False,
 ) -> dict[str, Any]:
     try:
         await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
         api_mgr = await get_api_key_manager()
         success = await api_mgr.revoke_api_key(
+            virtual_only=virtual_only,
             key_id=key_id,
             user_id=user_id,
             **_principal_actor_kwargs(principal),

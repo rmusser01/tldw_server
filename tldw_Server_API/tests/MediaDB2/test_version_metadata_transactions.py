@@ -240,7 +240,8 @@ def test_a_deleted_version_or_inactive_parent_cannot_acknowledge_metadata(versio
             with scoped_context(user_id=401, is_admin=True):
                 assert other.soft_delete_media(media_id, cascade=False)  # nosec B101
     assert pending.result().status_code in (404, 409)  # nosec B101
-    after = _index(db, media_id)[1]
+    with scoped_context(user_id=401, is_admin=True):  # only an administrator still sees versions of deleted media
+        after = _index(db, media_id)[1]
     assert (after["safe_metadata"], after["pmcid"]) == (before["safe_metadata"], before["pmcid"])  # nosec B101
 
 

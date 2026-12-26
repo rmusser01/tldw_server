@@ -9,7 +9,6 @@ import { QuickChatHelperButton } from '@/components/Common/QuickChatHelper';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -993,23 +992,23 @@ describe('WebLayout /chat scroll contract', () => {
   });
 
   it('marks the /chat route shell as transcript-owned when sticky chat input is active', () => {
-    const html = renderToStaticMarkup(
+    const { container } = render(
       <OptionLayout hideSidebar>
         <div data-testid="chat-route-content">Chat route</div>
       </OptionLayout>
     );
 
-    expect(html).toContain('data-chat-scroll-owner="transcript"');
+    expect(container.innerHTML).toContain('data-chat-scroll-owner="transcript"');
   });
 
   it('removes hidden-header padding from viewport-constrained chat routes', () => {
-    const html = renderToStaticMarkup(
+    const { container } = render(
       <OptionLayout hideHeader hideSidebar>
         <div data-testid="chat-route-content">Chat route</div>
       </OptionLayout>
     );
 
-    expect(html).toContain('data-chat-scroll-owner="transcript"');
+    expect(container.innerHTML).toContain('data-chat-scroll-owner="transcript"');
     for (const className of [
       'items-stretch',
       'justify-start',
@@ -1017,9 +1016,9 @@ describe('WebLayout /chat scroll contract', () => {
       'px-0',
       'py-0',
     ]) {
-      expect(html).toContain(className);
+      expect(container.innerHTML).toContain(className);
     }
-    expect(html).not.toContain('px-4 py-10');
+    expect(container.innerHTML).not.toContain('px-4 py-10');
   });
 
   it('does not poll the notification count while the header is hidden', async () => {
@@ -1046,14 +1045,14 @@ describe('WebLayout /chat scroll contract', () => {
   it('passes openResetKey when the shared ChatSidebar feature is enabled', () => {
     featureFlagState.showChatSidebar = true;
 
-    renderToStaticMarkup(
+    render(
       <OptionLayout>
         <div data-testid="chat-route-content">Chat route</div>
       </OptionLayout>
     );
 
-    expect(chatSidebarMockState.props).toHaveLength(1);
-    expect(chatSidebarMockState.props[0]).toEqual(
+    expect(screen.getAllByTestId('chat-sidebar')).toHaveLength(1);
+    expect(chatSidebarMockState.props.at(-1)).toEqual(
       expect.objectContaining({
         collapsed: true,
         openResetKey: expect.any(Number),
@@ -1421,18 +1420,12 @@ describe('WebLayout /chat scroll contract', () => {
     const onOpenModelSettings = vi.fn();
     window.addEventListener('tldw:open-model-settings', onOpenModelSettings);
     try {
-      const html = renderToStaticMarkup(
+      const { container } = render(
         <OptionLayout>
           <div>Chat route</div>
         </OptionLayout>
       );
-      expect(html).toContain('h-dvh min-h-0');
-
-      render(
-        <OptionLayout>
-          <div>Chat route</div>
-        </OptionLayout>
-      );
+      expect(container.innerHTML).toContain('h-dvh min-h-0');
       expect(capabilityProbe.paletteProps?.additionalCommands).toBeUndefined();
       capabilityProbe.paletteProps?.onSwitchModel?.();
       expect(onOpenModelSettings).toHaveBeenCalledTimes(1);

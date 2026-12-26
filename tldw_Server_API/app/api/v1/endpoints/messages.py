@@ -84,7 +84,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
 )
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id
-from tldw_Server_API.app.core.Usage.llm_quota_gate import check_llm_call_async
+from tldw_Server_API.app.core.Usage.llm_quota_gate import check_llm_call_async, daily_call_user, reserve_daily_async
 
 router = APIRouter()
 public_router = APIRouter()
@@ -2140,7 +2140,9 @@ async def _handle_messages(
             payload = await _moderate_native_request(payload, current_user)
             stream = _extract_stream_flag(request_data.stream)
             # No ChatProvider on this path, so it gets the adapters' check at the call (a no-op once admitted).
-            await check_llm_call_async(getattr(credentials, "credential_source", None))
+            source = getattr(credentials, "credential_source", None)
+            await check_llm_call_async(source)
+            await reserve_daily_async(daily_call_user(source))
             started = time.monotonic()
             if stream:
                 stream_iter = await _prepare_native_stream_iterator(

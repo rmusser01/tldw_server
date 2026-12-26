@@ -19,6 +19,7 @@ import * as api from "@/services/folder-api"
 import { useFolderStore } from "@/store/folder"
 import { BulkFolderPickerModal } from "../BulkFolderPickerModal"
 import { BulkTagPickerModal } from "../BulkTagPickerModal"
+import { pressEnter } from "@/test-utils/pressEnter"
 
 const ok = <T,>(data: T) => ({ ok: true, status: 200, data })
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r }); return { promise, resolve } }
@@ -31,7 +32,7 @@ const seedReads = () => {
   vi.mocked(api.fetchConversationKeywordLinks).mockResolvedValue(ok([]) as never)
 }
 const selectTag = async (user: ReturnType<typeof userEvent.setup>, tag: string) => {
-  const input = await screen.findByRole("combobox"); await user.type(input, `${tag}{Enter}`)
+  const input = await screen.findByRole("combobox"); await user.type(input, tag); pressEnter(input)
 }
 const selectFolder = async (user: ReturnType<typeof userEvent.setup>) => {
   const title = await screen.findByText("Adventure")

@@ -108,13 +108,16 @@ def _normalize_payload(value: Any) -> dict[str, Any]:
 
 
 def _resolve_user_id(job: dict[str, Any], payload: dict[str, Any]) -> int:
-    """Resolve the owning user ID from the job payload or owner metadata."""
-
-    owner = payload.get("user_id") or job.get("owner_user_id")
+    """Use only the persisted Jobs owner to authorize the render and its receipts."""
     try:
-        return int(owner)
-    except (TypeError, ValueError) as exc:
+        owner = int(str(job.get("owner_user_id") or "").strip())
+    except ValueError as exc:
         raise PresentationRenderJobError("missing owner_user_id", retryable=False) from exc
+    if owner <= 0:
+        raise PresentationRenderJobError("missing owner_user_id", retryable=False)
+    if "user_id" in payload and str(payload["user_id"]) != str(owner):
+        raise PresentationRenderJobError("presentation_render_owner_mismatch", retryable=False)
+    return owner
 
 
 def _create_slides_db(user_id: int) -> SlidesDatabase:

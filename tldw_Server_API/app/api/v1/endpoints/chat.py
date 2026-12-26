@@ -957,7 +957,7 @@ async def list_chat_commands(
     tags=["chat"],
     responses={
         status.HTTP_200_OK: {"description": "Validation report produced successfully"},
-        status.HTTP_422_UNPROCESSABLE_ENTITY: {"description": "Invalid request schema"},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "Invalid request schema"},
     },
     dependencies=[
         Depends(rbac_rate_limit("chat.dictionaries.validate")),
@@ -2044,7 +2044,7 @@ def save_chat_knowledge(
                     parent=parent,
                 )
             except KnowledgeFlashcardError as exc:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
         export_status = "not_requested"
         if payload.export_to != "none":

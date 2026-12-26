@@ -9,6 +9,7 @@ predate this; fixing one means removing its line.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -42,3 +43,31 @@ def test_no_new_inplace_app_main_reload() -> None:
 def test_baseline_has_no_stale_entries() -> None:
     stale = sorted(_baseline() - _reloading_files())
     assert not stale, f"no longer reloads in place; remove from the baseline: {stale}"
+
+
+def _import_time_reloads(source: str) -> list[int]:
+    """Line numbers of ``importlib.reload(...)`` calls that run when the module is imported."""
+    pending: list[ast.AST] = [ast.parse(source)]
+    lines = []
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Call) and ast.unparse(node.func) in {"importlib.reload", "reload"}:
+            lines.append(node.lineno)
+        pending.extend(ast.iter_child_nodes(node))
+    return sorted(lines)
+
+
+def test_no_test_module_reloads_during_collection() -> None:
+    """Every xdist worker collects every module, so an import-time reload reaches every test.
+
+    Reloading ``config`` replaced its ``settings`` object while already-imported modules kept
+    the old one, so tests that patched ``config.settings`` no longer reached the code under test.
+    """
+    found = {}
+    for path in TESTS.rglob("test_*.py"):
+        source = path.read_text(encoding="utf-8", errors="ignore")
+        if "reload(" in source and (lines := _import_time_reloads(source)):
+            found[path.relative_to(TESTS).as_posix()] = lines
+    assert not found, f"reload inside a fixture that restores the module instead: {found}"

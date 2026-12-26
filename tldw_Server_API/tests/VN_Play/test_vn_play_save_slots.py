@@ -420,3 +420,77 @@ def test_deleted_slot_changes_only_on_explicit_replacement(service: VNPlayServic
     replacement = service.create_save_slot(session.id, slot_key="manual", title="Second", idempotency_key="replace")
     assert replacement["id"] == slot_id
     assert service.get_save_slot(session.id, slot_id)["title"] == "Second"
+
+
+@pytest.mark.parametrize("foreign_event", [False, True])
+def test_checkpoint_requires_owned_session_and_event(service, foreign_event):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    event = service.repo.append_event(
+        session_id=other.id, owner_user_id=42, event_type="scene_changed", event_payload={}
+    )
+    with pytest.raises(RuntimeError, match="checkpoint_source_not_found"):
+        service.repo.create_checkpoint(
+            session_id=session.id,
+            owner_user_id=42 if foreign_event else 43,
+            label="Rejected",
+            event_id=event["id"] if foreign_event else None,
+            scene_version=0,
+            scene_state_snapshot={},
+        )
+    assert service.repo.list_checkpoints(session.id) == []
+
+
+@pytest.mark.parametrize("foreign_owner", [False, True])
+def test_slot_cannot_repoint_to_another_session_or_owner(service, foreign_owner):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    original = service.create_checkpoint(session.id, label="Original")
+    foreign = service.create_checkpoint(other.id, label="Other")
+    args = {"session_id": session.id, "slot_key": "manual", "title": "Saved"}
+    slot = service.repo.upsert_save_slot(**args, owner_user_id=42, checkpoint_id=original["id"])
+    with pytest.raises(RuntimeError, match="checkpoint_not_found"):
+        service.repo.upsert_save_slot(
+            **args,
+            owner_user_id=43 if foreign_owner else 42,
+            checkpoint_id=original["id"] if foreign_owner else foreign["id"],
+        )
+    assert service.repo.get_save_slot(slot["id"]) == slot
+
+
+def test_restore_rejects_legacy_checkpoint_with_foreign_owner(service, chacha_db):
+    session = _ready_session(service)
+    slot = service.create_save_slot(
+        session.id, slot_key="manual", title="Saved", metadata={}, idempotency_key="save-original"
+    )
+    with chacha_db.transaction() as conn:
+        conn.execute("UPDATE vn_play_checkpoints SET owner_user_id = 43 WHERE session_id = ?", (session.id,))
+    with pytest.raises(VNPlayNotFoundError, match="checkpoint_not_found"):
+        service.restore_save_slot(
+            session.id, slot["id"], client_scene_version=0, idempotency_key="restore-original"
+        )
+    assert service.get_session(session.id).scene_version == 0
+
+
+def test_event_cannot_attach_to_another_owners_session(service):
+    session = _ready_session(service)
+    with pytest.raises(RuntimeError, match="event_session_not_found"):
+        service.repo.append_event(session_id=session.id, owner_user_id=43, event_type="scene_changed")
+
+
+def test_event_lookup_requires_session_and_owner(service):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    event = service.repo.append_event(session_id=session.id, owner_user_id=42, event_type="scene_changed")
+    assert service.repo.get_event(event["id"], session_id=other.id, owner_user_id=42) is None
+    assert service.repo.get_event(event["id"], session_id=session.id, owner_user_id=43) is None
+    assert service.repo.get_event(event["id"], session_id=session.id, owner_user_id=42) == event
+
+
+def test_branch_cannot_reference_another_sessions_event(service):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    event = service.repo.append_event(session_id=other.id, owner_user_id=42, event_type="scene_changed")
+    with pytest.raises(RuntimeError, match="branch_source_not_found"):
+        service.repo.create_branch(session_id=session.id, owner_user_id=42, parent_event_id=event["id"])
+    assert service.repo.list_branches(session.id, owner_user_id=42) == []

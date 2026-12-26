@@ -1186,8 +1186,39 @@ class AuthnzBillingRepo:
         """Only active, trialing, and canceling subscriptions retain plan limits."""
         if not subscription:
             return False
-        status = str(subscription.get("status", "active")).strip().lower()
-        return status in {"active", "trialing", "canceling"}
+        status = str(subscription.get("status", "")).strip().lower()
+        if status not in {"active", "trialing", "canceling"}:
+            return False
+
+        # A provider update can arrive after expiry. Only local active grants
+        # without a scheduled cancellation may have no end date.
+        period = subscription.get("current_period_end")
+        deadlines = [period] if period is not None else []
+        if status == "trialing":
+            deadlines.append(subscription.get("trial_end"))
+        if not deadlines:
+            return (
+                status == "active"
+                and not subscription.get("stripe_subscription_id")
+                and not subscription.get("cancel_at_period_end")
+            )
+
+        now = datetime.now(timezone.utc)
+        for deadline in deadlines:
+            if isinstance(deadline, str):
+                try:
+                    if deadline.endswith("Z"):
+                        deadline = deadline[:-1] + "+00:00"
+                    deadline = datetime.fromisoformat(deadline)
+                except ValueError:
+                    return False
+            if not isinstance(deadline, datetime):
+                return False
+            if deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=timezone.utc)
+            if deadline <= now:
+                return False
+        return True
 
     def _effective_org_limits(
         self,
@@ -1228,14 +1259,18 @@ class AuthnzBillingRepo:
             conn,
             postgres,
             """
-            SELECT os.status, sp.name AS plan_name, sp.limits_json AS plan_limits_json,
+            SELECT os.status, os.trial_end, os.current_period_end, os.stripe_subscription_id,
+                   os.cancel_at_period_end, sp.name AS plan_name, sp.limits_json AS plan_limits_json,
                    os.custom_limits_json
             FROM org_subscriptions os
             JOIN subscription_plans sp ON os.plan_id = sp.id
             WHERE os.org_id = ?
             """,
             (org_id,),
-            ("status", "plan_name", "plan_limits_json", "custom_limits_json"),
+            (
+                "status", "trial_end", "current_period_end", "stripe_subscription_id",
+                "cancel_at_period_end", "plan_name", "plan_limits_json", "custom_limits_json",
+            ),
         )
         subscription = self._subscription_row_to_dict(row) if row else None
         free_plan = None
@@ -1259,14 +1294,18 @@ class AuthnzBillingRepo:
         postgres = self._is_postgres(conn)
         placeholders = ", ".join("?" for _ in org_ids)
         query_template = """
-            SELECT os.org_id, os.status, sp.name AS plan_name, sp.display_name AS plan_display_name,
+            SELECT os.org_id, os.status, os.trial_end, os.current_period_end, os.stripe_subscription_id,
+                   os.cancel_at_period_end, sp.name AS plan_name, sp.display_name AS plan_display_name,
                    sp.limits_json AS plan_limits_json, os.custom_limits_json
             FROM org_subscriptions os JOIN subscription_plans sp ON sp.id = os.plan_id
             WHERE os.org_id IN ({placeholders})
         """
         # Format the number of placeholders. All organization IDs stay bound parameters.
         query = query_template.format(placeholders=placeholders)
-        columns = ("org_id", "status", "plan_name", "plan_display_name", "plan_limits_json", "custom_limits_json")
+        columns = (
+            "org_id", "status", "trial_end", "current_period_end", "stripe_subscription_id",
+            "cancel_at_period_end", "plan_name", "plan_display_name", "plan_limits_json", "custom_limits_json",
+        )
         rows = await fetch_all(conn, postgres, query, org_ids, columns)
         subscriptions = {row["org_id"]: self._subscription_row_to_dict(row) for row in rows}
         free_plan = {}

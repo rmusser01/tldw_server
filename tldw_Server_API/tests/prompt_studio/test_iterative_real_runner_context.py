@@ -9,7 +9,7 @@ from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptSt
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_strategies import (
     IterativeRefinementOptimizer,
 )
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner as StudioTestRunner
 
 
 @pytest.mark.asyncio
@@ -30,7 +30,7 @@ async def test_real_runner_expected_and_actual_reach_refinement(tmp_path, monkey
             inputs={"source": "Rowan Observatory"},
             expected_outputs={"response": "Dr. Mira Vale"},
         )
-        runner = TestRunner(db)
+        runner = StudioTestRunner(db)
         monkeypatch.setattr(
             runner, "_call_adapter", lambda **_: {"choices": [{"message": {"content": "Dr. Tomas Reed"}}]}
         )

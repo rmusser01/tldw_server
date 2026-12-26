@@ -951,7 +951,24 @@ class TestBulkDeleteEndpoint:
         assert response.json()["folder_tag"] == "archive"
         mock_files_repo.get_files_by_ids.assert_awaited_once_with([1, 2])
         mock_files_repo.get_file_by_id.assert_not_awaited()
-        mock_files_repo.bulk_move_to_folder.assert_awaited_once_with([1, 2], "archive")
+        mock_files_repo.bulk_move_to_folder.assert_awaited_once_with([1, 2], "archive", user_id=mock_user.id)
+
+    def test_bulk_move_never_forwards_ids_missing_at_authorization(
+        self, mock_storage_service, mock_user, mock_files_repo, monkeypatch,
+    ):
+        """A file appearing after validation must not be included in the write."""
+        mock_files_repo.get_files_by_ids = AsyncMock(return_value=[{"id": 1, "user_id": mock_user.id}])
+        mock_files_repo.bulk_move_to_folder = AsyncMock(return_value=1)
+        mock_storage_service.get_generated_files_repo = AsyncMock(return_value=mock_files_repo)
+        monkeypatch.setattr(storage_endpoints, "_get_service", AsyncMock(return_value=mock_storage_service))
+        with TestClient(_storage_download_test_app(mock_user)) as client:
+            response = client.post(
+                "/api/v1/storage/files/bulk-move",
+                json={"file_ids": [1, 2], "folder_tag": "archive"},
+            )
+        assert response.status_code == 200
+        assert response.json()["moved_count"] == 1
+        mock_files_repo.bulk_move_to_folder.assert_awaited_once_with([1], "archive", user_id=mock_user.id)
 
     @pytest.mark.unit
     def test_delete_file_route_has_response_model(

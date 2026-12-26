@@ -306,6 +306,10 @@ def test_collections_postgres_round_trip(request: pytest.FixtureRequest, monkeyp
         item_id=item.id, quote="ÉTUDE%_", note="Bridge", color=None, start_offset=None, end_offset=None
     )
     other = CollectionsDatabase.from_backend(user_id="2", backend=backend)
+    with pytest.raises(KeyError):
+        other.create_highlight(
+            item_id=item.id, quote="ÉTUDE%_", note="Bridge", color="yellow", start_offset=None, end_offset=None
+        )
     other_item = other.upsert_content_item(
         origin="reading", url="https://example.com/other", canonical_url=None, domain=None,
         title="Other", summary=None, content_hash=None, word_count=None, published_at=None,

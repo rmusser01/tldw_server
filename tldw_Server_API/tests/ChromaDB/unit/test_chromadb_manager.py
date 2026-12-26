@@ -5,12 +5,15 @@ Tests cover all public methods with mocked dependencies.
 Focus on business logic, error handling, and edge cases.
 """
 
-import pytest
-from unittest.mock import Mock, MagicMock, patch, call
-import json
-import uuid
-from typing import List, Dict, Any
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import MagicMock, call, patch
 
+import pytest
+from chromadb.errors import InternalError
+
+from tldw_Server_API.app.core.DB_Management.chroma_read_validation import ChromaPreflightLimits, ReadBudget
+from tldw_Server_API.app.core.Embeddings import ChromaDB_Library as cdl
+from tldw_Server_API.app.core.Embeddings.chroma_storage import ChromaStorageError, StorageSession
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 
 
@@ -53,7 +56,8 @@ class TestChromaDBManagerInit:
     def test_init_creates_user_directory(self):
 
         """Test initialization creates user-specific directory."""
-        import tempfile, os
+        import os
+        import tempfile
         base_dir = tempfile.mkdtemp(prefix="chroma_user_base_")
         manager = ChromaDBManager(
             user_id="test_user",
@@ -65,7 +69,8 @@ class TestChromaDBManagerInit:
     def test_init_with_custom_base_path(self):
 
         """Test initialization with custom base path."""
-        import tempfile, os, pathlib
+        import pathlib
+        import tempfile
         base_dir = tempfile.mkdtemp(prefix="chroma_user_base_")
         manager = ChromaDBManager(
             user_id="test_user",
@@ -81,6 +86,7 @@ class TestChromaDBManagerInit:
 
         """Test stub backend init uses base dir in stub cache key."""
         import tempfile
+
         from tldw_Server_API.app.core.Embeddings import ChromaDB_Library as cdl
 
         base_dir = tempfile.mkdtemp(prefix="chroma_user_base_")
@@ -136,6 +142,7 @@ class TestChromaDBManagerInit:
 
         """Test stub fallback init uses base dir in stub cache key."""
         import tempfile
+
         from tldw_Server_API.app.core.Embeddings import ChromaDB_Library as cdl
 
         base_dir = tempfile.mkdtemp(prefix="chroma_user_base_")
@@ -162,6 +169,7 @@ class TestChromaDBManagerInit:
 
         """Managers share coordination, but no SDK lives beyond its store lock."""
         import tempfile
+
         from tldw_Server_API.app.core.Embeddings import ChromaDB_Library as cdl
 
         base_dir = tempfile.mkdtemp(prefix="chroma_user_base_")
@@ -209,6 +217,7 @@ class TestChromaDBManagerInit:
 
         """Closing the final manager should evict the cached client so the next init reopens it."""
         import tempfile
+
         from tldw_Server_API.app.core.Embeddings import ChromaDB_Library as cdl
 
         base_dir = tempfile.mkdtemp(prefix="chroma_user_base_")
@@ -283,14 +292,15 @@ class TestCollectionManagement:
         collection = chromadb_manager.get_or_create_collection(collection_name)
         assert collection == mock_collection
 
-    @pytest.mark.legacy_skip
-    @pytest.mark.xfail(strict=False, reason="Collection name validation not implemented in current API. TODO(#chroma-collection-name-validation)")
-    def test_get_or_create_collection_with_invalid_name(self, chromadb_manager):
-        """
-        TODO(#chroma-collection-name-validation): Implement name sanitation in API then convert to a real test.
-        """
-        # This test is intentionally marked legacy_skip/xfail; it targets behavior not yet implemented.
-        pass
+    @pytest.mark.parametrize("name", ["", "  ", "..", "../outside", "a\\b", "bad\nname", "bad\x00name"])
+    def test_get_or_create_collection_with_invalid_name(self, chromadb_manager, mock_chroma_client, name):
+        """Invalid explicit names must never select the default collection."""
+        with pytest.raises(ValueError, match="collection name"):
+            chromadb_manager.get_or_create_collection(name)
+        mock_chroma_client.get_or_create_collection.assert_not_called()
+        with pytest.raises(ValueError, match="collection name"):
+            chromadb_manager.reset_chroma_collection(name)
+        mock_chroma_client.delete_collection.assert_not_called()
 
     def test_reset_collection(self, chromadb_manager, mock_chroma_client):
 
@@ -445,7 +455,8 @@ class TestStorageOperations:
 
         """Test storage error handling."""
         mock_collection = MagicMock()
-        mock_collection.add.side_effect = Exception("Storage failed")
+        mock_collection.count.return_value = 0
+        mock_collection.upsert.side_effect = RuntimeError("Storage failed")
         mock_chroma_client.get_or_create_collection.return_value = mock_collection
 
         with pytest.raises(RuntimeError):
@@ -456,6 +467,8 @@ class TestStorageOperations:
                 ids=["id1"],
                 metadatas=[{}]
             )
+
+        mock_collection.upsert.assert_called_once()
 
     def test_delete_from_collection(self, chromadb_manager, mock_chroma_client):
 
@@ -556,6 +569,7 @@ class TestSearchOperations:
             )
 
         call_args = mock_collection.query.call_args
+        assert [row["id"] for row in results] == ["id1"]
         assert call_args[1].get('where') == filter_dict
 
     def test_vector_search_custom_fields(self, chromadb_manager, mock_chroma_client):
@@ -699,9 +713,9 @@ class TestContentProcessing:
     @patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embeddings_batch')
     def test_process_handles_chunking_failure(self, mock_create_emb, mock_chunk_for_embed, chromadb_manager):
         """Test handling of chunking failures."""
-        mock_chunk_for_embed.side_effect = Exception("Chunking failed")
+        mock_chunk_for_embed.side_effect = RuntimeError("Chunking failed")
 
-        with pytest.raises(Exception):
+        with pytest.raises(RuntimeError, match="Chunking failed"):
             chromadb_manager.process_and_store_content(
                 content="test",
                 media_id="test",
@@ -715,352 +729,197 @@ class TestContentProcessing:
     def test_process_handles_embedding_failure(self, mock_create_emb, mock_chunk_for_embed, chromadb_manager):
         """Test handling of embedding generation failures."""
         mock_chunk_for_embed.return_value = [{"text": "chunk1", "metadata": {}}]
-        mock_create_emb.side_effect = Exception("Embedding failed")
+        mock_create_emb.side_effect = RuntimeError("Embedding failed")
 
-        with pytest.raises(Exception):
-            chromadb_manager.process_and_store_content(
-                content="test",
-                media_id="test",
-                file_name="file.txt"
-            )
+        with pytest.raises(RuntimeError, match="Embedding failed"):
+            chromadb_manager.process_and_store_content(content="test", media_id="test", file_name="file.txt")
+
+
+def _store(manager: ChromaDBManager, count: int = 1) -> MagicMock:
+    """Write distinguishable rows so misaligned batches are observable."""
+    return manager.store_in_chroma(
+        collection_name="owned",
+        texts=[f"private-text-{i}" for i in range(count)],
+        ids=[f"row-{i}" for i in range(count)],
+        embeddings=[[float(i), 0.0] for i in range(count)],
+        metadatas=[{"i": i} for i in range(count)],
+    )
 
 
 @pytest.mark.unit
-@pytest.mark.legacy_skip
-@pytest.mark.xfail(strict=False, reason="Tests target internal helpers not present in current API. TODO(#chroma-security-internals)")
 class TestSecurityValidation:
-    """Test security and input validation."""
+    """Validate inputs at the boundary shared by all backends."""
 
-    def test_sanitize_collection_name(self, chromadb_manager):
+    def test_valid_collection_name_is_preserved(self, chromadb_manager, mock_chroma_client):
+        name = "alpha.beta-01_ok"
+        chromadb_manager.get_or_create_collection(name)
+        assert mock_chroma_client.get_or_create_collection.call_args.kwargs["name"] == name
 
-        """Test collection name sanitization."""
-        # Valid names should pass through
-        assert chromadb_manager._sanitize_name("valid_name") == "valid_name"
-        assert chromadb_manager._sanitize_name("name123") == "name123"
-
-        # Invalid characters should be replaced
-        assert chromadb_manager._sanitize_name("name with spaces") == "name_with_spaces"
-        assert chromadb_manager._sanitize_name("name@#$%") == "name____"
-
-        # Path traversal attempts should be blocked
-        with pytest.raises(ValueError):
-            chromadb_manager._sanitize_name("../malicious")
-
-        with pytest.raises(ValueError):
-            chromadb_manager._sanitize_name("..\\malicious")
-
-    def test_validate_user_id_security(self):
-
-        """Test user ID validation for security."""
-        with patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.chromadb'):
-            # Valid IDs
-            ChromaDBManager("user123", {})
-            ChromaDBManager("user_test", {})
-            ChromaDBManager("user-test", {})
-
-            # Invalid IDs
-            invalid_ids = [
-                "../evil",
-                "..\\evil",
-                "/etc/passwd",
-                "user/../other",
-                "user;rm -rf /",
-                "user$(whoami)",
-                "user`ls`"
-            ]
-
-            for invalid_id in invalid_ids:
-                with pytest.raises(ValueError, match="Invalid user_id"):
-                    ChromaDBManager(invalid_id, {})
+    @pytest.mark.parametrize("owner", ["../outside", "..\\outside", "bad\x00owner"])
+    def test_invalid_owner_is_audited(self, owner):
+        with patch.object(cdl, "log_security_violation") as audit, pytest.raises(ValueError):
+            cdl.validate_user_id(owner)
+        assert audit.call_args.kwargs["action"] == "path_traversal_attempt"
 
     def test_metadata_validation(self, chromadb_manager):
+        metadata = {"count": 2, "flag": True, "missing": None, "nested": {"a": 1}}
+        collection = chromadb_manager.store_in_chroma("owned", ["doc"], [[1.0]], ["id"], [metadata])
+        (cleaned,) = collection.upsert.call_args.kwargs["metadatas"]
+        assert cleaned == {"count": 2, "flag": True, "nested": str({"a": 1})}
 
-        """Test metadata validation and sanitization."""
-        # Valid metadata
-        valid_metadata = {"key": "value", "number": 123, "bool": True}
-        sanitized = chromadb_manager._sanitize_metadata(valid_metadata)
-        assert sanitized == valid_metadata
-
-        # Nested objects should be flattened or handled
-        nested_metadata = {
-            "key": "value",
-            "nested": {"inner": "value"}
-        }
-        sanitized = chromadb_manager._sanitize_metadata(nested_metadata)
-        assert isinstance(sanitized["nested"], (str, dict))
-
-        # Large values should be truncated
-        large_metadata = {"key": "x" * 10000}
-        sanitized = chromadb_manager._sanitize_metadata(large_metadata)
-        assert len(str(sanitized["key"])) <= 5000  # Reasonable limit
-
-    def test_embedding_dimension_validation(self, chromadb_manager):
-
-        """Test embedding dimension validation."""
-        # Valid embeddings
-        valid_embeddings = [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
-        assert chromadb_manager._validate_embeddings(valid_embeddings)
-
-        # Mismatched dimensions
-        invalid_embeddings = [[0.1, 0.2], [0.3, 0.4, 0.5]]
-        with pytest.raises(ValueError, match="dimension"):
-            chromadb_manager._validate_embeddings(invalid_embeddings)
-
-        # Non-numeric values
-        invalid_embeddings = [["a", "b", "c"]]
-        with pytest.raises(ValueError, match="numeric"):
-            chromadb_manager._validate_embeddings(invalid_embeddings)
+    @pytest.mark.parametrize("row", [[], [1.0], [True, 1], ["x", 1], [float("nan"), 1], [1, float("inf")]])
+    def test_invalid_later_vector_prevents_all_writes(self, chromadb_manager, mock_chroma_client, row):
+        with pytest.raises(ValueError, match="embedding|Embedding"):
+            chromadb_manager.store_in_chroma("owned", ["a", "b"], [[0.0, 1.0], row], ["a", "b"], [{"i": 1}, {"i": 2}])
+        mock_chroma_client.get_or_create_collection.assert_not_called()
 
 
 @pytest.mark.unit
-@pytest.mark.legacy_skip
-@pytest.mark.xfail(strict=False, reason="Connection retry internals not exposed in current API. TODO(#chroma-connection-retry)")
 class TestErrorHandlingAndRecovery:
-    """Test error handling and recovery mechanisms."""
+    """Only transient segment errors should trigger bounded retries."""
 
-    def test_connection_retry_on_failure(self, chromadb_manager, mock_chroma_client):
-
-        """Test connection retry logic."""
-        # Simulate connection failure then success
-        mock_chroma_client.heartbeat.side_effect = [
-            Exception("Connection failed"),
-            Exception("Connection failed"),
-            None  # Success on third try
+    def test_retry_only_failed_batch(self, chromadb_manager, mock_chroma_client):
+        mock_chroma_client.get_max_batch_size.return_value = 2
+        collection = mock_chroma_client.get_or_create_collection.return_value
+        collection.name = "owned"
+        error = InternalError("Error creating hnsw segment reader: Nothing found on disk")
+        collection.upsert.side_effect = [None, error, error, None, None]
+        with patch.object(cdl.time, "sleep") as sleep:
+            _store(chromadb_manager, 5)
+        assert sleep.call_count == 2
+        assert [c.kwargs["ids"] for c in collection.upsert.call_args_list] == [
+            ["row-0", "row-1"],
+            ["row-2", "row-3"],
+            ["row-2", "row-3"],
+            ["row-2", "row-3"],
+            ["row-4"],
         ]
 
-        with patch('time.sleep'):  # Speed up test
-            result = chromadb_manager._ensure_connection()
-
-        assert result is True
-        assert mock_chroma_client.heartbeat.call_count == 3
-
     def test_max_retries_exceeded(self, chromadb_manager, mock_chroma_client):
+        collection = mock_chroma_client.get_or_create_collection.return_value
+        collection.name = "owned"
+        error = InternalError("Error creating hnsw segment reader: Nothing found on disk")
+        collection.upsert.side_effect = error
+        with patch.object(cdl.time, "sleep") as sleep, pytest.raises(RuntimeError) as failure:
+            _store(chromadb_manager)
+        assert sleep.call_args_list == [call(delay) for delay in cdl._CHROMA_SEGMENT_RETRY_DELAYS_SECONDS]
+        assert collection.upsert.call_count == 1 + sleep.call_count
+        assert failure.value.__cause__ is error
 
-        """Test behavior when max retries exceeded."""
-        mock_chroma_client.heartbeat.side_effect = Exception("Connection failed")
+    def test_permanent_failure_preserves_collection(self, chromadb_manager, mock_chroma_client):
+        collection = mock_chroma_client.get_or_create_collection.return_value
+        error = InternalError("storage unavailable: private-text")
+        collection.upsert.side_effect = error
+        with patch.object(cdl, "logger") as log, pytest.raises(RuntimeError) as failure:
+            _store(chromadb_manager)
+        assert "private-text" not in str(log.mock_calls) + str(failure.value)
+        assert failure.value.__cause__ is error
+        collection.upsert.assert_called_once()
+        mock_chroma_client.delete_collection.assert_not_called()
 
-        with patch('time.sleep'):  # Speed up test
-            result = chromadb_manager._ensure_connection()
-
-        assert result is False
-
-    def test_graceful_degradation_on_storage_failure(self, chromadb_manager, mock_chroma_client):
-
-        """Test graceful degradation when storage fails."""
-        mock_collection = MagicMock()
-        mock_collection.add.side_effect = Exception("Storage unavailable")
-        mock_chroma_client.get_or_create_collection.return_value = mock_collection
-
-        # Should not raise exception, but return False
-        result = chromadb_manager.store_in_chroma(
-            collection_name="test",
-            texts=["text"],
-            embeddings=[[0.1]],
-            ids=["id1"]
-        )
-
-        assert result is False
-
-    def test_cleanup_on_partial_failure(self, chromadb_manager):
-
-        """Test cleanup after partial operation failure."""
-        with patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.improved_chunking_process') as mock_chunk:
-            with patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embeddings_batch') as mock_emb:
-                mock_chunk.return_value = ["chunk1", "chunk2"]
-                mock_emb.side_effect = Exception("Embedding failed")
-
-                result = chromadb_manager.process_and_store_content(
-                    content="test",
-                    media_id="test"
-                )
-
-                assert result is False
-                # Verify no partial data was stored
-                assert chromadb_manager.client.get_or_create_collection.call_count == 0
+    def test_provider_failure_leaves_no_empty_collection(self, chromadb_manager, mock_chroma_client):
+        chunks = [{"text": "first chunk", "metadata": {}}]
+        with (
+            patch.object(cdl, "chunk_for_embedding", return_value=chunks),
+            patch.object(cdl, "create_embeddings_batch", side_effect=RuntimeError("provider failed")) as embed,
+            pytest.raises(RuntimeError),
+        ):
+            chromadb_manager.process_and_store_content(content="first chunk", media_id="one", file_name="test.txt")
+        embed.assert_called_once()
+        mock_chroma_client.get_or_create_collection.assert_not_called()
 
 
 @pytest.mark.unit
-@pytest.mark.legacy_skip
-@pytest.mark.xfail(strict=False, reason="Resource limit helpers not implemented in current API. TODO(#chroma-resource-limits)")
 class TestResourceManagement:
-    """Test resource management and limits."""
+    """Exercise read preflight budgets and backend write limits separately."""
 
-    def test_collection_limit_enforcement(self, chromadb_manager, mock_chroma_client):
+    @pytest.mark.parametrize("field", ["collections", "elements", "metadata_bytes"])
+    def test_cumulative_preflight_limit(self, field):
+        budget = ReadBudget(ChromaPreflightLimits(**{field: 2}))
+        budget.charge(field, 2)
+        with pytest.raises(ChromaStorageError, match="resource_limit") as error:
+            budget.charge(field)
+        assert not error.value.retryable
 
-        """Test enforcement of collection limits per user."""
-        # Simulate max collections reached
-        mock_collections = [MagicMock(name=f"col_{i}") for i in range(10)]
-        mock_chroma_client.list_collections.return_value = mock_collections
+    def test_batch_size_limiting(self, chromadb_manager, mock_chroma_client):
+        mock_chroma_client.get_max_batch_size.return_value = 2
+        collection = _store(chromadb_manager, 5)
+        calls = collection.upsert.call_args_list
+        assert [len(c.kwargs["ids"]) for c in calls] == [2, 2, 1]
+        for field, expected in {
+            "ids": [f"row-{i}" for i in range(5)],
+            "documents": [f"private-text-{i}" for i in range(5)],
+            "embeddings": [[float(i), 0.0] for i in range(5)],
+            "metadatas": [{"i": i} for i in range(5)],
+        }.items():
+            assert [row for c in calls for row in c.kwargs[field]] == expected
 
-        with patch.object(chromadb_manager, 'max_collections_per_user', 10):
-            with pytest.raises(ValueError, match="Maximum collections"):
-                chromadb_manager.get_or_create_collection("new_collection")
-
-    def test_item_limit_per_collection(self, chromadb_manager, mock_chroma_client):
-
-        """Test enforcement of item limits per collection."""
-        mock_collection = MagicMock()
-        mock_collection.count.return_value = 100000
-        mock_chroma_client.get_or_create_collection.return_value = mock_collection
-
-        with patch.object(chromadb_manager, 'max_items_per_collection', 100000):
-            with pytest.raises(ValueError, match="Maximum items"):
-                chromadb_manager.store_in_chroma(
-                    collection_name="test",
-                    texts=["new_text"],
-                    embeddings=[[0.1]],
-                    ids=["new_id"]
-                )
-
-    def test_memory_limit_check(self, chromadb_manager):
-
-        """Test memory usage monitoring."""
-        with patch('psutil.Process') as mock_process:
-            mock_proc_instance = MagicMock()
-            mock_proc_instance.memory_info.return_value.rss = 2 * 1024 * 1024 * 1024  # 2GB
-            mock_process.return_value = mock_proc_instance
-
-            with patch.object(chromadb_manager, 'max_memory_gb', 1.5):
-                with pytest.raises(MemoryError, match="Memory limit"):
-                    chromadb_manager._check_memory_usage()
-
-    def test_batch_size_limiting(self, chromadb_manager):
-
-        """Test batch size limiting for large operations."""
-        large_texts = [f"text_{i}" for i in range(1000)]
-        large_embeddings = [[0.1] * 384 for _ in range(1000)]
-        large_ids = [f"id_{i}" for i in range(1000)]
-
-        with patch.object(chromadb_manager, 'batch_size', 100):
-            with patch.object(chromadb_manager, '_store_batch') as mock_store:
-                mock_store.return_value = True
-
-                chromadb_manager.store_in_chroma(
-                    collection_name="test",
-                    texts=large_texts,
-                    embeddings=large_embeddings,
-                    ids=large_ids
-                )
-
-                # Should be called 10 times (1000 items / 100 batch size)
-                assert mock_store.call_count == 10
+    def test_duplicate_ids_across_batches_fail_before_storage(self, chromadb_manager, mock_chroma_client):
+        mock_chroma_client.get_max_batch_size.return_value = 1
+        with pytest.raises(ValueError):
+            chromadb_manager.store_in_chroma("owned", ["a", "b"], [[1.0], [2.0]], ["a", "a"], [{}, {}])
+        mock_chroma_client.get_or_create_collection.assert_not_called()
 
     def test_list_collections(self, chromadb_manager, mock_chroma_client):
-
-        """Verify list_collections proxies to client and returns sequence."""
-        fake_collections = [MagicMock(name="colA"), MagicMock(name="colB")]
-        mock_chroma_client.list_collections.return_value = fake_collections
-        cols = chromadb_manager.list_collections()
-        assert cols == fake_collections
+        expected = [MagicMock(name="colA"), MagicMock(name="colB")]
+        mock_chroma_client.list_collections.return_value = expected
+        assert chromadb_manager.list_collections() == expected
 
 
 @pytest.mark.unit
-@pytest.mark.legacy_skip
-@pytest.mark.xfail(strict=False, reason="Audit logger not used in current API; events handled differently. TODO(#chroma-audit-integration)")
 class TestAuditingAndLogging:
-    """Test audit logging functionality."""
+    """Check operation telemetry without depending on an obsolete audit sink."""
 
-    @patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.AuditLogger')
-    def test_audit_log_on_store(self, mock_audit_logger, chromadb_manager):
-        """Test audit logging for storage operations."""
-        mock_logger_instance = MagicMock()
-        mock_audit_logger.return_value = mock_logger_instance
+    def test_store(self, chromadb_manager):
+        with patch.object(cdl, "logger") as log:
+            _store(chromadb_manager)
+        assert "Successfully upserted 1" in str(log.info.call_args_list)
+        assert "private-text" not in str(log.mock_calls)
 
-        with patch.object(chromadb_manager, '_do_store') as mock_store:
-            mock_store.return_value = True
+    def test_search(self, chromadb_manager, mock_chroma_client):
+        # Searches open an existing collection. They never create one.
+        mock_chroma_client.get_collection.return_value = mock_chroma_client.get_or_create_collection.return_value
+        with patch.object(cdl, "logger") as log, patch.object(cdl, "create_embedding", return_value=[0.1, 0.2]):
+            results = chromadb_manager.vector_search("private-query", "owned")
+        assert len(results) == 2
+        assert "Found 2 results" in str(log.info.call_args_list)
+        assert "private-query" not in str(log.mock_calls)
 
-            chromadb_manager.store_in_chroma(
-                collection_name="test",
-                texts=["text"],
-                embeddings=[[0.1]],
-                ids=["id1"]
-            )
+    def test_failed_search(self, chromadb_manager):
+        with patch.object(cdl, "logger") as log, patch.object(cdl, "create_embedding", return_value=None):
+            with pytest.raises(ValueError) as failure:
+                chromadb_manager.vector_search("private-query", "owned")
+        assert "private-query" not in str(log.mock_calls) + str(failure.value)
 
-        mock_logger_instance.log_operation.assert_called_with(
-            operation="store",
-            user_id=chromadb_manager.user_id,
-            details=mock.ANY
-        )
-
-    @patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.AuditLogger')
-    def test_audit_log_on_search(self, mock_audit_logger, chromadb_manager):
-        """Test audit logging for search operations."""
-        mock_logger_instance = MagicMock()
-        mock_audit_logger.return_value = mock_logger_instance
-
-        with patch.object(chromadb_manager, 'create_query_embedding') as mock_embed:
-            mock_embed.return_value = [0.1, 0.2]
-
-            with patch.object(chromadb_manager.client, 'get_or_create_collection') as mock_get:
-                mock_collection = MagicMock()
-                mock_collection.query.return_value = {"ids": [[]], "documents": [[]]}
-                mock_get.return_value = mock_collection
-
-                chromadb_manager.vector_search("test query", "test_collection")
-
-        mock_logger_instance.log_operation.assert_called_with(
-            operation="search",
-            user_id=chromadb_manager.user_id,
-            details=mock.ANY
-        )
-
-    @patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.AuditLogger')
-    def test_audit_log_on_delete(self, mock_audit_logger, chromadb_manager):
-        """Test audit logging for delete operations."""
-        mock_logger_instance = MagicMock()
-        mock_audit_logger.return_value = mock_logger_instance
-
-        with patch.object(chromadb_manager.client, 'get_or_create_collection') as mock_get:
-            mock_collection = MagicMock()
-            mock_get.return_value = mock_collection
-
-            chromadb_manager.delete_from_collection(["id1", "id2"], "test_collection")
-
-        mock_logger_instance.log_operation.assert_called_with(
-            operation="delete",
-            user_id=chromadb_manager.user_id,
-            details=mock.ANY
-        )
+    def test_delete(self, chromadb_manager, mock_chroma_client):
+        collection = mock_chroma_client.get_or_create_collection.return_value
+        collection.delete.side_effect = InternalError("private-id")
+        with patch.object(cdl, "logger") as log, pytest.raises(RuntimeError) as failure:
+            chromadb_manager.delete_from_collection(["private-id"], "owned")
+        assert "Deleting 1 item" in str(log.info.call_args_list)
+        assert "private-id" not in str(log.mock_calls) + str(failure.value)
 
 
 @pytest.mark.unit
 class TestConcurrency:
-    """Test concurrent operation handling."""
+    """Exercise worker results and the persistent store lock."""
 
-    def test_thread_safe_operations(self, chromadb_manager):
+    def test_thread_safe_operations(self, chromadb_manager, mock_chroma_client):
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futures = [pool.submit(_store, chromadb_manager) for _ in range(5)]
+            for future in futures:
+                future.result(timeout=5)
+        assert mock_chroma_client.get_or_create_collection.return_value.upsert.call_count == 5
 
-        """Test thread safety of operations."""
-        import threading
-        results = []
+    def test_lock_timeout_handling(self, tmp_path):
+        session = StorageSession(tmp_path / "owner" / "chroma", timeout=0.05)
 
-        def store_operation(index):
+        def acquire() -> bool:
+            with session:
+                return True
 
-            try:
-                result = chromadb_manager.store_in_chroma(
-                    collection_name=f"test_{index}",
-                    texts=[f"text_{index}"],
-                    embeddings=[[0.1, 0.2]],
-                    ids=[f"id_{index}"]
-                )
-                results.append(result)
-            except Exception as e:
-                results.append(False)
-
-        threads = [threading.Thread(target=store_operation, args=(i,)) for i in range(5)]
-
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        # All operations should complete without deadlock
-        assert len(results) == 5
-
-    def test_lock_timeout_handling(self, chromadb_manager):
-
-        """Lock timeout helper not available; skipping."""
-        pytest.skip("Operation lock timeout helper not implemented in current API")
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with session, pytest.raises(ChromaStorageError, match="vector_busy") as failure:
+                pool.submit(acquire).result(timeout=3)
+            assert failure.value.retryable
+            assert pool.submit(acquire).result(timeout=3)

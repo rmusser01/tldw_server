@@ -249,9 +249,9 @@ async def test_admin_log_request_yields_to_heartbeat_and_represents_malformed_ti
     monkeypatch.setattr(buffer.json, "loads", delayed)
     memberships = [{"org_id": 1}]
     async def read_memberships(_):
-        return memberships
+        return {row["org_id"]: "admin" for row in memberships}, {}
 
-    monkeypatch.setattr(admin_scope_service, "list_org_memberships_for_user", read_memberships)
+    monkeypatch.setattr(admin_scope_service, "active_admin_scope_roles", read_memberships)
     app = FastAPI()
     app.include_router(admin_system.router, prefix="/api/v1/admin")
     app.dependency_overrides[admin_system.get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=4, roles=["org_admin"])

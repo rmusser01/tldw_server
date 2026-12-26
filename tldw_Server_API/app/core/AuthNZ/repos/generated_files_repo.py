@@ -514,12 +514,13 @@ class AuthnzGeneratedFilesRepo:
         self,
         file_id: int,
         *,
+        user_id: int,
         folder_tag: str | None = None,
         tags: list[str] | None = None,
         retention_policy: str | None = None,
         expires_at: datetime | None = None,
     ) -> dict[str, Any] | None:
-        """Update file metadata."""
+        """Update and return only a file belonging to the requesting user."""
         updates = []
         params: list[Any] = []
         param_idx = 0
@@ -545,7 +546,8 @@ class AuthnzGeneratedFilesRepo:
             params.append(self._expiry_parameter(expires_at))
 
         if not updates:
-            return await self.get_file_by_id(file_id)
+            record = await self.get_file_by_id(file_id)
+            return record if record and record["user_id"] == user_id else None
 
         # Always update updated_at
         if self._is_postgres():
@@ -557,16 +559,18 @@ class AuthnzGeneratedFilesRepo:
 
         # Add file_id to params
         param_idx += 1
-        params.append(file_id)
+        params.extend((file_id, user_id))
 
         try:
             async with self.db_pool.transaction() as conn:
                 file_id_param = f"${param_idx}" if self._is_postgres() else "?"
+                owner_param = f"${param_idx + 1}" if self._is_postgres() else "?"
                 set_clause_sql = ", ".join(updates)
                 update_sql_template = """
                     UPDATE generated_files
                     SET {set_clause_sql}
-                    WHERE id = {file_id_param} AND COALESCE(retention_policy, '') <> 'purge_pending'
+                    WHERE id = {file_id_param} AND user_id = {owner_param}
+                      AND COALESCE(retention_policy, '') <> 'purge_pending'
                 """
                 update_sql = update_sql_template.format_map(locals())  # nosec B608
 
@@ -575,7 +579,8 @@ class AuthnzGeneratedFilesRepo:
                 else:
                     await conn.execute(update_sql, tuple(params))
 
-            return await self.get_file_by_id(file_id)
+            record = await self.get_file_by_id(file_id)
+            return record if record and record["user_id"] == user_id else None
 
         except Exception as exc:
             logger.error(f"AuthnzGeneratedFilesRepo.update_file failed: {exc}")
@@ -718,7 +723,9 @@ class AuthnzGeneratedFilesRepo:
             logger.error(f"AuthnzGeneratedFilesRepo.bulk_soft_delete failed: {exc}")
             raise
 
-    async def bulk_move_to_folder(self, file_ids: list[int], folder_tag: str | None) -> int:
+    async def bulk_move_to_folder(
+        self, file_ids: list[int], folder_tag: str | None, *, user_id: int,
+    ) -> int:
         """Move multiple files to a folder (tag). Returns count of updated files."""
         if not file_ids:
             return 0
@@ -731,10 +738,11 @@ class AuthnzGeneratedFilesRepo:
                         """
                         UPDATE generated_files
                         SET folder_tag = $1, updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ANY($2) AND is_deleted = FALSE
+                        WHERE id = ANY($2) AND user_id = $3 AND is_deleted = FALSE
                         """,
                         folder_tag,
                         file_ids,
+                        user_id,
                     )
                     parts = str(result).split()
                     return int(parts[1]) if len(parts) > 1 else 0
@@ -744,12 +752,12 @@ class AuthnzGeneratedFilesRepo:
                     update_sql_template = """
                         UPDATE generated_files
                         SET folder_tag = ?, updated_at = ?
-                        WHERE id IN {id_list_clause} AND is_deleted = 0
+                        WHERE id IN {id_list_clause} AND user_id = ? AND is_deleted = 0
                         """
                     update_sql = update_sql_template.format_map(locals())  # nosec B608
                     cursor = await conn.execute(
                         update_sql,
-                        (folder_tag, now_iso, *file_ids),
+                        (folder_tag, now_iso, *file_ids, user_id),
                     )
                     return cursor.rowcount
         except Exception as exc:

@@ -99,6 +99,13 @@ def preview_claim_mapping(
     return {
         "subject": subject,
         "email": email,
+        # A provider's verification flag attests only to its standard email claim.
+        "email_verified": (
+            claim_values.get("email_verified") is True
+            and isinstance(claim_values.get("email"), str)
+            and bool(email)
+            and claim_values["email"].strip().lower() == (email or "").lower()
+        ),
         "username": username,
         "groups": sorted(dict.fromkeys(groups)),
         "derived_roles": sorted(dict.fromkeys(_normalize_string_list(derived_roles))),

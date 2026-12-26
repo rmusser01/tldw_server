@@ -164,6 +164,23 @@ describe('ResourceGovernor policy form', () => {
     expect(screen.getByText('Fixture policy')).toBeInTheDocument();
   });
 
+  it('requires an operator reason and password before deleting the displayed policy version', async () => {
+    apiMock.getResourceGovernorPolicy.mockResolvedValue(catalogue([{ id: 'fixture-policy', name: 'Fixture policy', scope: 'global', resource_type: 'llm', enabled: true }]));
+    apiMock.deleteResourceGovernorPolicy.mockResolvedValue({ deleted: 1 });
+    const user = userEvent.setup();
+    render(<ResourceGovernorPage />);
+    const row = (await screen.findByText('Fixture policy')).closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: 'Delete policy' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete policy "Fixture policy"?' }));
+    const confirmButton = dialog.getByRole('button', { name: 'Delete' });
+    expect(confirmButton).toBeDisabled();
+    await user.type(dialog.getByLabelText('Reason'), 'Retired fixture');
+    expect(confirmButton).toBeDisabled();
+    await user.type(dialog.getByLabelText('Current password'), 'fixture-password');
+    await user.click(confirmButton);
+    await waitFor(() => expect(apiMock.deleteResourceGovernorPolicy).toHaveBeenCalledWith('fixture-policy', 1));
+  });
+
   it('edits the complete native policy with its version and reloads the saved document', async () => {
     let payload = { requests: { rpm: 4.5 }, scopes: ['user', 'api_key'], extra: { preserve: true } };
     let version = 3;

@@ -154,6 +154,7 @@ const cancellingSubscription = {
 describe('SubscriptionsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMock.getOrganizations.mockResolvedValue([]);
   });
 
   afterEach(cleanup);

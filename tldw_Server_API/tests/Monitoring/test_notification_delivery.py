@@ -55,7 +55,7 @@ def test_mixed_burst_bounds_active_and_waiting_channels(
     calls = []
     workers = set()
 
-    def blocked(item: object) -> None:
+    def blocked(item: object, _generation: int = 0) -> None:
         with lock:
             calls.append(item)
             workers.add(current_thread())
@@ -124,7 +124,7 @@ def test_expired_drain_cancels_waiters_and_rejects_late_channels(
     active = Event()
     calls = []
 
-    def blocked(payload: dict) -> None:
+    def blocked(payload: dict, _generation: int) -> None:
         calls.append(payload)
         if len(calls) == 2:
             active.set()
@@ -157,7 +157,7 @@ async def test_post_worker_cleanup_closes_singleton_until_next_startup(
     monkeypatch.setattr(notifications, "_notify_stopped", False)
     monkeypatch.setattr(cleanup, "_close_cached_optional_workflows_db", lambda: None)
     delivered = []
-    monkeypatch.setattr(service, "_send_webhook_safe", delivered.append)
+    monkeypatch.setattr(service, "_send_webhook_safe", lambda payload, _generation: delivered.append(payload))
     assert service.notify_generic({"severity": "info"}) == "logged"
     await cleanup.run_shutdown_post_worker_non_worker_cleanup(
         guard_exceptions=(RuntimeError,), personalization_lifecycle_owned=True
@@ -168,7 +168,7 @@ async def test_post_worker_cleanup_closes_singleton_until_next_startup(
     notifications.start_notification_service()
     replacement = notifications.get_notification_service()
     assert replacement is not service
-    monkeypatch.setattr(replacement, "_send_webhook_safe", delivered.append)
+    monkeypatch.setattr(replacement, "_send_webhook_safe", lambda payload, _generation: delivered.append(payload))
     assert replacement.notify_generic({"severity": "info"}) == "logged"
     assert replacement.shutdown(timeout=2)
     assert len(delivered) == 2
@@ -184,7 +184,7 @@ def test_worker_does_not_take_new_work_after_drain_deadline(
     reads = 0
     calls = []
 
-    def slow_sink(payload: dict) -> None:
+    def slow_sink(payload: dict, _generation: int) -> None:
         calls.append(payload)
         started.set()
         release.wait(5)
@@ -234,7 +234,7 @@ def test_saturation_preserves_durable_topic_alerts(
     )
     release = Event()
 
-    def slow_sink(item: object) -> None:
+    def slow_sink(item: object, _generation: int = 0) -> None:
         release.wait(10)
 
     monkeypatch.setattr(service, "_send_webhook_safe", slow_sink)

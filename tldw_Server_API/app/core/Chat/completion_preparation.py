@@ -48,6 +48,7 @@ from tldw_Server_API.app.core.Chat.persistence_service import (
     save_workspace_chat_model_selection,
 )
 from tldw_Server_API.app.core.Chat.sync_outbox_arming import arm_completion_save
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -295,7 +296,7 @@ async def _persist_system_message_if_needed(
                 # Best-effort guard; serialize within a process to avoid duplicates.
                 has_system = await loop.run_in_executor(
                     None,
-                    db.has_system_message_for_conversation,
+                    chacha_operation()(db.has_system_message_for_conversation),
                     conversation_id,
                 )
             except (CharactersRAGDBError, RuntimeError) as exc:
@@ -310,7 +311,9 @@ async def _persist_system_message_if_needed(
             try:
                 conv_created_at = None
                 try:
-                    conv = await loop.run_in_executor(None, db.get_conversation_by_id, conversation_id)
+                    conv = await loop.run_in_executor(
+                        None, chacha_operation()(db.get_conversation_by_id), conversation_id
+                    )
                     if conv:
                         conv_created_at = conv.get("created_at")
                 except (CharactersRAGDBError, RuntimeError):

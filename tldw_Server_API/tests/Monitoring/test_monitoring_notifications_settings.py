@@ -48,13 +48,14 @@ def _build_app_with_overrides(monkeypatch: pytest.MonkeyPatch):
     class _FakeNotificationService:
         def __init__(self) -> None:
             self.updated = False
+            self.destination = ""
 
         def get_settings(self) -> dict:
             return {
                 "enabled": False,
                 "min_severity": "critical",
                 "file": "Databases/monitoring_notifications.log",
-                "webhook_url": "",
+                "webhook_url": self.destination,
                 "email_to": "",
                 "smtp_host": "",
                 "smtp_port": 587,
@@ -65,6 +66,7 @@ def _build_app_with_overrides(monkeypatch: pytest.MonkeyPatch):
 
         def update_settings(self, **_kwargs) -> dict:
             self.updated = True
+            self.destination = _kwargs.get("webhook_url", self.destination)
             return self.get_settings()
 
         def is_file_path_allowed(self, _path: str) -> bool:
@@ -101,3 +103,23 @@ def test_notification_settings_rejects_disallowed_file_path(monkeypatch: pytest.
     detail = resp.json().get("detail", "")
     assert "Notification file path" in detail
     assert fake_service.updated is False
+
+
+def test_webhook_is_write_only_and_mask_round_trips(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Saving the returned mask preserves the live URL. Clearing it is explicit."""
+    app, service = _build_app_with_overrides(monkeypatch)
+    path = "/api/v1/monitoring/notifications/settings"
+    destination = "https://example.invalid/monitoring/test"
+    with TestClient(app) as client:
+        assert not client.get(path).json()["webhook_url"]
+        configured = client.put(path, json={"webhook_url": destination})
+        assert configured.status_code == 200
+        assert service.destination == destination
+        assert configured.json()["webhook_url"] == "<redacted>"
+        settings = client.get(path)
+        assert settings.json()["webhook_url"] == "<redacted>"
+        saved = client.put(path, json={"min_severity": "info", "webhook_url": settings.json()["webhook_url"]})
+        assert saved.status_code == 200
+        assert service.destination == destination
+        assert not client.put(path, json={"webhook_url": ""}).json()["webhook_url"]
+        assert service.destination == ""

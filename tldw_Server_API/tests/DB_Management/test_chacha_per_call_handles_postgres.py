@@ -179,15 +179,40 @@ async def _notification_into_chatbook(env, monkeypatch):
     assert result.status == "stored", result
 
 
+async def _saved_chat_turn(env, monkeypatch):
+    """A saved chat turn: its request's operation does not reach plain executor threads."""
+    from tldw_Server_API.app.core.Chat import chat_service, completion_preparation, persistence_service
+
+    db = chacha_module.CharactersRAGDB(db_path=str(env.tmp_path / "chat.db"), client_id="1")
+    with chacha_operation(independent=True):
+        character = db.add_character_card({"name": "Chat", "first_message": "hi"})
+        conversation = db.add_conversation({"character_id": character, "title": "t", "client_id": "1"})
+    db.close_connection()
+    save = persistence_service._save_message_turn_to_db
+    with chacha_operation(independent=True):
+        await completion_preparation._persist_system_message_if_needed(
+            db=db, conversation_id=conversation, system_message="Be brief.", save_message_fn=save,
+            loop=asyncio.get_running_loop(),
+        )
+        await save(db, conversation, {"role": "user", "content": "plain"})
+        await save(db, conversation, {"role": "assistant", "content": "in a transaction"}, use_transaction=True)
+        request = SimpleNamespace(tldw_history_selection_v1=object(), conversation_id=conversation)
+        await chat_service.resolve_input_moderation_chat_type(
+            chat_db=db, request_data=request, loop=asyncio.get_running_loop()
+        )
+    with chacha_operation(independent=True):
+        assert len(db.get_messages_for_conversation(conversation)) == 3
+
+
 @pytest.mark.parametrize(
     "site",
     [
         _chatbooks_cleanup_pass, _chatbooks_core_job, _ingestion_notes_sync, _workflow_chatbooks_step,
-        _workflow_chatbooks_step_after_its_request, _notification_into_chatbook,
+        _workflow_chatbooks_step_after_its_request, _notification_into_chatbook, _saved_chat_turn,
     ],
     ids=[
         "chatbooks-cleanup", "chatbooks-core-jobs", "ingestion-notes-sink", "workflows-chatbooks",
-        "workflows-chatbooks-after-its-request", "notifications-chatbook",
+        "workflows-chatbooks-after-its-request", "notifications-chatbook", "saved-chat-turn",
     ],
 )
 async def test_a_per_call_handle_returns_its_checkouts_without_waiting_for_gc(shared_backend, monkeypatch, site):

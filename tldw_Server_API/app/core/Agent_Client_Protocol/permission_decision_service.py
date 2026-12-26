@@ -87,6 +87,6 @@ class PermissionDecisionService:
         """Return all non-expired persisted decisions for *user_id*."""
         return self._db.list_permission_decisions(user_id=user_id)
 
-    def revoke(self, decision_id: str) -> bool:
-        """Delete a persisted decision by ID. Returns ``True`` if removed."""
-        return self._db.delete_permission_decision(decision_id)
+    def revoke(self, decision_id: str, *, user_id: int) -> bool:
+        """Return whether this user revoked their own decision."""
+        return self._db.delete_permission_decision(decision_id, user_id=user_id)

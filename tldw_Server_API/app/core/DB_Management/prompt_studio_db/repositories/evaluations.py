@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Any, Optional
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -91,6 +92,8 @@ class EvaluationsRepository:
                 params.append(json.dumps(value))
             else:
                 set_clauses.append(f"{field} = ?")
+                if db.backend_type == BackendType.SQLITE and isinstance(value, datetime):
+                    value = value.isoformat(sep=" ")
                 params.append(value)
         params.append(evaluation_id)
         update_sql = (

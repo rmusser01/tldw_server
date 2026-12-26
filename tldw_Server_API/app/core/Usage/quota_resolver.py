@@ -62,12 +62,12 @@ async def _load_limits(user_id: int, *, db_pool: DatabasePool | None = None) -> 
 
 
 async def user_quota(
-    user_id: int | None, key: str, *, db_pool: DatabasePool | None = None,
+    user_id: int | None, key: str, *, db_pool: DatabasePool | None = None, strict: bool = False,
 ) -> int | float | None:
     """The user's effective ``limits.<name>`` value, or None for unlimited.
 
     None when usage quotas are off, the user is unknown, nothing is set at any
-    level, or the lookup fails (fail open, logged). Cached per user for 60 s;
+    level, or the lookup fails (unless strict admission was requested). Cached per user for 60 s;
     other workers see a change within that window.
     A transaction-bound pool keeps cold reads on the caller's owning connection.
     """
@@ -86,7 +86,9 @@ async def user_quota(
                 limits = await _load_limits(user_id, db_pool=db_pool)
         else:
             limits = await _load_limits(user_id, db_pool=db_pool)
-    except Exception:  # noqa: BLE001 - a quota lookup failure must not block requests (spec 2 §2)
+    except Exception:  # noqa: BLE001 - only strict admission propagates storage errors
+        if strict:
+            raise
         logger.opt(exception=True).warning("Usage quota lookup failed for user {}; treating as unlimited", user_id)
         return None
     if len(_cache) >= _CACHE_MAX_USERS:

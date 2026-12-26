@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_scope_result import (
     ProviderScopeStatus,
     _validate_positive_id,
 )
+from tldw_Server_API.app.core.DB_Management.provider_credential_scope import scoped
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
     canonical_provider_name,
     provider_lookup_names,
@@ -221,7 +222,7 @@ class AuthnzUserProviderSecretsRepo:
         metadata_json = json.dumps(metadata) if metadata is not None else None
         try:
             postgres = getattr(self.db_pool, "pool", None) is not None
-            async with self.db_pool.transaction() as conn:
+            async with scoped(self.db_pool, f"user:{int(user_id)}").transaction() as conn:
                 await self._canonicalize_provider_identity(
                     conn,
                     user_id,
@@ -337,9 +338,9 @@ class AuthnzUserProviderSecretsRepo:
         params = (*providers, user_id)
         try:
             if getattr(self.db_pool, "pool", None) is not None:
-                rows = await self.db_pool.fetchall(dollar(sql), *params)
+                rows = await scoped(self.db_pool, f"user:{int(user_id)}").fetchall(dollar(sql), *params)
             else:
-                rows = await self.db_pool.fetchall(sql, params)
+                rows = await scoped(self.db_pool, f"user:{int(user_id)}").fetchall(sql, params)
             if not rows:
                 return ProviderScopeResult(ProviderScopeStatus.UNAUTHORIZED)
             records = [self._row_to_dict(row) for row in rows]
@@ -419,7 +420,7 @@ class AuthnzUserProviderSecretsRepo:
         metadata_json = json.dumps(metadata) if metadata is not None else None
         try:
             postgres = getattr(self.db_pool, "pool", None) is not None
-            async with self.db_pool.transaction() as conn:
+            async with scoped(self.db_pool, f"user:{int(user_id)}").transaction() as conn:
                 await self._canonicalize_provider_identity(
                     conn,
                     user_id,
@@ -519,7 +520,7 @@ class AuthnzUserProviderSecretsRepo:
                 {active_join}
                 WHERE s.user_id = $1 AND s.provider = ANY($2::text[])
                 """  # nosec B608
-            rows = await self.db_pool.fetchall(sql, user_id, list(providers))
+            rows = await scoped(self.db_pool, f"user:{int(user_id)}").fetchall(sql, user_id, list(providers))
         else:
             active_join = (
                 """
@@ -539,7 +540,7 @@ class AuthnzUserProviderSecretsRepo:
                 {active_join}
                 WHERE s.user_id = ? AND s.provider IN ({placeholders})
                 """  # nosec B608
-            rows = await self.db_pool.fetchall(sql, (user_id, *providers))
+            rows = await scoped(self.db_pool, f"user:{int(user_id)}").fetchall(sql, (user_id, *providers))
         return [self._row_to_dict(row) for row in rows]
 
     async def list_secrets_for_user(
@@ -559,7 +560,7 @@ class AuthnzUserProviderSecretsRepo:
                     ORDER BY provider
                     """
                 list_user_secrets_sql = list_user_secrets_sql_template.format_map(locals())  # nosec B608
-                rows = await self.db_pool.fetchall(
+                rows = await scoped(self.db_pool, f"user:{int(user_id)}").fetchall(
                     list_user_secrets_sql,
                     user_id,
                 )
@@ -572,7 +573,7 @@ class AuthnzUserProviderSecretsRepo:
                     ORDER BY provider
                     """
                 list_user_secrets_sql = list_user_secrets_sql_template.format_map(locals())  # nosec B608
-                rows = await self.db_pool.fetchall(
+                rows = await scoped(self.db_pool, f"user:{int(user_id)}").fetchall(
                     list_user_secrets_sql,
                     (user_id,),
                 )
@@ -598,7 +599,7 @@ class AuthnzUserProviderSecretsRepo:
         try:
             provider_norm = canonical_provider_name(provider)
             postgres = getattr(self.db_pool, "pool", None) is not None
-            async with self.db_pool.transaction() as conn:
+            async with scoped(self.db_pool, f"user:{int(user_id)}").transaction() as conn:
                 await self._canonicalize_provider_identity(
                     conn,
                     user_id,
@@ -669,7 +670,7 @@ class AuthnzUserProviderSecretsRepo:
                 provider = str(row["provider"])
                 expected_blob = row["encrypted_blob"]
             if getattr(self.db_pool, "pool", None) is not None:
-                await self.db_pool.execute(
+                await scoped(self.db_pool, f"user:{int(user_id)}").execute(
                     """
                     UPDATE public.user_provider_secrets
                     SET last_used_at = $1
@@ -681,7 +682,7 @@ class AuthnzUserProviderSecretsRepo:
                 )
                 return
 
-            await self.db_pool.execute(
+            await scoped(self.db_pool, f"user:{int(user_id)}").execute(
                 """
                 UPDATE user_provider_secrets
                 SET last_used_at = ?

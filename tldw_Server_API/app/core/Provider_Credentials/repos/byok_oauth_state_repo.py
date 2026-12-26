@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -9,6 +11,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows, execute, fetch_one, row_dict
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_locks import acquire_schema_lock
+from tldw_Server_API.app.core.DB_Management.provider_credential_scope import bind_scope, callback_scope, scoped
 from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import normalize_provider_name
 
 
@@ -63,6 +66,20 @@ class AuthnzByokOAuthStateRepo:
             return rowcount != 0
         return True
 
+    @asynccontextmanager
+    async def _owner_transaction(self, user_id: int) -> AsyncIterator[Any]:
+        """Open a write transaction limited to one user's states."""
+        owner = scoped(self.db_pool, f"oauth:{user_id}")
+        async with self.db_pool.transaction() as conn:
+            if getattr(self.db_pool, "pool", None) is not None:
+                # Make the slot DELETE see the prior lock holder's commit even on
+                # servers whose default isolation takes a transaction-wide snapshot.
+                # PostgreSQL refuses this after the first query, and binding the scope is one.
+                await conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            if owner is not self.db_pool:
+                await bind_scope(conn, owner.scope)
+            yield conn
+
     async def create_state(
         self,
         *,
@@ -82,7 +99,7 @@ class AuthnzByokOAuthStateRepo:
         created = created_at or datetime.now(timezone.utc)
         pg = getattr(self.db_pool, "pool", None) is not None
         uid = int(user_id)
-        async with self.db_pool.transaction() as conn:
+        async with self._owner_transaction(uid) as conn:
             if max_outstanding is not None and max_outstanding > 0:
                 await self._reserve_slot(
                     conn,
@@ -182,7 +199,7 @@ class AuthnzByokOAuthStateRepo:
                     LIMIT 1
                     """
                 fetch_state_sql = fetch_state_sql_template.format_map(locals())  # nosec B608
-                row = await self.db_pool.fetchone(
+                row = await scoped(self.db_pool, callback_scope(state, provider_norm)).fetchone(
                     fetch_state_sql,
                     *params,
                 )
@@ -205,7 +222,7 @@ class AuthnzByokOAuthStateRepo:
                 LIMIT 1
                 """
             fetch_state_sql = fetch_state_sql_template.format_map(locals())  # nosec B608
-            row = await self.db_pool.fetchone(
+            row = await scoped(self.db_pool, callback_scope(state, provider_norm)).fetchone(
                 fetch_state_sql,
                 tuple(params_sqlite),
             )
@@ -226,7 +243,7 @@ class AuthnzByokOAuthStateRepo:
         try:
             if getattr(self.db_pool, "pool", None) is not None:
                 consume_pg = _as_utc(consume_ts)
-                async with self.db_pool.transaction() as conn:
+                async with scoped(self.db_pool, callback_scope(state, provider_norm)).transaction() as conn:
                     row = await conn.fetchrow(
                         """
                         SELECT state, user_id, provider, auth_session_id, redirect_uri,
@@ -268,7 +285,7 @@ class AuthnzByokOAuthStateRepo:
                     item["consumed_at"] = consume_pg
                     return item
 
-            async with self.db_pool.transaction() as conn:
+            async with scoped(self.db_pool, callback_scope(state, provider_norm)).transaction() as conn:
                 cursor = await conn.execute(
                     """
                     SELECT state, user_id, provider, auth_session_id, redirect_uri,
@@ -324,7 +341,7 @@ class AuthnzByokOAuthStateRepo:
         lookup_time = now or datetime.now(timezone.utc)
         try:
             if getattr(self.db_pool, "pool", None) is not None:
-                row = await self.db_pool.fetchone(
+                row = await scoped(self.db_pool, f"oauth:{int(user_id)}").fetchone(
                     """
                     SELECT COUNT(*) AS count
                     FROM byok_oauth_state
@@ -338,7 +355,7 @@ class AuthnzByokOAuthStateRepo:
                     _as_utc(lookup_time),
                 )
             else:
-                row = await self.db_pool.fetchone(
+                row = await scoped(self.db_pool, f"oauth:{int(user_id)}").fetchone(
                     """
                     SELECT COUNT(*) AS count
                     FROM byok_oauth_state
@@ -378,9 +395,6 @@ class AuthnzByokOAuthStateRepo:
         scope lock even when the first two attempts find no rows to lock.
         """
         if pg:
-            # Make the DELETE see the prior lock holder's commit even on
-            # servers whose default isolation takes a transaction-wide snapshot.
-            await conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             await acquire_schema_lock(conn.execute, "byok_oauth_state", f"{user_id}:{provider}")
             result = await conn.execute(
                 """
@@ -429,7 +443,7 @@ class AuthnzByokOAuthStateRepo:
         cap = int(max_outstanding)
         if cap <= 0:
             return 0
-        async with self.db_pool.transaction() as conn:
+        async with self._owner_transaction(int(user_id)) as conn:
             return await self._reserve_slot(
                 conn, getattr(self.db_pool, "pool", None) is not None,
                 int(user_id), normalize_provider_name(provider), cap, now or datetime.now(timezone.utc),
@@ -440,7 +454,7 @@ class AuthnzByokOAuthStateRepo:
         try:
             if getattr(self.db_pool, "pool", None) is not None:
                 purge_pg = _as_utc(purge_time)
-                async with self.db_pool.transaction() as conn:
+                async with scoped(self.db_pool, "purge").transaction() as conn:
                     result = await conn.execute(
                         """
                         DELETE FROM byok_oauth_state
@@ -450,7 +464,7 @@ class AuthnzByokOAuthStateRepo:
                     )
                     return affected_rows(result)
 
-            async with self.db_pool.transaction() as conn:
+            async with scoped(self.db_pool, "purge").transaction() as conn:
                 cursor = await conn.execute(
                     """
                     DELETE FROM byok_oauth_state

@@ -565,6 +565,7 @@ def mock_repo(repo, tmp_path):
         return _LiveWorkspaces
 
     with patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_repo", return_value=repo), \
+         patch("tldw_Server_API.app.api.v1.endpoints.sharing._cached_audit_service", None), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing.rbac_rate_limit", _no_rate_limit), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._verify_workspace_ownership", _noop_verify), \
          patch("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_owner", _owner_db), \

@@ -756,16 +756,20 @@ async def add_source(
     if not ok:
         raise HTTPException(status_code=HTTP_403_FORBIDDEN, detail=why or "Source denied by org policy")
 
-    row = await _connectors_service.create_source(
-        db,
-        account_id=account_id,
-        provider=provider,
-        remote_id=remote_id,
-        type_=type_,
-        path=path,
-        options=options,
-        enabled=True,
-    )
+    try:
+        row = await _connectors_service.create_source(
+            db,
+            account_id=account_id,
+            user_id=user_id,
+            provider=provider,
+            remote_id=remote_id,
+            type_=type_,
+            path=path,
+            options=options,
+            enabled=True,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=404, detail="Account not found") from exc
     if provider in {"onedrive", "drive"}:
         try:
             tokens = await _connectors_service.get_account_tokens(db, user_id, account_id)

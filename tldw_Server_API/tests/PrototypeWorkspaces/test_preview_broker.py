@@ -12,6 +12,9 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from tldw_Server_API.app.core.exceptions import PrototypeTerminalRuntimeError
+from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
 pytestmark = pytest.mark.unit
 
 
@@ -454,6 +457,52 @@ async def test_failed_preview_persistence_does_not_restore_previous_after_concur
     previous = await preview_broker.get_preview_record_async(first["preview_handle"])
     assert active["preview_handle"] == "pph_concurrent_active"
     assert previous["is_active"] is False
+
+
+@pytest.mark.asyncio
+async def test_branch_owner_must_own_workspace(repo, prototype_db):
+    workspace, _, _ = await _seed_preview_scope(repo, prototype_db)
+    service = PrototypeWorkspaceService(repo=repo)
+    with pytest.raises(ValueError, match="owner actor must match"):
+        await service.create_or_reuse_branch_session(
+            prototype_workspace_id=workspace["id"], actor_type="owner", actor_user_id=2
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", [False, True])
+async def test_preview_requires_workspace_snapshot(repo, prototype_db, preview_broker, branch):
+    workspace, _, session = await _seed_preview_scope(repo, prototype_db)
+    other = await repo.create_workspace(owner_user_id=2, title="Other", creation_source="prompt")
+    await repo.create_snapshot(prototype_workspace_id=other["id"], snapshot_id="other", created_by_user_id=2)
+    with pytest.raises(PrototypeTerminalRuntimeError, match="snapshot"):
+        await preview_broker.issue_preview_grant(
+            prototype_workspace_id=workspace["id"],
+            prototype_session_id=session["id"] if branch else None,
+            snapshot_id="other",
+            runtime_target_url="http://127.0.0.1:9011",
+        )
+
+
+@pytest.mark.asyncio
+async def test_existing_preview_loses_access_after_snapshot_removal(repo, prototype_db, preview_broker):
+    workspace, _, session = await _seed_preview_scope(repo, prototype_db)
+    await repo.create_snapshot(prototype_workspace_id=workspace["id"], snapshot_id="temporary", created_by_user_id=1)
+    grant = await preview_broker.issue_preview_grant(
+        prototype_workspace_id=workspace["id"],
+        prototype_session_id=session["id"],
+        snapshot_id="temporary",
+        runtime_target_url="http://127.0.0.1:9011",
+    )
+    await repo.delete_snapshot("temporary")
+    with pytest.raises(PrototypeTerminalRuntimeError, match="no longer authorized"):
+        await preview_broker.renew_preview_grant(grant["preview_handle"])
+    assert await preview_broker.validate_preview_grant(
+        preview_handle=grant["preview_handle"],
+        token=grant["token"],
+        exp=int(parse_qs(urlparse(grant["preview_url"]).query)["exp"][0]),
+        actor_key=f"shared_actor:{session['actor_shared_actor_id']}",
+    ) is None
 
 
 @pytest.mark.asyncio

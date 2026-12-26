@@ -55,7 +55,9 @@ async def test_acp_pages_select_owned_nonempty_configs_before_slicing(schedule_r
             id=sid, tenant_id=tenant, user_id=owner, workflow_id=42 if not config else None,
             name=sid, cron="0 9 * * *", timezone="UTC", inputs={}, enabled=False, acp_config_json=config,
         )
-        db.update_schedule(sid, {"created_at": f"2026-04-0{day}T09:00:00+00:00"})
+        db.backend.execute(
+            "UPDATE workflow_schedules SET created_at = ? WHERE id = ?", (f"2026-04-0{day}T09:00:00+00:00", sid)
+        )
 
     pages = []
     for offset in (0, 2, 4):

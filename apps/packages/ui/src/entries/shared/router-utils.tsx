@@ -7,11 +7,6 @@ import {
 
 export { RouteLeavePrompt, type RouteLeavePromptProps } from "./route-leave-prompt"
 
-const dataRouterFutureConfig = {
-  v7_relativeSplatPath: true
-}
-
-const providerFutureConfig = { v7_startTransition: true }
 const RouterChildrenContext = React.createContext<React.ReactNode>(null)
 
 const RouterChildrenHost = () => <>{React.useContext(RouterChildrenContext)}</>
@@ -34,7 +29,7 @@ const DataRouterWithChildren: React.FC<{
   if (!router) return <div aria-hidden="true" />
   return (
     <RouterChildrenContext.Provider value={children}>
-      <RouterProvider router={router} future={providerFutureConfig} />
+      <RouterProvider router={router} />
     </RouterChildrenContext.Provider>
   )
 }
@@ -45,7 +40,7 @@ export const HashRouterWithFuture: React.FC<{ children: React.ReactNode }> = ({
   children
 }) => (
   <DataRouterWithChildren
-    createRouter={() => createHashRouter(hostRoutes, { future: dataRouterFutureConfig })}
+    createRouter={() => createHashRouter(hostRoutes)}
   >
     {children}
   </DataRouterWithChildren>
@@ -56,10 +51,7 @@ export const MemoryRouterWithFuture: React.FC<{
 }> = ({ children }) => (
   <DataRouterWithChildren
     createRouter={() =>
-      createMemoryRouter(hostRoutes, {
-        initialEntries: ["/"],
-        future: dataRouterFutureConfig
-      })
+      createMemoryRouter(hostRoutes, { initialEntries: ["/"] })
     }
   >
     {children}
@@ -86,10 +78,7 @@ export const HashAwareMemoryRouter: React.FC<{
   return (
     <DataRouterWithChildren
       createRouter={() =>
-        createMemoryRouter(hostRoutes, {
-          initialEntries,
-          future: dataRouterFutureConfig
-        })
+        createMemoryRouter(hostRoutes, { initialEntries })
       }
     >
       {children}

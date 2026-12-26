@@ -280,6 +280,7 @@ def test_federation_callback_supports_org_scoped_provider_resolution(
         assert code_verifier
         return {
             "sub": "external-org-subject-123",
+            "email_verified": True,
             "email": "org-alice@example.com",
             "preferred_username": "org.alice.sso",
             "iss": "https://issuer.example.com",
@@ -430,9 +431,11 @@ def test_federation_callback_respects_auth_resource_governor_limits(
     assert response.headers["Retry-After"] == "13"
 
 
+@pytest.mark.parametrize("verified", [True, False, None, "true"])
 def test_federation_callback_links_existing_user_and_returns_tokens(
     federation_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
+    verified,
 ) -> None:
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.federation.oidc_service import OIDCFederationService
@@ -510,6 +513,7 @@ def test_federation_callback_links_existing_user_and_returns_tokens(
         return {
             "sub": "external-subject-123",
             "email": "alice@example.com",
+            **({"email_verified": verified} if verified is not None else {}),
             "preferred_username": "alice.sso",
             "iss": "https://issuer.example.com",
         }
@@ -524,6 +528,10 @@ def test_federation_callback_links_existing_user_and_returns_tokens(
     callback_response = federation_client.get(
         f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123",
     )
+    if verified is not True:
+        assert callback_response.status_code == 403
+        assert "access_token" not in callback_response.json()
+        return
     assert callback_response.status_code == 200, callback_response.text
     body = callback_response.json()
 
@@ -592,7 +600,7 @@ def test_federation_callback_refuses_a_locked_account_before_linking_it(
     state = parse_qs(urlparse(login.headers["location"]).query)["state"][0]
 
     async def _claims(self, **_kwargs: Any) -> dict:
-        return {"sub": "external-subject-123", "email": "alice@example.com", "iss": "https://issuer.example.com"}
+        return {"email_verified": True, "sub": "external-subject-123", "email": "alice@example.com", "iss": "https://issuer.example.com"}
 
     monkeypatch.setattr(OIDCFederationService, "exchange_authorization_code", _claims, raising=False)
     assert_locked(federation_client.get(f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123"))
@@ -642,7 +650,7 @@ def _sso_sign_in_of_a_user_who_changed_address(federation_client: TestClient, mo
     state = parse_qs(urlparse(login.headers["location"]).query)["state"][0]
 
     async def _claims(self, **_kwargs: Any) -> dict:
-        return {"sub": "external-subject-123", "email": "new@example.com", "iss": "https://issuer.example.com"}
+        return {"email_verified": True, "sub": "external-subject-123", "email": "new@example.com", "iss": "https://issuer.example.com"}
 
     monkeypatch.setattr(OIDCFederationService, "exchange_authorization_code", _claims, raising=False)
     return user_id, f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123"
@@ -818,6 +826,7 @@ def test_federation_callback_jit_creates_user_when_policy_allows(
         assert code_verifier
         return {
             "sub": "external-create-subject-123",
+            "email_verified": True,
             "email": "newuser@example.com",
             "preferred_username": "newuser_sso",
             "iss": "https://issuer.example.com",
@@ -938,6 +947,7 @@ def test_federated_provisioning_fails_closed_when_password_policy_rejects_all_ca
         asyncio.run(
             _provision_federated_user(
                 mapped_claims={
+                    "email_verified": True,
                     "email": "federated@example.com",
                     "username": "federated-user",
                 },
@@ -1035,6 +1045,7 @@ def test_federation_callback_applies_mapped_grants_in_jit_grant_only_mode(
         assert code_verifier
         return {
             "sub": "external-grants-subject-123",
+            "email_verified": True,
             "email": "carol@example.com",
             "preferred_username": "carol.sso",
             "iss": "https://issuer.example.com",
@@ -1167,6 +1178,7 @@ def test_federation_callback_revokes_only_provider_managed_grants_in_safe_revoke
         if code == "code-managed-grants":
             return {
                 "sub": "external-revoke-subject-123",
+                "email_verified": True,
                 "email": "dana@example.com",
                 "preferred_username": "dana.sso",
                 "groups": ["eng-admins"],
@@ -1175,6 +1187,7 @@ def test_federation_callback_revokes_only_provider_managed_grants_in_safe_revoke
         if code == "code-managed-revoke":
             return {
                 "sub": "external-revoke-subject-123",
+                "email_verified": True,
                 "email": "dana@example.com",
                 "preferred_username": "dana.sso",
                 "groups": [],

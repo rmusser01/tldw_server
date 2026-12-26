@@ -94,9 +94,11 @@ describe('AlertsBanner', () => {
 
     expect(screen.getByText(/Database connection pool exhausted/)).toBeInTheDocument();
     expect(screen.queryByText(/Low priority/)).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('Database connection pool exhausted');
+    expect(screen.getByRole('alert').textContent).not.toContain('Low priority');
   });
 
-  it('renders Acknowledge All button when onAcknowledge is provided', () => {
+  it('renders Acknowledge All button when onAcknowledgeAll is provided', () => {
     const handleAck = vi.fn();
     render(
       <AlertsBanner
@@ -111,7 +113,7 @@ describe('AlertsBanner', () => {
     expect(handleAck).toHaveBeenCalledTimes(1);
   });
 
-  it('does not render Acknowledge All button when onAcknowledge is not provided', () => {
+  it('does not render Acknowledge All button when onAcknowledgeAll is not provided', () => {
     render(
       <AlertsBanner alerts={[{ severity: 'warning' }]} />
     );

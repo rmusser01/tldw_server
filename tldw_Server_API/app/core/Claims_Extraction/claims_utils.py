@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 from sqlite3 import Error as SQLiteError
 from typing import Any, Callable
@@ -13,11 +14,14 @@ from tldw_Server_API.app.core.Claims_Extraction.budget_guard import (
 )
 from tldw_Server_API.app.core.Claims_Extraction.extractor_catalog import resolve_claims_extractor_mode
 from tldw_Server_API.app.core.Claims_Extraction.ingestion_claims import (
+    _CLAIMS_STORE_EXCEPTIONS,
     extract_claims_for_chunks,
     store_claims,
 )
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.testing import is_truthy
 
 _SETTINGS_LOOKUP_EXCEPTIONS = (AttributeError, OSError, RuntimeError, TypeError, ValueError)
@@ -38,6 +42,9 @@ _CLAIMS_DB_EXCEPTIONS = (
     TimeoutError,
     TypeError,
     ValueError,
+)
+_CLAIMS_SAVE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_CLAIMS_STORE_EXCEPTIONS, *_CLAIMS_PROCESSING_EXCEPTIONS, DatabaseError, BackendDatabaseError,
 )
 
 
@@ -313,20 +320,27 @@ async def persist_claims_if_applicable(
                 extractor=claims_context.get("extractor") or "heuristic",
                 extractor_version="v1",
             )
+            if claims and not inserted:
+                raise RuntimeError("Claims could not be saved.")
             return inserted
 
     try:
-        inserted_count = await loop.run_in_executor(None, _worker)
+        # Carry the request's database scope: PostgreSQL refuses claims from an unknown user.
+        inserted_count = await loop.run_in_executor(None, contextvars.copy_context().run, _worker)
         if details is None:
             details = {}
         details["stored_in_db"] = int(inserted_count or 0)
         process_result["claims_details"] = details
-    except _CLAIMS_PROCESSING_EXCEPTIONS as exc:  # pragma: no cover - error path
+    except _CLAIMS_SAVE_EXCEPTIONS as exc:
+        # The media row is already committed, so losing its claims must not report it as failed.
+        logger.warning("Failed to save claims for media {} ({})", media_id, type(exc).__name__)
         if details is None:
             details = {}
         details["stored_in_db"] = 0
-        details["storage_error"] = str(exc)
+        details["storage_error"] = "Claims could not be saved."
         process_result["claims_details"] = details
+        warnings = process_result.get("warnings")
+        process_result["warnings"] = [*(warnings if isinstance(warnings, list) else []), "Claims could not be saved."]
 
 
 __all__ = [

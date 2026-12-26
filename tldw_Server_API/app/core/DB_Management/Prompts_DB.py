@@ -131,6 +131,7 @@ _PROMPT_RESTORE_FIELDS = (*_PROMPT_TEXT_FIELDS, "prompt_format", "prompt_schema_
 # --- Database Class ---
 class PromptsDatabase:
     _CURRENT_SCHEMA_VERSION = 8
+    _SQLITE_DETECT_TYPES = sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES
     user_id: str | None = None  # Populated by the authenticated per-user database factory.
 
     _TABLES_SQL_V1 = """
@@ -394,7 +395,7 @@ class PromptsDatabase:
             try:
                 conn = sqlite3.connect(
                     self.db_path_str,
-                    detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES,
+                    detect_types=self._SQLITE_DETECT_TYPES,
                     check_same_thread=False,  # Required for threading.local
                     timeout=1.0  # seconds; keep short to avoid long blocking on locks
                 )

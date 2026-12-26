@@ -10,7 +10,7 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from functools import lru_cache
 from typing import Any
 
@@ -18,6 +18,7 @@ from fastapi import (
     APIRouter,
     Body,
     Depends,
+    FastAPI,
     File,
     Header,
     HTTPException,
@@ -178,7 +179,33 @@ class SandboxArtifactGuardRoute(APIRoute):
         return custom_handler
 
 
-router = APIRouter(prefix="/sandbox", tags=["sandbox"], route_class=SandboxArtifactGuardRoute)
+async def _sandbox_startup() -> None:
+    get_hub().start_redis_fanout()
+    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+        _sandbox_default.sandbox_service.start_background_tasks()
+
+
+async def _sandbox_shutdown() -> None:
+    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+        _sandbox_default.sandbox_service.shutdown()
+    hub = get_hub()
+    if hub.get_redis_status()["enabled"]:
+        await asyncio.to_thread(hub.stop_redis_fanout)
+
+
+@contextlib.asynccontextmanager
+async def _sandbox_lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Run the sandbox background service and Redis fan-out for the router's lifetime."""
+    await _sandbox_startup()
+    try:
+        yield
+    finally:
+        await _sandbox_shutdown()
+
+
+router = APIRouter(
+    prefix="/sandbox", tags=["sandbox"], route_class=SandboxArtifactGuardRoute, lifespan=_sandbox_lifespan
+)
 
 
 def _status_reason_code(
@@ -212,21 +239,6 @@ def _status_reason_details(
 
     return _cached_status_reason_details(str(code or "unknown").strip())
 
-
-@router.on_event("startup")
-async def _sandbox_startup() -> None:
-    get_hub().start_redis_fanout()
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-        _sandbox_default.sandbox_service.start_background_tasks()
-
-
-@router.on_event("shutdown")
-async def _sandbox_shutdown() -> None:
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-        _sandbox_default.sandbox_service.shutdown()
-    hub = get_hub()
-    if hub.get_redis_status()["enabled"]:
-        await asyncio.to_thread(hub.stop_redis_fanout)
 
 _SANDBOX_WS_QUOTA_LOCK = threading.Lock()
 _SANDBOX_WS_ACTIVE_TOTAL = 0

@@ -15,6 +15,7 @@ from typing import Any, cast
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import fetch_value
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 
@@ -406,6 +407,16 @@ class AuthnzOrgInvitesRepo:
             logger.error(f"AuthnzOrgInvitesRepo.list_org_invites failed: {exc}")
             raise
 
+    async def redeemer_is_eligible(self, user_id: int, *, verified_email: str | None, conn: Any) -> bool:
+        """Whether the account is active and, when an email is given, holds it verified."""
+        return await fetch_value(
+            conn, self._is_postgres(conn),
+            """SELECT 1 FROM users u WHERE u.id = ? AND u.is_active = TRUE
+                 AND (CAST(? AS TEXT) IS NULL OR
+                      (u.is_verified = TRUE AND LOWER(TRIM(u.email)) = LOWER(TRIM(?))))""",
+            (user_id, verified_email, verified_email),
+        ) is not None
+
     async def increment_uses_count(self, invite_id: int, *, conn: Any | None = None) -> bool:
         """Reserve a use only while the invite remains active, unexpired and below capacity."""
         async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
@@ -463,7 +474,9 @@ class AuthnzOrgInvitesRepo:
         Record that a user redeemed an invite.
 
         Returns the redemption record.
-        Raises if user already redeemed this invite (UNIQUE constraint).
+        Raises if user already redeemed this invite (UNIQUE constraint). A duplicate
+        insert must abort the transaction even when two requests observed the same
+        missing redemption before taking the invite lock.
         """
         try:
             async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:

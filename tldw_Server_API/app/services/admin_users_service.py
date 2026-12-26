@@ -680,6 +680,8 @@ async def reset_user_password(
                 metadata_raw = None
             existing_metadata = _parse_user_metadata(metadata_raw)
 
+        if not await password_service.check_password_history(user_id, temporary_password, db, is_postgres=is_pg):
+            raise HTTPException(status_code=400, detail="Choose a password different from recent passwords")
         existing_metadata["force_password_change"] = force_password_change
         existing_metadata["password_reset_at"] = datetime.now(timezone.utc).isoformat()
         metadata_json = json.dumps(existing_metadata)
@@ -711,6 +713,7 @@ async def reset_user_password(
                 (password_hash, metadata_json, user_id),
             )
 
+        await password_service.add_to_password_history(user_id, password_hash, db, is_postgres=is_pg)
         await _emit_admin_account_audit_event(
             actor_id=principal.user_id,
             target_user_id=user_id,

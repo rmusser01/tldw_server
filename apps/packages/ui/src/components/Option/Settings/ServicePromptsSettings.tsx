@@ -497,6 +497,7 @@ export const ServicePromptsSettings = () => {
   const historyRestoreCheckedRef = React.useRef(false)
   const claimedHistoryRestoreRef = React.useRef<PendingHistoryRestore | null>(null)
   const historyFocusRef = React.useRef<{
+    definitionId: string | null
     element: HTMLElement | null
     id: string | null
   } | null>(null)
@@ -650,7 +651,7 @@ export const ServicePromptsSettings = () => {
       setDirty(false)
       return
     }
-    historyFocusRef.current = { element: null, id: restore.focusId }
+    historyFocusRef.current = { definitionId: restore.definitionId, element: null, id: restore.focusId }
     dirtyRef.current = true
     setDraft({ ...restore.draft, parts: { ...restore.draft.parts } })
     setDirty(true)
@@ -707,6 +708,7 @@ export const ServicePromptsSettings = () => {
     scopeReconcileControllerRef.current = null
     clearPendingHistoryRestore()
     claimedHistoryRestoreRef.current = null
+    historyFocusRef.current = null
     pendingHistoryDestinationRef.current = null
     dirtyRef.current = false
     abortActiveOperation()
@@ -922,7 +924,11 @@ export const ServicePromptsSettings = () => {
         return
       }
       const historyFocus = historyFocusRef.current
+      // During a declined traversal the intermediate definition can render
+      // first. Only the returning definition may consume the saved focus.
+      if (historyFocus && historyFocus.definitionId !== selectedId) return
       if (historyFocus) {
+        pendingFocusDefinitionRef.current = null
         const historyTarget = historyFocus.id
           ? document.getElementById(historyFocus.id)
           : null
@@ -935,7 +941,8 @@ export const ServicePromptsSettings = () => {
       }
       if (pendingFocusDefinitionRef.current === selectedId) {
         pendingFocusDefinitionRef.current = null
-        target.focus()
+        // The editor can receive focus before this deferred selection frame.
+        if (!target.contains(document.activeElement)) target.focus()
       }
     })
     return () => window.cancelAnimationFrame(frame)
@@ -985,7 +992,8 @@ export const ServicePromptsSettings = () => {
         historyForwardEntryTokenRef.current = getHistoryForwardEntryToken(event.state)
         const focusTarget = historyFocusRef.current
         const restoreFocus = (allowFallback: boolean) => {
-          if (!focusTarget || historyFocusRef.current !== focusTarget) return
+          if (!focusTarget || historyFocusRef.current !== focusTarget ||
+            focusTarget.definitionId !== selectedIdRef.current) return
           const restoredById = focusTarget.id
             ? document.getElementById(focusTarget.id)
             : null
@@ -996,6 +1004,7 @@ export const ServicePromptsSettings = () => {
               : null)
           if (restored) {
             historyFocusRef.current = null
+            pendingFocusDefinitionRef.current = null
             restored.focus()
           }
         }
@@ -1050,6 +1059,7 @@ export const ServicePromptsSettings = () => {
         })
       }
       historyFocusRef.current = {
+        definitionId: selectedIdRef.current,
         element: activeElement ?? detailFocusRef.current,
         id: activeElement?.id || null
       }
@@ -1100,6 +1110,7 @@ export const ServicePromptsSettings = () => {
     }
     clearPendingHistoryRestore()
     claimedHistoryRestoreRef.current = null
+    historyFocusRef.current = null
     pendingHistoryDestinationRef.current = null
     dirtyRef.current = false
     abortActiveOperation()

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.row_security_scope import hidden_rows_visible
 
 
 def rebuild_claim_clusters_exact(
@@ -38,11 +39,15 @@ def rebuild_claim_clusters_exact(
                 f"DELETE FROM claim_cluster_membership WHERE cluster_id IN ({placeholders})",  # nosec B608
                 params,
             )
-            self._execute_with_connection(
-                conn,
-                f"UPDATE Claims SET claim_cluster_id = NULL WHERE claim_cluster_id IN ({placeholders})",  # nosec B608
-                params,
-            )
+            # Claims of deleted Media are hidden but must not keep a removed cluster.
+            # Only this user's clusters are listed. A claim that moved to another owner loses
+            # only its pointer to a cluster that is deleted below.
+            with hidden_rows_visible(self, conn):
+                self._execute_with_connection(
+                    conn,
+                    f"UPDATE Claims SET claim_cluster_id = NULL WHERE claim_cluster_id IN ({placeholders})",  # nosec B608
+                    params,
+                )
             self._execute_with_connection(
                 conn,
                 f"DELETE FROM claim_clusters WHERE id IN ({placeholders})",  # nosec B608

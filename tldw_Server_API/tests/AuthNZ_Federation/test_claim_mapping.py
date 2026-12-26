@@ -31,3 +31,9 @@ def test_preview_claim_mapping_treats_blank_subject_and_email_as_missing() -> No
     assert result["email"] is None
     assert "No subject claim resolved from the payload" in result["warnings"]
     assert "No email claim resolved from the payload" in result["warnings"]
+
+
+def test_email_verification_is_bound_to_the_address_attested_by_the_provider():
+    claims = {"sub": "abc", "email_verified": True, "email": "one@example.test", "alias": "two@example.test"}
+    assert preview_claim_mapping({"email": "alias"}, claims)["email_verified"] is False
+    assert preview_claim_mapping({}, claims)["email_verified"] is True

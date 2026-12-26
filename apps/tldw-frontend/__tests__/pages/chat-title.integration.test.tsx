@@ -71,8 +71,7 @@ vi.mock('@/store/playground-session', async () => {
 });
 // The production hook uses Dexie's reactive adapter. This fixture controls its
 // read/write notifications; native UAT verifies the browser's actual database.
-// Resolve the shared UI dependency; the web workspace installs a different version.
-vi.mock('../../../packages/ui/node_modules/dexie-react-hooks', () => ({
+vi.mock('dexie-react-hooks', () => ({
   useLiveQuery: <T,>(query: () => Promise<T>, dependencies: React.DependencyList) => {
     const [value, setValue] = React.useState<T>();
     React.useEffect(() => {

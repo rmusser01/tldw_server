@@ -14,18 +14,13 @@ import { PageHelpModalHost } from "@/components/Common/PageHelpModalHost"
 
 patchStaticAntdNotificationCompat()
 
-const routerFutureConfig = {
-  v7_startTransition: true,
-  v7_relativeSplatPath: true
-}
-
 const HashRouterWithFuture: React.FC<{ children: React.ReactNode }> = ({
   children
-}) => <HashRouter future={routerFutureConfig}>{children}</HashRouter>
+}) => <HashRouter>{children}</HashRouter>
 
 const MemoryRouterWithFuture: React.FC<{ children: React.ReactNode }> = ({
   children
-}) => <MemoryRouter future={routerFutureConfig}>{children}</MemoryRouter>
+}) => <MemoryRouter>{children}</MemoryRouter>
 
 const resolveRouter = (mode: "hash" | "memory") =>
   mode === "hash" ? HashRouterWithFuture : MemoryRouterWithFuture
@@ -50,10 +45,7 @@ const SidepanelMemoryRouter: React.FC<{ children: React.ReactNode }> = ({
     []
   )
   return (
-    <MemoryRouter
-      initialEntries={initialEntries}
-      future={routerFutureConfig}
-    >
+    <MemoryRouter initialEntries={initialEntries}>
       {children}
     </MemoryRouter>
   )

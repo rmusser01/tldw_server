@@ -149,16 +149,17 @@ def test_abandoned_claim_expires_and_late_ack_cannot_clear_reclaimed_items():
     first = _make_service(digest_mode="hourly")
     first.notify_or_batch({"severity": "critical", "user_id": "a"})
     db = first._digest_store()
-    old = db.claim_digest(recipient="a", start="", now=10, due_only=False)
+    target = {"destination": first._digest_destination()}
+    old = db.claim_digest(recipient="a", start="", now=10, due_only=False, **target)
     assert old is not None
     recovered = _make_service(digest_mode="hourly")._digest_store()
-    assert recovered.claim_digest(recipient="a", start="", now=11, due_only=False) is None
-    new = recovered.claim_digest(recipient="a", start="", now=311, due_only=False)
+    assert recovered.claim_digest(recipient="a", start="", now=11, due_only=False, **target) is None
+    new = recovered.claim_digest(recipient="a", start="", now=311, due_only=False, **target)
     assert new is not None
     db.finish_digest("a", old[1], delivered=True, limit=1000)
-    assert recovered.digest_count("a") == 1
+    assert recovered.digest_count("a", **target) == 1
     recovered.finish_digest("a", new[1], delivered=True, limit=1000)
-    assert db.digest_count("a") == 0
+    assert db.digest_count("a", **target) == 0
 
 
 def test_zero_guardian_id_is_distinct_from_missing_guardian():

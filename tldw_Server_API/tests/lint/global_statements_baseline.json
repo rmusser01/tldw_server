@@ -143,7 +143,6 @@
   "core/RAG/rag_service/connection_pool.py": {"globals": 2, "reason": null},
   "core/RAG/rag_service/database_retrievers.py": {"globals": 2, "reason": "TASK-13519: one lazily constructed Chunker shared process-wide (strategy registration is construction cost paid once, not per retrieval), plus its test reset hook; one global statement each."},
   "core/RAG/rag_service/embedding_cache.py": {"globals": 1, "reason": null},
-  "core/RAG/rag_service/feedback_system.py": {"globals": 1, "reason": null},
   "core/RAG/rag_service/generation.py": {"globals": 1, "reason": null},
   "core/RAG/rag_service/granularity_router.py": {"globals": 1, "reason": null},
   "core/RAG/rag_service/metrics_collector.py": {"globals": 1, "reason": null},

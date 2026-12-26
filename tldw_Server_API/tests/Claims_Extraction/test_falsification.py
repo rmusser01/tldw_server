@@ -4,7 +4,6 @@ Tests for the falsification trigger logic module.
 
 import pytest
 from dataclasses import dataclass
-from typing import Any
 
 from tldw_Server_API.app.core.Claims_Extraction.falsification import (
     should_trigger_falsification,
@@ -101,7 +100,7 @@ class TestShouldTriggerFalsification:
         assert decision.priority == 0
 
     @pytest.mark.unit
-    @pytest.mark.parametrize("claim_type", list(HIGH_RISK_CLAIM_TYPES))
+    @pytest.mark.parametrize("claim_type", sorted(HIGH_RISK_CLAIM_TYPES, key=lambda item: item.value))
     def test_high_risk_claim_types_trigger(self, claim_type):
         """High-risk claim types should trigger falsification."""
         claim = MockClaim(id="1", text="Some claim", claim_type=claim_type)

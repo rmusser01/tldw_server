@@ -290,12 +290,15 @@ export function MessageActionsBar({
     setOverflowOpen(open)
     if (restoreFocus) actionTriggerRef.current?.focus()
   }
-  React.useEffect(() => {
+  // Not an effect on overflowOpen: the popup mounts its content after that runs.
+  const focusFirstAction = (open: boolean) => {
     const menu = actionMenuRef.current
-    if (!overflowOpen || !menu) return
+    if (!open || !menu) return
     scheduleFocusFirstVisibleElement(MENU_ITEMS, menu, () =>
-      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected)
-  }, [overflowOpen])
+      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected &&
+      // Keep an action the reader already reached while the menu was opening.
+      !menu.contains(document.activeElement))
+  }
   const showLeftFeedback = !editMode && showFeedbackControls
   const copyFailedHint = useCopyFailedHint()
 
@@ -708,6 +711,7 @@ export function MessageActionsBar({
         {overflowItems.length > 0 && (
           <Popover
             open={overflowOpen}
+            afterOpenChange={focusFirstAction}
             onOpenChange={changeActionMenu}
             trigger="click"
             placement="bottomRight"

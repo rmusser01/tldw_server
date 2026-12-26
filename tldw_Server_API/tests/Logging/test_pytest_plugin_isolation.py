@@ -5,7 +5,6 @@ import tomllib
 
 
 AUTHNZ_CONFTEST_PLUGIN = "tldw_Server_API.tests.AuthNZ.conftest"
-AUTHNZ_FULL_FIXTURES_PLUGIN = "tldw_Server_API.tests._plugins.authnz_full_fixtures"
 
 
 def _repo_root() -> Path:
@@ -18,12 +17,16 @@ def _pytest_ini_options() -> dict:
     return data["tool"]["pytest"]["ini_options"]
 
 
-def test_chat_fixtures_plugin_not_globally_registered():
-    plugins = _pytest_ini_options()["plugins"]
-    assert "tldw_Server_API.tests._plugins.chat_fixtures" not in plugins
+def _global_conftests() -> str:
+    """The two files whose ``pytest_plugins`` apply to every test."""
+    root = _repo_root()
+    return "".join(
+        path.read_text(encoding="utf-8") for path in (root / "conftest.py", root / "tldw_Server_API/tests/conftest.py")
+    )
 
-    root_conftest = (_repo_root() / "conftest.py").read_text(encoding="utf-8")
-    assert "tldw_Server_API.tests._plugins.chat_fixtures" not in root_conftest
+
+def test_chat_fixtures_plugin_not_globally_registered():
+    assert "tldw_Server_API.tests._plugins.chat_fixtures" not in _global_conftests()
 
 
 def test_default_pytest_import_mode_uses_importlib():
@@ -34,10 +37,9 @@ def test_default_pytest_import_mode_uses_importlib():
 
 
 def test_authnz_conftest_not_registered_as_pytest_plugin():
-    plugins = _pytest_ini_options()["plugins"]
-
-    assert AUTHNZ_CONFTEST_PLUGIN not in plugins
-    assert AUTHNZ_FULL_FIXTURES_PLUGIN in plugins
+    assert AUTHNZ_CONFTEST_PLUGIN not in _global_conftests()
+    # pytest ignores a `plugins` ini key, so listing them there only looks like registration.
+    assert "plugins" not in _pytest_ini_options()
 
 
 def test_authnz_conftest_not_referenced_by_pytest_plugins():

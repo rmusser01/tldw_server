@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context, set_scope
 from tldw_Server_API.app.core.TTS.gateway_config import normalize_gateway_specs
 
 
@@ -49,6 +50,7 @@ def preset_client(monkeypatch, tmp_path: Path, request):
 
     async def _user():
         user_id = current_user_id[0]
+        set_scope(user_id=user_id)  # as real authentication does; PostgreSQL presets are owner-only
         return User(id=user_id, username=f"user-{user_id}", email=None, is_active=True)
 
     app = FastAPI()
@@ -184,7 +186,7 @@ def test_audio_presets_reject_duplicate_and_null_names(preset_client: PresetClie
 def test_audio_presets_reserve_the_last_owner_slot(monkeypatch, preset_client: PresetClient):
     db, client = preset_client.db, preset_client.client
     url = "/api/v1/audio/presets"
-    with db.transaction():
+    with scoped_context(user_id=1), db.transaction():
         default = db.create_audio_preset(user_id="1", kind="tts", name="Default", is_default=True)
         for index in range(198):
             db.create_audio_preset(user_id="1", kind="stt", name=f"Saved {index}")
@@ -217,16 +219,18 @@ def test_audio_presets_reserve_the_last_owner_slot(monkeypatch, preset_client: P
     loser = next(response.json() for response in responses if response.status_code == 409)
     assert "200 per user" in loser["detail"]
     assert client.get(url, params={"limit": 1}).json()["total"] == 200
-    with pytest.raises(ConflictError, match="limit reached"):
-        db.create_audio_preset(user_id="1", kind="tts", name="Rejected default", is_default=True)
-    assert db.get_audio_preset(user_id="1", preset_id=default["id"])["is_default"]
+    with scoped_context(user_id=1):
+        with pytest.raises(ConflictError, match="limit reached"):
+            db.create_audio_preset(user_id="1", kind="tts", name="Rejected default", is_default=True)
+        assert db.get_audio_preset(user_id="1", preset_id=default["id"])["is_default"]
 
     preset_client.as_user(2)
     assert create("Independent owner").status_code == 201
     preset_client.as_user(1)
     assert client.delete(f"{url}/{winner['id']}").status_code == 204
     assert create("Reused slot").status_code == 201
-    assert db.count_audio_presets(user_id="1") == 200
+    with scoped_context(user_id=1):
+        assert db.count_audio_presets(user_id="1") == 200
 
 
 @pytest.mark.unit

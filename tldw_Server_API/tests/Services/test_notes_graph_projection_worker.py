@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from psycopg_pool import PoolTimeout
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 from tldw_Server_API.app.services.lifecycle_worker_specs import (
     ShutdownPhase,
@@ -77,8 +79,19 @@ async def test_projection_worker_uses_only_cached_owner_bound_instances(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        CharactersRAGDBError("injected owner DB failure"),
+        # Neither is a CharactersRAGDBError: a full pool, and a statement that fails inside a transaction.
+        PoolTimeout("no connection in 30 s"),
+        BackendDatabaseError("server closed the connection"),
+    ],
+    ids=["chacha", "pool-timeout", "backend"],
+)
 async def test_projection_worker_isolates_one_owner_database_failure(
     monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
 ) -> None:
     first_db = object()
     second_db = object()
@@ -93,7 +106,7 @@ async def test_projection_worker_isolates_one_owner_database_failure(
     def run_once(db: object, **_kwargs: object) -> int:
         calls.append(db)
         if db is first_db:
-            raise CharactersRAGDBError("injected owner DB failure")
+            raise failure
         stop_event.set()
         return 0
 

@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 
@@ -31,6 +32,8 @@ class QuotaDecision:
 
 UNLIMITED = QuotaDecision(allowed=True, limit=None, used=0.0)
 
+LLM_CALLS_PER_DAY_KEY = "limits.llm_calls_per_day"
+LLM_CALLS_CATEGORY = "llm_calls"
 LLM_TOKENS_PER_MONTH_KEY = "limits.llm_tokens_per_month"
 LLM_COST_PER_DAY_KEY = "limits.llm_cost_per_day_usd"
 LLM_COST_PER_MONTH_KEY = "limits.llm_cost_per_month_usd"
@@ -290,6 +293,36 @@ async def _cost_refusal(
     return LLMQuotaRefusal(category, round(used, 4), limit, message, retry_after())
 
 
+def _daily_call_refusal(used: int, limit: int) -> LLMQuotaRefusal:
+    """Use the same refusal at request preflight and atomic admission."""
+    return LLMQuotaRefusal(
+        "llm_calls_day", used, limit, "Daily LLM call limit reached", seconds_until_utc_midnight()
+    )
+
+
+async def consume_daily_llm_call(user_id: int, *, db_pool: Any = None) -> LLMQuotaRefusal | None:
+    """Reserve one provider attempt under the admin-assigned cap, independently of usage logging.
+
+    Never reuse an HTTP request ID. A single request may make several paid calls.
+    A private pool stays on its owning loop and never populates the shared ledger cache.
+    """
+    from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import LedgerEntry, ResourceDailyLedger
+
+    limit = await user_quota(user_id, LLM_CALLS_PER_DAY_KEY, db_pool=db_pool, strict=True)
+    if limit is None:
+        return None
+    if limit == 0:
+        _count_refusal("llm_calls_day")
+        return _daily_call_refusal(0, 0)
+    ledger = await _ledger() if db_pool is None else ResourceDailyLedger(db_pool)
+    entry = LedgerEntry("user", str(user_id), LLM_CALLS_CATEGORY, 1, str(uuid4()), datetime.now(timezone.utc))
+    result = await ledger.consume_if_within_cap(entry, daily_cap=int(limit))
+    if result.allowed:
+        return None
+    _count_refusal("llm_calls_day")
+    return _daily_call_refusal(result.used, int(limit))
+
+
 async def llm_quota_refusal(user_id: Any, requested_tokens: int = 1) -> LLMQuotaRefusal | None:
     """The first LLM quota the user is over, or None (LLM usage accounting spec §4).
 
@@ -318,6 +351,10 @@ async def llm_quota_refusal(user_id: Any, requested_tokens: int = 1) -> LLMQuota
             uid, LLM_COST_PER_MONTH_KEY, llm_cost_this_month, "llm_cost_month", "Monthly LLM cost limit reached",
             seconds_until_utc_month_start,
         )
+    if refusal is None:
+        calls = await check_usage(uid, LLM_CALLS_PER_DAY_KEY, 1, lambda: ledger_used_today(str(uid), LLM_CALLS_CATEGORY))
+        if not calls.allowed:
+            refusal = _daily_call_refusal(int(calls.used), int(calls.limit or 0))
     if refusal is not None:
         _count_refusal(refusal.category)
     return refusal

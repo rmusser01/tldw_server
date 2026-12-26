@@ -33,7 +33,14 @@ from tldw_Server_API.app.core.Usage.llm_call_context import (
     current_llm_user_id,
     in_accounted_call,
 )
-from tldw_Server_API.app.core.Usage.llm_quota_gate import check_user_async, check_user_sync, user_to_check
+from tldw_Server_API.app.core.Usage.llm_quota_gate import (
+    check_user_async,
+    check_user_sync,
+    daily_call_user,
+    reserve_daily_async,
+    reserve_daily_sync,
+    user_to_check,
+)
 from tldw_Server_API.app.core.Usage.llm_usage_normalizer import usage_with_service_tier
 from tldw_Server_API.app.core.Utils.tokenizer import estimate_segment_tokens
 
@@ -325,10 +332,14 @@ def _checked_at_first_item(user_id: int, outer: Iterator[Any], inner: Any) -> It
     yield from outer
 
 
-async def _async_checked_at_first_item(user_id: int, outer: Any, inner: Any) -> AsyncIterator[Any]:
+async def _async_checked_at_first_item(
+    user_id: int | None, daily_user: int | None, outer: Any, inner: Any
+) -> AsyncIterator[Any]:
     """Check before the first item, which is before an async generator's provider code runs (§4b)."""
     try:
-        await check_user_async(user_id)
+        if user_id is not None:
+            await check_user_async(user_id)
+        await reserve_daily_async(daily_user)
     except BaseException:
         await _aclose_quietly(outer, inner)
         raise
@@ -406,9 +417,11 @@ def _wrap_chat(fn: Callable[..., Any]) -> Callable[..., Any]:
         user_id = user_to_check(source)
         if user_id is not None:
             check_user_sync(user_id)
+        daily_user = daily_call_user(source)
+        reserve_daily_sync(daily_user)
         plan = _plan_call(source)
         if plan is None:
-            if user_id is None and source != USER_KEY_SOURCE:
+            if user_id is None and daily_user is None and source != USER_KEY_SOURCE:
                 return fn(self, request, *args, **kwargs)
             with accounted_call():  # checked here or on the user's own key: a nested method is not checked again
                 return fn(self, request, *args, **kwargs)
@@ -431,9 +444,11 @@ def _wrap_achat(fn: Callable[..., Any]) -> Callable[..., Any]:
         user_id = user_to_check(source)
         if user_id is not None:
             await check_user_async(user_id)
+        daily_user = daily_call_user(source)
+        await reserve_daily_async(daily_user)
         plan = _plan_call(source)
         if plan is None:
-            if user_id is None and source != USER_KEY_SOURCE:
+            if user_id is None and daily_user is None and source != USER_KEY_SOURCE:
                 return await fn(self, request, *args, **kwargs)
             with accounted_call():  # checked here or on the user's own key: a nested method is not checked again
                 return await fn(self, request, *args, **kwargs)
@@ -459,8 +474,10 @@ def _wrap_stream(fn: Callable[..., Any]) -> Callable[..., Any]:
         source = call_credential_source(request)
         user_id = user_to_check(source)
         unchecked = user_id is not None and not check_user_sync(user_id)
+        daily_user = daily_call_user(source)
+        reserve_daily_sync(daily_user)
         plan = _plan_call(source)
-        if plan is None and user_id is None and source != USER_KEY_SOURCE:
+        if plan is None and user_id is None and daily_user is None and source != USER_KEY_SOURCE:
             return fn(self, request, *args, **kwargs)
         started = time.monotonic()
         with accounted_call():  # checked here or on the user's own key: a nested method is not checked again
@@ -486,8 +503,9 @@ def _wrap_astream(fn: Callable[..., Any]) -> Callable[..., Any]:
         refuse_admin_disabled(self, request)
         source = call_credential_source(request)
         user_id = user_to_check(source)
+        daily_user = daily_call_user(source)
         plan = _plan_call(source)
-        if plan is None and user_id is None and source != USER_KEY_SOURCE:
+        if plan is None and user_id is None and daily_user is None and source != USER_KEY_SOURCE:
             return fn(self, request, *args, **kwargs)
         started = time.monotonic()
         with accounted_call():  # checked here or on the user's own key: a nested method is not checked again
@@ -496,12 +514,13 @@ def _wrap_astream(fn: Callable[..., Any]) -> Callable[..., Any]:
 
             async def _resolve() -> Any:
                 """Check, await the provider's result, then wrap the iterator it resolves to."""
-                if user_id is not None:
-                    try:
+                try:
+                    if user_id is not None:
                         await check_user_async(user_id)
-                    except BaseException:
-                        _close_quietly(inner)
-                        raise
+                    await reserve_daily_async(daily_user)
+                except BaseException:
+                    _close_quietly(inner)
+                    raise
                 with accounted_call():
                     resolved = await inner
                 if not hasattr(resolved, "__aiter__"):
@@ -512,7 +531,9 @@ def _wrap_astream(fn: Callable[..., Any]) -> Callable[..., Any]:
         if not hasattr(inner, "__aiter__"):
             return inner  # a broken provider's result reaches the caller's own check unchanged
         outer = _accounted_async_stream(self, plan, request, inner, started)
-        return outer if user_id is None else _async_checked_at_first_item(user_id, outer, inner)
+        if user_id is None and daily_user is None:
+            return outer
+        return _async_checked_at_first_item(user_id, daily_user, outer, inner)
 
     if inspect.iscoroutinefunction(fn):
         inspect.markcoroutinefunction(astream)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import zipfile
 from collections.abc import Generator, Mapping
@@ -556,6 +557,70 @@ async def test_import_failure_unregisters_created_generated_files(
     cleanup_status = json.loads(journal["cleanup_status_json"])
     assert unregistered == [(saver.records[0]["id"], True)]
     assert cleanup_status["unregistered_generated_file_ids"] == [saver.records[0]["id"]]
+
+
+@pytest.mark.asyncio
+async def test_interrupted_import_cannot_be_resumed_by_another_owner(
+    repo: VNAssetPacksRepository,
+    target_character_id: int,
+    tmp_path: Path,
+) -> None:
+    """Only the owner can resume an interrupted import, and the retry keeps its saved file."""
+    archive = _write_import_archive(tmp_path / "interrupted.tldw-vnpack", two_present=True)
+    preview = await _create_completed_preview(repo, archive)
+    saver = FakeGeneratedFileSaver()
+    removed: list[int] = []
+
+    async def interrupt_second_save(**kwargs: Any) -> dict[str, Any]:
+        if saver.records:
+            raise asyncio.CancelledError()
+        return await saver(**kwargs)
+
+    async def unregister(file_id: int, *, hard_delete: bool = False) -> bool:
+        removed.append(file_id)
+        return True
+
+    request: dict[str, Any] = {
+        "preview_id": int(preview["id"]),
+        "job_id": "interrupted-import",
+        "trust_mode": TRUST_MODE_TRUSTED_RESTORE,
+        "target_mode": "create_new",
+        "character_action": "link_existing_character",
+        "target_character_id": target_character_id,
+    }
+    first = VNPackImporter(
+        repo=repo,
+        owner_user_id=USER_ID,
+        save_vn_asset_image=interrupt_second_save,
+        unregister_generated_file=unregister,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await first.import_pack(**request)
+
+    journal = repo.get_import_journal(1, owner_user_id=USER_ID)
+    assert journal is not None
+    assert repo.get_import_journal(journal["id"], owner_user_id=USER_ID + 1) is None
+    foreign = VNPackImporter(
+        repo=repo,
+        owner_user_id=USER_ID + 1,
+        save_vn_asset_image=saver,
+        unregister_generated_file=unregister,
+    )
+    with pytest.raises(ValueError, match="import_journal_not_found"):
+        await foreign.import_pack(journal_id=journal["id"], **request)
+    assert repo.get_import_journal(journal["id"], owner_user_id=USER_ID) == journal
+    assert len(saver.records) == 1 and not removed
+
+    retry = VNPackImporter(
+        repo=repo,
+        owner_user_id=USER_ID,
+        save_vn_asset_image=saver,
+        unregister_generated_file=unregister,
+    )
+    result = await retry.import_pack(journal_id=journal["id"], **request)
+    assert result["import_id"] == journal["id"] and not removed
+    assert len(saver.records) == 2
+    assert all(row["user_id"] == USER_ID for row in saver.records)
 
 
 @pytest.mark.asyncio

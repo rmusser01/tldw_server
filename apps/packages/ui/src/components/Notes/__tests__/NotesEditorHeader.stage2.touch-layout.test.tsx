@@ -70,6 +70,7 @@ const finishMenuAnimation = async (popup: Element) => {
   // jsdom does not run CSS animations; deliver the normal completion events.
   fireEvent(popup, new Event("webkitAnimationEnd", { bubbles: true }))
   fireEvent.animationEnd(popup)
+  await waitFor(() => expect(popup.className).not.toMatch(/-active/))
 }
 
 describe("NotesEditorHeader stage 2 touch layout", () => {

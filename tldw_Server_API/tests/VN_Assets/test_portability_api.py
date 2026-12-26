@@ -1195,7 +1195,8 @@ def test_generic_storage_bulk_move_rejects_staged_vn_import_files(
         async def get_files_by_ids(self, file_ids: list[int]) -> list[dict[str, Any]]:
             return [records_by_id[fid] for fid in file_ids if fid in records_by_id]
 
-        async def bulk_move_to_folder(self, file_ids: list[int], folder_tag: str | None) -> int:
+        async def bulk_move_to_folder(self, file_ids: list[int], folder_tag: str | None, *, user_id: int) -> int:
+            assert user_id == 42
             moved.append((list(file_ids), folder_tag))
             return len(file_ids)
 

@@ -28,7 +28,7 @@ def insert_rows(system, rows):
     ],
 )
 def test_statistics_apply_inclusive_bounds_to_every_aggregate(tmp_path, lower, upper, count, queries, mean, top):
-    system = FeedbackSystem(str(tmp_path / "feedback.db"))
+    system = FeedbackSystem(str(tmp_path / "feedback.db"), user_id="user")
 
     def day(n):
         return datetime(2020, 1, n)
@@ -61,7 +61,7 @@ def test_statistics_apply_inclusive_bounds_to_every_aggregate(tmp_path, lower, u
 
 
 def test_rerank_reads_each_window_once_and_preserves_weights(tmp_path, monkeypatch):
-    system = FeedbackSystem(str(tmp_path / "feedback.db"))
+    system = FeedbackSystem(str(tmp_path / "feedback.db"), user_id="user")
     ids = [str(i) for i in range(50)]
     start = datetime(2020, 1, 1)
     rows = [
@@ -96,7 +96,7 @@ def test_rerank_reads_each_window_once_and_preserves_weights(tmp_path, monkeypat
 
 
 def test_query_window_precedes_relevance_filter_and_candidate_batching(tmp_path):
-    system = FeedbackSystem(str(tmp_path / "feedback.db"))
+    system = FeedbackSystem(str(tmp_path / "feedback.db"), user_id="user")
     instant = datetime(2020, 1, 1)
     rows = [("old", "query", "1", "relevance", "5", instant.isoformat())]
     rows.extend(
@@ -112,7 +112,7 @@ def test_query_window_precedes_relevance_filter_and_candidate_batching(tmp_path)
 
 
 def test_unfiltered_empty_store_and_click_only_statistics(tmp_path):
-    system = FeedbackSystem(str(tmp_path / "feedback.db"))
+    system = FeedbackSystem(str(tmp_path / "feedback.db"), user_id="user")
     assert system.get_statistics()["overall"]["total_feedback"] == 0
     insert_rows(system, [("1", "q", "d", "click", "1", datetime.now().isoformat())])
     assert system.get_statistics()["top_queries"] == []

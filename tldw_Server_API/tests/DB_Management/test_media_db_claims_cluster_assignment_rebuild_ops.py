@@ -13,7 +13,6 @@ from tldw_Server_API.app.core.DB_Management.media_db.media_database_impl import 
     MediaDatabase,
 )
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -200,6 +199,7 @@ def test_rebuild_claim_clusters_from_assignments_preserves_postgres_returning_id
         backend_type=BackendType.POSTGRESQL,
         transaction=_transaction,
         _fetchall_with_connection=_fetchall_with_connection,
+        _fetchone_with_connection=lambda conn, sql, params=None: {"is_admin": "0"},
         _execute_with_connection=_execute_with_connection,
         execute_many=_execute_many,
         _get_current_utc_timestamp_str=lambda: "2026-03-22T00:00:00Z",
@@ -225,6 +225,10 @@ def test_rebuild_claim_clusters_from_assignments_preserves_postgres_returning_id
     assert any("DELETE FROM claim_cluster_membership" in sql for sql, _ in execute_calls)
     assert any("DELETE FROM claim_clusters" in sql for sql, _ in execute_calls)
     assert any(sql.endswith(" RETURNING id") for sql, _ in execute_calls)
+    # Hidden rows are visible only while the old assignments are cleared.
+    clear = next(i for i, (sql, _) in enumerate(execute_calls) if "SET claim_cluster_id = NULL" in sql)
+    assert [params for _, params in (execute_calls[clear - 1], execute_calls[clear + 1])] == [("1",), ("0",)]
+    assert sum("set_config" in sql for sql, _ in execute_calls) == 2
     assert len(execute_many_calls) == 2
     assert len(execute_many_calls[0][1]) == 2
     assert len(execute_many_calls[1][1]) == 2

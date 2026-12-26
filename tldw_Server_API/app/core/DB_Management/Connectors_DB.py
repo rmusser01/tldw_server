@@ -659,6 +659,61 @@ async def clear_file_page_items(db, source_id: int, page_key: str, *, postgres: 
         )
 
 
+async def update_owned_tokens(
+    db: Any, *, is_postgres: bool, account_id: int, user_id: int, values: tuple[Any, ...],
+) -> bool:
+    """Recheck ownership in the update, after any token preparation or refresh."""
+    args = (*values, account_id, user_id)
+    if is_postgres:
+        row = await db.fetchrow(
+            """UPDATE external_accounts SET access_token = $1,
+               refresh_token = COALESCE($2, refresh_token), scopes = COALESCE($3, scopes),
+               provider_metadata = COALESCE($4, provider_metadata), updated_at = CURRENT_TIMESTAMP
+               WHERE id = $5 AND user_id = $6 RETURNING id""",
+            *args,
+        )
+        return row is not None
+    cursor = await db.execute(
+        """UPDATE external_accounts SET access_token = ?,
+           refresh_token = COALESCE(?, refresh_token), scopes = COALESCE(?, scopes),
+           provider_metadata = COALESCE(?, provider_metadata), updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND user_id = ?""",
+        args,
+    )
+    await db.commit()
+    return bool(cursor.rowcount == 1)
+
+
+async def insert_owned_source(
+    db: Any, *, is_postgres: bool, user_id: int, account_id: int,
+    provider: str, remote_id: str, type_: str, path: str | None, options: Any, enabled: bool,
+) -> Any:
+    """Create a source only from the exact account authorized by the request."""
+    args = (provider, remote_id, type_, path, options, enabled, account_id, user_id)
+    if is_postgres:
+        row = await db.fetchrow(
+            """INSERT INTO external_sources (account_id, provider, remote_id, type, path, options, enabled)
+               SELECT id, $1, $2, $3, $4, $5, $6 FROM external_accounts
+               WHERE id = $7 AND user_id = $8 AND lower(provider) = lower($1)
+               RETURNING id, account_id, provider, remote_id, type, path, options, enabled, last_synced_at""",
+            *args,
+        )
+    else:
+        cursor = await db.execute(
+            """INSERT INTO external_sources (account_id, provider, remote_id, type, path, options, enabled)
+               SELECT id, ?, ?, ?, ?, ?, ? FROM external_accounts
+               WHERE id = ? AND user_id = ? AND lower(provider) = lower(?)
+               RETURNING id, account_id, provider, remote_id, type, path, options, enabled, last_synced_at""",
+            (*args, provider),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        await db.commit()
+    if row is None:
+        raise PermissionError("Connector account unavailable")
+    return row
+
+
 _SYNC_STATE_FIELDS = (
     "sync_mode",
     "cursor",

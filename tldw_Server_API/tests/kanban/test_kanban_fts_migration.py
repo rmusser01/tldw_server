@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Event
 
 import pytest
+from cachetools import LRUCache
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -71,7 +72,7 @@ def test_warm_http_and_reopen_preserve_catalog(
         return conn
 
     monkeypatch.setattr(KanbanDB, "_connect", traced)
-    monkeypatch.setattr(kanban_deps, "_kanban_db_instances", {})
+    monkeypatch.setattr(kanban_deps, "_kanban_db_instances", LRUCache(maxsize=1))
     monkeypatch.setattr(kanban_deps, "_kanban_db_health_checks", {})
     app = FastAPI()
     app.include_router(kanban_boards.router, prefix="/api/v1/kanban")
@@ -203,9 +204,8 @@ def test_writer_cannot_commit_inside_trigger_replacement(
                     paused.set()
                     resume.wait(15)
             elif paused.is_set() and sql == "BEGIN IMMEDIATE":
-                opener_waiting.set()
-            elif sql.startswith("INSERT INTO KANBAN_CARDS "):
-                writer_waiting.set()
+                # Card writes and reopening both take the write lock before anything else.
+                (writer_waiting if db is kanban_db else opener_waiting).set()
 
         conn.set_trace_callback(trace)
         return conn

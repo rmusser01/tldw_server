@@ -104,6 +104,11 @@ async def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr("tldw_Server_API.app.core.Usage.usage_tracker.log_llm_usage", _fake_log)
     monkeypatch.setattr(llm_accounting, "_accounting_loop", asyncio.get_running_loop())
     monkeypatch.setattr(_Provider, "calls", 0)
+
+    async def _admit_daily_call(_user_id: int, **_kwargs: Any) -> None:
+        """Admit; the daily reservation needs AuthNZ storage and has its own tests."""
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.llm_quota_gate.consume_daily_llm_call", _admit_daily_call)
     return captured
 
 

@@ -2178,9 +2178,11 @@ describe("StudioPane Stage 2 workflows", () => {
     renderSavedOutputs()
     fireEvent.click(screen.getByRole("button", { name: "View" }))
 
-    const dialog = (await screen.findByText("Mobile view content")).closest(".ant-modal")
+    const content = await screen.findByText("Mobile view content")
+    const dialog = content.closest(".ant-modal")
     expect(dialog).toHaveStyle({ width: "100%", top: "0px", paddingBottom: "0px" })
-    expect(dialog.querySelector(".ant-modal-body")).toHaveStyle({
+    // Modal.info applies styles.body to the scrollable confirmation content.
+    expect(content.closest(".ant-modal-confirm-content")).toHaveStyle({
       maxHeight: "calc(100dvh - 96px)", overflowY: "auto"
     })
   }, 15000)

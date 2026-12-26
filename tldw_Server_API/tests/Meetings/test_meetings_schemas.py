@@ -1,8 +1,11 @@
-from pydantic import ValidationError
+import pytest
+from pydantic import BaseModel, ValidationError
 
 from tldw_Server_API.app.api.v1.schemas.meetings_schemas import (
     MeetingSessionCreate,
     MeetingSessionResponse,
+    MeetingTemplateCreate,
+    MeetingTemplateResponse,
 )
 
 
@@ -47,3 +50,23 @@ def test_meeting_session_response_rejects_invalid_status():
         assert "Input should be" in str(exc)
     else:
         raise AssertionError("Expected ValidationError for invalid session status")
+
+
+@pytest.mark.parametrize(
+    ("model", "fields"),
+    [
+        (MeetingTemplateCreate, {"name": "minutes"}),
+        (MeetingTemplateResponse, {"id": "t1", "name": "minutes", "scope": "team"}),
+    ],
+)
+def test_template_schema_json_contract(model: type[BaseModel], fields: dict) -> None:
+    """Keep schema_json required and available for both serialization and updates."""
+    with pytest.raises(ValidationError) as error:
+        model.model_validate(fields)
+    assert error.value.errors()[0]["loc"] == ("schema_json",)
+    payload = {**fields, "schema_json": {"type": "object"}}
+    template = model.model_validate(payload)
+    assert template.model_dump(exclude_unset=True, by_alias=False) == payload
+    updated = template.model_copy(update={"schema_json": {"type": "array"}})
+    assert dict(updated)["schema_json"] == {"type": "array"}
+    assert dict(template)["schema_json"] == {"type": "object"}

@@ -1163,6 +1163,7 @@ def _postgres_schema_is_current(
     repair_flashcard_sessions: bool = False,
     repair_receipts: bool = False,
     repair_chat_metadata: bool = False,
+    repair_owner_schema: bool = False,
 ) -> bool:
     """Verify the current completed schema without replaying migration writes.
 
@@ -1279,8 +1280,14 @@ def _postgres_schema_is_current(
         )
     if current_version >= 92:
         from .migrations.flashcard_sessions import postgres_review_session_scope_ready
+        from .private_owner_rls import ensure_private_scope
 
         if not postgres_review_session_scope_ready(ctx, conn, repair=repair_flashcard_sessions):
+            return False
+
+        if not ensure_private_scope(ctx, conn, migrate=repair_owner_schema and has_owner_authority):
+            if not has_owner_authority:
+                raise SchemaError("Private records require PostgreSQL owner migration")
             return False
         message_order_schema.verify_postgres_message_order_privileges(ctx.backend, conn)
     if current_version >= 93:
@@ -1301,8 +1308,11 @@ def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
         study_pack_jobs.postgres_study_pack_job_receipts_ready(ctx, conn, repair=True)
     if current_version >= 92:
         from .migrations.flashcard_sessions import postgres_review_session_scope_ready
+        from .private_owner_rls import ensure_private_scope
 
         postgres_review_session_scope_ready(ctx, conn, repair=True)
+
+        ensure_private_scope(ctx, conn, migrate=True)
 
 
 def _reconcile_legacy_history_version(ctx, conn: Any, backend: DatabaseBackend, current_version: int) -> int:
@@ -1362,7 +1372,7 @@ def _initialize_schema_postgres(ctx):
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
         if _postgres_schema_is_current(
             ctx, conn, repair_fts=True, repair_flashcard_sessions=True,
-            repair_receipts=True, repair_chat_metadata=True,
+            repair_receipts=True, repair_chat_metadata=True, repair_owner_schema=True,
         ):
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
@@ -1392,7 +1402,7 @@ def _initialize_schema_postgres(ctx):
             ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
             if not _postgres_schema_is_current(
                 ctx, conn, repair_fts=True, repair_flashcard_sessions=True,
-                repair_receipts=True, repair_chat_metadata=True,
+                repair_receipts=True, repair_chat_metadata=True, repair_owner_schema=True,
             ):
                 raise SchemaError("Joined PostgreSQL schema failed readiness verification.")
             return
@@ -1416,7 +1426,7 @@ def _initialize_schema_postgres(ctx):
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
             _postgres_schema_is_current(
                 ctx, conn, repair_fts=True, repair_flashcard_sessions=True,
-                repair_receipts=True, repair_chat_metadata=True,
+                repair_receipts=True, repair_chat_metadata=True, repair_owner_schema=True,
             )
             return
 

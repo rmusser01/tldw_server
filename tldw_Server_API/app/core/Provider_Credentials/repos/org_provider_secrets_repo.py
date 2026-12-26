@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_scope_result import (
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
+from tldw_Server_API.app.core.DB_Management.provider_credential_scope import inventory_scope, scoped
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
     canonical_provider_name,
     provider_lookup_names,
@@ -44,6 +45,11 @@ def _normalize_scope_type(scope_type: str) -> str:
     if st in {"team", "teams"}:
         return "team"
     raise ValueError(f"Invalid scope_type: {scope_type}")
+
+
+def shared_scope(scope_type: str, scope_id: int) -> str:
+    """Scope IDs are unique only within their parent kind."""
+    return f"shared:{_normalize_scope_type(scope_type)}:{int(scope_id)}"
 
 
 def _is_active_value(value: Any) -> bool:
@@ -479,7 +485,7 @@ class AuthnzOrgProviderSecretsRepo:
         metadata_json = json.dumps(metadata) if metadata is not None else None
         try:
             postgres = getattr(self.db_pool, "pool", None) is not None
-            async with self.db_pool.transaction(
+            async with scoped(self.db_pool, shared_scope(scope_type, scope_id)).transaction(
                 acquire_timeout_seconds=(
                     get_authnz_transaction_policy().db_pool_acquire_timeout_seconds
                 ),
@@ -622,7 +628,7 @@ class AuthnzOrgProviderSecretsRepo:
         providers = (canonical, *legacy_names)
         postgres = getattr(self.db_pool, "pool", None) is not None
         try:
-            async with self.db_pool.transaction(
+            async with scoped(self.db_pool, shared_scope(scope_type, scope_id)).transaction(
                 acquire_timeout_seconds=(
                     get_authnz_transaction_policy().db_pool_acquire_timeout_seconds
                 ),
@@ -689,7 +695,7 @@ class AuthnzOrgProviderSecretsRepo:
         scope_norm = _normalize_scope_type(scope_type)
         postgres = getattr(self.db_pool, "pool", None) is not None
         try:
-            async with self.db_pool.transaction(
+            async with scoped(self.db_pool, shared_scope(scope_type, scope_id)).transaction(
                 acquire_timeout_seconds=(
                     get_authnz_transaction_policy().db_pool_acquire_timeout_seconds
                 ),
@@ -812,9 +818,9 @@ class AuthnzOrgProviderSecretsRepo:
             params.append(active_organization_id)
         try:
             if getattr(self.db_pool, "pool", None) is not None:
-                rows = await self.db_pool.fetchall(dollar(sql), *params)
+                rows = await scoped(self.db_pool, shared_scope(scope_type, scope_id)).fetchall(dollar(sql), *params)
             else:
-                rows = await self.db_pool.fetchall(sql, tuple(params))
+                rows = await scoped(self.db_pool, shared_scope(scope_type, scope_id)).fetchall(sql, tuple(params))
             if not rows:
                 return ProviderScopeResult(ProviderScopeStatus.UNAUTHORIZED)
             records = [self._row_to_dict(row) for row in rows]
@@ -981,7 +987,7 @@ class AuthnzOrgProviderSecretsRepo:
                 )
 
         if is_postgres:
-            rows = await self.db_pool.fetchall(
+            rows = await scoped(self.db_pool, shared_scope(scope_type, scope_id)).fetchall(
                 sql,
                 scope_type,
                 int(scope_id),
@@ -994,7 +1000,7 @@ class AuthnzOrgProviderSecretsRepo:
                 if scope_type == "team"
                 else (int(user_id), int(user_id))
             )
-            rows = await self.db_pool.fetchall(
+            rows = await scoped(self.db_pool, shared_scope(scope_type, scope_id)).fetchall(
                 sql,
                 (
                     *user_parameters,
@@ -1013,7 +1019,7 @@ class AuthnzOrgProviderSecretsRepo:
     ) -> list[dict[str, Any]]:
         """Read every alias for one scope through a single database snapshot."""
         if getattr(self.db_pool, "pool", None) is not None:
-            rows = await self.db_pool.fetchall(
+            rows = await scoped(self.db_pool, shared_scope(scope_type, scope_id)).fetchall(
                 """
                 SELECT id, scope_type, scope_id, provider, encrypted_blob, key_hint, metadata,
                        created_at, updated_at, last_used_at, created_by, updated_by, revoked_by, revoked_at
@@ -1034,7 +1040,7 @@ class AuthnzOrgProviderSecretsRepo:
                 WHERE scope_type = ? AND scope_id = ?
                   AND provider IN ({placeholders})
                 """  # nosec B608
-            rows = await self.db_pool.fetchall(
+            rows = await scoped(self.db_pool, shared_scope(scope_type, scope_id)).fetchall(
                 sql,
                 (scope_type, int(scope_id), *providers),
             )
@@ -1076,7 +1082,7 @@ class AuthnzOrgProviderSecretsRepo:
                     ORDER BY scope_type, scope_id, provider
                     """
                 list_secrets_sql = list_secrets_sql_template.format_map(locals())  # nosec B608
-                rows = await self.db_pool.fetchall(
+                rows = await scoped(self.db_pool, inventory_scope(scope_norm, scope_id)).fetchall(
                     list_secrets_sql,
                     *params,
                 )
@@ -1098,7 +1104,7 @@ class AuthnzOrgProviderSecretsRepo:
                     ORDER BY scope_type, scope_id, provider
                     """
                 list_secrets_sql = list_secrets_sql_template.format_map(locals())  # nosec B608
-                rows = await self.db_pool.fetchall(
+                rows = await scoped(self.db_pool, inventory_scope(scope_norm, scope_id)).fetchall(
                     list_secrets_sql,
                     tuple(params),
                 )
@@ -1139,7 +1145,7 @@ class AuthnzOrgProviderSecretsRepo:
         try:
             provider_norm = canonical_provider_name(provider)
             postgres = getattr(self.db_pool, "pool", None) is not None
-            async with self.db_pool.transaction(
+            async with scoped(self.db_pool, shared_scope(scope_type, scope_id)).transaction(
                 acquire_timeout_seconds=(
                     get_authnz_transaction_policy().db_pool_acquire_timeout_seconds
                 ),
@@ -1231,7 +1237,7 @@ class AuthnzOrgProviderSecretsRepo:
                 provider = str(row["provider"])
                 expected_blob = row["encrypted_blob"]
             if getattr(self.db_pool, "pool", None) is not None:
-                await self.db_pool.execute(
+                await scoped(self.db_pool, shared_scope(scope_type, scope_id)).execute(
                     """
                     UPDATE public.org_provider_secrets
                     SET last_used_at = $1
@@ -1243,7 +1249,7 @@ class AuthnzOrgProviderSecretsRepo:
                 )
                 return
 
-            await self.db_pool.execute(
+            await scoped(self.db_pool, shared_scope(scope_type, scope_id)).execute(
                 """
                 UPDATE org_provider_secrets
                 SET last_used_at = ?

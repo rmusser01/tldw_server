@@ -245,7 +245,7 @@ describe("WorldBooksManager accessibility stage-1 baseline harness", () => {
     vi.clearAllMocks()
   })
 
-  it("captures baseline label gap while enforcing valid aria/name rules in list view", async () => {
+  it("enforces valid label, aria and name rules in list view", async () => {
     const { container } = render(<WorldBooksManager />)
     expect(await screen.findByText("Arcana")).toBeInTheDocument()
 
@@ -253,7 +253,7 @@ describe("WorldBooksManager accessibility stage-1 baseline harness", () => {
     expectNoInvalidAriaViolations(results.violations)
     expect(results.violations.map((violation) => violation.id)).not.toContain("button-name")
     expect(results.violations.map((violation) => violation.id)).not.toContain("link-name")
-    expect(results.violations.map((violation) => violation.id)).toContain("label")
+    expect(results.violations.map((violation) => violation.id)).not.toContain("label")
   }, 15000)
 
   it("enforces valid aria/name rules in the detail-panel entries workflow", async () => {

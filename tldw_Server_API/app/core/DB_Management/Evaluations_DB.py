@@ -3554,185 +3554,115 @@ class EvaluationsDatabase:
         embedding_model: Optional[str] = None
     ) -> bool:
         """Store evaluation in the unified table if it exists, otherwise fall back to internal_evaluations."""
-        if self._use_unified_table():
-            # Store in unified table
-            if self.backend_type == BackendType.POSTGRESQL and self.backend is not None:
-                upsert = (
-                    "INSERT INTO evaluations_unified ("
-                    "id, evaluation_id, name, evaluation_type, input_data, results, status, user_id,"
-                    "metadata, embedding_provider, embedding_model, created_at, completed_at, eval_spec"
-                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW(), %s) "
-                    "ON CONFLICT (id) DO UPDATE SET "
-                    "name = EXCLUDED.name, evaluation_type = EXCLUDED.evaluation_type, input_data = EXCLUDED.input_data,"
-                    "results = EXCLUDED.results, status = EXCLUDED.status, user_id = EXCLUDED.user_id,"
-                    "metadata = EXCLUDED.metadata, embedding_provider = EXCLUDED.embedding_provider,"
-                    "embedding_model = EXCLUDED.embedding_model, completed_at = EXCLUDED.completed_at"
-                )
-                try:
-                    self.backend.execute(
-                        upsert,
-                        (
-                            evaluation_id,
-                            evaluation_id,
-                            name or evaluation_type,
-                            evaluation_type,
-                            json.dumps(input_data),
-                            json.dumps(results),
-                            status,
-                            user_id,
-                            json.dumps(metadata) if metadata else None,
-                            embedding_provider,
-                            embedding_model,
-                            json.dumps({}),
-                        ),
-                    )
-                    return True
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.error(f"Failed to store in unified table (PG): {exc}")
-                    return False
-            else:
-                with self.get_connection() as conn:
-                    cursor = conn.cursor()
-                    try:
-                        cursor.execute("""
-                            INSERT OR REPLACE INTO evaluations_unified (
-                                id, evaluation_id, name, evaluation_type,
-                                input_data, results, status, user_id,
-                                metadata, embedding_provider, embedding_model,
-                                created_at, completed_at, eval_spec
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), ?)
-                        """, (
-                            evaluation_id,  # Use same ID for both id and evaluation_id
-                            evaluation_id,
-                            name or evaluation_type,
-                            evaluation_type,
-                            json.dumps(input_data),
-                            json.dumps(results),
-                            status,
-                            user_id,
-                            json.dumps(metadata) if metadata else None,
-                            embedding_provider,
-                            embedding_model,
-                            json.dumps({})  # Empty eval_spec for backward compatibility
-                        ))
-                        conn.commit()
-                        return True
-                    except _EVAL_DB_NONCRITICAL_EXCEPTIONS as e:
-                        logger.error(f"Failed to store in unified table: {e}")
-                        conn.rollback()
-                        return False
+        unified = self._use_unified_table()
+        payload = [
+            evaluation_type, json.dumps(input_data), json.dumps(results), status, user_id,
+            json.dumps(metadata) if metadata else None, embedding_provider, embedding_model,
+        ]
+        if unified:
+            query = """
+                INSERT INTO evaluations_unified (
+                    id, evaluation_id, name, evaluation_type, input_data, results, status,
+                    user_id, metadata, embedding_provider, embedding_model,
+                    created_at, completed_at, eval_spec
+                ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?
+            """
+            params = [evaluation_id, evaluation_id, name or evaluation_type, *payload, json.dumps({})]
+            # The v5 migration populated created_by for legacy definition rows.
+            field = "COALESCE(evaluations_unified.user_id, evaluations_unified.created_by)"
         else:
-            # Store in internal_evaluations table as fallback
-            if self.backend_type == BackendType.POSTGRESQL and self.backend is not None:
-                upsert = (
-                    "INSERT INTO internal_evaluations ("
-                    "evaluation_id, evaluation_type, input_data, results, user_id, metadata, status,"
-                    "embedding_provider, embedding_model, created_at, completed_at"
-                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW()) "
-                    "ON CONFLICT (evaluation_id) DO UPDATE SET "
-                    "evaluation_type = EXCLUDED.evaluation_type, input_data = EXCLUDED.input_data,"
-                    "results = EXCLUDED.results, user_id = EXCLUDED.user_id, metadata = EXCLUDED.metadata,"
-                    "status = EXCLUDED.status, embedding_provider = EXCLUDED.embedding_provider,"
-                    "embedding_model = EXCLUDED.embedding_model, completed_at = EXCLUDED.completed_at"
-                )
-                try:
-                    self.backend.execute(
-                        upsert,
-                        (
-                            evaluation_id,
-                            evaluation_type,
-                            json.dumps(input_data),
-                            json.dumps(results),
-                            user_id,
-                            json.dumps(metadata) if metadata else None,
-                            status,
-                            embedding_provider,
-                            embedding_model,
-                        ),
-                    )
-                    return True
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.error(f"Failed to store evaluation (PG): {exc}")
-                    return False
-            else:
-                with self.get_connection() as conn:
-                    cursor = conn.cursor()
-                    try:
-                        cursor.execute("""
-                            INSERT OR REPLACE INTO internal_evaluations (
-                                evaluation_id, evaluation_type, input_data, results,
-                                user_id, metadata, status, embedding_provider, embedding_model,
-                                created_at, completed_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-                        """, (
-                            evaluation_id,
-                            evaluation_type,
-                            json.dumps(input_data),
-                            json.dumps(results),
-                            user_id,
-                            json.dumps(metadata) if metadata else None,
-                            status,
-                            embedding_provider,
-                            embedding_model
-                        ))
-                        conn.commit()
-                        return True
-                    except _EVAL_DB_NONCRITICAL_EXCEPTIONS as e:
-                        logger.error(f"Failed to store evaluation: {e}")
-                        conn.rollback()
-                        return False
+            query = """
+                INSERT INTO internal_evaluations (
+                    evaluation_id, evaluation_type, input_data, results, status,
+                    user_id, metadata, embedding_provider, embedding_model, created_at, completed_at
+                ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+            """
+            params = [evaluation_id, *payload]
+            field = "internal_evaluations.user_id"
 
-    def get_unified_evaluation(self, evaluation_id: str) -> Optional[dict[str, Any]]:
-        """Get evaluation from unified table if it exists, otherwise from legacy tables."""
-        if self._use_unified_table():
-            with self.get_connection() as conn:
+        # A definition may already exist before its first result is stored.
+        # Guard the insert as well as the conflict branch in the same statement.
+        params.append(evaluation_id)
+        query += " WHERE NOT EXISTS (SELECT 1 FROM evaluations WHERE id = ? AND "
+        if user_id is None:
+            query += "created_by IS NOT NULL)"
+        else:
+            query, params = self._append_user_filter(
+                query + "NOT (created_by IS NOT NULL", params, "created_by", user_id,
+            )
+            query += "))"
+        if unified:
+            query += " ON CONFLICT (id) DO UPDATE SET name = excluded.name,"
+        else:
+            query += " ON CONFLICT (evaluation_id) DO UPDATE SET"
+        query += """
+            evaluation_type = excluded.evaluation_type, input_data = excluded.input_data,
+            results = excluded.results, status = excluded.status, metadata = excluded.metadata,
+            embedding_provider = excluded.embedding_provider, embedding_model = excluded.embedding_model,
+            completed_at = excluded.completed_at
+        """
+        try:
+            return self._execute_owned_upsert(query, params, field, user_id)
+        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
+            logger.error("Failed to store evaluation")
+            return False
+
+    def _execute_owned_upsert(
+        self, query: str, params: list[Any], field: str, user_id: Optional[str],
+    ) -> bool:
+        """Restrict conflict updates atomically, including legacy rows without an owner."""
+        if user_id is None:
+            query += " WHERE " + field + " IS NULL"
+        else:
+            query, params = self._append_user_filter(query + " WHERE 1=1", params, field, user_id)
+        with self.get_connection() as conn:
+            try:
                 cursor = conn.cursor()
-                cursor.execute("""
-                    SELECT * FROM evaluations_unified
-                    WHERE evaluation_id = ? OR id = ?
-                """, (evaluation_id, evaluation_id))
+                cursor.execute(query, params)
+                conn.commit()
+                return cursor.rowcount == 1
+            except Exception:
+                conn.rollback()
+                raise
 
+    def get_unified_evaluation(
+        self, evaluation_id: str, *, user_id: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Apply the same owner scope at every fallback. None is a trusted global read."""
+        lookups = []
+        if self._use_unified_table():
+            lookups.append((
+                "SELECT * FROM evaluations_unified WHERE (evaluation_id = ? OR id = ?)",
+                [evaluation_id, evaluation_id], "COALESCE(user_id, created_by)",
+            ))
+        lookups.extend([
+            ("SELECT * FROM internal_evaluations WHERE evaluation_id = ?", [evaluation_id], "user_id"),
+            ("SELECT * FROM evaluations WHERE id = ?", [evaluation_id], "created_by"),
+        ])
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            for query, params, field in lookups:
+                query, params = self._append_user_filter(query, params, field, user_id)
+                cursor.execute(query, params)
                 result = cursor.fetchone()
                 if result:
                     return dict(result)
-
-        # Fall back to checking internal_evaluations table
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT * FROM internal_evaluations
-                WHERE evaluation_id = ?
-            """, (evaluation_id,))
-            result = cursor.fetchone()
-            if result:
-                return dict(result)
-
-            # Also check the evaluations table
-            cursor.execute("SELECT * FROM evaluations WHERE id = ?", (evaluation_id,))
-            result = cursor.fetchone()
-            if result:
-                return dict(result)
-
         return None
 
     # ============= Pipeline Presets Operations =============
 
     def upsert_pipeline_preset(self, name: str, config: dict[str, Any], user_id: Optional[str] = None) -> bool:
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                INSERT INTO pipeline_presets (name, config, user_id)
-                VALUES (?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET
-                    config = excluded.config,
-                    updated_at = CURRENT_TIMESTAMP,
-                    user_id = COALESCE(excluded.user_id, pipeline_presets.user_id)
-                """,
-                (name, json.dumps(config), user_id),
-            )
-            conn.commit()
-            return True
+        """Return false if a globally unique preset name belongs to a different owner."""
+        return self._execute_owned_upsert(
+            """
+            INSERT INTO pipeline_presets (name, config, user_id)
+            VALUES (?, ?, ?)
+            ON CONFLICT(name) DO UPDATE SET
+                config = excluded.config, updated_at = CURRENT_TIMESTAMP
+            """,
+            [name, json.dumps(config), user_id],
+            "pipeline_presets.user_id", user_id,
+        )
 
     def get_pipeline_preset(self, name: str, *, user_id: Optional[str] = None) -> Optional[dict[str, Any]]:
         with self.get_connection() as conn:
@@ -3852,12 +3782,12 @@ class EvaluationsDatabase:
     @staticmethod
     def _mark_legacy_ephemeral_deleted(conn: Any, name: str, user_id: str) -> bool:
         """Only retire a legacy shared row when its run proves the owning identity."""
-        return conn.execute("""
+        return bool(conn.execute("""
             UPDATE ephemeral_collections SET deleted_at=CURRENT_TIMESTAMP
             WHERE collection_name=? AND deleted_at IS NULL AND collection_name IN (
                 SELECT collection_name FROM verified_legacy_ephemeral_collections WHERE user_id=?
             )
-        """, (name, user_id)).rowcount > 0
+        """, (name, user_id)).rowcount > 0)
 
     def mark_ephemeral_deleted(self, collection_name: str, *, user_id: Optional[str] = None) -> bool:
         """Record a successful deletion without affecting another owner's entry."""

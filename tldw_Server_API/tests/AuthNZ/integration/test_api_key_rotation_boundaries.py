@@ -3,21 +3,26 @@
 import sqlite3
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import shutdown_all_audit_services
+from tldw_Server_API.app.api.v1.endpoints.admin.admin_api_keys import admin_delete_virtual_key
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
 from tldw_Server_API.app.core.AuthNZ import api_key_manager as manager_module
 from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager, reset_api_key_manager
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
+from tldw_Server_API.app.services import admin_api_keys_service
 
 pytestmark = pytest.mark.integration
 
@@ -69,7 +74,7 @@ def _audit_rows(user_id: int) -> list[tuple[str, str]]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source_state", ["missing", "foreign", "revoked", "late_inactive"])
+@pytest.mark.parametrize("source_state", ["missing", "foreign", "revoked", "late_inactive", "late_suspended"])
 async def test_rotation_rejection_preserves_value_error_and_state(
     rotation_context: tuple[APIKeyManager, int],
     monkeypatch: pytest.MonkeyPatch,
@@ -83,9 +88,12 @@ async def test_rotation_rejection_preserves_value_error_and_state(
     active_snapshot = await repo.fetch_key_for_user(key_id, user_id)
     if source_state in {"revoked", "late_inactive"}:
         await manager.revoke_api_key(key_id, user_id=user_id, reason="test rejection")
-    if source_state == "late_inactive":
+    if source_state == "late_suspended":
+        now = datetime.now(timezone.utc)
+        await repo.suspend_keys_created_since(user_id=user_id, since=now - timedelta(days=1), now=now)
+    if source_state in {"late_inactive", "late_suspended"}:
         # Model a stale active read; the real conditional update must still reject
-        # the persisted revocation and roll back its provisional replacement key.
+        # the persisted restriction and roll back its provisional replacement key.
         monkeypatch.setattr(repo, "fetch_key_for_user", AsyncMock(return_value=active_snapshot))
 
     before = [dict(row) for row in await pool.fetchall("SELECT * FROM api_keys ORDER BY id")]
@@ -154,6 +162,56 @@ async def test_unrelated_value_error_remains_a_storage_failure(
 
     with pytest.raises(DatabaseError, match="Failed to rotate API key"):
         await manager.rotate_api_key(key_id=1, user_id=user_id)
+
+
+@pytest.mark.asyncio
+async def test_virtual_rotation_preserves_constraints(rotation_context):
+    manager, user_id = rotation_context
+    parent = await manager.create_api_key(user_id=user_id, name="parent")
+    source = await manager.create_virtual_key(
+        user_id=user_id,
+        name="limited",
+        parent_key_id=parent["id"],
+        allowed_endpoints=["chat.completions"],
+        allowed_providers=["local"],
+        allowed_models=["test-model"],
+        budget_day_tokens=50,
+        budget_month_tokens=200,
+        budget_day_usd=1,
+        budget_month_usd=5,
+        allowed_methods=["POST"],
+        max_calls=3,
+    )
+    replacement = await manager.rotate_api_key(source["id"], user_id)
+    repo = manager._get_repo()
+    before = await repo.fetch_key_for_user(source["id"], user_id)
+    after = await repo.fetch_key_for_user(replacement["id"], user_id)
+    assert after["expires_at"] == before["expires_at"]
+    for field in (
+        "is_virtual", "parent_key_id", "org_id", "team_id", "scope", "metadata",
+        "llm_budget_day_tokens", "llm_budget_month_tokens", "llm_budget_day_usd", "llm_budget_month_usd",
+        "llm_allowed_endpoints", "llm_allowed_providers", "llm_allowed_models",
+    ):
+        assert after[field] == before[field], field
+
+
+@pytest.mark.asyncio
+async def test_virtual_admin_revoke_checks_scope_owner_and_kind(rotation_context, monkeypatch):
+    manager, user_id = rotation_context
+    monkeypatch.setattr(admin_api_keys_service, "get_api_key_manager", AsyncMock(return_value=manager))
+    admin = AuthPrincipal(kind="user", user_id=user_id, roles=["admin"])
+    regular = await manager.create_api_key(user_id=user_id, name="ordinary")
+    virtual = await manager.create_virtual_key(user_id=user_id, name="limited")
+    for owner, key in ((user_id, regular), (user_id + 1, virtual)):
+        with pytest.raises(HTTPException) as rejected:
+            await admin_delete_virtual_key(owner, key["id"], principal=admin)
+        assert rejected.value.status_code == 404
+
+    await admin_delete_virtual_key(user_id, virtual["id"], principal=admin)
+    repo = manager._get_repo()
+    assert (await repo.fetch_key_for_user(regular["id"], user_id))["status"] == "active"
+    assert (await repo.fetch_key_for_user(virtual["id"], user_id))["status"] == "revoked"
+    assert ("api_key.revoke", str(virtual["id"])) in _audit_rows(user_id)
 
 
 @pytest.mark.asyncio

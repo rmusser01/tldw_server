@@ -5980,20 +5980,25 @@ async def test_stream_prime_bounds_endless_metadata_and_closes(monkeypatch, budg
         "PROVIDER_STREAM_PRIME_MAX_BUFFERED_BYTES": 100_000,
         "PROVIDER_STREAM_PRIME_MAX_BUFFERED_CHUNKS": 100_000,
     }
+    now = 0.0
     if budget == "elapsed":
-        limits["PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS"] = 0.01
+        # Expire after iteration starts. A real 10 ms budget can elapse before
+        # the generator enters its try block, so its finally cannot run.
+        monkeypatch.setattr(stream_response, "_provider_stream_monotonic", lambda: now)
     elif budget == "bytes":
         limits["PROVIDER_STREAM_PRIME_MAX_BUFFERED_BYTES"] = 3
     else:
         limits["PROVIDER_STREAM_PRIME_MAX_BUFFERED_CHUNKS"] = 2
     for name, value in limits.items():
-        monkeypatch.setattr(chat_endpoint, name, value, raising=False)
+        monkeypatch.setattr(stream_response, name, value, raising=False)
 
     closed = asyncio.Event()
 
     async def endless_metadata():
+        nonlocal now
         try:
             while True:
+                now += 1.0
                 yield ": upstream metadata\n\n"
         finally:
             closed.set()
@@ -6084,7 +6089,8 @@ async def test_stream_prime_budget_stops_after_first_output(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_stream_prime_hard_bounds_noncooperative_next_and_close(monkeypatch, caplog):
-    monkeypatch.setattr(stream_response, "PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS", 0.01, raising=False)
+    # Allow the blocking operation to start before testing its hard deadline.
+    monkeypatch.setattr(stream_response, "PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS", 0.25, raising=False)
     monkeypatch.setattr(stream_response, "PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS", 0.01, raising=False)
     monkeypatch.setattr(stream_response, "PROVIDER_STREAM_TASK_CANCEL_DRAIN_SECONDS", 0.005, raising=False)
     release = asyncio.Event()
@@ -6148,7 +6154,7 @@ async def test_stream_prime_hard_bounds_noncooperative_next_and_close(monkeypatc
 async def test_stream_prime_hard_bounds_noncooperative_sync_next_and_close(monkeypatch, caplog):
     from tldw_Server_API.app.core.Chat import streaming_utils
 
-    monkeypatch.setattr(stream_response, "PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS", 0.01, raising=False)
+    monkeypatch.setattr(stream_response, "PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS", 0.25, raising=False)
     monkeypatch.setattr(stream_response, "PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS", 0.01, raising=False)
     monkeypatch.setattr(stream_response, "PROVIDER_STREAM_TASK_CANCEL_DRAIN_SECONDS", 0.005, raising=False)
     monkeypatch.setattr(streaming_utils, "STREAMING_SYNC_BRIDGE_ENABLED", True, raising=False)
@@ -6212,7 +6218,7 @@ async def test_stream_prime_hard_bounds_ignore_disabled_sync_bridge_and_keep_eve
 ):
     from tldw_Server_API.app.core.Chat import streaming_utils
 
-    monkeypatch.setattr(stream_response, "PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS", 0.01, raising=False)
+    monkeypatch.setattr(stream_response, "PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS", 0.25, raising=False)
     monkeypatch.setattr(stream_response, "PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS", 0.01, raising=False)
     monkeypatch.setattr(stream_response, "PROVIDER_STREAM_TASK_CANCEL_DRAIN_SECONDS", 0.005, raising=False)
     monkeypatch.setattr(streaming_utils, "STREAMING_SYNC_BRIDGE_ENABLED", False, raising=False)
