@@ -20,6 +20,8 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 - `CORS_ALLOW_CREDENTIALS`: Enable credentialed CORS responses (`true|false`). Default `false`.
 - `TLDW_CONFIG_PATH`: Absolute path to the primary `config.txt`. When set, the parent directory is treated as the config root for auxiliary assets (e.g., `Synonyms/`).
 - `TLDW_CONFIG_DIR`: Explicit directory containing `config.txt` and related config assets. Checked after `TLDW_CONFIG_PATH`.
+- `TLDW_ENV_FILE`: Path to a `.env` file to load first, before `Config_Files/.env`, `.env` and the other default locations. Values already in the process environment still win.
+- `TLDW_ENV_FILE_EXCLUSIVE`: When `true` (`1|true|yes|on`), load only `TLDW_ENV_FILE` and skip the default `.env` locations; startup then fails if that file does not exist. Has no effect unless `TLDW_ENV_FILE` is set.
 - `ENABLE_SECURITY_HEADERS`: Enable security headers middleware (defaults to true in production).
 - `UVICORN_WORKERS`: Uvicorn worker count (default 4 in Docker).
 - `LOG_LEVEL` sets the minimum level for server logs including the optional JSON sink. The process environment takes precedence over the selected dotenv file, then `[Logging] log_level` in `config.txt`. Supported levels are `TRACE`, `DEBUG`, `INFO`, `SUCCESS`, `WARNING`, `ERROR` and `CRITICAL`. Unrecognized or missing levels default to `INFO`. Restart the server after changes. Individual logger settings can further limit output.
@@ -674,6 +676,8 @@ Quick start (local dev):
 
 ## MCP Unified
 - `MCP_HUB_PACK_GIT_TIMEOUT_SECONDS` sets one deadline for cloning, detached checkout, revision lookup and required signature verification of a governance pack. Use a positive finite number of seconds. The default is 120. Timeout or cancellation stops Git before the temporary checkout is removed. Revision and signature output is limited to 64 KiB per stream.
+- `MCP_GOVERNANCE_DB_PATH`: SQLite file holding the governance rules shared by MCP tools and ACP runners. Default `Databases/governance.db`.
+- `MCP_GOVERNANCE_FALLBACK_MODE`: Decision used when the governance store cannot be read: `warn_only` (default, allow with a warning), `deny` or `fail_closed` (block), `fail_open` or `allow` (allow), or `require_approval`.
 - `MCP_JWT_SECRET`: Secret used by the MCP server for issuing/verifying tokens.
 - `MCP_API_KEY_SALT`: Salt used for API key hashing/derivation.
 - `MCP_LOG_LEVEL`: MCP module log level (`DEBUG|INFO|WARNING|ERROR`).
