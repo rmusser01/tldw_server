@@ -80,6 +80,62 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
     await resetPlaygroundHarness()
   })
 
+  it("dismisses suggestions without editing the draft or moving its selection", async () => {
+    const server = createFakeTldwServer({
+      chatCommands: [{ name: "time", description: "Show the current time" }]
+    })
+    const view = await renderPlayground({ server })
+    await view.user.type(view.composer, "  /tim")
+    const option = await screen.findByRole("option", { name: /Show the current time/ }, HARNESS_WAIT)
+    if (!(view.composer instanceof HTMLTextAreaElement)) throw new Error("Expected the Chat textarea")
+    view.composer.setSelectionRange(4, 6)
+    await view.user.keyboard("{Escape}")
+    expect(view.composer).toHaveValue("  /tim")
+    expect(view.composer).toHaveFocus()
+    expect([view.composer.selectionStart, view.composer.selectionEnd]).toEqual([4, 6])
+    expect(view.composer).not.toHaveAttribute("aria-controls")
+    expect(view.composer).not.toHaveAttribute("aria-activedescendant")
+    expect(option).not.toBeInTheDocument()
+    expect(server.completionRequests()).toHaveLength(0)
+
+    await view.user.keyboard("i")
+    const restored = await screen.findByRole("option", { name: /Show the current time/ }, HARNESS_WAIT)
+    const list = screen.getByRole("listbox", { name: "Commands" })
+    const options = within(list).getAllByRole("option")
+    expect(view.composer).toHaveAttribute("aria-activedescendant", options[0].id)
+    for (const item of options) {
+      if (item === restored) break
+      await view.user.keyboard("{ArrowDown}")
+    }
+    expect(view.composer).toHaveAttribute("aria-activedescendant", restored.id)
+    await view.user.keyboard("{Tab}")
+    await waitFor(() => expect(view.composer).toHaveValue("/time "), HARNESS_WAIT)
+  })
+
+  it("leaves IME confirmation, text selection and newline keys to the editor during slash completion", async () => {
+    const server = createFakeTldwServer({
+      chatCommands: [{ name: "time", description: "Show the current time" }]
+    })
+    const view = await renderPlayground({ server })
+    await view.user.type(view.composer, "/tim")
+    const option = await screen.findByRole("option", { name: /Show the current time/ }, HARNESS_WAIT)
+    for (const key of [
+      { key: "Enter", isComposing: true },
+      { key: "Escape", keyCode: 229 },
+      { key: "ArrowDown", shiftKey: true },
+      { key: "Tab", shiftKey: true },
+      { key: "Enter", shiftKey: true },
+    ]) {
+      expect(fireEvent.keyDown(view.composer, key)).toBe(true)
+      expect(view.composer).toHaveValue("/tim")
+      expect(view.composer).toHaveAttribute("aria-activedescendant", option.id)
+    }
+    expect(server.completionRequests()).toHaveLength(0)
+    await view.user.keyboard("{Tab}")
+    await waitFor(() => expect(view.composer).toHaveValue("/time "), HARNESS_WAIT)
+    expect(view.composer).toHaveFocus()
+  })
+
   it("leaves web search alone while '/web …' is typed and toggles it once on send", async () => {
     const server = createFakeTldwServer()
     const view = await renderPlayground({ server })
@@ -259,10 +315,11 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
 
     await view.user.click(view.composer)
     await view.user.type(view.composer, "Hello")
-    await view.user.click(screen.getByRole("button", { name: "More attachments" }))
-    await view.user.click(await screen.findByRole("button", { name: /Insert saved prompt…/ }, HARNESS_WAIT))
-    const menu = await screen.findByRole("menu", {}, HARNESS_WAIT)
-    await view.user.click(await within(menu).findByRole("menuitem", { name: /Research brief/ }, HARNESS_WAIT))
+    const attachments = screen.getByRole("button", { name: "More attachments" })
+    await view.user.click(attachments)
+    await view.user.click(await screen.findByRole("menuitem", { name: /Insert saved prompt…/ }, HARNESS_WAIT))
+    expect(attachments).toHaveAttribute("aria-expanded", "false")
+    await view.user.click(await screen.findByRole("menuitem", { name: /Research brief/ }, HARNESS_WAIT))
     await view.user.click(await screen.findByRole("button", { name: "Append" }, HARNESS_WAIT))
 
     await waitFor(() => expect(view.composer).toHaveValue("Hello\n\nBe brief."), HARNESS_WAIT)
@@ -275,7 +332,7 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
     const view = await renderPlayground({ server: createFakeTldwServer() })
     expect(view.composer).toHaveValue("")
     await view.user.click(screen.getByRole("button", { name: "More attachments" }))
-    await view.user.click(await screen.findByRole("button", { name: "Build from recipe…" }, HARNESS_WAIT))
+    await view.user.click(await screen.findByRole("menuitem", { name: "Build from recipe…" }, HARNESS_WAIT))
     // antd names every dialog "test-id" here, so find the builder by its own control.
     expect(await screen.findByRole("combobox", { name: "Recipe source" }, HARNESS_WAIT)).toBeInTheDocument()
   })

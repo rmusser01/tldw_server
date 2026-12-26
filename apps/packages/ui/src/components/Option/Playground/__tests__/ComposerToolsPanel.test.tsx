@@ -58,7 +58,7 @@ describe("ComposerToolsPanel", () => {
 
   it("says each group's lifetime", () => {
     renderPanel()
-    expect(screen.getByText("Saved with this conversation")).toBeInTheDocument()
+    expect(screen.getByText("Saved with this chat")).toBeInTheDocument()
     expect(screen.getByText("Turns off after you send")).toBeInTheDocument()
   })
 

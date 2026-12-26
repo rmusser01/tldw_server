@@ -212,6 +212,31 @@ async def test_repaired_chunks_do_not_publish_vectors_for_previous_text(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("checkpoint,coverage,reuse", [
+    ("new", 1, True), ("old", 1, False), ("new", None, False),
+])
+async def test_local_vector_reuse_needs_current_chunks_and_coverage(tmp_path, stages, monkeypatch, checkpoint, coverage, reuse):
+    async def prepare(chunks, *_):
+        return chunks
+
+    monkeypatch.setattr(provider_runtime, "prepare_media_chunks_for_embedding", prepare)
+    (tmp_path / "chunks.json").write_text(json.dumps([dict(_CHUNKS[0], _chunk_checkpoint="new")]))
+    (tmp_path / "embeddings.json").write_text(json.dumps({
+        "_chunk_checkpoint": checkpoint, "input_coverage_version": coverage,
+        "embeddings": _VECTORS, "embedding_provider": "huggingface",
+    }))
+    result = await worker._handle_embedding_job(
+        {}, {"media_generation": 33}, embedding_provider="huggingface",
+        embedding_model="fixture", **_ARGS, **_CHUNKING,
+    )
+    assert bool(result.get("idempotent")) is reuse
+    assert stages == ([] if reuse else ["embed"])
+    saved = json.loads((tmp_path / "embeddings.json").read_text())
+    assert saved["_chunk_checkpoint"] == "new"
+    assert saved["input_coverage_version"] == 1
+
+
+@pytest.mark.asyncio
 async def test_checkpoint_read_io_error_does_not_repeat_provider_work(tmp_path, stages):
     _inputs(tmp_path, "embeddings.json")
     path = tmp_path / "embeddings.json"

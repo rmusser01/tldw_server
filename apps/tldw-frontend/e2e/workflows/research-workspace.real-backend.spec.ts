@@ -1139,7 +1139,8 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
     const probeToken = `${fixtureId}-beacon-fox`
     const selectedSource = await seedLiveWorkspaceDocument(
       `WS ${fixtureId} Alpha`,
-      `Field report ${probeToken}. The team counted 37 blue herons at North Marsh.`
+      // One passage over 1,000 characters: saved chats once refused these.
+      `Field report ${probeToken}. ${"Volunteers walked the marsh path at dawn and logged the weather. ".repeat(24)}The team counted 37 blue herons at North Marsh.`
     )
     const unselectedSource = await seedLiveWorkspaceDocument(
       `WS ${fixtureId} Beta`,

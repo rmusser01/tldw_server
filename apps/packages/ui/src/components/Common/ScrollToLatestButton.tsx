@@ -20,7 +20,7 @@ type Props = {
 /**
  * Floating "scroll to latest" control shared by the chat surfaces. It sits at
  * the right edge so it does not cover the conversation, turns into a labelled
- * "Reply in progress" pill while a reply streams below the reader, and shows a
+ * "Reply in progress" button while a reply streams below the reader, and shows a
  * small dot when new messages arrived below them.
  */
 export const ScrollToLatestButton: FC<Props> = ({
@@ -56,19 +56,19 @@ export const ScrollToLatestButton: FC<Props> = ({
         aria-label={label}
         title={label}
         data-testid={testId}
-        className={`pointer-events-auto relative inline-flex items-center gap-1.5 rounded-full border border-border bg-surface text-text-subtle shadow-md transition-colors hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
-          replyInProgress ? "py-1.5 pl-3 pr-2" : "p-2"
+        className={`pointer-events-auto relative inline-flex min-h-8 min-w-8 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface text-text-subtle shadow-md transition-colors hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+          replyInProgress ? "py-1.5 pl-3 pr-2" : "p-1.5"
         }`}
       >
         {replyInProgress ? (
-          <span className="text-xs font-medium text-text">{replyLabel}</span>
+          <span className="text-caption font-medium text-text [overflow-wrap:anywhere]">{replyLabel}</span>
         ) : null}
-        <ChevronDown className="size-4" aria-hidden="true" />
+        <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
         {hasUnseenMessages && !replyInProgress ? (
           <span
             data-testid="scroll-to-latest-new-dot"
             aria-hidden="true"
-            className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full border-2 border-surface bg-primary"
+            className="absolute right-0 top-0 size-2.5 rounded-full border-2 border-surface bg-primary"
           />
         ) : null}
       </button>

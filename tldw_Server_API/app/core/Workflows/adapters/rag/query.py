@@ -17,6 +17,7 @@ from typing import Any
 from fastapi import HTTPException
 from loguru import logger
 
+from tldw_Server_API.app.core.exceptions import EmbeddingInputError
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.Workflows.adapters._common import (
@@ -48,6 +49,7 @@ _QUERY_STRATEGY_EXCEPTIONS = (
 _QUERY_ADAPTER_EXCEPTIONS = (
     AttributeError,
     ConnectionError,
+    EmbeddingInputError,
     ImportError,
     KeyError,
     LookupError,

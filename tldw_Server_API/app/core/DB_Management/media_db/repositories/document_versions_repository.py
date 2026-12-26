@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -39,6 +40,11 @@ LATEST_SOURCE_METADATA = """
 """
 
 
+def _page_map_part(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The page locations, with the hash of their text and, except in older versions, of the PDF they came from."""
+    return {key: value for key, value in metadata.items() if key.startswith("page_map")}
+
+
 class DocumentVersionsRepository:
     """Repository for document version persistence and lookup."""
 
@@ -67,6 +73,39 @@ class DocumentVersionsRepository:
             if self._lock_active_parent(conn, media_id):
                 current = self.get(media_id, version_number, include_content=include_content, for_update=True)
             yield conn, current
+
+    def _with_page_map_of_same_text(
+        self, conn: Any, media_id: int, content: str, safe_metadata: str | None
+    ) -> str | None:
+        """Keep the page locations when a new version repeats a text that has them."""
+        content_hash = hashlib.sha256(content.encode()).hexdigest()
+        try:
+            metadata = json.loads(safe_metadata) if safe_metadata else {}
+            if not isinstance(metadata, dict) or metadata.get("page_map_content_hash") == content_hash:
+                return safe_metadata
+            row = self.session._fetchone_with_connection(
+                conn,
+                "SELECT safe_metadata FROM DocumentVersions WHERE media_id = ? AND deleted = 0 "
+                "AND safe_metadata LIKE ? ORDER BY version_number DESC LIMIT 1",
+                (media_id, f'%"page_map_content_hash"%{content_hash}%'),
+            )
+            source = json.loads(row["safe_metadata"]) if row else {}
+        except (TypeError, ValueError, RecursionError):
+            return safe_metadata
+        if not isinstance(source, dict) or source.get("page_map_content_hash") != content_hash:
+            return safe_metadata
+        other = {key: value for key, value in metadata.items() if not key.startswith("page_map")}
+        return json.dumps({**other, **_page_map_part(source)}, ensure_ascii=False)
+
+    def has_other_text_since(self, media_id: int, content: str) -> bool:
+        """Tell whether another text, deleted or not, followed the first version with this one."""
+        row = self.session.execute_query(
+            """SELECT 1 AS found FROM DocumentVersions WHERE media_id = ? AND content <> ? AND version_number > (
+                   SELECT MIN(version_number) FROM DocumentVersions WHERE media_id = ? AND content = ?
+               ) LIMIT 1""",
+            (media_id, content, media_id, content),
+        ).fetchone()
+        return row is not None
 
     def create(
         self,
@@ -98,6 +137,7 @@ class DocumentVersionsRepository:
                 if not media_info:
                     raise InactiveMediaParentError(f"Parent Media ID {media_id} not found or deleted.")
                 media_uuid = media_info["uuid"]
+                safe_metadata = self._with_page_map_of_same_text(conn, media_id, content, safe_metadata)
 
                 next_version_row = _fetchone(
                     "SELECT COALESCE(MAX(version_number), 0) + 1 AS next_version FROM DocumentVersions WHERE media_id = ?",
@@ -313,7 +353,10 @@ class DocumentVersionsRepository:
                     existing = json.loads(existing)
                 except ValueError:
                     existing = None
-            merged = dict(existing) if isinstance(existing, dict) and (merge or metadata is None) else {}
+            merged = dict(existing) if isinstance(existing, dict) else {}
+            if metadata is not None and not merge:
+                # The page locations describe the text, not the metadata that a user replaces.
+                merged = _page_map_part(merged)
             if metadata is not None:
                 merged.update(metadata)
             try:

@@ -4,7 +4,12 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 
 /** Deterministic HTTP/provider boundary. This is not native DB authority evidence. */
-export async function startHistoryServer(options: { native?: boolean; loseForkResponse?: boolean; characterAck?: 'missing' | 'wrong' } = {}) {
+export async function startHistoryServer(options: {
+  native?: boolean
+  loseForkResponse?: boolean
+  characterAck?: 'missing' | 'wrong'
+  workspaceItems?: ReadonlyArray<{ id: string; title: string; content: string }>
+} = {}) {
   const requests: { method: string; path: string; body: any }[] = []
   const nativeChats = new Map<string, any[]>([['native-source', [
     { id: 'native-user', role: 'user', content: 'Native original question', parent_message_id: null },
@@ -12,16 +17,23 @@ export async function startHistoryServer(options: { native?: boolean; loseForkRe
     { id: 'native-b', role: 'assistant', content: 'Native variant B', parent_message_id: 'native-user' }
   ]]])
   const nativeMetadataOverrides = new Map<string, Record<string, unknown>>()
+  const items = options.workspaceItems
+  for (const item of items ?? []) {
+    nativeMetadataOverrides.set(item.id, { title: item.title })
+    nativeChats.set(item.id, [
+      { id: item.id + '-question', role: 'user', content: item.content, parent_message_id: null }
+    ])
+  }
   const nativeSettings = new Map<string, any>()
-  const holds = new Map<string, { started: () => void; released: Promise<void>; settled: (event: string) => void }>()
-  const holdNext = (method: string, path: string) => {
+  const holds = new Map<string, { started: () => void; released: Promise<void>; settled: (event: string) => void; firstDelta?: string }>()
+  const holdNext = (method: string, path: string, firstDelta?: string) => {
     let signalStarted!: () => void
     let release!: () => void
     const started = new Promise<void>(resolve => { signalStarted = resolve })
     const released = new Promise<void>(resolve => { release = resolve })
     let signalSettled!: (event: string) => void
     const responseSettled = new Promise<string>(resolve => { signalSettled = resolve })
-    holds.set(method + ' ' + path, { started: signalStarted, released, settled: signalSettled })
+    holds.set(method + ' ' + path, { started: signalStarted, released, settled: signalSettled, firstDelta })
     return { started, release, responseSettled }
   }
   const server = http.createServer(async (req, res) => {
@@ -49,7 +61,18 @@ export async function startHistoryServer(options: { native?: boolean; loseForkRe
       res.once('close', () => held.settled('closed'))
     }
     const waitHeld = async () => { if (held) { held.started(); await held.released } }
-    if (!(path === '/api/v1/chats/' && req.method === 'POST')) await waitHeld()
+    const pauseStream = held?.firstDelta && body?.stream && path.endsWith('/chat/completions')
+    if (!pauseStream && !(path === '/api/v1/chats/' && req.method === 'POST')) await waitHeld()
+    if (items && req.method === 'GET') {
+      const route = path.replace(/\/$/, '')
+      if (route === '/api/v1/auth/me') return json({ id: 1, username: 'demo', role: 'user', is_active: true })
+      if (route === '/api/v1/chats') return json({ chats: items, total: items.length })
+      if (route === '/api/v1/notes') return json({ items, pagination: { total_items: items.length } })
+      if (route === '/api/v1/notes/search') return json({ notes: items, total: items.length })
+      if (route === '/api/v1/notes/keywords') return json({ keywords: [], total: 0 })
+      const note = items.find(item => route === '/api/v1/notes/' + item.id)
+      if (note) return json(note)
+    }
     {
       const captureId = /^\/api\/v1\/chat\/conversations\/([^/]+)\/history\/selection$/.exec(path)?.[1]
       if (captureId) {
@@ -103,7 +126,13 @@ export async function startHistoryServer(options: { native?: boolean; loseForkRe
     if (path.endsWith('/llm/models/metadata')) return json([{ id: 'h1-model', name: 'H1 Model', provider: 'openai', capabilities: ['chat'], context_length: 32768 }])
     if (path.endsWith('/llm/models')) return json(['h1-model'])
     if (path.endsWith('/llm/providers')) return json([{ id: 'openai', name: 'OpenAI', configured: true, available: true }])
-    if (path === '/openapi.json') return json({ openapi: '3.0.0', info: { version: 'fixture' }, paths: { '/api/v1/chat/completions': {}, '/api/v1/llm/models': {}, '/api/v1/health': {} } })
+    if (path === '/openapi.json') return json({
+      openapi: '3.0.0', info: { version: 'fixture' },
+      paths: {
+        '/api/v1/chat/completions': {}, '/api/v1/llm/models': {}, '/api/v1/health': {},
+        ...(items ? { '/api/v1/notes/': {}, '/api/v1/notes/search/': {} } : {})
+      }
+    })
     if (path.endsWith('/chat/completions')) {
       const selection = body.tldw_history_selection_v1
       if (selection && nativeMetadataOverrides.get(body.conversation_id)?.character_id) {
@@ -123,6 +152,11 @@ export async function startHistoryServer(options: { native?: boolean; loseForkRe
       }
       if (!body.stream) return json({ choices: [{ message: { role: 'assistant', content: 'H1 deterministic reply' } }] })
       res.writeHead(200, { ...headers, 'content-type': 'text/event-stream' })
+      if (pauseStream) {
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: held.firstDelta + ' ' } }] })}\n\n`)
+        await waitHeld()
+        if (res.destroyed) return
+      }
       res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'H1 deterministic reply' } }] })}\n\ndata: [DONE]\n\n`)
       return
     }
@@ -173,10 +207,19 @@ export async function seedWebStorage(page: Page, serverUrl: string) {
 }
 
 /** Native IndexedDB transactions seed only fixture data; owner actions run through mounted UI. */
-export async function seedHistory(page: Page, options: { legacy?: boolean; count?: number; id?: string } = {}) {
+export async function seedHistory(page: Page, options: {
+  legacy?: boolean
+  count?: number
+  id?: string
+  replyMetadata?: Record<number, {
+    content?: string
+    generationInfo?: Record<string, unknown>
+    metadataExtra?: Record<string, unknown>
+  }>
+} = {}) {
   await page.waitForFunction(async () => (await indexedDB.databases()).some(db => db.name === 'PageAssistDatabase' && (db.version || 0) >= 160))
   const id = options.id || 'h1-source'
-  await page.evaluate(async ({ id, legacy, count }) => {
+  await page.evaluate(async ({ id, legacy, count, replyMetadata }) => {
     const request = indexedDB.open('PageAssistDatabase')
     const db = await new Promise<IDBDatabase>((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
     if (!db.objectStoreNames.contains('messages')) throw new Error('H1 schema stores: ' + [...db.objectStoreNames].join(',') + ' version ' + db.version)
@@ -184,7 +227,14 @@ export async function seedHistory(page: Page, options: { legacy?: boolean; count
     tx.objectStore('historySelections').put({ profile_id: 'h1-profile', client_session_id: 'fixture-origin', owner_key: 'local-history-v1:h1-profile', conversation_id: id, view: { view_session_id: 'fixture-origin-view', owner_key: 'local-history-v1:h1-profile', conversation_id: id, interpretation: { kind: 'parent_graph_v1' }, cursor: { kind: 'after_message', message_id: count ? 'legacy-' + (count - 1) : 'h1-b' }, selection_revision: 0 } })
     tx.objectStore('userSettings').put({ id: 'main', history_profile_id: 'h1-profile' })
     tx.objectStore('chatHistories').put({ id, title: 'H1 Source', createdAt: 1, is_rag: false, local_owner_key: 'local-history-v1:h1-profile' })
-    const rows = count ? Array.from({ length: count }, (_, index) => ({ id: `legacy-${index}`, role: index % 2 ? 'assistant' : 'user', content: `Legacy row ${index}`, createdAt: index + 1 })) : [
+    const rows = count ? Array.from({ length: count }, (_, index) => ({
+      id: `legacy-${index}`,
+      role: index % 2 ? 'assistant' : 'user',
+      content: legacy ? `Legacy row ${index}` : index % 2 ? `# Answer ${index}\n\n## Details ${index}` : `Question ${index}`,
+      ...(index % 2 ? replyMetadata?.[index] : undefined),
+      createdAt: index + 1,
+      parent_message_id: index ? `legacy-${index - 1}` : null
+    })) : [
       { id: 'h1-user', role: 'user', content: 'H1 original question', createdAt: 1, parent_message_id: null },
       { id: 'h1-a', role: 'assistant', content: 'H1 variant A', createdAt: 2, parent_message_id: 'h1-user' },
       { id: 'h1-b', role: 'assistant', content: 'H1 variant B', createdAt: 3, parent_message_id: 'h1-user' }
@@ -197,7 +247,7 @@ export async function seedHistory(page: Page, options: { legacy?: boolean; count
     }
     await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); tx.onerror = () => reject(tx.error) })
     db.close()
-  }, { id, legacy: !!options.legacy, count: options.count })
+  }, { id, legacy: !!options.legacy, count: options.count, replyMetadata: options.replyMetadata })
   return id
 }
 
@@ -216,8 +266,8 @@ export async function readStore(page: Page, store: string) {
 export const historyUrl = (base: string, id = 'h1-source') => `${base}?historySelection=${encodeURIComponent(JSON.stringify({ profile_id: 'h1-profile', client_session_id: 'fixture-origin', owner_key: 'local-history-v1:h1-profile', conversation_id: id, owner_kind: 'local' }))}`
 
 export async function review(page: Page) {
-  await expect(page.getByRole('button', { name: 'Review conversation history', exact: true })).toBeVisible({ timeout: 20000 })
-  await page.getByRole('button', { name: 'Review conversation history', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Review chat history', exact: true })).toBeVisible({ timeout: 20000 })
+  await page.getByRole('button', { name: 'Review chat history', exact: true }).click()
   await expect(page.getByRole('list', { name: 'All messages in this chat' })).toBeVisible()
   await page.screenshot({ path: test.info().outputPath('selected-history-review.png') })
 }
@@ -375,8 +425,10 @@ export async function largeLegacyReview(page: Page, fullTip = false, bubble = fa
     await expect(page.getByTestId('chat-message').first()).toBeVisible()
     await transcript.evaluate(element => { const scroller = element.closest('.overflow-y-auto') ?? element; scroller.scrollTop = scroller.scrollHeight })
     await expect(page.locator('[data-message-id="legacy-19999"][data-testid="chat-message"]')).toBeVisible()
-    await page.keyboard.press('Control+f')
-    await page.getByPlaceholder('Search messages in this conversation').fill('Legacy row 12345')
+    // The composer keeps native Find. Send the shortcut from a non-editable control.
+    await page.getByRole('button', { name: 'Search this chat', exact: true }).press('Control+f')
+    await expect(page.getByRole('textbox', { name: 'Search messages in this chat' })).toBeFocused()
+    await page.getByPlaceholder('Search messages in this chat').fill('Legacy row 12345')
     await expect(page.locator('[data-message-id="legacy-12345"][data-testid="chat-message"]')).toBeVisible()
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('tldw:timeline-action', { detail: { action: 'edit', historyId: 'h1-source', messageId: 'legacy-42' } })))
     await expect(page.locator('[data-message-id="legacy-42"] textarea')).toBeVisible()
@@ -400,7 +452,7 @@ export async function largeLegacyReview(page: Page, fullTip = false, bubble = fa
     await transcript.evaluate(element => { const scroller = element.closest('.overflow-y-auto') ?? element; scroller.scrollTop = scroller.scrollHeight })
     await expect(page.locator('[data-message-id="legacy-19999"][data-testid="chat-message"]')).toBeVisible()
     expect(await page.getByTestId('chat-message').count()).toBeLessThan(100)
-    await page.getByPlaceholder('Search messages in this conversation').fill('Legacy row 42')
+    await page.getByPlaceholder('Search messages in this chat').fill('Legacy row 42')
     await expect(editor).toBeVisible()
     await expect(editor).toBeInViewport()
     await expect(editor).toHaveValue('UNSAVED REVIEW DRAFT')
@@ -408,14 +460,14 @@ export async function largeLegacyReview(page: Page, fullTip = false, bubble = fa
     await page.locator('[data-message-id="legacy-42"]').getByRole('button', { name: 'Save', exact: true }).click()
     await expect.poll(async () => (await readStore(page, 'messages')).find(row => row.id === 'legacy-42').content).toBe('UNSAVED REVIEW DRAFT')
     expect((await readStore(page, 'messages')).filter(row => row.id !== 'legacy-42')).toEqual(sourceBefore.filter(row => row.id !== 'legacy-42'))
-    await page.getByPlaceholder('Search messages in this conversation').fill('UNSAVED REVIEW DRAFT')
+    await page.getByPlaceholder('Search messages in this chat').fill('UNSAVED REVIEW DRAFT')
     if (bubble) await expect(page.locator('[data-message-id="legacy-42"] .message-bubble')).toBeVisible()
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('tldw:timeline-action', { detail: { action: 'edit', historyId: 'h1-source', messageId: 'legacy-42' } })))
     if (bubble) await expect(page.locator('[data-message-id="legacy-42"] .message-bubble textarea')).toBeVisible()
     await editor.fill('CANCEL ONLY THIS DRAFT')
     await transcript.evaluate(element => { const scroller = element.closest('.overflow-y-auto') ?? element; scroller.scrollTop = scroller.scrollHeight })
     await expect(page.locator('[data-message-id="legacy-19999"][data-testid="chat-message"]')).toBeVisible()
-    await page.getByPlaceholder('Search messages in this conversation').fill('UNSAVED REVIEW')
+    await page.getByPlaceholder('Search messages in this chat').fill('UNSAVED REVIEW')
     await expect(editor).toBeVisible()
     await expect(editor).toBeInViewport()
     await expect(editor).toHaveValue('CANCEL ONLY THIS DRAFT')
@@ -430,7 +482,7 @@ export async function largeLegacyReview(page: Page, fullTip = false, bubble = fa
     await expect(page.locator('[data-message-id="legacy-19999"][data-testid="chat-message"]')).toBeVisible()
     await expect(page.locator('[data-message-id="legacy-42"]')).toHaveCount(0)
     if (bubble) {
-      await page.getByPlaceholder('Search messages in this conversation').fill('UNSAVED REVIEW DRAFT')
+      await page.getByPlaceholder('Search messages in this chat').fill('UNSAVED REVIEW DRAFT')
       await expect(page.locator('[data-message-id="legacy-42"] .message-bubble')).toBeVisible()
       await page.evaluate(() => window.dispatchEvent(new CustomEvent('tldw:timeline-action', { detail: { action: 'edit', historyId: 'h1-source', messageId: 'legacy-42' } })))
       await expect(page.locator('[data-message-id="legacy-42"] .message-bubble textarea')).toBeVisible()
@@ -516,7 +568,7 @@ export async function editNativeChildSettings(page: Page, server: Awaited<Return
     await inspector.getByRole('button', { name: 'Open model settings', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Advanced model settings', exact: true })
     await expect(dialog).toBeVisible()
-    await dialog.getByRole('tab', { name: 'Conversation', exact: true }).click()
+    await dialog.getByRole('tab', { name: 'Chat', exact: true }).click()
     return dialog
   }
   let dialog = await open()
@@ -594,7 +646,7 @@ export async function rejectNativeMetadataSettings(page: Page, server: Awaited<R
   if (!await inspector.isVisible()) await page.getByRole('button', { name: 'Restore runtime sidechannel', exact: true }).click()
   await inspector.getByRole('button', { name: 'Open model settings', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Advanced model settings', exact: true })
-  await dialog.getByRole('tab', { name: 'Conversation', exact: true }).click()
+  await dialog.getByRole('tab', { name: 'Chat', exact: true }).click()
   const note = dialog.getByPlaceholder('E.g., Keep responses grounded, avoid repetition, and progress the scene.')
   await expect(note).toHaveValue('')
   await note.scrollIntoViewIfNeeded()

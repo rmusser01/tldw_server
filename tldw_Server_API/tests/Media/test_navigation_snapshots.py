@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import sqlite3
@@ -20,6 +21,10 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, Da
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.media_db import api
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
+    DocumentVersionsRepository,
+)
+from tldw_Server_API.app.core.Media import navigation as navigation_core
 from tldw_Server_API.app.main import app
 from tldw_Server_API.tests.Media.test_cache_index import _FakeRedis
 
@@ -120,6 +125,14 @@ def _count_calls(fn):
 @pytest.mark.asyncio
 async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, reader, monkeypatch):
     db, ident = database("pdf", media_type="pdf", content="0123456789" * 100)
+    text = "0123456789" * 100
+    api.create_document_version(db, ident, text, safe_metadata=json.dumps({
+        "page_map_content_hash": hashlib.sha256(text.encode()).hexdigest(),
+        "page_map": [
+            {"page_number": i + 1, "start_char": i * 100, "end_char": (i + 1) * 100}
+            for i in range(10)
+        ],
+    }))
     reader.update(db=db, owner=1)
     cache = _FakeRedis()
     monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
@@ -138,8 +151,8 @@ async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, read
     )
     storage = _pdf_storage_stub(content)
     monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: storage)
-    parse = _count_calls(navigation._extract_pdf_outline)
-    monkeypatch.setattr(navigation, "_extract_pdf_outline", parse)
+    parse = _count_calls(navigation_core._extract_pdf_outline)
+    monkeypatch.setattr(navigation_core, "_extract_pdf_outline", parse)
     base = f"/api/v1/media/{ident}/navigation"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         tree = (await client.get(base, params={"max_nodes": 2})).json()
@@ -189,6 +202,8 @@ def heading(title="Section", start=0, end=6):
 async def test_authorized_readers_reuse_their_own_entries_and_invalidation_index(database, reader, monkeypatch):
     cache = _FakeRedis()
     monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
+    # The equal revisions below need versions that differ from the item's own text.
+    monkeypatch.setattr(navigation_core, "_stored_offsets_fit_text", lambda *_: True)
     first = database("one", content="initial")
     second = database("two", content="initial")
     # A restored Media DB can retain every source identifier and version stamp.
@@ -259,16 +274,244 @@ async def test_new_content_version_and_rebuilt_structure_supersede_caches(databa
     base = f"/api/v1/media/{ident}/navigation"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         first = (await client.get(base)).json()
+        sections = await navigation_core.load_navigation_sections(ident, db)
+        assert first["navigation_version"] == sections["navigation_version"]
         old_id = first["nodes"][0]["id"]
         assert (await client.get(f"{base}/{old_id}/content")).json()["content"] == "old"
         api.create_document_version(db, ident, "updated")
-        assert (await client.get(f"{base}/{old_id}/content")).json()["content"] == "upd"
+        assert (await client.get(f"{base}/{old_id}/content")).status_code == 404
         assert (await client.get(base)).json()["navigation_version"] != first["navigation_version"]
+        db.apply_media_item_update(media_id=ident, fields={"content": "updated"})
         db.write_document_structure_index(ident, [heading("Second", end=4)])
         new = (await client.get(base)).json()
         assert new["navigation_version"] != first["navigation_version"]
         assert new["nodes"][0]["title"] == "Second"
         assert (await client.get(f"{base}/{old_id}/content")).status_code == 404
+
+
+def test_repeated_flat_titles_keep_their_own_ranges(monkeypatch):
+    from tldw_Server_API.app.core.Media.page_provenance import resolve_navigation_span
+
+    titles = ["Article One", "Introduction", "Introduction", "Methods", "Article Two", "Introduction", "Methods"]
+    rows = [
+        {"chunk_index": index, "start_char": index * 10, "end_char": index * 10 + 10,
+         "metadata": json.dumps({"ancestry_titles": [title]})}
+        for index, title in enumerate(titles)
+    ]
+    monkeypatch.setattr(navigation_core, "list_chunk_metadata", lambda *_: rows)
+    nodes = navigation_core._extract_chunk_metadata_nodes(1, object())
+    assert [(node["title"], resolve_navigation_span(node, nodes, [], 70)) for node in nodes] == [
+        ("Article One", (0, 10)), ("Introduction", (10, 30)), ("Methods", (30, 40)),
+        ("Article Two", (40, 50)), ("Introduction", (50, 60)), ("Methods", (60, 70)),
+    ]
+    assert len({node["id"] for node in nodes}) == len(nodes)
+
+
+BODY = "".join(f"# Chapter {n}\n\n" + f"Chapter {n} text. " * 9 + "\n\n" for n in range(1, 4))
+
+
+def chapter_chunks(text):
+    """One chunk for each chapter, as ingestion stores them."""
+    starts = [text.index(f"# Chapter {n}") for n in range(1, 4)] + [len(text)]
+    return [
+        {"text": text[start:end].rstrip(), "start_char": start, "end_char": start + len(text[start:end].rstrip()),
+         "chunk_type": "text", "metadata": {"ancestry_titles": [f"Chapter {n}"]}}
+        for n, (start, end) in enumerate(zip(starts, starts[1:]), 1)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    "none", "same text", "edited version", "edited item", "edited item, then indexed", "rollback", "synced", "reprocessed",
+])
+@pytest.mark.parametrize("structure_index", [True, False])
+async def test_sections_are_never_cut_at_the_offsets_of_an_earlier_text(database, monkeypatch, change, structure_index):
+    from tldw_Server_API.app.core.DB_Management.media_db.legacy_state import mark_media_as_processed
+    from tldw_Server_API.app.core.Media.page_provenance import resolve_navigation_span
+
+    db, ident = database("edited", content="A short first text.")
+    db.add_media_with_keywords(
+        url="https://example.test/navigation", title="Reader", media_type="document", content=BODY, keywords=[],
+        chunks=chapter_chunks(BODY), overwrite=True,
+    )
+    if not structure_index:
+        db.delete_document_structure_for_media(ident)
+    edited = "A new preface. " * 5 + "\n\n" + BODY
+    if change == "same text":
+        api.create_document_version(db, ident, BODY)
+    elif change == "edited version":
+        api.create_document_version(db, ident, edited)
+    elif change == "synced":
+        db.apply_synced_document_content_update(media_id=ident, content=edited)
+    elif change == "rollback":
+        assert "success" in db.rollback_to_version(ident, 1)
+    elif change != "none":
+        db.apply_media_item_update(media_id=ident, fields={"content": edited})
+    if change == "edited item, then indexed":
+        mark_media_as_processed(db, ident)
+    elif change == "reprocessed":
+        media = db.get_media_by_id(ident)
+        rows = [{"chunk_text": row["text"], "chunk_index": n, **row} for n, row in enumerate(chapter_chunks(edited))]
+        db.update_media_reprocess_state(
+            ident, chunking_status="completed", reset_vector_processing=False, replacement_chunks=rows,
+            source_revision=(media["uuid"], media["version"]),
+        )
+
+    snapshot = await navigation_core.load_navigation_sections(ident, db)
+    nodes, content = snapshot["nodes"], snapshot["content"]
+    spans = [resolve_navigation_span(node, nodes, snapshot["page_map"], len(content), content=content) for node in nodes]
+    if change in {"none", "same text", "reprocessed"}:
+        assert [node["title"] for node in nodes] == ["Chapter 1", "Chapter 2", "Chapter 3"]
+        assert all(content[start:].startswith(f"# {node['title']}\n") for node, (start, _) in zip(nodes, spans))
+    else:
+        assert nodes == []
+
+
+@pytest.mark.parametrize("change, keeps_pages", [
+    ("new version", True), ("new version with metadata", True), ("item update", True), ("rollback", True),
+    ("older text again", True), ("metadata replaced", True), ("edited version", False), ("deleted version", False),
+])
+def test_page_map_stays_with_its_exact_text(database, change, keeps_pages):
+    db, ident = database("pages", content="page one page two")
+    text = "Page one.\n\nPage two."
+    pages = [{"page_number": 1, "start_char": 0, "end_char": 9}, {"page_number": 2, "start_char": 11, "end_char": 20}]
+    metadata = {
+        "page_map": pages, "page_map_content_hash": hashlib.sha256(text.encode()).hexdigest(),
+        "page_map_source_hash": "a" * 64,
+    }
+    db.apply_synced_document_content_update(media_id=ident, content=text, safe_metadata=json.dumps(metadata))
+    if change == "new version":
+        api.create_document_version(db, ident, text)
+    elif change == "new version with metadata":
+        api.create_document_version(db, ident, text, safe_metadata=json.dumps({"doi": "10.1/x"}))
+    elif change == "item update":
+        db.apply_media_item_update(media_id=ident, fields={"content": text}, prompt="p")
+    elif change == "metadata replaced":
+        DocumentVersionsRepository.from_legacy_db(db).update_metadata(ident, {"doi": "10.1/x"}, merge=False)
+    else:
+        db.apply_media_item_update(media_id=ident, fields={"content": "Edited. " + text})
+        if change == "rollback":
+            assert "success" in db.rollback_to_version(ident, 2)
+        elif change == "older text again":
+            api.create_document_version(db, ident, text)
+        elif change == "deleted version":
+            api.soft_delete_document_version(db, api.get_active_document_version_uuid(db, ident, 2))
+            api.create_document_version(db, ident, text)
+
+    media = navigation_core.load_navigation_document(ident, db.get_media_by_id(ident), db)
+    content = navigation_core._get_media_text(ident, media, db)
+    assert navigation_core.get_media_page_map(media, content, db) == (pages if keeps_pages else [])
+    saved = json.loads(media["_navigation_document"]["safe_metadata"] or "{}")
+    assert saved.get("page_map_source_hash") == ("a" * 64 if keeps_pages else None)
+    if change in {"new version with metadata", "metadata replaced"}:
+        assert saved["doi"] == "10.1/x"
+
+
+def edition(*titles):
+    """A PDF with one page and one bookmark for each title, and the item that an upload of it saves."""
+    import pymupdf
+
+    with pymupdf.open() as doc:
+        for title in titles:
+            doc.new_page().insert_text((72, 72), title)
+        doc.set_toc([[1, title, page] for page, title in enumerate(titles, 1)])
+        data = doc.tobytes()
+    text, pages = "", []
+    for number, title in enumerate(titles, 1):
+        start = len(text)
+        text += f"{title} text.\n\n"
+        pages.append({"page_number": number, "start_char": start, "end_char": len(text)})
+    return SimpleNamespace(data=data, text=text, digest=hashlib.sha256(data).hexdigest(), metadata={
+        "page_map": pages, "page_map_content_hash": hashlib.sha256(text.encode()).hexdigest(),
+        "page_map_source_hash": hashlib.sha256(data).hexdigest(),
+    })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names_file", [True, False], ids=["file named", "older version"])
+@pytest.mark.parametrize("change, outline_fits", [
+    ("none", True), ("new analysis", True), ("new edition", True), ("rollback", False),
+    ("rollback, first edition deleted", False), ("another original", False),
+])
+async def test_sections_come_only_from_the_file_of_the_shown_text(
+    database, monkeypatch, names_file, change, outline_fits,
+):
+    """A stored PDF's bookmarks say nothing about the text of another edition."""
+    from tldw_Server_API.app.core.Media.page_provenance import resolve_navigation_span
+
+    first, second = edition("Introduction", "Taxes"), edition("Foreword", "Introduction", "Taxes")
+    files = {"first.pdf": first.data, "second.pdf": second.data}
+
+    async def available(_path):
+        return True
+
+    async def size(path):
+        return len(files[path])
+
+    async def content_of(path):
+        return io.BytesIO(files[path])
+
+    storage = SimpleNamespace(exists=available, get_size=size, retrieve=content_of)
+    monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: storage)
+    db, ident = database("editions", media_type="pdf", content="Saved before the first upload.")
+
+    def upload(item, path):
+        metadata = item.metadata if names_file else without(item.metadata, "page_map_source_hash")
+        db.add_media_with_keywords(
+            url="https://example.test/navigation", title="Reader", media_type="pdf", content=item.text, keywords=[],
+            safe_metadata=json.dumps(metadata), source_hash=item.digest, overwrite=True,
+        )
+        add_original(item, path)
+
+    def add_original(item, path):
+        db.insert_media_file(ident, "original", path, mime_type="application/pdf", checksum=item.digest)
+
+    upload(first, "first.pdf")
+    if change == "new analysis":
+        api.create_document_version(db, ident, first.text, analysis_content="Brief")
+    elif change == "another original":
+        add_original(second, "second.pdf")
+    elif change != "none":
+        upload(second, "second.pdf")
+    if change.startswith("rollback"):
+        assert "success" in db.rollback_to_version(ident, 2)
+    if change == "rollback, first edition deleted":
+        api.soft_delete_document_version(db, api.get_active_document_version_uuid(db, ident, 2))
+
+    snapshot = await navigation_core.load_navigation_sections(ident, db)
+    shown, nodes = second if change == "new edition" else first, snapshot["nodes"]
+    assert snapshot["content"] == shown.text
+    assert len(snapshot["page_map"]) == len(shown.metadata["page_map"])
+    assert [node["source"] for node in nodes] == ["pdf_outline"] * (len(snapshot["page_map"]) if outline_fits else 0)
+    for node in nodes:
+        start, _ = resolve_navigation_span(
+            node, nodes, snapshot["page_map"], len(shown.text), content=shown.text,
+        )
+        assert shown.text[start:].startswith(f"{node['title']} text.")
+
+
+def without(metadata, *keys):
+    return {key: value for key, value in metadata.items() if key not in keys}
+
+
+def test_an_inherited_page_map_never_names_the_file_of_another_text(database):
+    db, ident = database("mixed", content="Saved before the first upload.")
+    first, second = edition("Introduction"), edition("Foreword", "Introduction")
+    api.create_document_version(
+        db, ident, first.text, safe_metadata=json.dumps(without(first.metadata, "page_map_source_hash")),
+    )
+    api.create_document_version(db, ident, second.text, safe_metadata=json.dumps(second.metadata))
+    DocumentVersionsRepository.from_legacy_db(db).update_metadata(
+        ident, {"doi": "10.1/x"}, new_version=True, content=first.text,
+    )
+    saved = json.loads(api.get_document_version(db, media_id=ident)["safe_metadata"])
+    assert saved == {**without(first.metadata, "page_map_source_hash"), "doi": "10.1/x"}
+
+
+def test_empty_latest_version_falls_back_to_the_saved_text(database):
+    db, ident = database("empty", content="The saved text.")
+    api.create_document_version(db, ident, "")
+    assert navigation_core._get_media_text(ident, db.get_media_by_id(ident), db) == "The saved text."
 
 
 @pytest.mark.integration

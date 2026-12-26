@@ -35,6 +35,19 @@ export const getActiveShareLinkCount = (
   now = Date.now()
 ): number => links.filter((link) => isShareLinkActive(link, now)).length
 
+/** Keep the visible and spoken link names distinct even when labels repeat. */
+export const getShareLinkNames = (links: ConversationShareLinkSummary[]): string[] => {
+  const counts = new Map<string, number>()
+  const prefixes = links.map(link => link.id.slice(0, 8))
+  for (const prefix of prefixes) counts.set(prefix, (counts.get(prefix) ?? 0) + 1)
+  return links.map((link, index) => {
+    const prefix = prefixes[index]
+    const identifier = counts.get(prefix) === 1 ? prefix : link.id
+    const label = link.label?.trim()
+    return label ? `${label} · ${identifier}` : identifier
+  })
+}
+
 export const sortShareLinksByCreatedDesc = (
   links: ConversationShareLinkSummary[]
 ): ConversationShareLinkSummary[] =>

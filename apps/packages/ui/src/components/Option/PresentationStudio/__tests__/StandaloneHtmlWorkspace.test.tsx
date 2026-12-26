@@ -298,7 +298,7 @@ describe("StandaloneHtmlWorkspace", () => {
       expect.objectContaining({ abortSignal: expect.any(AbortSignal) })
     )
     expect(screen.getByText("Safe outline: text only; code never runs in Studio")).toBeVisible()
-    expect(screen.getByRole("button", { name: "Save" })).toHaveClass("min-h-[44px]")
+    expect(screen.getByRole("button", { name: "Save" })).toHaveClass("min-h-11")
     expect(screen.getByRole("button", { name: "Download current draft" })).toBeVisible()
     expect(screen.getByRole("button", { name: "Back to presentations" })).toBeVisible()
     const codeTab = screen.getByRole("tab", { name: "Code" })

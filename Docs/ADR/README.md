@@ -183,6 +183,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-149](149-persona-video-packs-require-reviewed-raster-fallback.md) | Accepted | Require a reviewed raster and static fallback for each activated Persona video-pack revision. |
 | [ADR-150](150-research-workspace-study-publication.md) | Proposed | Commit native Research Study records and their replay receipts in one authenticated Workspace transaction. |
 | [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md) | Accepted | Establish WebUI `/chat` as a 3-zone adaptive workbench (1 Left Nav Rail + 1 Right Workbench Slot), retire `Casual / Pro` on `/chat`, fold `/chat/agent` and `/chat-workspace` into `/chat`, preserve offline self-hosted header/sidebar, and standardize Sidebar `Needs Attention` + `⌘K` multi-session switching. |
+| [ADR-152](152-research-citation-bound-claims-verification.md) | Proposed | Verify research claims against their cited owned passages through Claims, preserving coverage and portable findings separately from generation and reviewer decisions. |
 | [ADR-153](153-prompt-studio-reviewed-case-provenance.md) | Proposed | Save reviewed Studio cases with project-scoped version lineage and idempotent capture. |
 | [ADR-154](154-prompt-studio-held-out-bootstrap-scoring.md) | Proposed | Freeze bootstrap training and evaluation cases and recommend revisions from paired held-out results. |
 | [ADR-155](155-owner-scoped-scheduler-idempotency.md) | Proposed | Scope Scheduler admission by task owner and return the committed task ID for each SQL submission with an idempotency key. |
@@ -216,7 +217,9 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-332](332-prompt-studio-four-variant-scoring.md) | Proposed | Compare two saved versions with identical training examples in one Studio job and recommend only from complete four-way evidence. |
 | [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
+| [ADR-335](335-chat-notes-tailwind-output.md) | Proposed | Verify that named Chat and Notes color utilities generate CSS for both clients. |
 | [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
+| [ADR-358](358-moderation-matching-and-waiting-limits.md) | Accepted | Limit moderation matching to two seconds from when the child is ready, and give waiting for a slot and starting the child ten seconds of their own. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 

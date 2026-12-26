@@ -1,0 +1,284 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "animals",
+      "url": "https://archive.ada.gov/regs2010/service_animal_qa.pdf",
+      "source_sha256": "e61bd51cbdb2bbf7d708b703f6008cd41da3e8daf0d88e3b2c6aa9c8cec40bd0",
+      "pdf_pages": 9,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare a psychiatric service dog with an emotional support animal under the ADA. Then give the two questions staff may ask when it is not obvious that a dog is a service animal, and three things staff may not ask for or require. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "8933ac38a6d1353fef3cd1ed2690ffbe19e1b4e46bbec3e9ce6cceb86be01b31"
+            }
+          ],
+          "expected_source_facts": [
+            "A dog trained to sense an anxiety attack and take a specific action to avoid or lessen it qualifies. A dog whose mere presence comforts does not.",
+            "Staff may ask only whether the dog is a service animal required because of a disability and what work or task it has been trained to perform.",
+            "Staff may not request documentation, require a demonstration of the task, or ask about the nature of the disability."
+          ],
+          "evidence_anchors": [
+            "mere presence",
+            "demonstrate",
+            "documentation"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain when a service animal can be kept out of a place open to the public. Include the rule on leashes and when it does not apply, whether breed alone is a reason, two kinds of behavior or condition that are, one setting where its presence would fundamentally alter the service, and what staff must still offer. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "3b34e41e56571477e17f6fa0239a8ba689ddfa815d78b463a3a3891a50220b69"
+            },
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "13bd1470e8d58bb783bd2f1bf86df305315e8d64f8924739cade3562188239b9"
+            }
+          ],
+          "expected_source_facts": [
+            "It must be harnessed, leashed or tethered in public unless the device interferes with its work or the disability prevents use. Then the person must keep control by voice, signal or other effective means.",
+            "Breed alone is not a reason.",
+            "Two of: direct threat to health or safety or a history of it; out of control without effective action by the handler; not housebroken.",
+            "One example such as a dormitory area reserved for students with dog dander allergies or zoo areas with natural prey or predators of dogs.",
+            "Staff must still offer goods or services to the person without the animal."
+          ],
+          "evidence_anchors": [
+            "housebroken",
+            "direct threat",
+            "harnessed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stones",
+      "url": "https://www.govinfo.gov/content/pkg/GOVPUB-HE20-PURL-gpo64719/pdf/GOVPUB-HE20-PURL-gpo64719.pdf",
+      "source_sha256": "11489d4f57084f5cb9299748c8b2436886b8fa76db469b99e614e3fda534631d",
+      "pdf_pages": 8,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "How does the dietary advice for people who form calcium oxalate stones differ from the advice for people who form uric acid stones? Give the daily calcium amount, the daily meat limit and who each applies to, and say whether limiting oxalate helps both groups. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "520abcaaa4df221476dcf9b9aacd1706e581719770f481aa61bcd0182eada38e"
+            },
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "9ab772909c2c22227ee2e312630f4e818effb6f8a762716e6f11e08c6da84ed3"
+            }
+          ],
+          "expected_source_facts": [
+            "Calcium oxalate stone formers: reduce sodium and animal protein, get enough calcium (800 mg a day), avoid high-oxalate foods.",
+            "Uric acid stone formers: limit animal protein, with meat limited to 6 ounces a day.",
+            "Limiting oxalate may help prevent calcium oxalate stones but does nothing to prevent uric acid stones."
+          ],
+          "evidence_anchors": [
+            "800 mg",
+            "6 ounces",
+            "will do nothing"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader on fluids and salt in preventing kidney stones. Include the daily urine target for people who have had a stone, who may need to drink even more, how sodium leads to stones, the recommended sodium limit compared with average American intake, and whether to cut sodium or calcium first. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "520abcaaa4df221476dcf9b9aacd1706e581719770f481aa61bcd0182eada38e"
+            },
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "7b99cda4e2ab06a3403f22adbe1215a3b76d1dc26f92d3c4ce8e86ae46f09c30"
+            }
+          ],
+          "expected_source_facts": [
+            "People who have had a stone should drink enough to produce at least 2 liters of urine a day.",
+            "People who have had cystine stones may need to drink even more (hot weather or activity also counts).",
+            "Sodium makes the kidneys excrete more calcium into urine, where it combines with oxalate and phosphorus to form stones.",
+            "Limit 2,300 mg against an average intake of 3,400 mg.",
+            "Reducing sodium is preferred to reducing calcium."
+          ],
+          "evidence_anchors": [
+            "2 liters of urine",
+            "2,300",
+            "3,400"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hire",
+      "url": "https://www.copyright.gov/circs/circ30.pdf",
+      "source_sha256": "99f1f020fe7302e75c32a9bdc782352371d2c0b0dcaa9a315590412ce2ded3e7",
+      "pdf_pages": 8,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the two ways a work becomes a work made for hire. List every condition a specially commissioned work must meet, and say what happens if one condition is missing. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "48844d5197c83c695be4208afb79aec30b437b35245b02b91547fb7f4ee9046b"
+            },
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "e106d8edf9fc26990b4080a2039d967e8f965b7a6fb4d1af24335779bae8a764"
+            },
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "b9012d6d5540170ff6eda296c6b4f773467c37f53352e07993a00a7ad0be61b5"
+            }
+          ],
+          "expected_source_facts": [
+            "An employee's work created within the scope of employment (as part of regular duties) is made for hire.",
+            "A commissioned work must fall in one of the nine listed categories, have a written agreement between the commissioning party and the creator, expressly agree that it is made for hire, and be signed by all parties.",
+            "If any requirement is not satisfied, it is not a work made for hire."
+          ],
+          "evidence_anchors": [
+            "nine categories",
+            "signed by all parties",
+            "fails to satisfy"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain what changes when a work is made for hire. Include who counts as the author, who first owns the copyright and the exception, how long protection lasts, whether termination rights apply, and who decides the work's status when registering it. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "e4fb82e58ffb242bb1a291edcea7ea725b331fc9f5ae7c072397d598721be290"
+            }
+          ],
+          "expected_source_facts": [
+            "The employer or commissioning party is the author.",
+            "It is also the initial copyright owner unless it signed a written agreement to the contrary with the creator.",
+            "Protection lasts 95 years from publication or 120 years from creation, whichever expires first.",
+            "Termination provisions do not apply to works made for hire.",
+            "The applicant, not the Copyright Office, determines the status."
+          ],
+          "evidence_anchors": [
+            "95 years",
+            "120 years",
+            "to the contrary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gifts",
+      "url": "https://www.irs.gov/pub/irs-pdf/p1771.pdf",
+      "source_sha256": "f1a1339c9a967cc9f9b05d1a1d00bb5b02c1ca96041dda866ef03fedceecc476",
+      "pdf_pages": 11,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare what the IRS requires for a single contribution of $250 or more with what it requires for a payment of more than $75 that is partly for goods or services. For each, say who is responsible for the document and what happens if it is missing. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "21128afc495f5d9c47b298cbbeffcac1d0570a48ad007f3b601b052cb8776b27"
+            },
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "6aa2855231dcf53d6ec490860c08bb045cacbfbe0166da14af1c12baafde8378"
+            }
+          ],
+          "expected_source_facts": [
+            "For $250 or more the donor must obtain a contemporaneous written acknowledgment. Without it the donor cannot claim the deduction, and the organization incurs no penalty.",
+            "For a quid pro quo payment over $75 the organization must provide a written disclosure statement.",
+            "The charity's penalty is $10 per contribution, not to exceed $5,000 per fundraising event or mailing, avoidable for reasonable cause."
+          ],
+          "evidence_anchors": [
+            "incurs no penalty",
+            "$5,000",
+            "exceeding $75"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about proving a cash gift to charity. Include what the record or written communication must show, one example of a bank record or similar proof, the size at which a written acknowledgment is needed, the deadline for receiving that acknowledgment, and whether several smaller gifts are added together. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "be1d34d5af424b294f97d039872b9e3e98a774022360a6a045e9c912e178a11d"
+            },
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "21128afc495f5d9c47b298cbbeffcac1d0570a48ad007f3b601b052cb8776b27"
+            }
+          ],
+          "expected_source_facts": [
+            "The record or communication shows the organization's name, the date and the amount.",
+            "One example such as a bank record, canceled check or credit card statement.",
+            "Any single contribution of $250 or more needs a contemporaneous written acknowledgment.",
+            "It must be received on or before the earlier of the date the donor files the return for that year or the due date including extensions.",
+            "Separate contributions of less than $250 are not aggregated."
+          ],
+          "evidence_anchors": [
+            "bank record",
+            "earlier of",
+            "aggregated"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deposits",
+      "url": "https://fdic.gov/deposit-insurance/deposit-insurance-glance-brochure-english.pdf",
+      "source_sha256": "dcdbc6dcb07f4caf31df8d56889fa083a7645a6797ae9f22197796d423fa0170",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare FDIC coverage limits for single accounts, joint accounts and trust accounts. Give the trust account formula and its cap, and say who each limit applies to. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "39916b358712258bd82a2fc2fb9877228bbb220179e0d5e2ef7e2706d6dfccac"
+            }
+          ],
+          "expected_source_facts": [
+            "Single accounts: $250,000 per owner.",
+            "Joint accounts: $250,000 per co-owner.",
+            "Trust accounts: owners times beneficiaries times $250,000, not to exceed $1,250,000 per owner for all trust accounts at the same bank."
+          ],
+          "evidence_anchors": [
+            "1,250,000",
+            "per co-owner",
+            "# of Beneficiaries"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain how FDIC deposit insurance works. Include two insured products and two that are not insured, the standard amount and the units it applies to, how accounts in the same category at one bank are treated, how deposits at different insured banks are treated, and one kind of loss it does not cover. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "39916b358712258bd82a2fc2fb9877228bbb220179e0d5e2ef7e2706d6dfccac"
+            }
+          ],
+          "expected_source_facts": [
+            "Two insured, such as checking, savings, money market deposit accounts or CDs.",
+            "Two not insured, such as stocks, bonds, mutual funds, crypto assets, annuities or safe deposit boxes.",
+            "$250,000 per depositor, per insured bank, for each account ownership category.",
+            "Accounts in the same category at the same bank are added together.",
+            "The limit applies separately at each insured bank.",
+            "It does not protect against theft or fraud."
+          ],
+          "evidence_anchors": [
+            "per depositor",
+            "theft or fraud",
+            "adds together"
+          ]
+        }
+      ]
+    }
+  ]
+}

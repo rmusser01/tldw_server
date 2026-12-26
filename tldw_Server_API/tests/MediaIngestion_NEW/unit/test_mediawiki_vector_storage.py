@@ -125,3 +125,41 @@ def test_process_single_item_uses_request_user_for_vectors(monkeypatch):
 
     assert result["status"] == "Success"
     assert FakeManager.user_ids == ["request-user-42"]
+
+
+def test_chunks_too_long_for_a_local_model_are_split_before_embedding(monkeypatch):
+    """The local model refuses long text. One long chunk must not stop the import or lose its page's vectors."""
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+    from tldw_Server_API.app.core.Embeddings.input_limits import split_chunks_to_token_budget, validate_token_budget
+
+    class Words:
+        model_max_length = 8
+
+        def encode(self, text, **_kwargs):
+            return text.split()
+
+    def embed(texts, *_args, **_kwargs):
+        validate_token_budget(texts, Words(), 8)
+        return [[0.1, 0.2] for _ in texts]
+
+    stored: dict[str, Any] = {}
+
+    class Manager:
+        def store_in_chroma(self, **kwargs):
+            stored.update(kwargs)
+
+    monkeypatch.setattr(mediawiki, "create_embeddings_batch_blocking", embed)
+    monkeypatch.setattr(Embeddings_Create, "refine_hf_embedding_chunks",
+                        lambda chunks, *_args: split_chunks_to_token_budget(chunks, Words(), 8))
+    texts = ["short text", "one two three four five six seven eight nine ten eleven twelve"]
+
+    ok, message = mediawiki._store_mediawiki_chunks_in_vector_db(
+        chunks=[{"text": text, "metadata": {"section": "Law"}} for text in texts], media_id=1, title="Page",
+        wiki_name="wiki", page_id=1, revision_id=1, api_name_vector_db="huggingface:org/local-model",
+        api_key_vector_db=None, chroma_manager=Manager(),
+    )
+
+    assert ok, message
+    assert "".join(stored["texts"]) == "".join(texts) and len(stored["texts"]) > 2
+    assert len(set(stored["ids"])) == len(stored["texts"]) == len(stored["embeddings"])
+    assert {row["section"] for row in stored["metadatas"]} == {"Law"}

@@ -66,7 +66,15 @@ async def test_notebook_and_stable_request_order_across_batches(tmp_path, monkey
 
 
 @pytest.mark.parametrize(
-    "alpha,limit,expected", [(0.5, 1, ["z"]), (0.5, 4, ["z", "a", "y", "b"]), (0.9, 2, ["a", "b"])]
+    "alpha,limit,expected",
+    [
+        (0.5, 1, ["z"]),
+        (0.5, 4, ["z", "a", "y", "b"]),
+        # With two slots, preserve the leader of each nonzero lane in weighted order.
+        (0.9, 2, ["a", "z"]),
+        (0.9, 3, ["a", "b", "z"]),
+        (1.0, 2, ["a", "b"]),
+    ],
 )
 def test_hybrid_ties_use_fts_then_vector_input_order(alpha, limit, expected):
     retriever = MediaDBRetriever.__new__(MediaDBRetriever)

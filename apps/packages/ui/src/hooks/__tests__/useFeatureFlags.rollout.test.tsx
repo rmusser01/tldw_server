@@ -117,3 +117,33 @@ describe("useFeatureFlag rollout controls", () => {
     expect(result.current[0]).toBe(true)
   })
 })
+
+it("keeps the workspace list density trial off by default", () => {
+  useStorageMock.mockImplementation((_key: string, fallback: unknown) => [fallback, vi.fn()])
+  const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_LIST_DENSITY))
+  expect(result.current[0]).toBe(false)
+})
+
+it("keeps the shared save detail trial off by default", () => {
+  useStorageMock.mockImplementation((_key: string, fallback: unknown) => [fallback, vi.fn()])
+  const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_SAVE_DETAILS))
+  expect(result.current[0]).toBe(false)
+})
+
+it("keeps the shared title trial off by default", () => {
+  useStorageMock.mockImplementation((_key: string, fallback: unknown) => [fallback, vi.fn()])
+  const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_TITLE))
+  expect(result.current[0]).toBe(false)
+})
+
+it("keeps the shared New menu trial off by default", () => {
+  useStorageMock.mockImplementation((_key: string, fallback: unknown) => [fallback, vi.fn()])
+  const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_NEW_MENU))
+  expect(result.current[0]).toBe(false)
+})
+
+it("keeps the workspace filter chips trial off by default", () => {
+  useStorageMock.mockImplementation((_key: string, fallback: unknown) => [fallback, vi.fn()])
+  const { result } = renderHook(() => useFeatureFlag(FEATURE_FLAGS.WORKSPACE_FILTER_CHIPS))
+  expect(result.current[0]).toBe(false)
+})

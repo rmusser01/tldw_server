@@ -1,4 +1,5 @@
 import { updateImageEventSyncMetadataForPayload } from "./useImageEventSync"
+import { useGreetingHistorySync } from "./useGreetingHistorySync"
 import { captureRoleplayDraft, isSavedRoleplayConversation, shouldResumeRoleplay } from "@/hooks/chat/roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate, HistoryEditAndSendBoundary, HistoryRegenerateBoundary } from "@/types/chat-modes"
 import { isStoppedNativeSettingsRead, NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, nativeHistoryFailureSourceGuard, nativeSettingsDraftRestoreGuard } from "./native-character-preflight"
@@ -6,11 +7,12 @@ import { createContinueSavedReply, reportContinueRequestFailure, savedReplyActio
 import { captureChatDraftSource } from "./chat-draft-transition"
 import { bindActorSceneAfterLoad, captureActorSceneSend, type ActorSceneSend } from "./actor-scene-source"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
-import { describeChatRequestError, describeChatRequestScopeChange } from "@/utils/server-error-message"
+import { describeChatRequestError, describeChatRequestScopeChange, describeServerBranchFailure } from "@/utils/server-error-message"
 import type { GreetingSeed } from "@/utils/character-greetings"
 import {
   captureLocalMutationOwner,
   createSelectedForkAction,
+  getBranchImagesBase64,
   getCompareBranchBoundaryId,
   withDetachedHistoryResponse
 } from "@/hooks/chat/chat-action-utils"
@@ -31,13 +33,8 @@ import {
   generateID,
   saveHistory,
   saveMessage,
-  updateHistory,
   updateMessage,
   updateMessageById,
-  formatToChatHistory,
-  formatToMessage,
-  getSessionFiles,
-  getPromptById,
   updateLastUsedModel,
   updateLastUsedPrompt,
   updateChatHistoryCreatedAt,
@@ -78,7 +75,7 @@ import {
 } from "@/hooks/handlers/messageHandlers"
 import { type UploadedFile } from "@/db/dexie/types"
 import type { HistoryTurnRecoveryEntry } from "@/services/history-turn-keep"
-import { buildAssistantErrorContent, decodeChatErrorPayload } from "@/utils/chat-error-message"
+import { decodeChatErrorPayload } from "@/utils/chat-error-message"
 import { dispatchChatRouteReplacement } from "@/utils/character-chat-mode-intent"
 import { buildCharacterChatAssistantErrorContent, formatCharacterChatFailureToast, formatNativeCharacterFailureToast } from "./useCharacterChatMode"
 import { detectCharacterMood } from "@/utils/character-mood"
@@ -133,7 +130,6 @@ import { syncChatSettingsForServerChat } from "@/services/chat-settings"
 import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { validateCachedServerChatId } from "@/store/workspace-sync-contract"
-import { trackCompareMetric } from "@/utils/compare-metrics"
 import { MAX_COMPARE_MODELS } from "@/hooks/chat/compare-constants"
 import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord"
 import { createCharacterEmoteStream } from "@/hooks/chat/character-emote-stream"
@@ -1866,7 +1862,6 @@ export const useChatActions = ({
       setServerChatTitle,
       setServerChatTopic,
       setServerChatVersion,
-      scope,
       temporaryChat
     ]
   )
@@ -3395,27 +3390,18 @@ export const useChatActions = ({
       items.filter((message) => shouldIncludeMessageForModel(message, modelId))
     )
 
-  const refreshHistoryFromMessages = React.useCallback(() => {
-    const next = buildHistoryFromMessages(messagesRef.current)
-    setHistory(next)
-  }, [buildHistoryFromMessages, setHistory])
+  const refreshHistoryFromMessages = useGreetingHistorySync(
+    messagesRef, greetingEnabled, buildHistoryFromMessages, setHistory
+  )
 
   const extractContinuationDraft = React.useCallback(
     (fullText: string, priorText: string): string => {
       const trimmedFull = fullText.trim()
-      if (!trimmedFull) return ""
-      const trimmedPrior = priorText.trim()
-      if (!trimmedPrior) return trimmedFull
-      if (!fullText.startsWith(priorText)) return trimmedFull
-      const appended = fullText.slice(priorText.length).trim()
-      return appended || trimmedFull
+      if (!trimmedFull || !priorText.trim() || !fullText.startsWith(priorText)) return trimmedFull
+      return fullText.slice(priorText.length).trim() || trimmedFull
     },
     []
   )
-
-  React.useEffect(() => {
-    refreshHistoryFromMessages()
-  }, [greetingEnabled, refreshHistoryFromMessages])
 
   const validateBeforeSubmitFn = () => {
     const effectiveSelectedModel = getEffectiveSelectedModel()
@@ -3440,7 +3426,7 @@ export const useChatActions = ({
           message: t("error"),
           description: t(
             "playground:composer.compareMaxModels",
-            "You can compare up to {{limit}} models per turn.",
+            "You can compare up to {{limit}} models per message.",
             { limit: maxModels }
           )
         })
@@ -3453,6 +3439,7 @@ export const useChatActions = ({
 
   const submitResponse = async ({
     message,
+    ragQuery,
     image,
     isRegenerate = false,
     messages: chatHistory,
@@ -3496,6 +3483,7 @@ export const useChatActions = ({
     documentLocalOnly = documentBrowserOnly
   }: {
     message: string
+    ragQuery?: string
     image: string
     isRegenerate?: boolean
     isContinue?: boolean
@@ -4331,6 +4319,8 @@ export const useChatActions = ({
         sdkViewIsCurrent = workspaceServerChat.viewIsCurrent
         const ragModeParamsWithSnapshot = {
           ...chatModeParamsWithRegen,
+          claimVerificationWorkspaceId: scope?.type === "workspace" ? scope.workspaceId : undefined,
+          ragQuery,
           ...alternateHistoryParams,
           actorScene: workspaceServerChat.sceneSend.scene,
           actorSceneSend: workspaceServerChat.sceneSend,
@@ -4751,7 +4741,7 @@ export const useChatActions = ({
               message: t("error"),
               description: t(
                 "playground:composer.compareMaxModelsTrimmed",
-                "Compare is limited to {{limit}} models per turn. Using the first {{limit}} selected models.",
+                "You selected more than {{limit}} models. Only the first {{limit}} will receive this message.",
                 { count: maxModels, limit: maxModels }
               )
             })
@@ -5290,6 +5280,7 @@ export const useChatActions = ({
       if (!actorSceneSend.isCurrent()) throw new Error("actor_settings_scope_changed")
       const enhancedChatModeParams = {
         ...chatModeParams,
+        claimVerificationWorkspaceId: scope?.type === "workspace" ? scope.workspaceId : undefined,
         uploadedFiles: uploadedFiles,
         servicePromptSnapshot: replyServicePromptSnapshot
       }
@@ -5484,6 +5475,7 @@ export const useChatActions = ({
     let expectedRestore = session.restoreRevision
     let expectedHistoryId = draft.historyId
     let expectedServerId = draft.serverChatId
+    let branchStage: "source" | "create" | "copy" = "source"
     let ownsPublication = false
     let retired = false
     let owner: ServicePromptSnapshot | undefined
@@ -5539,6 +5531,7 @@ export const useChatActions = ({
       state = normalizeConversationState(source?.state ?? sourceCompat.conversation_state ?? state)
       if (characterId === null || characterId === undefined) throw new Error("Cannot branch server chat without character_id")
       const base = (title || (serverChatTopic || "").trim() || "Extension chat").slice(0, 60)
+      branchStage = "create"
       const created = await tldwClient.createChat({
         title: `${base} [${serverChatId.slice(0, 8)}] · msg #${index + 1}`,
         parent_conversation_id: serverChatId,
@@ -5553,18 +5546,14 @@ export const useChatActions = ({
       const createdCompat = created as typeof created & { chat_id?: string; conversation_state?: string }
       const chatId = String(created?.id ?? createdCompat.chat_id ?? "")
       if (!chatId) throw new Error("Failed to create server branch chat")
+      branchStage = "copy"
       invalidateServerChatHistory()
       const copiedMessages: Message[] = []
       const copiedIds = new Map<string, string>()
       for (const original of prefix) {
         const role = original.role ?? (original.name === "System" ? "system" : original.isBot ? "assistant" : "user")
         const content = original.message || ""
-        const rawImages = (original.images ?? []).filter(
-          (img): img is string => typeof img === "string" && img.trim().length > 0
-        )
-        const imagesBase64 = rawImages.map((img) =>
-          img.includes(",") ? img.slice(img.indexOf(",") + 1) : img
-        )
+        const imagesBase64 = getBranchImagesBase64(original.images)
         const imageBase64 = imagesBase64[0] || ""
         if (!content.trim() && !imageBase64) continue
         const parentId = original.parentMessageId ? copiedIds.get(original.parentMessageId) : undefined
@@ -5661,9 +5650,9 @@ export const useChatActions = ({
       if (!publish(() => setHistory(snapshot))) return null
       return { chatId, historyId: branchHistoryId, messages: copiedMessages,
         actorSceneSend: Object.freeze({ ...originalScene, isCurrent, commandIsCurrent: isCurrent }), assertCurrent }
-    } catch {
+    } catch (error) {
       if (!isCurrent()) return null
-      notification.error({ message: "Branch failed", description: "Unable to create a branched server chat. Check your server connection and try again." })
+      notification.error(describeServerBranchFailure(branchStage, error, t))
       return null
     } finally {
       owner?.release()
@@ -6027,7 +6016,7 @@ export const useChatActions = ({
       historySelection,
       handler,
       historyId,
-      notification
+      open ? notification : undefined
     )(boundaryId, { model_id: modelId, cluster_id: clusterId })
   }
 

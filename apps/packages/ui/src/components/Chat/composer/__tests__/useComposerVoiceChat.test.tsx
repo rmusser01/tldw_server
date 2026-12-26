@@ -9,6 +9,24 @@ import type { DictationToggleIntent } from "@/hooks/useDictationStrategy"
 // replace each primitive with a controllable fake and assert the wiring.
 // ---------------------------------------------------------------------------
 
+const noticeError = vi.hoisted(() => vi.fn())
+vi.mock("@/hooks/useAntdNotification", () => ({
+  useAntdNotification: () => ({ error: noticeError })
+}))
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (_key: string, fallback: string | { defaultValue: string }) =>
+      typeof fallback === "string" ? fallback : fallback.defaultValue
+  })
+}))
+
+type BrowserOptions = {
+  autoStop?: boolean
+  autoStopTimeout?: number
+  onEnd?: (canSubmit: boolean) => void
+  onError?: (event: Event) => void
+}
+
 const speechRecognitionState = {
   transcript: "",
   isListening: false,
@@ -17,13 +35,13 @@ const speechRecognitionState = {
   stop: vi.fn(),
   supported: true,
   capturedOptions: undefined as
-    | { autoStop?: boolean; autoStopTimeout?: number; onEnd?: () => void | Promise<void> }
+    | BrowserOptions
     | undefined
 }
 
 vi.mock("@/hooks/useSpeechRecognition", () => ({
   useSpeechRecognition: (
-    options?: { autoStop?: boolean; autoStopTimeout?: number; onEnd?: () => void | Promise<void> }
+    options?: BrowserOptions
   ) => {
     speechRecognitionState.capturedOptions = options
     return {
@@ -129,6 +147,7 @@ vi.mock("@/utils/dictation-diagnostics", () => ({
 }))
 
 // Imported after mocks so the mocks bind to the right module paths.
+import { appendDictationTranscript, type DictationSession } from "../utils"
 import { useComposerVoiceChat } from "../hooks/useComposerVoiceChat"
 
 const SAMPLE_STT_SETTINGS = {
@@ -272,7 +291,30 @@ describe("useComposerVoiceChat", () => {
 
     renderHook(() => useComposerVoiceChat(baseOptions({ onTranscript })))
 
-    expect(onTranscript).toHaveBeenCalledWith("partial text")
+    expect(onTranscript).toHaveBeenCalledWith("partial text", expect.any(Object))
+  })
+
+  it("writes interim browser dictation once, and starts a new dictation after the text", () => {
+    speechRecognitionState.isListening = true
+    const { result, rerender } = renderHook(() => {
+      const [text, setText] = React.useState("Please")
+      const voice = useComposerVoiceChat(baseOptions({
+        onTranscript: (heard: string, session?: DictationSession) => setText(appendDictationTranscript(text, heard, session))
+      }))
+      return { text, voice }
+    })
+    const say = (heard: string) => {
+      speechRecognitionState.transcript = heard
+      rerender()
+    }
+    act(() => result.current.voice.startBrowserDictation())
+    say("turn")
+    say("turn left")
+    expect(result.current.text).toBe("Please turn left")
+    act(() => result.current.voice.startBrowserDictation())
+    say("")
+    say("now")
+    expect(result.current.text).toBe("Please turn left now")
   })
 
   it("wires server dictation success/error bridges through the dictation strategy", () => {
@@ -364,6 +406,22 @@ describe("useComposerVoiceChat", () => {
     expect(serverDictationState.startServerDictation).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ["not-allowed", "Allow microphone access"],
+    ["audio-capture", "Check the microphone"],
+    ["no-speech", "Speak into the microphone"],
+    ["network", "Check your network connection"]
+  ])("shows safe recovery for browser %s errors", (error, guidance) => {
+    renderHook(() => useComposerVoiceChat(baseOptions()))
+    speechRecognitionState.capturedOptions!.onError!(
+      Object.assign(new Event("error"), { error, message: "private diagnostic" })
+    )
+    expect(noticeError).toHaveBeenLastCalledWith(expect.objectContaining({
+      description: expect.stringContaining(guidance)
+    }))
+    expect(noticeError.mock.calls.at(-1)?.[0].description).not.toContain("private diagnostic")
+  })
+
   it("invokes onAutoSubmit through the speech-recognition onEnd hook when autoSubmit is enabled", async () => {
     const onAutoSubmit = vi.fn()
     renderHook(() =>
@@ -381,7 +439,9 @@ describe("useComposerVoiceChat", () => {
     expect(speechRecognitionState.capturedOptions?.autoStopTimeout).toBe(1500)
 
     await act(async () => {
-      await speechRecognitionState.capturedOptions!.onEnd!()
+      speechRecognitionState.capturedOptions!.onEnd!(false)
+      expect(onAutoSubmit).not.toHaveBeenCalled()
+      speechRecognitionState.capturedOptions!.onEnd!(true)
     })
     expect(onAutoSubmit).toHaveBeenCalledTimes(1)
   })

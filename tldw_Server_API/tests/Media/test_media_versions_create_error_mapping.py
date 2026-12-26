@@ -211,6 +211,8 @@ async def test_create_version_requires_the_analyzed_source(monkeypatch, changed)
     monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.check_media_exists", lambda *_args, **_kwargs: True)
     read_text = Mock(return_value=text)
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.media_analysis.read_saved_media_text", read_text)
+    latest_version = Mock(return_value=None)
+    monkeypatch.setattr(media_versions_endpoint, "get_document_version", latest_version)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.DB_Management.media_db.api.get_full_media_details_rich",
         lambda **_kwargs: {
@@ -237,6 +239,7 @@ async def test_create_version_requires_the_analyzed_source(monkeypatch, changed)
         with pytest.raises(HTTPException) as error:
             await request
         assert error.value.status_code == 409
+        latest_version.assert_not_called()
         read_text.assert_called_once_with(db, 42, owner_user_id=1, for_update=True)
         db.create_document_version.assert_not_called()
         return

@@ -9,7 +9,7 @@ import { useQASearch } from "../useQASearch"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key
+    t: (_key: string, fallback?: string | { defaultValue: string }) => typeof fallback === "object" ? fallback.defaultValue : fallback ?? _key
   })
 }))
 
@@ -37,6 +37,7 @@ describe("useQASearch", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(tldwClient.ragSearch).mockReset()
     vi.mocked(tldwClient.initialize).mockResolvedValue(undefined)
     vi.mocked(buildRagSearchRequest).mockImplementation((settings) => ({
       query: settings.query || "default query",
@@ -239,6 +240,68 @@ describe("useQASearch", () => {
     expect(result.current.response).toBeNull()
     expect(result.current.timedOut).toBe(false)
     expect(result.current.loading).toBe(false)
+  })
+
+  it("distinguishes a failed request from a successful search with no matches", async () => {
+    vi.mocked(tldwClient.ragSearch)
+      .mockRejectedValueOnce({ status: 401, detail: "private details" })
+      .mockResolvedValueOnce({ documents: [] })
+    const { result } = createHook()
+    await act(() => result.current.runQASearch())
+    expect(result.current.searchError).toBe(
+      "Could not search Knowledge. Sign in again or check your API key in Settings."
+    )
+    await act(() => result.current.runQASearch())
+    expect(result.current.searchError).toBeNull()
+    expect(result.current.response?.documents).toEqual([])
+  })
+
+  it.each([
+    "request_config_scope_changed",
+    { detail: { code: "request_config_scope_changed" } }
+  ])("maps a rejected scope change to recovery copy (%j)", async error => {
+    vi.mocked(tldwClient.ragSearch).mockRejectedValueOnce(error)
+    const { result } = createHook()
+    await act(() => result.current.runQASearch())
+    expect(result.current.searchError).toContain("The active server or account changed.")
+  })
+
+  it("keeps the searched sources after an answer error response or rejection", async () => {
+    vi.mocked(tldwClient.ragSearch)
+      .mockResolvedValueOnce({ documents: [{ content: "Original" }] })
+      .mockResolvedValueOnce({ errors: ["private detail", "request_config_scope_changed"] })
+      .mockRejectedValueOnce({ status: 429 })
+    const { result } = createHook()
+    await act(() => result.current.runQASearch())
+    const original = result.current.response
+    await act(() => result.current.generateAnswer())
+    expect(result.current.response).toBe(original)
+    expect(result.current.answerError).toContain("The active server or account changed.")
+    await act(() => result.current.generateAnswer())
+    expect(result.current.response).toBe(original)
+    expect(result.current.answerError).toContain("Wait a moment and try again.")
+  })
+
+  it("reports unsupported and rejected clipboard writes to the feedback control", async () => {
+    const doc = { content: "Source text" }
+    vi.mocked(tldwClient.ragSearch).mockResolvedValue({
+      generated_answer: "Answer", documents: [doc]
+    })
+    const { result } = createHook("question")
+    await act(async () => { await result.current.runQASearch() })
+    const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+    try {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined })
+      await expect(result.current.copyAnswer()).rejects.toThrow("Clipboard access")
+      await expect(result.current.copyChunk(doc)).rejects.toThrow("Clipboard access")
+      const writeText = vi.fn().mockRejectedValue(new Error("Denied"))
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+      await expect(result.current.copyAnswer()).rejects.toThrow("Denied")
+      await expect(result.current.copyChunk(doc)).rejects.toThrow("Denied")
+    } finally {
+      if (previous) Object.defineProperty(navigator, "clipboard", previous)
+      else Reflect.deleteProperty(navigator, "clipboard")
+    }
   })
 
   it("supports answer and chunk actions (copy/insert/pin)", async () => {

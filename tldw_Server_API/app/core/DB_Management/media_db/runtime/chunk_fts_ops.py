@@ -37,8 +37,12 @@ _CHUNK_DDL = (
 )
 
 
-def _needs_rebuild(conn: sqlite3.Connection) -> bool:
-    """Probe indexed documents, since external-content reads see all source rows."""
+def _needs_rebuild(conn: sqlite3.Connection, installed: bool) -> bool:
+    """Probe indexed documents, since external-content reads see all source rows.
+
+    Without triggers, rows written after the last rebuild are missing beside indexed ones.
+    So one hit proves nothing until the triggers are installed.
+    """
     # This single-column FTS5 index keeps the default columnsize setting.
     # A zero token count is encoded as one zero byte in the docsize table.
     posting = conn.execute(
@@ -47,7 +51,7 @@ def _needs_rebuild(conn: sqlite3.Connection) -> bool:
                SELECT 1 FROM UnvectorizedMediaChunks WHERE id = d.id AND deleted = 0
            ) LIMIT 1"""
     ).fetchone()
-    if posting:
+    if posting and installed:
         return False
     # Already indexed punctuation-only rows should not cause another rebuild.
     missing = conn.execute(
@@ -74,7 +78,7 @@ def ensure_sqlite_chunk_fts(db: Any, conn: sqlite3.Connection) -> None:
         # Supported older stores can omit the source table entirely.
         return
     installed = len(objects) == len(_CHUNK_DDL) + 1
-    if installed and not _needs_rebuild(conn):
+    if installed and not _needs_rebuild(conn, installed):
         return
 
     with db.backend.transaction(connection=conn):
@@ -82,7 +86,7 @@ def ensure_sqlite_chunk_fts(db: Any, conn: sqlite3.Connection) -> None:
             for statement in _CHUNK_DDL:
                 conn.execute(statement)
         # A competing opener can populate the index while we wait for the writer.
-        if _needs_rebuild(conn):
+        if _needs_rebuild(conn, installed):
             conn.execute("INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('rebuild')")
 
 

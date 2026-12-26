@@ -1024,5 +1024,7 @@ async def test_direct_media_retriever_keeps_legacy_embedding_provider_failure(mo
     retriever.user_id = "42"
     retriever.config = dr.RetrievalConfig(max_results=3, use_vector=True, use_fts=False)
     retriever.credential_runtime = None
+    retriever.vector_warnings = set()
 
     assert await retriever._retrieve_vector("alpha", index_namespace="legacy-index") == []
+    assert retriever.vector_warnings == {"unavailable"}

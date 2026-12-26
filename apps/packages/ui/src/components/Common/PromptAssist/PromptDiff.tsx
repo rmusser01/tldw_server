@@ -94,7 +94,7 @@ export function PromptDiff({ original, candidate }: PromptDiffProps) {
             "common:promptAssist.plainCandidateLabel",
             "Plain improved prompt candidate"
           )}
-          className="min-h-48 w-full resize-y rounded-md border border-border bg-surface p-3 font-mono text-sm"
+          className="min-h-48 w-full resize-y rounded-lg border border-border bg-surface p-3 font-mono text-sm"
           readOnly
           value={candidate}
         />

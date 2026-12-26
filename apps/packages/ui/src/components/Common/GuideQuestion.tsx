@@ -16,7 +16,7 @@ export function GuideQuestion({ onStart }: Props) {
       <button
         type="button"
         aria-expanded={expanded}
-        className="min-h-9 text-sm font-medium text-primary"
+        className="min-h-10 text-sm font-medium text-primary"
         onClick={() => setExpanded(!expanded)}
       >
         {t("guide.ask", "Ask about this page")}
@@ -115,7 +115,7 @@ function QuestionForm({ onStart }: Props) {
           readOnly={pending}
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          className="mt-1 block min-h-11 w-full rounded-md border border-border bg-bg px-3 text-text"
+          className="mt-1 block min-h-11 w-full rounded-lg border border-border bg-bg px-3 text-text"
         />
       </label>
       <p className="break-words text-xs text-text-muted">
@@ -154,7 +154,7 @@ function QuestionForm({ onStart }: Props) {
         <button
           type="submit"
           disabled={!question.trim()}
-          className="min-h-10 rounded-md bg-primary px-3 text-primary-foreground disabled:opacity-50"
+          className="min-h-10 rounded-lg bg-primary px-3 text-primary-foreground disabled:opacity-50"
         >
           {t("guide.submit", "Ask guide")}
         </button>

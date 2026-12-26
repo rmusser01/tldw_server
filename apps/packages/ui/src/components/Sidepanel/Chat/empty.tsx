@@ -275,7 +275,7 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
 
         {/* Quick tips for first-time users */}
         {!hasCompletedFirstRun && (
-          <div className="text-center text-label text-text-muted">
+          <div className="text-center text-caption text-text-muted">
             {t(
               "sidepanel:firstRun.quickTip",
               "Need help? Check our docs or try demo mode.",
@@ -318,7 +318,7 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
         <button
           type="button"
           data-testid="chat-suggestion-1"
-          className="group flex w-full items-center gap-3 rounded-2xl border border-border/70 bg-surface px-3 py-2 text-left transition-colors hover:border-primary/40 hover:bg-surface2"
+          className="group flex w-full items-center gap-3 rounded-lg border border-border/70 bg-surface px-3 py-2 text-left transition-colors hover:border-primary/40 hover:bg-surface2"
           title={t(
             "sidepanel:emptyChat.examplePrompt1",
             '"Summarize this page"',
@@ -340,7 +340,7 @@ export const EmptySidePanel = ({ inputRef }: EmptySidePanelProps) => {
         <button
           type="button"
           data-testid="chat-suggestion-2"
-          className="group flex w-full items-center gap-3 rounded-2xl border border-border/70 bg-surface px-3 py-2 text-left transition-colors hover:border-primary/40 hover:bg-surface2"
+          className="group flex w-full items-center gap-3 rounded-lg border border-border/70 bg-surface px-3 py-2 text-left transition-colors hover:border-primary/40 hover:bg-surface2"
           title={t(
             "sidepanel:emptyChat.examplePrompt2",
             '"What are the key points?"',

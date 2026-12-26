@@ -1958,7 +1958,7 @@ describe("Playground coordinator integration", () => {
     useStoreMessageOption.setState({ serverChatId: "robot", historyId: null, messages: [], history: [], serverChatMetaLoaded: true, serverChatCharacterId: 5, serverChatAssistantKind: "character", serverChatAssistantId: "5", temporaryChat: false, streaming: false, isProcessing: false })
     const view = render(<App><CharacterSelect /></App>)
     try {
-      fireEvent.click(await screen.findByRole("button", { name: /^Robot —/ }))
+      fireEvent.click(await screen.findByRole("button", { name: /: Robot$/ }))
       fireEvent.click(await screen.findByRole("menuitem", { name: /New choice/ }))
       fireEvent.click(await screen.findByRole("button", { name: "Cancel" }))
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "Switch character?" })).not.toBeInTheDocument())

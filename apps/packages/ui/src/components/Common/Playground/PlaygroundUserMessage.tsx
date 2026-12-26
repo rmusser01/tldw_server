@@ -1,5 +1,7 @@
+import { toReplyTargetPreview } from "@/utils/plain-text-preview"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { ChatAttachmentImage } from "./ChatAttachmentImage"
+import { useChatCopy } from "@/hooks/useChatCopy"
 import { useTTS } from "@/hooks/useTTS"
 import { useStorage } from "@plasmohq/storage/hook"
 import React from "react"
@@ -37,7 +39,7 @@ import { CHAT_MESSAGE_OPACITY_ALPHA } from "@/services/settings/chat-opacity-css
 import { USER_TURN_TINT_STYLE, userBubbleWidthClass } from "./turn-presentation"
 
 const ACTION_BUTTON_CLASS =
-  "flex items-center justify-center rounded-full border border-border bg-surface2 text-text-muted hover:bg-surface hover:text-text transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-focus min-w-[44px] min-h-[44px]"
+  "flex items-center justify-center border border-border bg-surface2 text-text-muted hover:bg-surface hover:text-text transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-focus min-w-[44px] min-h-[44px]"
 
 const MESSAGE_TYPE_BADGE_VARIANT: Record<string, BadgeVariant> = {
   summary: "info",
@@ -109,6 +111,7 @@ type Props = {
   serverMessageId?: string | null
   createdAt?: number | string
   transcriptHeading?: string
+  headingOffset?: number
   metadataExtra?: MessageMetadataExtra
   onDelete?: () => void
   editMode?: boolean
@@ -124,7 +127,7 @@ type Props = {
 
 export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
   const actionButtonClass = props.messageView
-    ? "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors duration-200"
+    ? "inline-flex min-h-11 min-w-11 items-center justify-center text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors duration-200"
     : ACTION_BUTTON_CLASS
   const isAlignedView = props.messageView === "transcript" || props.messageView === "research"
   const [checkWideMode] = useStorage("checkWideMode", false)
@@ -132,8 +135,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
   const [userTextFont] = useStorage("chatUserTextFont", "default")
   const [userTextSize] = useStorage("chatUserTextSize", "md")
   const [userDisplayName] = useStorage("chatUserDisplayName", "")
-  const [isBtnPressed, setIsBtnPressed] = React.useState(false)
-  const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const { copiedId, handleCopy } = useChatCopy()
   const [localEditMode, setLocalEditMode] = React.useState(false)
   const editMode = props.editMode ?? localEditMode
   const setEditMode = props.onEditModeChange ?? setLocalEditMode
@@ -174,34 +176,13 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
     if (!showInlineActions) setActionsOpen(false)
   }, [showInlineActions])
   const replyId = props.messageId ?? props.serverMessageId ?? null
+  const copyId = replyId ?? String(props.currentMessageIndex)
   const canReply =
     (isWebChat || isProMode) && Boolean(replyId) && !props.message_type?.startsWith("compare")
   const resolvedRole = props.role ?? (props.isBot ? "assistant" : "user")
+  const TurnHeading = props.headingOffset ? "h3" : "h2"
   const isSystemMessage = resolvedRole === "system"
   const systemLabel = t("playground:systemPrompt", "System prompt")
-  const buildReplyPreview = React.useCallback(
-    (value: string) => {
-      const collapsed = value.replace(/\s+/g, " ").trim()
-      if (!collapsed) {
-        return t("replyTargetFallback", "Message")
-      }
-      if (collapsed.length > 140) {
-        return `${collapsed.slice(0, 137)}...`
-      }
-      return collapsed
-    },
-    [t]
-  )
-
-  React.useEffect(() => {
-    return () => {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current)
-        timerRef.current = null
-      }
-    }
-  }, [])
-
   const handleEditMessage = React.useCallback(
     (event: Event) => {
       const detail = (event as CustomEvent<{ messageId?: string }>).detail
@@ -283,18 +264,9 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
         <Tooltip title={t("copyToClipboard")}>
           <IconButton
             ariaLabel={t("copyToClipboard") as string}
-            onClick={() => {
-              navigator.clipboard.writeText(props.message)
-              setIsBtnPressed(true)
-              if (timerRef.current) {
-                clearTimeout(timerRef.current)
-              }
-              timerRef.current = setTimeout(() => {
-                setIsBtnPressed(false)
-              }, 2000)
-            }}
+            onClick={() => void handleCopy(copyId, props.message)}
             className={`${actionButtonClass} h-11 w-11`}>
-            {!isBtnPressed ? (
+            {copiedId !== copyId ? (
               <CopyIcon className="w-3 h-3 text-text-subtle group-hover:text-text" />
             ) : (
               <CheckIcon className="w-3 h-3 text-success group-hover:text-success" />
@@ -310,7 +282,9 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
               if (!replyId) return
               setReplyTarget({
                 id: replyId,
-                preview: buildReplyPreview(props.message),
+                preview: toReplyTargetPreview(
+                  props.message, resolvedRole, t("replyTargetFallback", "Message")
+                ),
                 name: props.name,
                 isBot: props.isBot
               })
@@ -360,6 +334,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
     <div
       role="article"
       aria-label={props.ariaLabel}
+      data-transcript-message={props.transcriptHeading !== undefined ? "" : undefined}
       tabIndex={-1}
       data-testid="chat-message"
       data-message-view={props.messageView}
@@ -368,7 +343,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
       data-message-id={props.messageId}
       data-server-message-id={props.serverMessageId}
       className={`group gap-2 relative flex w-full max-w-5xl flex-col ${isAlignedView ? "items-start" : "items-end"} justify-center ${props.messageView ? "pb-4" : "pb-2"} md:px-4 text-text ${checkWideMode ? "max-w-none" : props.messageView === "transcript" ? "max-w-[72ch]" : ""}`}>
-      {props.transcriptHeading && <h2 className="sr-only">{props.transcriptHeading}</h2>}
+      {props.transcriptHeading && <TurnHeading className="sr-only">{props.transcriptHeading}</TurnHeading>}
       <div className={`flex w-full flex-wrap items-center ${isAlignedView ? "justify-start" : "justify-end"} gap-2`}>
         <div className="flex flex-wrap items-center gap-2">
           {isSystemMessage ? (
@@ -455,7 +430,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
             props.message_type && !editMode ? "italic" : ""
           }`}
           style={messageBubbleStyle}>
-          <HumanMessage message={props.message} nestHeadings={Boolean(props.transcriptHeading)} />
+          <HumanMessage message={props.message} nestHeadings={Boolean(props.transcriptHeading)} headingOffset={props.headingOffset} />
         </div>
       )}
 
@@ -517,11 +492,11 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
                 }
                 onClick={props.onSwipePrev}
                 aria-label={t("playground:branch.previousVariant", "Previous branch") as string}
-                className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <ChevronLeft className="size-3.5" aria-hidden="true" />
               </button>
-              <span className="px-1 text-[11px] font-medium">
+              <span className="px-1 text-caption font-medium">
                 {(props.activeVariantIndex ?? props.variants!.length - 1) + 1} /{" "}
                 {props.variants!.length}
               </span>
@@ -535,7 +510,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
                 }
                 onClick={props.onSwipeNext}
                 aria-label={t("playground:branch.nextVariant", "Next branch") as string}
-                className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <ChevronRight className="size-3.5" aria-hidden="true" />
               </button>

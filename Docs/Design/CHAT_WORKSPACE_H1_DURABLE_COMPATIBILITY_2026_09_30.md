@@ -7,6 +7,8 @@ The human approved the reviewed 20-source, 1,000-scalar excerpt and 64-KiB resul
 limits, explicit Retry semantics and context exclusions. Implementation and
 native acceptance remain separate gates; this approval does not authorize
 unguarded provider mounting, broader native forks, commits or publication.
+The human approved larger excerpt limits on 2026-12-22; the bounds table has the
+current values. A client and server with different limits fail closed.
 Stage 1 qualified checkpoint storage remains preserved.
 
 ## Boundary And Baseline
@@ -410,19 +412,19 @@ No nullable optional members: absent means omitted. `name`, `type`, `pageContent
 | Field / collection | Proposed hard bound | Evidence / distinction |
 | --- | --- | --- |
 | `sources` | 0..20; grounded selected-media send requires 1..20 | Reuse adjacent citation count precedent [S6], not RAG `top_k`'s 100-result ceiling [S7]. |
-| `pageContent` | <=1,000 Unicode scalar values and <=4,000 UTF-8 bytes each; <=16,000 scalars total | Adjacent quote/excerpt policy [S6]; **not** an existing RAG limit. |
+| `pageContent` | <=8,000 Unicode scalar values and <=32,000 UTF-8 bytes each; <=64,000 scalars total | Raised on 2026-12-22 from 1,000, 4,000 and 16,000. All 82 replayed PDF searches had a passage over 1,000 characters (longest 2,988) and 24 exceeded 16,000 in total (largest 18,889). Code chunks default to 4,000. |
 | `name`, metadata `source`, `title`, `selection_reason`, `author` | <=1,000 UTF-8 bytes each | Adjacent source-title policy [S6]; reason/author limit reuse. |
 | metadata `chunk_id`, `media_id` | <=512 UTF-8 bytes | Adjacent source-ID policy [S6]; inert locator, no media-access capability. |
 | `type`, metadata `retrieval_strategy`, `source_type` | <=128 UTF-8 bytes each | Proposed compact-label limit, not a delivered source constraint. |
 | `url` | <=2,048 UTF-8 bytes | Proposed URL-display limit; no claim an existing URL validator enforces it. |
-| Complete `result_v1` | <=65,536 UTF-8 bytes of `canonicalHistoryJson` | Reuse adjacent 64-KiB budget [S6], but its ASCII JSON serializer is **not** the same byte measure. |
+| Complete `result_v1` | <=262,144 UTF-8 bytes of `canonicalHistoryJson` | Raised on 2026-12-22 from 65,536 to fit the larger excerpt total. |
 
 Validate scalar-value strings (reject lone surrogates), actual UTF-8 byte counts, shape and complete budget before admission; no truncation, source dropping or uncited fallback.
 Normalize raw retrieval metadata *before* strict wire validation. Preserve existing top-level name/type/URL/excerpt; resolve displayed aliases using MessageSource's precedence: score/relevance/rerank_score/bm25_norm -> `score`; chunk_id/chunkId -> `chunk_id`; retrieval_strategy/reranking_strategy/search_mode -> `retrieval_strategy`; source_type/type -> `source_type`; selection_reason/rationale/reason/why_selected -> `selection_reason` [S5].
 Only display-irrelevant raw keys may be omitted. A required locator, attribution or evidence value outside this projection is a rejection gate, not permission to silently erase it; credentials, raw options, execution data, headers and asset capabilities are never eligible wire data.
 URLs remain exact inert presentation strings, including non-HTTP provenance labels. No server fetch; existing safe HTTP navigation rules still apply [S5].
-Keep source order and citation-marker/excerpt/locator association through atomic settlement and restoration. **Concrete mapping gate:** `formatDocs` deduplicates by excerpt and numbers `<doc id='0'>...`, while `ragMode` maps all documents to sources [S8]. For this candidate reject duplicate excerpts before admission; use the same ordered validated list for evidence IDs and sources. Any alternate/academic marker scheme needs an explicit faithful adapter, not assumed support.
-`RagContextDocument`/`RagContext` are not safe exact substitutes: both allow extras, arbitrary metadata and lack these bounds [S9]. Longer required excerpts fail this proposed v1; approval of a larger budget must precede support.
+Keep source order and citation-marker/excerpt/locator association through atomic settlement and restoration. **Concrete mapping gate:** `formatDocs` deduplicates by excerpt and numbers `<doc id='0'>...`, while `ragMode` maps all documents to sources [S8]. Since 2026-12-22 the client drops exact repeats before numbering, so prompt markers and saved sources use the same list. For this candidate reject duplicate excerpts before admission; use the same ordered validated list for evidence IDs and sources. Any alternate/academic marker scheme needs an explicit faithful adapter, not assumed support.
+`RagContextDocument`/`RagContext` are not safe exact substitutes: both allow extras, arbitrary metadata and lack these bounds [S9]. Excerpts over the current limit still fail; approval of a larger budget must precede support.
 Restoration needs an explicit allowlisted `history_result_v1` -> MessageSource adapter; current `formatSelectedHistory` reconstructs presentation from `local_history`, so storing the new key alone does not deliver citations [S18].
 
 ### 3. Digest Projection And Canonicalization

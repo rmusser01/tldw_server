@@ -444,11 +444,18 @@ export const formatSelectedHistory = (capture: import("@/types/history-selection
   const ids = capture.rows.map(row => row.id)
   const messages = formatToMessage(rows.map(row => ({ ...row, role: displayRoles.get(row.id)! })), ids)
   const nodesById = new Map(capture.rows.map(row => [row.id, row]))
+  // Reviewed legacy rows are sequential, even when every parent is null.
+  // Only replies appended to this projection have trustworthy sibling edges.
+  const interpretation = capture.snapshot.interpretation_status
+  const canHaveVariants = (node: (typeof capture.snapshot.nodes)[number]) =>
+    interpretation?.kind !== "legacy_linear_v1" ||
+    node.legacy_projection_id === interpretation.projection_id
   const alternativesByParentAndRole = new Map<
     string,
     (typeof capture.snapshot.nodes)[number][]
   >()
   for (const node of capture.snapshot.nodes) {
+    if (!canHaveVariants(node)) continue
     const displayRole = displayRoles.get(node.id)
     if (displayRole !== "assistant" && displayRole !== "user") continue
     const groupKey = `${node.parent_id ?? "__root__"}::${displayRole}`
@@ -463,6 +470,7 @@ export const formatSelectedHistory = (capture: import("@/types/history-selection
     const resultMetadata = content.get(node.id)?.extra_metadata?.history_result_v1
     if (node.role === "assistant" && resultMetadata !== undefined)
       message.sources = [...historyResultV1ToMessageSources(resultMetadata)]
+    if (!canHaveVariants(node)) continue
     const displayRole = displayRoles.get(node.id)
     if (displayRole !== "assistant" && displayRole !== "user") continue
     const groupKey = `${node.parent_id ?? "__root__"}::${displayRole}`

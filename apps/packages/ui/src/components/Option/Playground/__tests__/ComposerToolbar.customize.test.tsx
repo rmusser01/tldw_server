@@ -372,13 +372,13 @@ describe("Casual task-based customization", () => {
       const trigger = screen.getByRole("button", { name: `More ${kind.toLowerCase()}` })
       trigger.focus()
       await user.keyboard("{Enter}")
-      // The tray's own Compare control shares the glossary name, so look
-      // inside the open popup.
-      const child = (
-        await screen.findAllByRole("button", { name: "Generate image" })
-      ).find((element) => element.closest(".ant-popover"))!
-      if (focus === "content") child.focus()
-      else expect(trigger).toHaveFocus()
+      const dialog = await screen.findByRole("dialog", { name: "More tools" })
+      // The shared popover moves focus on the frame after the portal mounts.
+      await waitFor(() => expect(dialog).toHaveFocus())
+      const child = within(dialog).getByRole("button", { name: "Generate image" })
+      const origin = focus === "content" ? child : trigger
+      origin.focus()
+      expect(origin).toHaveFocus()
       await user.keyboard("{Escape}")
       await waitFor(() =>
         expect(child.closest(".ant-popover")).toHaveClass("ant-popover-hidden")
@@ -433,7 +433,7 @@ describe("Casual task-based customization", () => {
       for (const name of ["Choose model", "Attach", "More tools", "Start dictation", "Send"])
         expect(screen.getByRole("button", { name })).toBeVisible()
       for (const name of [
-        "MCP tools",
+        "Model tools",
         "Choose character or persona",
         "Choose system prompt",
         "Research",

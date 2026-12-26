@@ -80,7 +80,7 @@ export const AttachedResearchContextChip = ({
           <button
             type="button"
             onClick={onPreview}
-            className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
+            className="rounded-lg border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
           >
             {t(
               "playground:actions.previewAttachedResearchContext",
@@ -97,7 +97,7 @@ export const AttachedResearchContextChip = ({
                 query: context.query
               })
             }
-            className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
+            className="rounded-lg border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
           >
             {t("playground:actions.followUp", "Follow up")}
           </button>
@@ -106,7 +106,7 @@ export const AttachedResearchContextChip = ({
           <button
             type="button"
             onClick={onUnpin}
-            className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
+            className="rounded-lg border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
           >
             {t("playground:actions.unpinResearchContext", "Unpin")}
           </button>
@@ -114,21 +114,21 @@ export const AttachedResearchContextChip = ({
           <button
             type="button"
             onClick={onPin}
-            className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
+            className="rounded-lg border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
           >
             {t("playground:actions.pinResearchContext", "Pin")}
           </button>
         )}
         <Link
           to={buildResearchLaunchPath({ run: context.run_id })}
-          className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
+          className="rounded-lg border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
         >
           {t("playground:actions.openInResearch", "Open in Research")}
         </Link>
         <button
           type="button"
           onClick={onRemove}
-          className="rounded p-1 text-primaryStrong/80 hover:bg-primary/10 hover:text-primaryStrong"
+          className="rounded-lg p-1 text-primaryStrong/80 hover:bg-primary/10 hover:text-primaryStrong"
           aria-label={
             t(
               "playground:composer.removeResearchContext",
@@ -156,14 +156,14 @@ export const AttachedResearchContextChip = ({
           <button
             type="button"
             onClick={onRestorePinned}
-            className="rounded border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
+            className="rounded-lg border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
           >
             {pinned.query}
           </button>
           <button
             type="button"
             onClick={onUnpin}
-            className="rounded border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
+            className="rounded-lg border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
           >
             {t("playground:actions.unpinResearchContext", "Unpin")}
           </button>
@@ -176,7 +176,7 @@ export const AttachedResearchContextChip = ({
                   query: pinned.query
                 })
               }
-              className="rounded border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
+              className="rounded-lg border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
             >
               {t("playground:actions.followUp", "Follow up")}
             </button>
@@ -196,7 +196,7 @@ export const AttachedResearchContextChip = ({
               <button
                 type="button"
                 onClick={() => onSelectHistory?.(entry)}
-                className="rounded border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
+                className="rounded-lg border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
               >
                 {entry.query}
               </button>
@@ -206,7 +206,7 @@ export const AttachedResearchContextChip = ({
                   event.stopPropagation()
                   onPinHistory?.(entry)
                 }}
-                className="rounded border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
+                className="rounded-lg border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
               >
                 {`${t("playground:actions.pinResearchContext", "Pin")} ${entry.query}`}
               </button>
@@ -220,7 +220,7 @@ export const AttachedResearchContextChip = ({
                       query: entry.query
                     })
                   }}
-                  className="rounded border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
+                  className="rounded-lg border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
                 >
                   {`${t("playground:actions.followUp", "Follow up")} ${entry.query}`}
                 </button>
@@ -248,14 +248,14 @@ export const AttachedResearchContextChip = ({
             <button
               type="button"
               onClick={confirmFollowUp}
-              className="rounded border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
+              className="rounded-lg border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
             >
               {t("playground:actions.prepareFollowUp", "Prepare follow-up")}
             </button>
             <button
               type="button"
               onClick={() => setPendingFollowUp(null)}
-              className="rounded border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
+              className="rounded-lg border border-primary/20 bg-surface px-2 py-0.5 text-caption text-primaryStrong hover:bg-primary/10"
             >
               {t("common:cancel", "Cancel")}
             </button>

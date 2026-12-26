@@ -442,6 +442,7 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
             enable_reranking=state.enable_reranking,
             reranking_strategy=state.reranking_strategy,
             rerank_top_k=rcfg.rerank.rerank_top_k,
+            rerank_keep_top=rcfg.rerank.rerank_keep_top,
             reranking_model=rcfg.rerank.reranking_model,
             rerank_min_relevance_prob=rcfg.rerank.rerank_min_relevance_prob,
             rerank_sentinel_margin=rcfg.rerank.rerank_sentinel_margin,

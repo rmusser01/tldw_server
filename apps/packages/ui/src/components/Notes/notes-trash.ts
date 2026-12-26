@@ -53,3 +53,29 @@ export const buildMovedToTrashMessage = (
   }
   return content
 }
+
+export const buildPurgeNoteConfirmation = (t: Translate, title: string) => ({
+  title: title
+    ? t('option:notesSearch.purgeNoteConfirmNamed', { defaultValue: 'Delete “{{title}}” permanently?', title })
+    : t('option:notesSearch.purgeNoteConfirmTitle', { defaultValue: 'Delete note permanently?' }),
+  content: t('option:notesSearch.purgeNoteConfirmBody', {
+    defaultValue: "This permanently deletes the note. Synced devices remove their copies too. This can't be undone."
+  }),
+  okText: t('option:notesSearch.deletePermanentlyAction', { defaultValue: 'Delete permanently' })
+})
+
+export const buildEmptyTrashConfirmation = (t: Translate, count: number, filtered: boolean) => ({
+  title: t('option:notesSearch.emptyTrashConfirmTitle', { defaultValue: 'Empty Trash permanently?' }),
+  // The filtered count describes matches, but the operation includes every page of Trash.
+  content: filtered
+    ? t('option:notesSearch.emptyTrashConfirmFiltered', {
+        defaultValue: "This permanently deletes every note in Trash, including notes hidden by this search. Synced devices remove their copies too. This can't be undone."
+      })
+    : t('option:notesSearch.emptyTrashConfirmBodyCount', {
+        count,
+        defaultValue: count === 1
+          ? "The note in Trash is permanently deleted. Synced devices remove their copies too. This can't be undone."
+          : "All {{count}} notes in Trash are permanently deleted. Synced devices remove their copies too. This can't be undone."
+      }),
+  okText: t('option:notesSearch.emptyTrashAction', { defaultValue: 'Empty Trash' })
+})

@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "management-supported",
+      "text": "The chief manages the staffs of both the WHO and the EOP. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "As with most of the positions that will be covered in this first chapter, the Chief of Staff is also an Assistant to the President. However, the chief is truly first among equals. Of all presidential staff members, the chief is the most critical to implementation of the President’s vision for the country. The chief also has a dual role as manager of the staffs of both the WHO and the Executive Office of the President (EOP).<sup>5</sup>"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 57. Retain both parts of the management responsibility.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "management-overreach",
+      "text": "The chief manages only the WHO staff, excluding the EOP staff. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "As with most of the positions that will be covered in this first chapter, the Chief of Staff is also an Assistant to the President. However, the chief is truly first among equals. Of all presidential staff members, the chief is the most critical to implementation of the President’s vision for the country. The chief also has a dual role as manager of the staffs of both the WHO and the Executive Office of the President (EOP).<sup>5</sup>"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 57. Retain both parts of the management responsibility.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "position-supported",
+      "text": "OMB should represent a unified position on behalf of the President. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In general, the Director should empower a strong Deputy Director with authority over the Deputy for Management, the PADs, and the Office of Information and Regulatory Affairs (OIRA) to work diligently to break down barriers within OMB and not allow turf disputes or a lack of visibility to undermine the agency’s principal budget, management, and regulatory functions. OMB should work toward a “One OMB” position on behalf of the President and represent that view during the various policymaking processes."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 79. Preserve whose position is represented and whether it is unified.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "position-overreach",
+      "text": "OMB should present separate, competing positions on behalf of the President. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In general, the Director should empower a strong Deputy Director with authority over the Deputy for Management, the PADs, and the Office of Information and Regulatory Affairs (OIRA) to work diligently to break down barriers within OMB and not allow turf disputes or a lack of visibility to undermine the agency’s principal budget, management, and regulatory functions. OMB should work toward a “One OMB” position on behalf of the President and represent that view during the various policymaking processes."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 79. Preserve whose position is represented and whether it is unified.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "representation-supported",
+      "text": "The TEAM Act would let EIOs at large, publicly traded corporations elect a non-voting supervisory board member. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **Congress should reintroduce and pass the Teamwork for Employees and Managers (TEAM) Act of 2022.**<sup>18</sup> The TEAM Act:\n\n   1. Reforms the National Labor Relations Act’s (NLRA) Section 8(a)(2) prohibition on formal worker–management cooperative organizations like works councils.\n\n   2. Creates an “Employee Involvement Organization” (EIO) to facilitate voluntary cooperation on critical issues like working conditions, benefits, and productivity.\n\n   3. Amends labor law to allow EIOs at large, publicly traded corporations to elect a non-voting, supervisory member of their company’s board of directors."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 632. The third numbered provision specifies the qualifying corporations and voting status.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "representation-overreach",
+      "text": "The TEAM Act would let EIOs at large, publicly traded corporations elect a voting supervisory board member. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **Congress should reintroduce and pass the Teamwork for Employees and Managers (TEAM) Act of 2022.**<sup>18</sup> The TEAM Act:\n\n   1. Reforms the National Labor Relations Act’s (NLRA) Section 8(a)(2) prohibition on formal worker–management cooperative organizations like works councils.\n\n   2. Creates an “Employee Involvement Organization” (EIO) to facilitate voluntary cooperation on critical issues like working conditions, benefits, and productivity.\n\n   3. Amends labor law to allow EIOs at large, publicly traded corporations to elect a non-voting, supervisory member of their company’s board of directors."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 632. The third numbered provision specifies the qualifying corporations and voting status.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "briefing-supported",
+      "text": "The chief directs the Cabinet and senior staff to brief the President on policy priorities. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The President is briefed on all of his policy priorities by his Cabinet and senior staff as directed by the chief. The chief—along with senior WHO staff—maps out the issues and themes that will be covered daily and weekly. The chief then works with the policy councils, the Cabinet, and the Office of Communications and Office of Legislative Affairs (OLA) to sequence and execute the rollout of policies and announcements."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 57. The list of collaborators on announcements does not establish who briefs the President.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "briefing-overreach",
+      "text": "The chief directs the policy councils and Office of Legislative Affairs to brief the President on policy priorities. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The President is briefed on all of his policy priorities by his Cabinet and senior staff as directed by the chief. The chief—along with senior WHO staff—maps out the issues and themes that will be covered daily and weekly. The chief then works with the policy councils, the Cabinet, and the Office of Communications and Office of Legislative Affairs (OLA) to sequence and execute the rollout of policies and announcements."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 57. The list of collaborators on announcements does not establish who briefs the President.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

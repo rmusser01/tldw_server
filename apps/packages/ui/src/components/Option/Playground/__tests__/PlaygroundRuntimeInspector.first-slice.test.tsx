@@ -62,7 +62,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     expect(screen.getByText("OpenAI")).toBeInTheDocument();
     expect(screen.getByText("Model")).toBeInTheDocument();
     expect(screen.getByText("gpt-4.1-mini")).toBeInTheDocument();
-    expect(screen.getByText("Route openai:gpt-4.1-mini")).toBeInTheDocument();
+    expect(screen.getByText("Using gpt-4.1-mini · OpenAI")).toBeInTheDocument();
   });
 
   it("CC-06: names the provider and model plainly and keeps the raw route off screen", () => {
@@ -72,7 +72,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
       providerRouteLabel: "custom-openai-api:mock-gpt-4o",
     });
 
-    const modelRoute = screen.getByRole("region", { name: "Model route" });
+    const modelRoute = screen.getByRole("region", { name: "Model selection" });
     const values = within(modelRoute).getAllByRole("definition");
     expect(values.map((value) => value.textContent)).toEqual([
       "Custom OpenAI API",
@@ -81,7 +81,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     expect(
       within(modelRoute).getByRole("button", { name: "Open model settings" }),
     ).toHaveAttribute("title", "custom-openai-api:mock-gpt-4o");
-    expect(within(modelRoute).getByText("Route custom-openai-api:mock-gpt-4o")).toHaveClass("sr-only");
+    expect(within(modelRoute).getByText("Using mock-gpt-4o · Custom OpenAI API")).toHaveClass("sr-only");
   });
 
   it("keeps cockpit rail sections in runtime configuration order", () => {
@@ -89,7 +89,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
       settingSummaries: [{ label: "Temperature", value: "0.7" }],
       toolSummary: {
         state: "available",
-        label: "MCP tools",
+        label: "Model tools",
         detail: "3 chat tools enabled",
       },
     });
@@ -98,7 +98,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
       screen
         .getAllByRole("heading", { level: 2 })
         .map((heading) => heading.textContent),
-    ).toEqual(["Current run", "Model & settings", "MCP tools"]);
+    ).toEqual(["Current run", "Model & settings", "Model tools"]);
   });
 
   it("keeps first-time runtime controls discoverable when nothing is configured", () => {
@@ -110,8 +110,8 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
       canRegenerate: false,
       toolSummary: {
         state: "unavailable",
-        label: "MCP unavailable",
-        detail: "MCP tools unavailable",
+        label: "Tools unavailable",
+        detail: "Model tools unavailable",
       },
     });
 
@@ -123,23 +123,23 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
 
     expect(screen.queryByRole("region", { name: "Assistant" })).toBeNull();
 
-    const tools = screen.getByRole("region", { name: "MCP tools" });
-    expect(within(tools).getByText("MCP unavailable")).toBeInTheDocument();
+    const tools = screen.getByRole("region", { name: "Model tools" });
+    expect(within(tools).getByText("Tools unavailable")).toBeInTheDocument();
     expect(
-      within(tools).getByText("MCP tools unavailable"),
+      within(tools).getByText("Model tools unavailable"),
     ).toBeInTheDocument();
     expect(
-      within(tools).getByRole("button", { name: "Configure MCP tools" }),
+      within(tools).getByRole("button", { name: "Configure model tools" }),
     ).toBeInTheDocument();
     expect(
-      within(tools).queryByRole("button", { name: "MCP tool choice Auto" }),
+      within(tools).queryByRole("button", { name: "Model tool choice Auto" }),
     ).toBeNull();
 
     const runControls = screen.getByRole("region", { name: "Run controls" });
     expect(within(runControls).queryByText("0 messages")).toBeNull();
     expect(within(runControls).queryByText("Search closed")).toBeNull();
     expect(
-      within(runControls).getByText("No turn is running."),
+      within(runControls).getByText("There’s no reply to stop."),
     ).toBeInTheDocument();
     expect(
       within(runControls).getByText(
@@ -151,7 +151,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
   it("lets each right rail section collapse without replacing the side rail", () => {
     renderInspector();
     const rail = screen.getByTestId("playground-runtime-inspector");
-    for (const title of ["Current run", "Model & settings", "MCP tools"]) {
+    for (const title of ["Current run", "Model & settings", "Model tools"]) {
       const toggle = within(rail).getByRole("button", {
         name: `Collapse ${title}`,
       });
@@ -177,7 +177,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
       screen.getByRole("button", { name: "Open model settings" }),
     ).toBeVisible();
     expect(
-      screen.getByRole("button", { name: "Expand MCP tools" }),
+      screen.getByRole("button", { name: "Expand Model tools" }),
     ).toHaveAttribute("aria-expanded", "false");
     expect(
       screen.getByRole("button", { name: "Regenerate last response" }),
@@ -193,7 +193,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
       settingSummaries: [{ label: "Temperature", value: "0.7" }],
       toolSummary: {
         state: "available",
-        label: "MCP tools",
+        label: "Model tools",
         detail: "3 chat tools enabled",
       },
     });
@@ -202,12 +202,12 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
       screen.getByRole("button", { name: "Open model settings" }),
     );
 
-    const tools = screen.getByRole("region", { name: "MCP tools" });
+    const tools = screen.getByRole("region", { name: "Model tools" });
     fireEvent.click(
-      within(tools).getByRole("button", { name: "MCP tool choice Required" }),
+      within(tools).getByRole("button", { name: "Model tool choice Required" }),
     );
     fireEvent.click(
-      within(tools).getByRole("button", { name: "Configure MCP tools" }),
+      within(tools).getByRole("button", { name: "Configure model tools" }),
     );
 
     const runControls = screen.getByRole("region", { name: "Run controls" });
@@ -232,7 +232,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     expect(screen.getByText("Anthropic")).toBeInTheDocument();
     expect(screen.getByText("claude-sonnet-4")).toBeInTheDocument();
     expect(
-      screen.getByText("Route anthropic:claude-sonnet-4"),
+      screen.getByText("Using claude-sonnet-4 · Anthropic"),
     ).toBeInTheDocument();
   });
 
@@ -242,6 +242,12 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
       screen.getByRole("button", { name: "Open model settings" }),
     );
     expect(props.onOpenModelSettings).toHaveBeenCalledOnce();
+  });
+
+  it("explains model defaults without showing the internal settings key", () => {
+    renderInspector();
+    expect(screen.getByText("Using default settings for this model.")).toBeVisible();
+    expect(screen.queryByText(/provider:model/i)).not.toBeInTheDocument();
   });
 
   it("distinguishes inherited defaults from provider:model overrides", () => {
@@ -274,7 +280,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     const props = renderInspector({
       toolSummary: {
         state: "available",
-        label: "MCP tools",
+        label: "Model tools",
         detail: "3 chat tools enabled",
         stateCounts: [
           { label: "Discovered", value: 4 },
@@ -285,7 +291,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
       },
     });
 
-    const mcpCounts = screen.getByLabelText("MCP tool state counts");
+    const mcpCounts = screen.getByLabelText("Model tool state counts");
     expect(within(mcpCounts).getByText("Discovered")).toBeInTheDocument();
     expect(within(mcpCounts).getByText("4")).toBeInTheDocument();
     expect(within(mcpCounts).getByText("Executable")).toBeInTheDocument();
@@ -296,14 +302,14 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     expect(within(mcpCounts).getByText("1")).toBeInTheDocument();
 
     expect(
-      screen.getByRole("button", { name: "MCP tool choice Auto" }),
+      screen.getByRole("button", { name: "Model tool choice Auto" }),
     ).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(
-      screen.getByRole("button", { name: "MCP tool choice Required" }),
+      screen.getByRole("button", { name: "Model tool choice Required" }),
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Configure MCP tools" }),
+      screen.getByRole("button", { name: "Configure model tools" }),
     );
 
     expect(props.onToolChoiceChange).toHaveBeenCalledWith("required");
@@ -315,19 +321,19 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
       toolChoice: "auto",
       toolSummary: {
         state: "unavailable",
-        label: "MCP unavailable",
-        detail: "MCP tools unavailable",
+        label: "Tools unavailable",
+        detail: "Model tools unavailable",
       },
     });
 
-    expect(screen.getByText("MCP unavailable")).toBeInTheDocument();
-    expect(screen.getByText("MCP tools unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Tools unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Model tools unavailable")).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "MCP tool choice Auto" }),
+      screen.queryByRole("button", { name: "Model tool choice Auto" }),
     ).toBeNull();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Configure MCP tools" }),
+      screen.getByRole("button", { name: "Configure model tools" }),
     );
 
     expect(props.onToolChoiceChange).not.toHaveBeenCalled();
@@ -350,7 +356,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     ).toBeDisabled();
     expect(
       screen.getByText(
-        "Wait for the current turn to finish before regenerating.",
+        "Wait for the reply to finish before regenerating.",
       ),
     ).toBeInTheDocument();
   });
@@ -371,7 +377,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     expect(
       screen.getByRole("button", { name: "Stop generation" }),
     ).toBeDisabled();
-    expect(screen.getByText("No turn is running.")).toBeInTheDocument();
+    expect(screen.getByText("There’s no reply to stop.")).toBeInTheDocument();
   });
 
   it("surfaces empty assistant responses beside the regenerate control", () => {
@@ -421,7 +427,7 @@ describe("PlaygroundRuntimeInspector first-slice controls", () => {
     expect(
       screen.getByRole("button", { name: "Regenerate last response" }),
     ).toBeDisabled();
-    expect(screen.getByText("No turn is running.")).toBeInTheDocument();
+    expect(screen.getByText("There’s no reply to stop.")).toBeInTheDocument();
     expect(
       screen.getByText(
         "Regenerate becomes available after an assistant response.",

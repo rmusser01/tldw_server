@@ -28,10 +28,32 @@ export const hasAcknowledgedServerChatMirror = ({ historyId, ...binding }: Mirro
 
 /** Read authority without adopting a legacy mirror or changing any local work. */
 export const readWorkspaceServerChatMirror = async ({
-  historyId, chatId, ownerKey, workspaceId,
-}: { historyId: string; chatId: string; ownerKey: string; workspaceId: string }) =>
+  historyId, chatId, ownerKey, workspaceId, recoverEmptyGlobalAlias = false,
+}: { historyId: string; chatId: string; ownerKey: string; workspaceId: string; recoverEmptyGlobalAlias?: boolean }) =>
   db.transaction("r", [db.chatHistories, db.messages, db.compareStates, db.historySelections, db.sessionFiles], async () => {
-    const header = await db.chatHistories.get(historyId)
+    let header = await db.chatHistories.get(historyId)
+    let recoveredAlias: { header: typeof header } | undefined
+    if (recoverEmptyGlobalAlias && header?.server_chat_id === chatId && header.server_scope_key === ownerKey &&
+        header.server_scope_type === "global" && !header.server_workspace_id) {
+      assertNoPendingLocalSettingsWrite(header)
+      const aliasRows = await db.messages.where("history_id").equals(historyId).toArray()
+      const aliasCompare = await db.compareStates.get(historyId)
+      const aliasSelections = await db.historySelections.where("conversation_id").equals(historyId).toArray()
+      const aliasFiles = await db.sessionFiles.get(historyId)
+      // A previous loader could create an empty global alias for a workspace Chat.
+      // Recover only that empty cache pointer, never move or merge local content/settings.
+      if (aliasRows.length || aliasCompare || aliasSelections.length || aliasFiles ||
+          header.is_rag || header.doc_id || header.character_id || header.last_used_prompt ||
+          header.root_id || header.parent_conversation_id || header.forked_from_message_id || header.local_owner_key ||
+          header.model_id || header.local_settings_guard)
+        throw new Error("Workspace Chat alias has local work")
+      const candidates = (await db.chatHistories.where("server_chat_id").equals(chatId).toArray()).filter(row =>
+        row.server_scope_key === ownerKey && row.server_scope_type === "workspace" && row.server_workspace_id === workspaceId)
+      if (candidates.length !== 1) throw new Error("Workspace Chat mirror ownership is ambiguous")
+      recoveredAlias = { header }
+      header = candidates[0]
+      historyId = header.id
+    }
     if (!header || header.server_chat_id !== chatId || header.server_scope_key !== ownerKey ||
         header.server_scope_type !== "workspace" || header.server_workspace_id !== workspaceId)
       throw new Error("Workspace Chat mirror ownership unavailable")
@@ -56,7 +78,7 @@ export const readWorkspaceServerChatMirror = async ({
     if (rows.some(row => Object.entries(row).some(([key, value]) => value !== undefined && !fields.has(key)) ||
         !["user", "assistant", "system"].includes(row.role)))
       throw new Error("Workspace Chat mirror has unverified message context")
-    return { header, rows, compare, selections, files }
+    return { header, rows, compare, selections, files, ...(recoveredAlias ? { recoveredAlias } : {}) }
   })
 
 export const linkServerChatMirror = async ({
@@ -285,7 +307,7 @@ export const reconcileServerChatMessages = (
     const id = key(message)
     return id ? [[id, message] as const] : []
   }))
-  const hasServerGreeting = incoming.some(message => message.messageType === "character:greeting" || message.messageType === "greeting")
+  const isGreeting = (message: ChatMessage) => message.messageType === "character:greeting" || message.messageType === "greeting"
   const merged = incoming.map(remote => {
     const id = key(remote)
     const local = id ? localById.get(id) : undefined
@@ -301,17 +323,42 @@ export const reconcileServerChatMessages = (
       id: local.id || remote.id, serverMessageId: canonicalId(remote) || canonicalId(local) || undefined,
       serverMessageVersion: Math.max(localVersion, remoteVersion) || undefined }
   })
-  for (const local of current) {
+  // The server row that shows a local message: the same one, the answer that holds
+  // it as an unchanged alternative, or the greeting that replaced a synthetic one.
+  const mergedByKey = new Map([
+    ...incoming.flatMap((remote, index) =>
+      (remote.isBot && remote.variants || []).map(variant => [key(variant), merged[index]] as const)),
+    ...incoming.map((remote, index) => [key(remote), merged[index]] as const)
+  ])
+  const serverGreeting = merged[incoming.findIndex(isGreeting)]
+  const shownBy = current.map(local => {
     const id = key(local)
-    if (id && incomingKeys.has(id)) continue
     // The mirror collapses saved alternatives into one visible answer. Do not
     // append an unchanged copy again; retain edits in any local variant.
-    if (local.isBot && isRepresentedVariant(local) && (local.variants || []).every(isRepresentedVariant)) continue
-    // A synthetic greeting is superseded only by an acknowledged server greeting.
-    if (!canonicalId(local) && (local.messageType === "character:greeting" || local.messageType === "greeting") &&
-      hasServerGreeting) continue
-    merged.push(local)
-  }
+    if (id && (incomingKeys.has(id) ||
+      (local.isBot && isRepresentedVariant(local) && (local.variants || []).every(isRepresentedVariant)))) return mergedByKey.get(id)
+    return !canonicalId(local) && isGreeting(local) ? serverGreeting : undefined
+  })
+  let floor = 0
+  current.forEach((local, localIndex) => {
+    const shown = shownBy[localIndex]
+    if (shown) {
+      floor = Math.max(floor, merged.indexOf(shown, floor) + 1)
+      return
+    }
+    // Retained failed or unsaved turns belong at their original time. Insert
+    // without sorting the canonical snapshot or guessing undated chronology.
+    // A wrong browser clock must not move them past server rows they followed or preceded.
+    const next = shownBy.slice(localIndex).find(Boolean)
+    const nextPosition = next ? merged.indexOf(next, floor) : -1
+    const ceiling = nextPosition < 0 ? merged.length : nextPosition
+    const localCreatedAt = canonicalCreatedAt(local.createdAt)
+    const position = localCreatedAt === undefined ? -1 : merged.findIndex((message, index) => {
+      const createdAt = canonicalCreatedAt(message.createdAt)
+      return index >= floor && createdAt !== undefined && createdAt > localCreatedAt
+    })
+    merged.splice(position < 0 ? ceiling : Math.min(position, ceiling), 0, local)
+  })
   return merged
 }
 

@@ -114,6 +114,6 @@ describe("server refusals of server-settled turns through the chat transport", {
     // The question is not left in the transcript; the review keeps it.
     expect(screen.getAllByTestId("chat-message").map((row) => row.getAttribute("data-role"))).toEqual(["user", "assistant"])
     expect(screen.queryByText("Saved answer")).not.toBeNull()
-    expect(within(screen.getByRole("region", { name: "Conversation history selection" })).getByText("Next question")).toBeInTheDocument()
+    expect(within(screen.getByRole("region", { name: "Chat history selection" })).getByText("Next question")).toBeInTheDocument()
   })
 })

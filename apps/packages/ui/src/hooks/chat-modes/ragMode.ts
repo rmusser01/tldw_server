@@ -1,3 +1,5 @@
+import i18n from "i18next"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { captureNormalChatPreparation, runChatModeWithHistory, type HistoryChatModeParams } from "./normalChatMode"
 import type { ActorSceneSend } from "@/hooks/chat/actor-scene-source"
 import type { ActorSceneRead } from "@/services/actor-settings"
@@ -13,6 +15,7 @@ import { pageAssistModel } from "@/models"
 import { humanMessageFormatter } from "@/utils/human-message"
 import { removeReasoning } from "@/libs/reasoning"
 import { formatDocs } from "@/utils/format-docs"
+import { workspaceAnswerContext } from "@/services/workspace-claim-verification"
 import { getNoOfRetrievedDocs } from "@/services/app"
 import { DEFAULT_RAG_SETTINGS } from "@/services/rag/unified-rag"
 import { coerceBooleanOrNull } from "@/services/settings/registry"
@@ -38,6 +41,7 @@ import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import type { ChatTurnIdentity } from "@/services/tldw/TldwApiClient"
 import { projectHistoryDurableSources } from "@/services/history-durable-turn"
+import { rawMetadataKeys } from "@/utils/history-durable-sources"
 
 const RAG_STRING_ARRAY_KEYS = new Set([
   "sources",
@@ -167,7 +171,7 @@ const sanitizeRagAdvancedOptions = (options?: Record<string, unknown>) => {
     }
 
     const defaultValue = (DEFAULT_RAG_SETTINGS as Record<string, unknown>)[key]
-    if (typeof defaultValue === "boolean") {
+    if (typeof defaultValue === "boolean" || key === "enable_pre_retrieval_clarification") {
       const coerced = coerceBooleanOrNull(value)
       if (coerced === null) continue
       sanitized[key] = coerced
@@ -206,6 +210,7 @@ interface RagDocumentMetadata {
 }
 
 interface RagDocument {
+  media_id?: string | number
   id?: string | number
   source_id?: string | number
   chunk_id?: string | number
@@ -240,6 +245,8 @@ type RagSourceEntry = {
 }
 
 type RagModeParams = HistoryChatModeParams & {
+  claimVerificationWorkspaceId?: string
+  ragQuery?: string
   tldwTurn?: ChatTurnIdentity
   conversationId?: string
   selectedModel: string
@@ -315,16 +322,19 @@ const getMetadataString = (
   return typeof value === "string" && value.trim() ? value.trim() : ""
 }
 
-const buildSelectedSourceNoEvidenceText = () => {
-  return "I couldn't find supporting evidence in the selected sources for that question. I did not send this as general chat because selected-source answers must be grounded in retrieved source evidence. Try rephrasing the question, selecting more ready sources, or checking ingestion and indexing status."
-}
+const translateRecovery = (key: string, { defaultValue }: { defaultValue: string }) =>
+  i18n.t(key, { defaultValue }) || defaultValue
+
+const buildSelectedSourceNoEvidenceText = () =>
+  translateRecovery("common:requestError.selectedSourcesEmpty", {
+    defaultValue: "I couldn't find supporting evidence in the selected sources. I did not send this as general chat. Try rephrasing your question or selecting different sources."
+  })
 
 const buildSelectedSourceRetrievalErrorText = (error: unknown) => {
-  const detail =
-    error instanceof Error && error.message.trim()
-      ? `\n\nDetails: ${error.message.trim()}`
-      : ""
-  return `I couldn't retrieve evidence from the selected sources, so I did not send this as general chat. Check that the sources are ready and indexed, then try again.${detail}`
+  const summary = translateRecovery("common:requestError.selectedSourcesFailed", {
+    defaultValue: "I couldn't retrieve evidence from the selected sources. I did not send this as general chat."
+  })
+  return formatServerRequestErrorToast(error, summary, translateRecovery, "checkSelectedSources")
 }
 
 const buildSelectedSourceGroundingResponse = (
@@ -354,7 +364,7 @@ const buildSelectedSourceGroundingResponse = (
 })
 
 const buildRagRewritePrompt = (ctx: ChatModeContext<RagModeParams>) => {
-  if (hasSelectedMediaSources(ctx)) {
+  if (hasSelectedMediaSources(ctx) || ctx.ragQuery?.trim()) {
     return null
   }
 
@@ -399,7 +409,7 @@ const resolveRagQuery = async (
   promptForQuestion: string | null
 ) => {
   ctx.assertPreparationCurrent?.()
-  if (!promptForQuestion) return ctx.message
+  if (!promptForQuestion) return ctx.ragQuery?.trim() || ctx.message
   const questionOllama = await pageAssistModel({
     model: ctx.selectedModel,
     toolChoice: "none",
@@ -470,7 +480,7 @@ const buildRagOptions = async (
     // Backend intent routing can otherwise bypass retrieval and produce an
     // ungrounded clarification for source-bound questions.
     ragOptions.enable_intent_routing = false
-    ragOptions.enable_pre_retrieval_clarification = false
+    ragOptions.enable_pre_retrieval_clarification ??= false
   }
   ragOptions.signal = ctx.signal
   ragOptions.requestScope = ctx.servicePromptSnapshot?.requestScope
@@ -492,8 +502,13 @@ const prepareRagRetrieval = async (
   ctx.assertPreparationCurrent?.()
   const ragRes = (await tldwClient.ragSearch(query, ragOptions)) as RagResponse
   ctx.assertPreparationCurrent?.()
-  const docs = getRagDocuments(ragRes)
-  const rawSources = docs.map((doc) => {
+  const found = getRagDocuments(ragRes)
+  const text = (doc: (typeof found)[number]) => doc.content || doc.text || doc.chunk || ""
+  // Saved turns refuse repeated text; drop repeats before numbering so prompt and sources agree.
+  const docs = ctx.historyTurn?.serverOwned
+    ? found.filter((doc, index) => found.findIndex((other) => text(other) === text(doc)) === index)
+    : found
+  const rawSources = docs.map((doc, index) => {
     const sourceId = doc.source_id ?? doc.metadata?.source_id ?? doc.id
     const identity = {
       ...(typeof sourceId === "string" || typeof sourceId === "number"
@@ -505,6 +520,8 @@ const prepareRagRetrieval = async (
     }
     const metadata: RagDocumentMetadata = {
       ...doc.metadata,
+      ...(doc.media_id != null ? { media_id: doc.media_id } : {}),
+      citation_index: index + 1,
       ...(doc.id != null ? { id: doc.id } : {}),
       ...identity
     }
@@ -522,15 +539,17 @@ const prepareRagRetrieval = async (
         "unknown",
       mode: "rag" as const,
       url: getMetadataString(doc.metadata, "url"),
-      pageContent: doc.content || doc.text || doc.chunk || "",
+      pageContent: text(doc),
       metadata
     }
   })
   const durable = ctx.historyTurn?.serverOwned && rawSources.length > 0
   const source = durable
     ? [...projectHistoryDurableSources(rawSources.map(({ name, type, mode, url, pageContent, metadata }) => {
-        // Revision provenance is for citation verification, not the strict H1 receipt schema.
-        const { id: _id, revision_id: _revision, content_hash: _hash, version: _version, ...durableMetadata } = metadata
+        // Search steps attach their own details (page, ranking, policy flags). Saved turns
+        // refuse unknown fields, so send only what they use; citationSources keeps the rest.
+        const durableMetadata = Object.fromEntries(Object.entries(metadata).filter(([key, value]) =>
+          value != null && rawMetadataKeys.includes(key)))
         return { name, type, mode, url, pageContent, metadata: durableMetadata }
       }))] as RagSourceEntry[]
     : rawSources
@@ -583,6 +602,20 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       if (retrieval.source.length > 0) {
         selectedSourceRetrievalCache.set(ctx, retrieval)
         return null
+      }
+
+      const clarification = retrieval.rawResponse?.metadata?.clarification
+      if (
+        sanitizeRagAdvancedOptions(ctx.ragAdvancedOptions).enable_pre_retrieval_clarification === true &&
+        clarification && typeof clarification === "object" &&
+        "required" in clarification && clarification.required === true &&
+        retrieval.rawResponse?.generated_answer?.trim()
+      ) {
+        return buildSelectedSourceGroundingResponse(
+          retrieval.rawResponse.generated_answer,
+          "clarification_required",
+          retrieval.rawResponse
+        )
       }
 
       return buildSelectedSourceGroundingResponse(
@@ -650,6 +683,14 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       rawRagResponse = null
     }
 
+    if (ctx.claimVerificationWorkspaceId && source.length) {
+      const headings = await workspaceAnswerContext({
+        workspaceId: ctx.claimVerificationWorkspaceId, sources: citationSources ?? source,
+        scope: ctx.servicePromptSnapshot, signal: ctx.signal
+      })
+      ctx.assertPreparationCurrent?.()
+      if (headings) context = headings + "\n\n" + context
+    }
     const renderedSystemPrompt = renderServicePromptPart(
       answerPrompt.definition,
       "template",

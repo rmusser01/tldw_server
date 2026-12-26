@@ -58,6 +58,7 @@ def _is_transient_chroma_segment_error(error: BaseException) -> bool:
 from tldw_Server_API.app.core.Chunking import Chunker, chunk_for_embedding  # Using V2 through compatibility layer
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.Embeddings.chroma_results import query_nearest
 from tldw_Server_API.app.core.Embeddings.chroma_storage import (
     ChromaStorageError,
     ExistingClient,
@@ -562,7 +563,23 @@ class ChromaDBManager:
     def __del__(self):
         # Last-resort cleanup if user forgot to close
         with contextlib.suppress(_CHROMA_NONCRITICAL_EXCEPTIONS):
-            self.close()
+            if not self._drop_shared_client():
+                self.close()
+
+    def _drop_shared_client(self) -> bool:
+        """Give up a client that other managers still use, without waiting for the store.
+
+        Only for a manager nothing refers to any more, which often ends on the event loop. The last manager
+        has to close the client under the store's lock.
+        """
+        if os.getpid() != self._manager_pid:
+            return False
+        with _PERSISTENT_CLIENTS_LOCK:
+            state = _PERSISTENT_CLIENTS.get(self._persistent_client_cache_key or "")
+            if state is None or state.client is not self.client or state.ref_count < 2:
+                return False
+            state.ref_count -= 1
+        return True
 
     def _batched(self, iterable, n):
         """Helper to yield batches from an iterable."""
@@ -1691,12 +1708,8 @@ class ChromaDBManager:
                 raise ChromaStorageError("vector_closed", retryable=True)
             try:
                 target_collection = self.get_existing_collection_strict(name)
-                results: QueryResult = target_collection.query(
-                    query_embeddings=[query_embedding],
-                    n_results=k,
-                    where=where_filter or None,
-                    include=effective_include_fields  # Pass the correctly typed list
-                )
+                results: QueryResult = query_nearest(
+                    target_collection, [query_embedding], k, where_filter or None, effective_include_fields)
 
                 # Process results
                 output = []
@@ -2015,12 +2028,8 @@ class ChromaDBManager:
                         f"User '{self.user_id}': One or more embedding vectors in query_embeddings is empty.")
                     raise ValueError("All embedding vectors in query_embeddings must be non-empty.")
 
-                return target_collection.query(
-                    query_embeddings=query_embeddings,
-                    n_results=n_results,
-                    where=where_clause or None,
-                    include=effective_include_fields  # Pass the correctly typed list
-                )
+                return query_nearest(
+                    target_collection, query_embeddings, n_results, where_clause or None, effective_include_fields)
             # Use the more specific ChromaError imports if they work for your version
             except ChromaError as ce:
                 retry_collection_name = target_collection.name
@@ -2034,12 +2043,9 @@ class ChromaDBManager:
                         time.sleep(retry_delay)
                         try:
                             target_collection = self.client.get_or_create_collection(name=retry_collection_name)
-                            return target_collection.query(
-                                query_embeddings=query_embeddings,
-                                n_results=n_results,
-                                where=where_clause or None,
-                                include=effective_include_fields
-                            )
+                            return query_nearest(
+                                target_collection, query_embeddings, n_results, where_clause or None,
+                                effective_include_fields)
                         except ChromaError as retry_error:
                             if (
                                     retry_attempt < len(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS)
@@ -2248,7 +2254,8 @@ def _storage_session_for_path(path: Path, config: dict[str, Any]) -> StorageSess
         return session
 
 
-_PERSISTENT_CLIENTS_LOCK = threading.Lock()
+# Reentrant: garbage collection can end a manager on a thread that already holds this.
+_PERSISTENT_CLIENTS_LOCK = threading.RLock()
 
 
 # --------------------

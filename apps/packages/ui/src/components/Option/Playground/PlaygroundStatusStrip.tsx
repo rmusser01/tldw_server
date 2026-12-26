@@ -83,7 +83,7 @@ const pillClass =
 const mobileAccessiblePillClass =
   `${pillClass} sr-only sm:not-sr-only sm:inline-flex`;
 const actionClass =
-  "inline-flex min-h-[26px] items-center gap-1 rounded-md border border-border bg-surface2 px-2 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus";
+  "inline-flex min-h-11 sm:min-h-7 sm:[@media(pointer:coarse)]:min-h-11 items-center gap-1 rounded-lg border border-border bg-surface2 px-2 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus";
 
 export const PlaygroundStatusStrip = ({
   streaming,

@@ -50,7 +50,7 @@ const TaskChecklistToggle: React.FC<TaskChecklistPreviewProps> = (props) => {
       >
         <button
           type="button"
-          className="inline-flex w-fit items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-text-muted transition-colors hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          className="inline-flex w-fit items-center gap-1 rounded-pill border border-border bg-surface px-2 py-0.5 text-xs text-text-muted transition-colors hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           aria-expanded={open}
           aria-controls={listId}
           onClick={() => setOpen((current) => !current)}

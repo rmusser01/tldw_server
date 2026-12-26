@@ -112,3 +112,77 @@ def test_the_user_one_pinned_singleton_is_gone():
 
     assert not hasattr(chroma, "get_default_chroma_manager")
     assert not hasattr(chroma, "get_default_chroma_client")
+
+
+async def test_rag_search_reads_sibling_passages_as_the_running_account(monkeypatch, tmp_path):
+    """A background step has no request scope: without its account, context expansion hid every source."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+
+    passages = ["The directorate keeps supervision of the bureau.", "It reports to leadership every quarter."]
+    content = "\n\n".join(passages)
+    path = tmp_path / "media.db"
+    database = MediaDatabase(db_path=str(path), client_id="t")
+    database.initialize_db()
+    for owner in (77, 78):
+        text = content.replace("directorate", f"directorate of {owner}")
+        first = text.index("\n\n")
+        database.add_media_with_keywords(
+            title=f"Policy {owner}", media_type="document", content=text, keywords=[], owner_user_id=owner,
+            chunks=[
+                {"text": text[:first], "start_char": 0, "end_char": first, "chunk_type": "text"},
+                {"text": passages[1], "start_char": first + 2, "end_char": len(text), "chunk_type": "text"},
+            ],
+        )
+    database.close_connection()
+    monkeypatch.setattr(DatabasePaths, "get_media_db_path", lambda user_id: path)
+
+    out = await search_adapter.run_rag_search_adapter(
+        {"query": "supervision bureau", "search_mode": "fts", "include_sibling_chunks": True, "sibling_window": 1,
+         "enable_reranking": False, "enable_cache": False, "enable_generation": False},
+        {"user_id": "77"},
+    )
+
+    assert out["documents"], out["metadata"]
+    assert all("77" in str(doc["metadata"]["title"]) for doc in out["documents"])
+
+
+async def test_rag_search_reports_a_source_that_could_not_be_searched(monkeypatch, tmp_path):
+    """An empty answer from a failed search must not look like a library without the subject."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+    from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
+    from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import MultiDatabaseRetriever
+
+    path = tmp_path / "media.db"
+    database = MediaDatabase(db_path=str(path), client_id="t")
+    database.initialize_db()
+    database.close_connection()
+
+    async def failing(self, *args, **kwargs):
+        raise RAGDatabaseError("The index is damaged")
+
+    monkeypatch.setattr(DatabasePaths, "get_media_db_path", lambda user_id: path)
+    monkeypatch.setattr(MultiDatabaseRetriever, "retrieve", failing)
+
+    out = await search_adapter.run_rag_search_adapter(
+        {"query": "supervision bureau", "search_mode": "fts", "enable_reranking": False, "enable_cache": False,
+         "enable_generation": False},
+        {"user_id": "77"},
+    )
+
+    assert out["documents"] == []
+    assert out["errors"] == ["document_retrieval_failed"]
+
+
+async def test_semantic_cache_check_skips_a_query_too_long_for_the_embedding_model(monkeypatch, chroma_for):
+    from tldw_Server_API.app.core.exceptions import EmbeddingInputError
+
+    async def too_long(query, manager):
+        raise EmbeddingInputError("input_too_long", "Embedding inputs exceed the model token budget (512)")
+
+    monkeypatch.setattr(query_adapter, "_build_semantic_cache_query_embedding", too_long)
+
+    out = await query_adapter.run_semantic_cache_check_adapter({"query": "hello " * 600}, {"user_id": "77"})
+
+    assert (out["cache_hit"], out["error"]) == (False, "semantic_cache_error")

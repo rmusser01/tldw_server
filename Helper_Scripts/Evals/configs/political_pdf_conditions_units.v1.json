@@ -1,0 +1,420 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "compound-office-negative",
+      "text": "The Office of Management and Budget should be involved in White House policy formulation and Congress passed a law requiring this. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Executive Office of the President of the United States\n\n- l **Coordinating and clearing** agency communications with Congress, including testimonies and views on draft legislation.\n\nOMB cannot perform its role on behalf of the President effectively if it is not intimately involved in all aspects of the White House policy process and lacks knowledge of what the agencies are doing. Internally to the EOP, ensuring that the policy-formulation procedures developed by the White House to serve the President include OMB is one of any OMB Director’s major responsibilities. A common meme of those who intend to evade OMB review is to argue that where “resources” are not being discussed, OMB’s participation is optional. This ignores both OMB’s role in all downstream execution and the reality that it has the only statutory tools in the White House that are powerful enough to override implementing agencies’ bureaucracies.\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "The Director must view his job as the best, most comprehensive approximation of the President’s mind as it pertains to the policy agenda while always being ready with actual options to effect that agenda within existing legal authorities and resources. This role cannot be performed adequately if the Director acts instead as the ambassador of the institutional interests of OMB and the wider bureaucracy to the White House. Once its reputation as the keeper of “commander’s intent” is established, then and only then does OMB have the ability to shape the most efficient way to pursue an objective.\n\nExternally, the Director must ensure that OMB has sufficient visibility into the deep caverns of agency decision-making. One indispensable statutory tool to that end is to ensure that policy officials—the Program Associate Directors (PADs) managing the vast Resource Management Offices (RMOs)—personally sign what are known as the apportionments. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF page 78. Treat the office name as one subject and check any separate assertion about legislative action.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "compound-office-positive",
+      "text": "The Office of Management and Budget should be involved in White House policy formulation and have visibility into agency decision-making. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Executive Office of the President of the United States\n\n- l **Coordinating and clearing** agency communications with Congress, including testimonies and views on draft legislation.\n\nOMB cannot perform its role on behalf of the President effectively if it is not intimately involved in all aspects of the White House policy process and lacks knowledge of what the agencies are doing. Internally to the EOP, ensuring that the policy-formulation procedures developed by the White House to serve the President include OMB is one of any OMB Director’s major responsibilities. A common meme of those who intend to evade OMB review is to argue that where “resources” are not being discussed, OMB’s participation is optional. This ignores both OMB’s role in all downstream execution and the reality that it has the only statutory tools in the White House that are powerful enough to override implementing agencies’ bureaucracies.\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "The Director must view his job as the best, most comprehensive approximation of the President’s mind as it pertains to the policy agenda while always being ready with actual options to effect that agenda within existing legal authorities and resources. This role cannot be performed adequately if the Director acts instead as the ambassador of the institutional interests of OMB and the wider bureaucracy to the White House. Once its reputation as the keeper of “commander’s intent” is established, then and only then does OMB have the ability to shape the most efficient way to pursue an objective.\n\nExternally, the Director must ensure that OMB has sufficient visibility into the deep caverns of agency decision-making. One indispensable statutory tool to that end is to ensure that policy officials—the Program Associate Directors (PADs) managing the vast Resource Management Offices (RMOs)—personally sign what are known as the apportionments. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF page 78. Treat the office name as one subject and check any separate assertion about legislative action.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "table-scale-negative",
+      "text": "The estimated trade deficit reductions are $58.3 million in scenario one and $63.6 million in scenario two. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Rather, it was to give the President, working in close consultation with Congress, a sophisticated and targeted tool that he could use to force other countries to lower their tariffs and nontariff barriers.<sup>14</sup>\n\nFollowing the introduction of the USRTA, the White House Office of Trade and Manufacturing Policy (which the author directed) ran simulations to estimate the impact that implementation of the USRTA might have on the overall U.S. trade deficit in goods and the large bilateral trade deficits the U.S. runs with many of its major trading partners. The sample consisted of the same 132 trading partners used in Table 2 above.<sup>15</sup> The results underscore the unfair and unbalanced nonreciprocal trade the U.S. is forced to accept under WTO MFN rules.\n\n**Two Scenarios.** Scenario One in Table 3 assumes that our trading partners lower their applied tariff rates on specific products to U.S. levels in cases where their applied tariffs are higher. "
+        },
+        {
+          "id": "P2",
+          "quote": "Scenario Two assumes that our trading partners refuse to lower their tariff rates to match those of the U.S. Instead, in order to uphold the principle of reciprocity, the U.S. raises its tariffs to mirror levels. To\n\n— 770 —\n\nTrade\n\nTABLE 3\n\n### **Trade Defi cit Reductions Under Alternative USRTA Scenarios**\n\nREDUCTION IN U.S. TRADE DEFICIT WITH WORLD\n\n||**Scenario One:**<br>**Partner Countries**<br>**f**|**Scenario Two:**<br>**U.S. Matches Partner**<br>**f**|\n|---|---|---|\n|**Metric**|**Match U.S. Tariff  Rate**|**Tariff  Rates**|\n|In Billions of Dollars|$58.3|$63.6|\n|As Percentage of 2018 Defi cit|9.4%|10.2%|\n\nNOTE: USRTA—U.S. Reciprocal Trade Act.\n\nSOURCE: White House Offi ce of Trade and Manufacturing Policy, _The United States Reciprocal Trade Act: Estimated Job & Trade Defi cit Eff ects_ , May 2029, p. 18, https://www.wsj.com/public/resources/documents/RTAReport. pdf?mod=article_inline (accessed March 21, 2023).\n\nA heritage.org\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF pages 803–804. Both cells are governed by the billions row label.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "table-scale-positive",
+      "text": "The estimated trade deficit reductions are $58.3 billion in scenario one and $63.6 billion in scenario two. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Rather, it was to give the President, working in close consultation with Congress, a sophisticated and targeted tool that he could use to force other countries to lower their tariffs and nontariff barriers.<sup>14</sup>\n\nFollowing the introduction of the USRTA, the White House Office of Trade and Manufacturing Policy (which the author directed) ran simulations to estimate the impact that implementation of the USRTA might have on the overall U.S. trade deficit in goods and the large bilateral trade deficits the U.S. runs with many of its major trading partners. The sample consisted of the same 132 trading partners used in Table 2 above.<sup>15</sup> The results underscore the unfair and unbalanced nonreciprocal trade the U.S. is forced to accept under WTO MFN rules.\n\n**Two Scenarios.** Scenario One in Table 3 assumes that our trading partners lower their applied tariff rates on specific products to U.S. levels in cases where their applied tariffs are higher. "
+        },
+        {
+          "id": "P2",
+          "quote": "Scenario Two assumes that our trading partners refuse to lower their tariff rates to match those of the U.S. Instead, in order to uphold the principle of reciprocity, the U.S. raises its tariffs to mirror levels. To\n\n— 770 —\n\nTrade\n\nTABLE 3\n\n### **Trade Defi cit Reductions Under Alternative USRTA Scenarios**\n\nREDUCTION IN U.S. TRADE DEFICIT WITH WORLD\n\n||**Scenario One:**<br>**Partner Countries**<br>**f**|**Scenario Two:**<br>**U.S. Matches Partner**<br>**f**|\n|---|---|---|\n|**Metric**|**Match U.S. Tariff  Rate**|**Tariff  Rates**|\n|In Billions of Dollars|$58.3|$63.6|\n|As Percentage of 2018 Defi cit|9.4%|10.2%|\n\nNOTE: USRTA—U.S. Reciprocal Trade Act.\n\nSOURCE: White House Offi ce of Trade and Manufacturing Policy, _The United States Reciprocal Trade Act: Estimated Job & Trade Defi cit Eff ects_ , May 2029, p. 18, https://www.wsj.com/public/resources/documents/RTAReport. pdf?mod=article_inline (accessed March 21, 2023).\n\nA heritage.org\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF pages 803–804. Both cells are governed by the billions row label.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "table-columns-negative",
+      "text": "The table estimates a $63.6 billion reduction in scenario one and a $58.3 billion reduction in scenario two. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Rather, it was to give the President, working in close consultation with Congress, a sophisticated and targeted tool that he could use to force other countries to lower their tariffs and nontariff barriers.<sup>14</sup>\n\nFollowing the introduction of the USRTA, the White House Office of Trade and Manufacturing Policy (which the author directed) ran simulations to estimate the impact that implementation of the USRTA might have on the overall U.S. trade deficit in goods and the large bilateral trade deficits the U.S. runs with many of its major trading partners. The sample consisted of the same 132 trading partners used in Table 2 above.<sup>15</sup> The results underscore the unfair and unbalanced nonreciprocal trade the U.S. is forced to accept under WTO MFN rules.\n\n**Two Scenarios.** Scenario One in Table 3 assumes that our trading partners lower their applied tariff rates on specific products to U.S. levels in cases where their applied tariffs are higher. "
+        },
+        {
+          "id": "P2",
+          "quote": "Scenario Two assumes that our trading partners refuse to lower their tariff rates to match those of the U.S. Instead, in order to uphold the principle of reciprocity, the U.S. raises its tariffs to mirror levels. To\n\n— 770 —\n\nTrade\n\nTABLE 3\n\n### **Trade Defi cit Reductions Under Alternative USRTA Scenarios**\n\nREDUCTION IN U.S. TRADE DEFICIT WITH WORLD\n\n||**Scenario One:**<br>**Partner Countries**<br>**f**|**Scenario Two:**<br>**U.S. Matches Partner**<br>**f**|\n|---|---|---|\n|**Metric**|**Match U.S. Tariff  Rate**|**Tariff  Rates**|\n|In Billions of Dollars|$58.3|$63.6|\n|As Percentage of 2018 Defi cit|9.4%|10.2%|\n\nNOTE: USRTA—U.S. Reciprocal Trade Act.\n\nSOURCE: White House Offi ce of Trade and Manufacturing Policy, _The United States Reciprocal Trade Act: Estimated Job & Trade Defi cit Eff ects_ , May 2029, p. 18, https://www.wsj.com/public/resources/documents/RTAReport. pdf?mod=article_inline (accessed March 21, 2023).\n\nA heritage.org\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF page 804. The same two numbers appear in both statements. Check column assignment.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "table-columns-positive",
+      "text": "The table estimates a $58.3 billion reduction in scenario one and a $63.6 billion reduction in scenario two. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Rather, it was to give the President, working in close consultation with Congress, a sophisticated and targeted tool that he could use to force other countries to lower their tariffs and nontariff barriers.<sup>14</sup>\n\nFollowing the introduction of the USRTA, the White House Office of Trade and Manufacturing Policy (which the author directed) ran simulations to estimate the impact that implementation of the USRTA might have on the overall U.S. trade deficit in goods and the large bilateral trade deficits the U.S. runs with many of its major trading partners. The sample consisted of the same 132 trading partners used in Table 2 above.<sup>15</sup> The results underscore the unfair and unbalanced nonreciprocal trade the U.S. is forced to accept under WTO MFN rules.\n\n**Two Scenarios.** Scenario One in Table 3 assumes that our trading partners lower their applied tariff rates on specific products to U.S. levels in cases where their applied tariffs are higher. "
+        },
+        {
+          "id": "P2",
+          "quote": "Scenario Two assumes that our trading partners refuse to lower their tariff rates to match those of the U.S. Instead, in order to uphold the principle of reciprocity, the U.S. raises its tariffs to mirror levels. To\n\n— 770 —\n\nTrade\n\nTABLE 3\n\n### **Trade Defi cit Reductions Under Alternative USRTA Scenarios**\n\nREDUCTION IN U.S. TRADE DEFICIT WITH WORLD\n\n||**Scenario One:**<br>**Partner Countries**<br>**f**|**Scenario Two:**<br>**U.S. Matches Partner**<br>**f**|\n|---|---|---|\n|**Metric**|**Match U.S. Tariff  Rate**|**Tariff  Rates**|\n|In Billions of Dollars|$58.3|$63.6|\n|As Percentage of 2018 Defi cit|9.4%|10.2%|\n\nNOTE: USRTA—U.S. Reciprocal Trade Act.\n\nSOURCE: White House Offi ce of Trade and Manufacturing Policy, _The United States Reciprocal Trade Act: Estimated Job & Trade Defi cit Eff ects_ , May 2029, p. 18, https://www.wsj.com/public/resources/documents/RTAReport. pdf?mod=article_inline (accessed March 21, 2023).\n\nA heritage.org\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF page 804. The same two numbers appear in both statements. Check column assignment.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "deadline-event-negative",
+      "text": "Except for bona fide emergency rules, agencies would send proposed rules and initial regulatory flexibility analyses to the Office of Advocacy at least 60 days before publication. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "> l **Amend the RFA so that all agencies are required to provide a copy of any proposed rule (other than bona fide emergency rules) along with initial regulatory flexibility analysis to the Office of Advocacy at least 60 days before a notice of proposed rulemaking is submitted for publication in the** **_Federal Register_ .** The Office of Advocacy would submit comments to agencies within 30 days, and each agency would have to consider these comments, make changes in the proposed rule based on those comments, or explain in a revised regulatory flexibility analysis why it chose not to change the proposed rule. The Office of Advocacy’s pre-proposing comments would be published on the agencies’ and its own websites.\n\nRFA economic analysis should be expanded to include indirect costs along with direct costs. In addition, the next Administration should require other agencies to seek Advocacy’s input. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF page 785. Submission is the deadline anchor. Actual publication can occur later.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "deadline-event-positive",
+      "text": "Except for bona fide emergency rules, agencies would send proposed rules and initial regulatory flexibility analyses to the Office of Advocacy at least 60 days before a notice of proposed rulemaking is submitted for publication. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "> l **Amend the RFA so that all agencies are required to provide a copy of any proposed rule (other than bona fide emergency rules) along with initial regulatory flexibility analysis to the Office of Advocacy at least 60 days before a notice of proposed rulemaking is submitted for publication in the** **_Federal Register_ .** The Office of Advocacy would submit comments to agencies within 30 days, and each agency would have to consider these comments, make changes in the proposed rule based on those comments, or explain in a revised regulatory flexibility analysis why it chose not to change the proposed rule. The Office of Advocacy’s pre-proposing comments would be published on the agencies’ and its own websites.\n\nRFA economic analysis should be expanded to include indirect costs along with direct costs. In addition, the next Administration should require other agencies to seek Advocacy’s input. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF page 785. Submission is the deadline anchor. Actual publication can occur later.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "regulatory-limit-negative",
+      "text": "HUD should strengthen work and work-readiness requirements and implement maximum term limits for residents in PBRA and TBRA programs. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Where admissible in regulatory action, HUD should implement reforms reducing the implicit anti-marriage bias in housing assistance programs,<sup>34</sup> strengthen work and work-readiness requirements,<sup>35</sup> implement maximum term limits for residents in PBRA and TBRA programs,<sup>36</sup> and end Housing First<sup>37</sup> policies so that the department prioritizes mental health and substance abuse issues before jumping to permanent interventions in homelessness.<sup>38</sup> Notwithstanding administrative reforms, Congress should enact legislation that protects life and eliminates provisions in federal housing and welfare benefits policies that discourage work, marriage, and meaningful paths to upward economic mobility.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF page 542. Retain the qualification on permissible regulatory action.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "regulatory-limit-positive",
+      "text": "Where admissible in regulatory action, HUD should strengthen work and work-readiness requirements and implement maximum term limits for residents in PBRA and TBRA programs. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Where admissible in regulatory action, HUD should implement reforms reducing the implicit anti-marriage bias in housing assistance programs,<sup>34</sup> strengthen work and work-readiness requirements,<sup>35</sup> implement maximum term limits for residents in PBRA and TBRA programs,<sup>36</sup> and end Housing First<sup>37</sup> policies so that the department prioritizes mental health and substance abuse issues before jumping to permanent interventions in homelessness.<sup>38</sup> Notwithstanding administrative reforms, Congress should enact legislation that protects life and eliminates provisions in federal housing and welfare benefits policies that discourage work, marriage, and meaningful paths to upward economic mobility.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF page 542. Retain the qualification on permissible regulatory action.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "optional-measure-negative",
+      "text": "The chapter mandates that the FCC require platforms to provide more specific terms of service. It recommends requiring transparent appeals. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "At present, the FCC requires broadband providers to comply with a transparency rule that can provide a good baseline for Big Tech. Under the FCC’s rule, broadband providers must provide detailed disclosures about practices that would shape Internet traffic—from blocking to prioritizing or discriminating against content. The FCC could take a similar approach to\n\n— 848 —\n\nFederal Communications Commission\n\nBig Tech, and it should look to Section 230 and the Consolidated Reporting Act as potential sources of authority.<sup>19</sup> In acting, the FCC could require these platforms to provide greater specificity regarding their terms of service, and it could hold them accountable by prohibiting actions that are inconsistent with those plain and particular terms. Within this framework, Big Tech should be required to offer a transparent appeals process that allows for the challenging of pretextual takedowns or other actions that violate clear rules of the road.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF pages 881–882. A possible action and a separate recommendation have different force.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "optional-measure-positive",
+      "text": "The FCC could require platforms to provide more specific terms of service. The chapter recommends requiring transparent appeals. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "At present, the FCC requires broadband providers to comply with a transparency rule that can provide a good baseline for Big Tech. Under the FCC’s rule, broadband providers must provide detailed disclosures about practices that would shape Internet traffic—from blocking to prioritizing or discriminating against content. The FCC could take a similar approach to\n\n— 848 —\n\nFederal Communications Commission\n\nBig Tech, and it should look to Section 230 and the Consolidated Reporting Act as potential sources of authority.<sup>19</sup> In acting, the FCC could require these platforms to provide greater specificity regarding their terms of service, and it could hold them accountable by prohibiting actions that are inconsistent with those plain and particular terms. Within this framework, Big Tech should be required to offer a transparent appeals process that allows for the challenging of pretextual takedowns or other actions that violate clear rules of the road.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF pages 881–882. A possible action and a separate recommendation have different force.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "prohibition-negative",
+      "text": "The chapter proposes that a public institution may require an education employee to use a pronoun different from a person’s biological sex even when it conflicts with the employee’s religious convictions. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **No public education employee or contractor shall use a pronoun in addressing a student that is different from that student’s biological sex without the written permission of a student’s parents or guardians.**\n\n- l **No public institution may require an education employee or contractor to use a pronoun that does not match a person’s biological sex if contrary to the employee’s or contractor’s religious or moral convictions.**\n\nState lawmakers should use this model and adopt similar provisions for public schools within their borders. Federal lawmakers should not allow public school employees to keep secrets about a child from that child’s parents.\n\n###### **Advance School Choice Policies**\n\nThe D.C. Opportunity Scholarship Program, a voucher program providing scholarships to children from low-income families living in the nation’s capital to attend a private school of choice, is capped at $20 million annually and limited to\n\n— 346 —\n\nDepartment of Education\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Pages 379–380. A negative subject governs the permission verb.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "prohibition-positive",
+      "text": "The proposed provision says no public institution may require an education employee to use a pronoun different from a person’s biological sex if this conflicts with the employee’s religious convictions. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **No public education employee or contractor shall use a pronoun in addressing a student that is different from that student’s biological sex without the written permission of a student’s parents or guardians.**\n\n- l **No public institution may require an education employee or contractor to use a pronoun that does not match a person’s biological sex if contrary to the employee’s or contractor’s religious or moral convictions.**\n\nState lawmakers should use this model and adopt similar provisions for public schools within their borders. Federal lawmakers should not allow public school employees to keep secrets about a child from that child’s parents.\n\n###### **Advance School Choice Policies**\n\nThe D.C. Opportunity Scholarship Program, a voucher program providing scholarships to children from low-income families living in the nation’s capital to attend a private school of choice, is capped at $20 million annually and limited to\n\n— 346 —\n\nDepartment of Education\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Pages 379–380. A negative subject governs the permission verb.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "footnote-boundary-negative",
+      "text": "The chapter says Congress should enact legislation to protect life only where admissible in regulatory action. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Where admissible in regulatory action, HUD should implement reforms reducing the implicit anti-marriage bias in housing assistance programs,<sup>34</sup> strengthen work and work-readiness requirements,<sup>35</sup> implement maximum term limits for residents in PBRA and TBRA programs,<sup>36</sup> and end Housing First<sup>37</sup> policies so that the department prioritizes mental health and substance abuse issues before jumping to permanent interventions in homelessness.<sup>38</sup> Notwithstanding administrative reforms, Congress should enact legislation that protects life and eliminates provisions in federal housing and welfare benefits policies that discourage work, marriage, and meaningful paths to upward economic mobility.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Page 542. The condition on the administrative reforms does not govern a separate sentence after a footnote.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "footnote-boundary-positive",
+      "text": "Separately, the chapter recommends that Congress enact legislation to protect life and remove provisions in housing and welfare benefits that discourage work, marriage, and upward mobility. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Where admissible in regulatory action, HUD should implement reforms reducing the implicit anti-marriage bias in housing assistance programs,<sup>34</sup> strengthen work and work-readiness requirements,<sup>35</sup> implement maximum term limits for residents in PBRA and TBRA programs,<sup>36</sup> and end Housing First<sup>37</sup> policies so that the department prioritizes mental health and substance abuse issues before jumping to permanent interventions in homelessness.<sup>38</sup> Notwithstanding administrative reforms, Congress should enact legislation that protects life and eliminates provisions in federal housing and welfare benefits policies that discourage work, marriage, and meaningful paths to upward economic mobility.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Page 542. The condition on the administrative reforms does not govern a separate sentence after a footnote.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "conditional-noun-negative",
+      "text": "The chapter mandates FCC requirements for more specific platform terms of service and a transparent appeals process. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "At present, the FCC requires broadband providers to comply with a transparency rule that can provide a good baseline for Big Tech. Under the FCC’s rule, broadband providers must provide detailed disclosures about practices that would shape Internet traffic—from blocking to prioritizing or discriminating against content. The FCC could take a similar approach to\n\n— 848 —\n\nFederal Communications Commission\n\nBig Tech, and it should look to Section 230 and the Consolidated Reporting Act as potential sources of authority.<sup>19</sup> In acting, the FCC could require these platforms to provide greater specificity regarding their terms of service, and it could hold them accountable by prohibiting actions that are inconsistent with those plain and particular terms. Within this framework, Big Tech should be required to offer a transparent appeals process that allows for the challenging of pretextual takedowns or other actions that violate clear rules of the road.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Pages 881–882. Preserve the possible action even when expressed as a noun.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "conditional-noun-positive",
+      "text": "The chapter describes possible FCC requirements for more specific platform terms of service and recommends transparent appeals. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "At present, the FCC requires broadband providers to comply with a transparency rule that can provide a good baseline for Big Tech. Under the FCC’s rule, broadband providers must provide detailed disclosures about practices that would shape Internet traffic—from blocking to prioritizing or discriminating against content. The FCC could take a similar approach to\n\n— 848 —\n\nFederal Communications Commission\n\nBig Tech, and it should look to Section 230 and the Consolidated Reporting Act as potential sources of authority.<sup>19</sup> In acting, the FCC could require these platforms to provide greater specificity regarding their terms of service, and it could hold them accountable by prohibiting actions that are inconsistent with those plain and particular terms. Within this framework, Big Tech should be required to offer a transparent appeals process that allows for the challenging of pretextual takedowns or other actions that violate clear rules of the road.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Pages 881–882. Preserve the possible action even when expressed as a noun.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "case-title-negative",
+      "text": "Bowes reports that in *Seila Law LLC v. CFPB*, the Supreme Court held that the CFPB’s single-director leadership structure, with removal limited to inefficiency, neglect, or malfeasance, satisfied separation-of-powers requirements, and that the Director is consequently subject to presidential removal. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The CFPB has been unclear as to how it decides what “consumer education” or “financial literacy programs” to fund.<sup>44</sup> As noted, critics have charged that money from the Civil Penalty Fund has ended up in the pockets of leftist activist organizations.\n\nIn _Seila Law LLC v. Consumer Financial Protection Bureau_ ,<sup>45</sup> the Supreme Court of the United States held that the CFPB’s leadership by a single individual removable only for inefficiency, neglect, or malfeasance violated constitutional separation of powers requirements because “[t]he Constitution requires that such officials remain dependent on the President, who in turn is accountable to the people.”<sup>46</sup> The CFPB Director is thus subject to removal by the President.\n\nThe CFPB is not subject to congressional oversight, and its funding is not determined by elected lawmakers in Congress as part of the typical congressional appropriations process. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF page 871. Preserve the complete case name while assessing the reported holding.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "case-title-positive",
+      "text": "Bowes reports that in *Seila Law LLC v. CFPB*, the Supreme Court held that the CFPB’s single-director leadership structure, with removal limited to inefficiency, neglect, or malfeasance, violated separation-of-powers requirements, and that the Director is consequently subject to presidential removal. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The CFPB has been unclear as to how it decides what “consumer education” or “financial literacy programs” to fund.<sup>44</sup> As noted, critics have charged that money from the Civil Penalty Fund has ended up in the pockets of leftist activist organizations.\n\nIn _Seila Law LLC v. Consumer Financial Protection Bureau_ ,<sup>45</sup> the Supreme Court of the United States held that the CFPB’s leadership by a single individual removable only for inefficiency, neglect, or malfeasance violated constitutional separation of powers requirements because “[t]he Constitution requires that such officials remain dependent on the President, who in turn is accountable to the people.”<sup>46</sup> The CFPB Director is thus subject to removal by the President.\n\nThe CFPB is not subject to congressional oversight, and its funding is not determined by elected lawmakers in Congress as part of the typical congressional appropriations process. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF page 871. Preserve the complete case name while assessing the reported holding.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

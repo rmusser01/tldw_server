@@ -109,7 +109,9 @@ async def test_a_refused_rerank_skips_the_stage_with_its_reason_and_keeps_the_or
 
     documents = _docs()
     rcfg = SimpleNamespace(
-        rerank=SimpleNamespace(rerank_top_k=5, rerank_min_relevance_prob=None, rerank_sentinel_margin=None),
+        rerank=SimpleNamespace(
+            rerank_top_k=5, rerank_keep_top=0, rerank_min_relevance_prob=None, rerank_sentinel_margin=None
+        ),
         runtime=SimpleNamespace(credential_runtime=None),
     )
     state = SimpleNamespace(

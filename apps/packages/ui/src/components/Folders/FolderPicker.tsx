@@ -11,6 +11,7 @@ import type { TreeDataNode, TreeProps } from "antd"
 import { Folder, FolderPlus, Check } from "lucide-react"
 import { buildFolderTree, useFolderStore, type FolderTreeNode } from "@/store/folder"
 import { useTranslation } from "react-i18next"
+import { describeChatFolderCreateRequestError } from "@/utils/server-error-message"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useShallow } from "zustand/react/shallow"
 
@@ -100,23 +101,21 @@ export const FolderPicker = ({
 
   // Handle create new folder
   const handleCreateFolder = async () => {
-    if (!newFolderName.trim()) return
+    if (isCreating || !newFolderName.trim()) return
 
     setIsCreating(true)
     try {
       const folder = await createFolder(newFolderName.trim())
-      if (folder) {
-        setSelected(prev => [...prev, folder.id])
-        setNewFolderName("")
-        setShowNewFolderInput(false)
-        message.success(t("common:success", { defaultValue: "Created folder" }))
-      } else {
-        message.error(t("common:error.createFolder", { defaultValue: "Failed to create folder" }))
+      if (!folder) {
+        message.error(describeChatFolderCreateRequestError(null, t).copy)
+        return
       }
-    } catch (e: any) {
-      // eslint-disable-next-line no-console
-      console.error("Failed to create folder from picker:", e)
-      message.error(e?.message || t("common:error.createFolder", { defaultValue: "Failed to create folder" }))
+      setSelected(prev => [...prev, folder.id])
+      setNewFolderName("")
+      setShowNewFolderInput(false)
+      message.success(t("common:chatSidebar.folderCreated", { defaultValue: "Created folder" }))
+    } catch (error) {
+      message.error(describeChatFolderCreateRequestError(error, t).copy)
     } finally {
       setIsCreating(false)
     }
@@ -171,6 +170,7 @@ export const FolderPicker = ({
             {showNewFolderInput ? (
               <div className="flex gap-2">
                 <Input
+                  aria-label={t("common:folderName")}
                   placeholder={t("common:folderName")}
                   value={newFolderName}
                   onChange={(e) => setNewFolderName(e.target.value)}

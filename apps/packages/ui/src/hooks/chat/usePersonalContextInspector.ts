@@ -1,4 +1,9 @@
 import React from "react"
+import { useTranslation } from "react-i18next"
+import {
+  describePersonalContextFailure,
+  type PersonalContextFailure
+} from "@/utils/server-error-message"
 import {
   tldwClient,
   type PersonalContextProposalItem,
@@ -23,7 +28,7 @@ export interface UsePersonalContextInspectorResult {
     proposalId: string,
     action: "accept" | "reject",
     editedPayload?: Record<string, unknown>
-  ) => Promise<void>
+  ) => Promise<boolean>
 }
 
 export function usePersonalContextInspector({
@@ -38,7 +43,8 @@ export function usePersonalContextInspector({
   const [workspaceInstructions, setWorkspaceInstructions] =
     React.useState<WorkspaceInstructionsResponse | null>(null)
   const [loading, setLoading] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
+  const { t } = useTranslation("common")
+  const [failure, setFailure] = React.useState<PersonalContextFailure | null>(null)
 
   const normalizedWorkspaceId =
     typeof workspaceId === "string" && workspaceId.trim().length > 0
@@ -48,7 +54,7 @@ export function usePersonalContextInspector({
   const refresh = React.useCallback(async () => {
     if (!enabled) return
     setLoading(true)
-    setError(null)
+    setFailure(null)
     try {
       const [snapshotResult, proposalsResult, instructionsResult] =
         await Promise.allSettled([
@@ -64,6 +70,11 @@ export function usePersonalContextInspector({
             ? tldwClient.getWorkspaceInstructions(normalizedWorkspaceId)
             : Promise.resolve(null)
         ])
+
+      const errors = [snapshotResult, proposalsResult, instructionsResult]
+        .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+        .map(result => result.reason)
+      if (errors.length) setFailure({ action: "personalContextLoadFailed", errors })
 
       if (snapshotResult.status === "fulfilled") {
         setSnapshot(snapshotResult.value)
@@ -87,9 +98,7 @@ export function usePersonalContextInspector({
         setWorkspaceInstructions(null)
       }
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to load Personal Context"
-      )
+      setFailure({ action: "personalContextLoadFailed", errors: [err] })
     } finally {
       setLoading(false)
     }
@@ -102,16 +111,12 @@ export function usePersonalContextInspector({
 
   const toggleRuntime = React.useCallback(
     async (nextEnabled: boolean) => {
-      setError(null)
+      setFailure(null)
       try {
         await tldwClient.updatePersonalContextRuntime(nextEnabled)
         await refresh()
       } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Failed to update Personal Context runtime"
-        )
+        setFailure({ action: "personalContextSettingUnconfirmed", errors: [err] })
       }
     },
     [refresh]
@@ -123,19 +128,17 @@ export function usePersonalContextInspector({
       action: "accept" | "reject",
       editedPayload?: Record<string, unknown>
     ) => {
-      setError(null)
+      setFailure(null)
       try {
         await tldwClient.reviewPersonalContextProposal(proposalId, {
           action,
           ...(editedPayload ? { payload: editedPayload } : {})
         })
         await refresh()
+        return true
       } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Failed to review Personal Context proposal"
-        )
+        setFailure({ action: "personalContextReviewUnconfirmed", errors: [err] })
+        return false
       }
     },
     [refresh]
@@ -146,7 +149,7 @@ export function usePersonalContextInspector({
     proposals,
     workspaceInstructions,
     loading,
-    error,
+    error: failure ? describePersonalContextFailure(failure, t) : null,
     refresh,
     toggleRuntime,
     reviewProposal

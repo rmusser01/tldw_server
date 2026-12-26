@@ -36,7 +36,11 @@ def run(mode: str) -> None:
         WorkerResponse,
         execution_scope,
     )
-    from tldw_Server_API.app.core.Moderation.execution_protocol import encode_response, snapshot_substitution_request
+    from tldw_Server_API.app.core.Moderation.execution_protocol import (
+        READY,
+        encode_response,
+        snapshot_substitution_request,
+    )
     from tldw_Server_API.app.core.Moderation.execution_runner import ModerationExecutionRunner
 
     children = []
@@ -48,17 +52,18 @@ def run(mode: str) -> None:
             if mode == "nonzero":
                 code = "import os;os.write(2,b'withheld');raise SystemExit(23)"
             elif mode == "blocked-write":
-                code = "import time;time.sleep(60)"
+                code = f"import os,time;os.write(1,{READY!r});time.sleep(60)"
             else:
                 posture = {"address_space": False, "cpu": False, "core": False} if os.name == "posix" else None
-                data = encode_response(
+                data = READY + encode_response(
                     WorkerResponse(
                         "custom_substitute",
                         SubstitutionBatchResult("hello", 0, ()),
                         resource_limits=posture,
                     )
                 )
-                code = f"import os;os.write(1,{data!r})"
+                # Read the request like a real worker, or the parent may find the pipe closed first.
+                code = f"import os\nwhile os.read(0, 65536): pass\nos.write(1,{data!r})"
             args = ([sys.executable, "-I", "-S", "-c", code],)
         child = subprocess.Popen(*args, **kwargs)
         if mode == "nonzero" and not children:
@@ -110,7 +115,7 @@ def run(mode: str) -> None:
                 None,
                 bounds,
             )
-            start = time.monotonic()
+            match_left = []
             if mode == "pathological":
                 with execution_scope() as scope:
                     try:
@@ -119,6 +124,7 @@ def run(mode: str) -> None:
                         assert error.reason == "deadline_exceeded"
                     else:
                         raise AssertionError("hostile request succeeded")
+                    match_left.append(scope.match_left_s)
             else:
 
                 async def heartbeat():
@@ -137,12 +143,14 @@ def run(mode: str) -> None:
                         else:
                             raise AssertionError("hostile request succeeded")
                         assert ticks >= 20
+                        match_left.append(scope.match_left_s)
                     end = time.monotonic() + 1
                     while owner._entries and time.monotonic() < end:
                         await asyncio.sleep(0.01)
 
                 asyncio.run(heartbeat())
-            assert time.monotonic() - start < 3.5
+            # Starting the child is not counted, so a busy host cannot blur this check.
+            assert -1.5 < match_left[0] <= 0
             assert_clean()
         elif mode in {"nonzero", "posture", "blocked-write"}:
             # The large blocked-write frame must reach the pipe, not exhaust

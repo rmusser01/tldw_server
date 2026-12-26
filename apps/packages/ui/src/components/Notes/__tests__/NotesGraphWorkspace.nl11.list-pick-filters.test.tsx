@@ -234,6 +234,9 @@ describe("NotesGraphWorkspace list picks and filters (NL-11)", () => {
     expect(
       within(preview).getByText("First bold line about Alpha note.")
     ).toBeInTheDocument()
+    expect(within(preview).getByRole("button", { name: "Open in editor" })).toHaveClass(
+      "min-h-10", "max-w-full", "[@media(pointer:coarse)]:min-h-11"
+    )
     fireEvent.click(within(preview).getByRole("button", { name: "Open in editor" }))
     expect(onOpenInEditor).toHaveBeenCalledWith("b")
   })
@@ -284,7 +287,11 @@ describe("NotesGraphWorkspace list picks and filters (NL-11)", () => {
     const filters = screen.getByRole("button", { name: "Filters" })
     expect(filters).toHaveAttribute("aria-expanded", "false")
     fireEvent.click(filters)
-    fireEvent.click(screen.getByRole("checkbox", { name: "Linked notes only" }))
+    const linked = screen.getByRole("checkbox", { name: "Linked notes only" })
+    for (const control of [filters, screen.getByRole("combobox", { name: "Tag" }), linked.closest("label")]) {
+      expect(control).toHaveClass("text-control", "min-h-11", "sm:min-h-8", "[@media(pointer:coarse)]:min-h-11")
+    }
+    fireEvent.click(linked)
 
     expect(screen.getByRole("button", { name: "Filters, 1 on" })).toHaveAttribute("aria-expanded", "true")
   })

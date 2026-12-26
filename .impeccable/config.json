@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "apps/packages/ui/src/components/Common/Markdown.tsx"
+        ],
+        "createdAt": "2026-12-16T16:05:32.067Z",
+        "reason": "Codex: The sole border-l-4 in Markdown.tsx targets blockquote elements and uses the configurable quote border color to distinguish quoted text."
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "apps/packages/ui/src/design-system/__tests__/drift-rules.test.ts"
+        ],
+        "createdAt": "2026-12-17T00:47:31.521Z",
+        "reason": "Codex: the analyzer fixture passes JSX as an inert string to test unrelated props. No image is rendered."
+      }
+    ]
+  }
+}

@@ -693,6 +693,59 @@ def test_evaluator_failure_on_output_blocks(moderation_hooks, stub_llm_registry,
     assert hooks_mod.post_call(call, reply("anything"))["choices"][0]["message"]["content"] == OUTPUT_REFUSAL
 
 
+async def test_refused_output_logs_why_the_check_could_not_run(moderation_hooks, monkeypatch):
+    def refuse(*a, **k):
+        raise ModerationExecutionError("capacity_exhausted")
+
+    monkeypatch.setattr(moderation_hooks, "evaluate_action", refuse)
+    monkeypatch.setattr(hooks_mod, "_check_async", lambda check, phase: asyncio.to_thread(refuse))
+    lines: list[str] = []
+    sink = logger.add(lines.append, format="{message}")
+    try:
+        policy = moderation_hooks.get_effective_policy(None, surface=SURFACE)
+        text, action = moderate_output_text_for_surface("private text", surface=SURFACE, user_id=None, policy=policy)
+        refused = await hooks_mod._check_output_async(lambda: "unchecked", lambda: "refused")
+    finally:
+        logger.remove(sink)
+    assert (text, action, refused) == (OUTPUT_REFUSAL, "block", "refused")
+    logged = [line for line in lines if "capacity_exhausted" in line]
+    assert len(logged) == 2 and "private text" not in "".join(lines)
+
+
+@pytest.mark.parametrize("where", ["worker", "message start", "gate"])
+async def test_refused_stream_logs_why_the_check_could_not_run(moderation_hooks, monkeypatch, where):
+    def refuse(*a, **k):
+        raise ModerationExecutionError("capacity_exhausted")
+
+    async def refuse_at_the_gate(check, phase):
+        refuse()
+
+    async def source():
+        yield 'data: {"choices":[{"index":0,"delta":{"content":"private text"}}]}\n\n'
+
+    policy = moderation_hooks.get_effective_policy(None, surface=SURFACE)
+    lines: list[str] = []
+    sink = logger.add(lines.append, format="{message}")
+    try:
+        if where == "gate":
+            monkeypatch.setattr(hooks_mod, "_check_async", refuse_at_the_gate)
+            state = hooks_mod._StreamState(policy, SURFACE, PROVIDER, None)
+            sent = "".join([str(frame) async for frame in hooks_mod._async_stream(source(), state)])
+            assert OUTPUT_REFUSAL in sent and "private text" not in sent
+        else:
+            monkeypatch.setattr(hooks_mod, "_moderate_text", refuse)
+            if where == "worker":
+                assert StreamModerator(policy, holdback=0).feed("private text") == ("", True)
+            else:
+                start = {"type": "message_start", "message": {"content": [{"type": "text", "text": "private text"}]}}
+                state = hooks_mod._AnthropicStreamState(policy, SURFACE, None)
+                assert "private text" not in str(state.process(start, start))
+    finally:
+        logger.remove(sink)
+    assert len([line for line in lines if "capacity_exhausted" in line]) == 1
+    assert "private text" not in "".join(lines)
+
+
 def test_bad_stream_buffer_config_warns_and_uses_default(monkeypatch):
     import tldw_Server_API.app.core.config_sections.moderation as cfg
 

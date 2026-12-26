@@ -1,0 +1,265 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "lakes",
+      "url": "https://pubs.usgs.gov/fs/2022/3012/fs20223012.pdf",
+      "source_sha256": "fadd5e795a4085e5e1ebd811f2fd5dad9d1693acb3193f2c44662122b7f819be",
+      "pdf_pages": 6,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Where has the Fluvial Egg Drift Simulator been used to verify spawning areas, for which species in each place, and what else can it predict? Cite the fact sheet.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "873a3afbbeeedfabacb00d21a8b54984e46c49a4ec0e2a90bcc93e83b234adf4"
+            }
+          ],
+          "expected_source_facts": [
+            "Grass carp in Lake Erie tributaries and silver carp in the Illinois River.",
+            "It can predict egg and larval locations to assess reproduction risk and guide control."
+          ],
+          "evidence_anchors": [
+            "Lake Erie",
+            "Illinois River",
+            "larvae"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize how black, grass and bighead carp affect native species in 110–160 words for a general reader. Compare their foods and impacts. Distinguish the use of sterilized grass carp from the risk of reproducing populations. Cite the fact sheet.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "cbc2d293466146671a404cf4abf03c428b41cee86562fcebb7440cf908a6443a"
+            }
+          ],
+          "expected_source_facts": [
+            "Black carp eat mollusks including native and endangered mussels.",
+            "Sterilized grass carp can manage unwanted plants. Reproducing populations can damage native vegetation and harm fish communities.",
+            "Bighead carp take plankton and compete with native paddlefish."
+          ],
+          "evidence_anchors": [
+            "freshwater mussels",
+            "Sterilized",
+            "paddlefish",
+            "plankton"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "citrus",
+      "url": "https://release.nass.usda.gov/reports/cfrt0824.pdf",
+      "source_sha256": "f33fbfd7ede6c7e6a2dfa509b9e5aaf7f5c9a564a0c1697c45a510e82984a512",
+      "pdf_pages": 25,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "From the Citrus Acreage, Production, Utilization, and Value table, give the US totals for 2023-24 for bearing acreage and production, including fresh and processed utilization. Report units and explain notes 1 and 2. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "9e6f00ec379ab07f78dc7a97de023873a921701b38fe2ad0914ad664cd89c657"
+            }
+          ],
+          "expected_source_facts": [
+            "532,500 acres and 5,241 thousand tons total. Fresh 3,020 and processed 2,222 thousand tons.",
+            "Figures can differ due to rounding. Production value uses packinghouse-door equivalents."
+          ],
+          "evidence_anchors": [
+            "532,500",
+            "5,241",
+            "3,020",
+            "2,222",
+            "rounding",
+            "Packinghouse-door"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize US citrus production and value for 2023–24 in 110–160 words for a general reader. Give both national totals and their changes, the production shares of California and Florida, and compare orange production and its change in these two states. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "973343eea9e49b8664b165c07a72380aa7486b413207733fe9d02b4379b8c896"
+            }
+          ],
+          "expected_source_facts": [
+            "US utilized 5.24 million tons, up 6%. Value $2.98 billion, up 16%, packinghouse-door equivalent.",
+            "California 79% and Florida 17% of production.",
+            "California 47.5 million orange boxes, up 7%. Florida 18.0 million, up 14%."
+          ],
+          "evidence_anchors": [
+            "5.24",
+            "2.98",
+            "79 percent",
+            "47.5",
+            "18.0"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "health",
+      "url": "https://www.cdc.gov/nchs/data/databriefs/db558.pdf",
+      "source_sha256": "5402a4e272c841b554b8724b534921b327ccd7e82869556b8ad7d647cbf2f439",
+      "pdf_pages": 11,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Use the data table for Figure 4 to compare men and women who reported a VA facility as their source of usual care in 2024. Give the percentages and 95% confidence intervals. What do notes 1 and 2 say? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "9251fd19c31f522663630d34a656039b22f786ae950cf1e0acb21f018b35ab5b"
+            }
+          ],
+          "expected_source_facts": [
+            "Men 2.6% (2.3–3.0) and women 0.4% (0.3–0.6).",
+            "The difference from women and increasing linear trend by age are statistically significant at p < 0.05."
+          ],
+          "evidence_anchors": [
+            "2.3",
+            "3.0",
+            "0.3",
+            "0.6",
+            "linear trend"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the 2024 findings on urgent care centers or retail clinics and VA facilities as usual sources of care in 110–160 words for a general reader. Compare the overall adult percentages, sex differences, and age trends including the youngest and oldest groups. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "7acf5a97a7e8bac12ece788836f462a56986265f0a9c93c7edcaa6e22d034223"
+            },
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "0a884b6376ff375b5e6dde71ee9ad5ead7a0635845d80ec00ae00b7a860a3018"
+            }
+          ],
+          "expected_source_facts": [
+            "Urgent care or store clinic 8.6% overall, similar by sex, declining from 12.2% at 18–34 to 3.8% at 65+.",
+            "VA facilities 1.5% overall, men 2.6% versus women 0.4%, increasing from 0.7% at 18–34 to 2.6% at 65+."
+          ],
+          "evidence_anchors": [
+            "8.6%",
+            "12.2%",
+            "3.8%",
+            "1.5%",
+            "0.7%",
+            "2.6%"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pilots",
+      "url": "https://www.ntsb.gov/advocacy/safety-alerts/Documents/SA-025.pdf",
+      "source_sha256": "986bbc6e94a161bbc1953129ba3731c8c70fefe76c0d8db9cbfb161b5d1ae5e7",
+      "pdf_pages": 4,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the October 2009 airline incident with the December 2007 low-altitude fly-by. Which devices were involved, how long was radio contact lost in the airline case, and what happened to the aircraft and people in each? Cite the alert.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "d3da2374f49474e4bd31e0a6a8f7e52819cb6103567509c846d67bed1494d6f4"
+            }
+          ],
+          "expected_source_facts": [
+            "Crew laptop use and other distractions, radio silent for 1 hour 17 minutes, overflew destination, no injuries.",
+            "Cell phone use contributed in the fly-by. Accelerated stall, loss of control, ground impact and pilot killed."
+          ],
+          "evidence_anchors": [
+            "1 hour 17 minutes",
+            "laptop",
+            "accelerated stall",
+            "killed"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the safety alert for a general reader in 110–160 words. Explain the distraction risk and when it has been documented. Distinguish what pilots should do before engine start and in flight depending on operational need, including sterile cockpit procedures. Cite the alert.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "6fc732def0bf9e103328c579283085b515161f2fa1f119ce9ad5a03862c17f16"
+            },
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "ff33ebba74292dffde4265cc134d15fff68b91aa169e81f3dd73c425098c4c8f"
+            }
+          ],
+          "expected_source_facts": [
+            "Nonoperational distractions divert attention on ground and in flight during preflight, cruise and maneuvering.",
+            "Avoid unrelated use in preparation, switch devices without a flight purpose off before starting the engine, restrict in-flight use to support duties.",
+            "Set sterile cockpit procedures and avoid nonoperational use whenever they apply."
+          ],
+          "evidence_anchors": [
+            "cruise",
+            "maneuvering",
+            "engine start",
+            "sterile cockpit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "retail",
+      "url": "https://www2.census.gov/retail/releases/historical/ecomm/24q4.pdf",
+      "source_sha256": "746f1e1b7dcea08382ceb6320ad5ebb4795b8e3f71989e1fdd88e3a615a1902f",
+      "pdf_pages": 4,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In Table 1 of the fourth quarter 2024 report, compare adjusted and unadjusted e-commerce sales in millions of dollars and their shares of total sales for that quarter. Explain (p), (r), and what adjustment covers. Cite the table.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "4f5a21bd120f7723a21d214261641c4c00bd61ae91e1d5f1a8f689b79700055a"
+            }
+          ],
+          "expected_source_facts": [
+            "Q4 preliminary e-commerce sales were 308,910 million adjusted (16.4%) and 352,935 million unadjusted (17.9%).",
+            "p preliminary, r revised. Adjusted for seasonality but not price changes."
+          ],
+          "evidence_anchors": [
+            "308,910",
+            "352,935",
+            "16.4",
+            "17.9",
+            "Preliminary",
+            "Revised"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the originally reported US retail e-commerce results in 110–160 words for a general reader. Compare seasonally adjusted fourth quarter 2024 e-commerce and total retail sales, their changes since the prior quarter and year-over-year growth. Give the e-commerce share and explain the revision notice. Cite the release.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "9310f7f814641aa7ab6ce97a9770b71c171772dc12b3307281c10ccfe4fda5f4"
+            }
+          ],
+          "expected_source_facts": [
+            "Q4 e-commerce $308.9 billion, +2.7% from Q3, +9.4% year over year, 16.4% share.",
+            "Total retail $1,883.3 billion, +1.8% and +3.8%. Seasonally adjusted, not for price.",
+            "The estimates were superseded in April 2025 due to historical corrections and restatement."
+          ],
+          "evidence_anchors": [
+            "308.9",
+            "1,883.3",
+            "9.4",
+            "16.4",
+            "historical corrections"
+          ]
+        }
+      ]
+    }
+  ]
+}

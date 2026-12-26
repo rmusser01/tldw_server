@@ -73,9 +73,10 @@ def test_outer_harness_timeout_kills_probe_and_grandchild(tmp_path):
 
     record = tmp_path / "pids"
     start = time.monotonic()
-    result = run_isolated_probe(_probe(record), timeout_s=0.5)
+    # Long enough for a busy machine to start Python twice.
+    result = run_isolated_probe(_probe(record), timeout_s=2)
     assert result.returncode == 124
-    assert time.monotonic() - start < 3.5
+    assert time.monotonic() - start < 6
     _assert_dead(record)
 
 

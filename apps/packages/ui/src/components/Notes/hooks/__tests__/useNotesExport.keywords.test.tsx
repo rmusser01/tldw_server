@@ -1,7 +1,9 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useNotesExport, type UseNotesExportDeps } from "../useNotesExport";
 import { bgRequest } from "@/services/background-proxy";
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer";
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage";
 
 vi.mock("@/services/background-proxy", () => ({ bgRequest: vi.fn() }));
 
@@ -104,3 +106,68 @@ it.each(["active", "deleted"])("exports the %s independent head for filtered and
   act(() => { result.current.exportSelectedBulk() })
   expect((await exported.text()).includes("tldw-knowledge:v1:")).toBe(state === "active")
 })
+
+const renderCopy = (writeText?: (value: string) => Promise<void>) => {
+  vi.stubGlobal("navigator", Object.create(navigator, {
+    clipboard: { value: writeText ? { writeText } : undefined }
+  }));
+  const options = deps();
+  const hook = renderHook(
+    (selectedId: number) => useNotesExport({
+      ...options,
+      message: useAnnouncingMessage(options.message),
+      t: (key, opts) => opts?.defaultValue ?? key,
+      selectedId,
+      title: "Field notes",
+      content: "Body",
+      editorKeywords: ["research"]
+    }),
+    { initialProps: 1, wrapper: LiveAnnouncer }
+  );
+  return { ...hook, message: options.message };
+};
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("announces a tagged Markdown copy only after the write succeeds", async () => {
+  let finish!: () => void;
+  const write = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const { result } = renderCopy(write);
+  const pending = result.current.copySelected("markdown");
+  expect(write).toHaveBeenCalledWith(expect.stringContaining('  - "research"\n---\n\n# Field notes\n\nBody'));
+  const polite = screen.getByTestId("live-announcer-polite");
+  expect(polite).toBeEmptyDOMElement();
+  await act(async () => { finish(); await pending; });
+  expect(polite).toHaveTextContent("Copied note as Markdown.");
+});
+
+it.each(["content", "markdown"] as const)("explains recovery for %s without private errors", async mode => {
+  const { result } = renderCopy(mode === "content" ? undefined : async () => {
+    throw new Error("private detail");
+  });
+  await act(() => result.current.copySelected(mode));
+  const alert = screen.getByTestId("live-announcer-assertive");
+  expect(alert).toHaveTextContent(mode === "content" ? "Select the text" : "Export");
+  expect(alert).not.toHaveTextContent("private detail");
+  expect(screen.getByTestId("live-announcer-polite")).toBeEmptyDOMElement();
+});
+
+it.each(["new copy", "note change", "unmount"])("suppresses a late copy failure after %s", async change => {
+  let fail!: () => void;
+  const write = vi.fn(async () => {}).mockImplementationOnce(
+    () => new Promise<void>((_, reject) => { fail = () => reject(new Error("late")); })
+  );
+  const { result, rerender, unmount, message } = renderCopy(write);
+  const alert = screen.getByTestId("live-announcer-assertive");
+  const pending = result.current.copySelected("markdown");
+  if (change === "note change") rerender(2);
+  if (change === "unmount") unmount();
+  if (change === "new copy") {
+    await act(() => result.current.copySelected("content"));
+    expect(write).toHaveBeenLastCalledWith("Body");
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Copied note content.");
+  }
+  await act(async () => { fail(); await pending; });
+  expect(message.error).not.toHaveBeenCalled();
+  expect(alert).toBeEmptyDOMElement();
+});

@@ -4,12 +4,13 @@ import asyncio
 import contextlib
 import contextvars
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
+from ..media_context_expansion import ranking_view, restore_completed
 from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
@@ -248,8 +249,36 @@ def _rerank_input_cap(
     return min(cap, candidate_count)
 
 
-async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
-    """Run the reranker (two-tier degrades to hybrid on failure) and record snapshots and timings."""
+def _repeats_last(documents: list[Any], keep: int = 0) -> list[Any]:
+    """Move passages whose text earlier ones already cover behind the rest.
+
+    Keyword and vector search split a source differently, so one stretch of text
+    can fill several result slots under different IDs. The first ``keep`` stay.
+    """
+    seen: dict[Any, list[tuple[int, int]]] = {}  # per source, separate stretches of returned text
+    fresh: list[Any] = []
+    repeats: list[Any] = []
+    for position, doc in enumerate(documents):
+        media_id = (doc.metadata or {}).get("media_id")
+        start, end = doc.start_char, doc.end_char
+        if media_id is None or start is None or end is None or end <= start:
+            fresh.append(doc)
+            continue
+        key = (doc.source, str(media_id))
+        touching = [span for span in seen.get(key, []) if span[0] <= end and start <= span[1]]
+        shared = sum(min(end, right) - max(start, left) for left, right in touching)
+        repeated = position >= keep and shared >= 0.8 * (end - start)
+        (repeats if repeated else fresh).append(doc)
+        joined = (min(start, *(left for left, _ in touching)), max(end, *(right for _, right in touching))) if touching else (start, end)
+        seen[key] = [span for span in seen.get(key, []) if span not in touching] + [joined]
+    return fresh + repeats
+
+
+async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState", completed: Sequence[Any] = ()) -> None:
+    """Run the reranker (two-tier degrades to hybrid on failure) and record snapshots and timings.
+
+    ``completed`` holds the finished passages behind the shorter texts being ranked, for the snapshot.
+    """
     documents = state.result.documents or []
     candidates = documents[
         :_rerank_input_cap(
@@ -259,6 +288,11 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
             strategy=state.selected_strategy,
         )
     ]
+    limit = rcfg.rerank.rerank_top_k or state.top_k
+    if state.selected_strategy in (up.RerankingStrategy.FLASHRANK, up.RerankingStrategy.CROSS_ENCODER):
+        # These local models score every candidate anyway. Keep the whole ranking
+        # so the next new passage can replace a repeat.
+        state.rerank_config.top_k = max(limit, len(candidates))
     try:
         if state.include_rerank_snapshots and isinstance(state.result.metadata, dict):
             state.result.metadata["pre_rerank_documents"] = up._serialize_rerank_debug_documents(
@@ -321,17 +355,23 @@ async def apply_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
             up.create_reranker, state.selected_strategy, state.rerank_config, llm_client=state.llm_client
         )
         reranked = await state.resilient_call("reranking", state.reranker.rerank, state.query, candidates)
-    limit = rcfg.rerank.rerank_top_k or state.top_k
-    if reranked and hasattr(reranked[0], "document"):
-        state.result.documents = [sd.document for sd in reranked[:limit]]
-    else:
-        state.result.documents = reranked[:limit]
+    ranked = [getattr(item, "document", item) for item in reranked]
+    kept = candidates[: min(rcfg.rerank.rerank_keep_top, limit)]
+    if kept or len(ranked) > limit:
+        kept_ids = {doc.id for doc in kept}
+        choice = _repeats_last(kept + [doc for doc in ranked if doc.id not in kept_ids], len(kept))[:limit]
+        chosen_ids = {doc.id for doc in choice}
+        # Order by relevance. A reranker with its own limit may have left out a kept hit.
+        ranked = [doc for doc in ranked if doc.id in chosen_ids]
+        ranked_ids = {doc.id for doc in ranked}
+        ranked += [doc for doc in kept if doc.id not in ranked_ids]
+    state.result.documents = ranked[:limit]
     stage_rankings = _EVALUATION_STAGE_RANKINGS.get()
     if stage_rankings is not None:
         stage_rankings["final_k"] = limit
     if state.include_rerank_snapshots and isinstance(state.result.metadata, dict):
         state.result.metadata["reranked_documents"] = up._serialize_rerank_debug_documents(
-            state.result.documents,
+            restore_completed(state.result.documents, list(completed)),
             include_content=True,
             limit=state.rerank_debug_limit,
         )
@@ -487,9 +527,13 @@ async def run_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     state._otel_span_rk = None
             if up.create_reranker and up.RerankingStrategy and up.RerankingConfig:
                 await select_reranker(rcfg, state)
-                await apply_rerank(rcfg, state)
-
-                calibrate_rerank(rcfg, state)
+                completed = state.result.documents
+                state.result.documents = ranking_view(completed)
+                try:
+                    await apply_rerank(rcfg, state, completed)
+                    calibrate_rerank(rcfg, state)
+                finally:
+                    state.result.documents = restore_completed(state.result.documents, completed)
 
             else:
                 state.result.errors.append("Reranking module not available")

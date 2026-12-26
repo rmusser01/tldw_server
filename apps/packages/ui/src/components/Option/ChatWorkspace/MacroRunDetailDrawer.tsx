@@ -1,10 +1,13 @@
 import React from "react"
+import { useTranslation } from "react-i18next"
 
 import {
   getChatMacroRun,
   type ChatMacroRunDetailResponse
 } from "@/services/chat-macros"
-import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
+import { describeMacroFailure, describeMacroRequestError } from "@/utils/server-error-message"
+
+import { macroStatusLabel } from "./MacroStatusCard"
 
 export interface MacroRunDetailDrawerProps {
   runId: string | null
@@ -21,6 +24,7 @@ export const MacroRunDetailDrawer = ({
   open,
   onClose
 }: MacroRunDetailDrawerProps) => {
+  const { t } = useTranslation("common")
   const [detail, setDetail] = React.useState<ChatMacroRunDetailResponse | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -36,20 +40,15 @@ export const MacroRunDetailDrawer = ({
     getChatMacroRun(runId)
       .then((response) => {
         if (cancelled) return
-        if (!response.ok || !response.data) {
-          setError(
-            sanitizeServerErrorMessage(
-              response.error,
-              `Unable to load macro run (${response.status})`
-            )
-          )
+        if (!response.ok || response.data?.run?.run_id !== runId) {
+          setError(describeMacroRequestError("load", response, t))
           return
         }
         setDetail(response.data)
       })
       .catch((err) => {
         if (cancelled) return
-        setError(sanitizeServerErrorMessage(err, "Unable to load macro run"))
+        setError(describeMacroRequestError("load", err, t))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -58,7 +57,10 @@ export const MacroRunDetailDrawer = ({
     return () => {
       cancelled = true
     }
-  }, [open, runId])
+  }, [open, runId, t])
+
+  const statusLabel = macroStatusLabel(detail?.run.status ?? "", t)
+  const runError = detail && describeMacroFailure("run", detail.run, t)
 
   if (!open) return null
 
@@ -78,7 +80,7 @@ export const MacroRunDetailDrawer = ({
         </div>
         <button
           type="button"
-          className="inline-flex min-h-[32px] items-center rounded-md border border-border px-3 py-1.5 text-sm font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex min-h-[32px] items-center rounded-lg border border-border px-3 py-1.5 text-sm font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           onClick={onClose}
           aria-label="Close macro run detail"
         >
@@ -96,13 +98,13 @@ export const MacroRunDetailDrawer = ({
           </p>
         ) : null}
 
-        {detail ? (
+        {detail && detail.run.run_id === runId ? (
           <div className="space-y-4">
             <section className="rounded-md border border-border bg-surface px-3 py-3">
               <dl className="grid gap-2 text-sm sm:grid-cols-2">
                 <div>
                   <dt className="text-xs font-medium text-text-muted">Status</dt>
-                  <dd>{detail.run.status}</dd>
+                  <dd>{statusLabel}</dd>
                 </div>
                 <div>
                   <dt className="text-xs font-medium text-text-muted">Macro</dt>
@@ -113,36 +115,35 @@ export const MacroRunDetailDrawer = ({
                   <dd>{detail.run.output_profile || "default"}</dd>
                 </div>
               </dl>
+              {runError && <p className="mt-2 text-sm text-danger">{runError}</p>}
             </section>
 
             <section>
               <h3 className="text-sm font-semibold">Branches</h3>
               <div className="mt-2 space-y-2">
                 {detail.branches.length > 0 ? (
-                  detail.branches.map((branch) => (
-                    <article
-                      key={branch.branch_id}
-                      className="rounded-md border border-border bg-surface px-3 py-3"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="text-sm font-semibold">{branchTitle(branch)}</h4>
-                        <span className="text-xs text-text-muted">
-                          Branch status: {branch.status}
-                        </span>
-                      </div>
-                      {branch.output ? (
-                        <p className="mt-2 whitespace-pre-wrap break-words text-sm">
-                          {branch.output}
-                        </p>
-                      ) : null}
-                      {branch.error_code || branch.error ? (
-                        <p className="mt-2 break-words text-sm text-danger">
-                          {branch.error_code ||
-                            sanitizeServerErrorMessage(branch.error, "Branch failed")}
-                        </p>
-                      ) : null}
-                    </article>
-                  ))
+                  detail.branches.map((branch) => {
+                    const failure = describeMacroFailure("branch", branch, t)
+                    return (
+                      <article
+                        key={branch.branch_id}
+                        className="rounded-md border border-border bg-surface px-3 py-3"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="text-sm font-semibold">{branchTitle(branch)}</h4>
+                          <span className="text-xs text-text-muted">
+                            Branch status: {macroStatusLabel(branch.status, t)}
+                          </span>
+                        </div>
+                        {branch.output ? (
+                          <p className="mt-2 whitespace-pre-wrap break-words text-sm">
+                            {branch.output}
+                          </p>
+                        ) : null}
+                        {failure && <p className="mt-2 text-sm text-danger">{failure}</p>}
+                      </article>
+                    )
+                  })
                 ) : (
                   <p className="text-sm text-text-muted">No branch detail yet.</p>
                 )}

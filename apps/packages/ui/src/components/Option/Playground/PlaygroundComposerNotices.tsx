@@ -355,7 +355,7 @@ function CharacterExpressionSetupNudge({
       <div className="flex items-center gap-2">
         <Link
           to={editExpressionsRoute}
-          className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
+          className="rounded-lg border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
         >
           {t("playground:composer.expressionNudgeAction", "Edit expressions")}
         </Link>
@@ -366,7 +366,7 @@ function CharacterExpressionSetupNudge({
             "Dismiss expression image setup"
           )}
           onClick={handleDismiss}
-          className="rounded border border-primary/20 bg-surface px-2 py-0.5 text-caption font-medium text-text-muted hover:bg-muted"
+          className="rounded-lg border border-primary/20 bg-surface px-2 py-0.5 text-caption font-medium text-text-muted hover:bg-muted"
         >
           {t("common:dismiss", "Dismiss")}
         </button>
@@ -466,7 +466,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                   })
                   textAreaFocus()
                 }}
-                className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
+                className="rounded-lg border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
               >
                 {t(
                   "playground:composer.characterUseGreeting",
@@ -477,7 +477,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
             <button
               type="button"
               onClick={() => setOpenActorSettings(true)}
-              className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
+              className="rounded-lg border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
             >
               {t(
                 "playground:composer.characterReview",
@@ -639,7 +639,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
             <button
               type="button"
               onClick={() => setOpenModelSettings(true)}
-              className={`rounded border px-2 py-0.5 text-caption font-medium ${
+              className={`rounded-lg border px-2 py-0.5 text-caption font-medium ${
                 compareNeedsMoreModels
                   ? "border-warn/40 bg-surface text-warn hover:bg-warn/10"
                   : "border-primary/30 bg-surface text-primaryStrong hover:bg-primary/10"
@@ -693,7 +693,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                 <button
                   type="button"
                   onClick={warning.onAction}
-                  className="shrink-0 rounded px-1 py-0.5 text-caption font-medium text-warn underline hover:bg-warn/10"
+                  className="shrink-0 rounded-lg px-1 py-0.5 text-caption font-medium text-warn underline hover:bg-warn/10"
                 >
                   {warning.actionLabel || t("common:review", "Review")}
                 </button>
@@ -729,7 +729,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
           <button
             type="button"
             onClick={() => setOpenModelSettings(true)}
-            className="rounded border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
+            className="rounded-lg border border-primary/30 bg-surface px-2 py-0.5 text-caption font-medium text-primaryStrong hover:bg-primary/10"
           >
             {t(
               "playground:composer.jsonModeConfigure",
@@ -774,7 +774,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                 if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
                 if (!requestSettingsNavigation("/settings/tldw")) event.preventDefault()
               }}
-              className="rounded border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-muted hover:bg-surface2 hover:text-text"
+              className="rounded-lg border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-muted hover:bg-surface2 hover:text-text"
             >
               {t(
                 "playground:composer.disconnectedOpenSettings",
@@ -804,7 +804,7 @@ export const PlaygroundComposerNotices = React.memo(function PlaygroundComposerN
                 <button
                   type="button"
                   onClick={openModelApiSelector}
-                  className="rounded border border-warn/40 bg-surface px-2 py-0.5 text-caption font-medium text-warn hover:bg-warn/10"
+                  className="rounded-lg border border-warn/40 bg-surface px-2 py-0.5 text-caption font-medium text-warn hover:bg-warn/10"
                 >
                   {t(
                     "playground:composer.providerDegradedSwitchModel",

@@ -53,6 +53,17 @@ vi.mock("antd", () => ({
 }))
 
 describe("ConversationBranching integration", () => {
+  it("clips the plain branch label by grapheme without changing its message index", () => {
+    const onBranch = vi.fn()
+    const text = "a".repeat(99) + "👩‍💻"
+    render(<ConversationBranching compact messages={[
+      { id: "a", role: "assistant", isBot: true, message: "Earlier reply" },
+      { id: "q", role: "user", isBot: false, message: "**" + text + "** more" }
+    ]} onBranch={onBranch} />)
+    fireEvent.click(screen.getByText(text + "…"))
+    expect(onBranch).toHaveBeenCalledWith(1)
+  })
+
   it("creates a fork from the selected message and respects include-response choice", () => {
     const onFork = vi.fn()
 
@@ -116,4 +127,3 @@ describe("ConversationBranching integration", () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 })
-

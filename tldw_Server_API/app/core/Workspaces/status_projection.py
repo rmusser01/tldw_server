@@ -268,7 +268,9 @@ def _status_from_media(
         "fts_ready": text_ready,
         "vector_ready": vector_ready,
         "citation_ready": text_ready,
-        "summary_ready": bool(media.get("summary") or media.get("analysis") or media.get("analysis_content")),
+        "summary_ready": _coerce_bool(media.get("has_analysis")) if "has_analysis" in media else bool(
+            media.get("summary") or media.get("analysis") or media.get("analysis_content")
+        ),
         "tool_accessible": True,
     }
 
@@ -318,7 +320,7 @@ def _status_from_media(
         reason="vector_index_pending",
         readiness=readiness,
         progress_percent=75.0,
-        progress_message="Text search is available while vector indexing continues.",
+        progress_message="Text search is available. Semantic search is not ready.",
     )
 
 

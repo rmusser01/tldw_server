@@ -6,7 +6,6 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from uuid import uuid4
 
 import pytest
 
@@ -221,7 +220,7 @@ def acquire_after_enqueue(manager, settings=EXACT):
         ("resource_authority_uuid", "bad"),
         ("resource_settings_json", "{}"),
         ("resource_settings_fingerprint", "0" * 64),
-        ("uuid", str(uuid4())),
+        ("uuid", "0e66453a-7675-48a6-9e99-99433a267ca8"),
         ("worker_id", "other"),
         ("lease_id", "other"),
     ],
@@ -462,8 +461,8 @@ async def test_malformed_vectors_are_permanent_and_preflight_is_lowered(manager,
         assert threading.get_ident() == observed[0][0]
 
     monkeypatch.setattr(handlers, "open_claim_cluster_vector_reader", reader, raising=False)
-    monkeypatch.setitem(claims_jobs.settings, "CLAIMS_CLUSTER_REBUILD_MAX_VECTOR_WIDTH", 2)
-    monkeypatch.setitem(claims_jobs.settings, "CLAIMS_CLUSTER_REBUILD_MAX_EMBEDDING_COMPONENTS", 3)
+    monkeypatch.setenv("CLAIMS_CLUSTER_REBUILD_MAX_VECTOR_WIDTH", "2")
+    monkeypatch.setenv("CLAIMS_CLUSTER_REBUILD_MAX_EMBEDDING_COMPONENTS", "3")
     job = enqueue(manager, settings=EMBEDDINGS).job
     await run_worker(manager)
     stored = manager.get_job(job["id"])

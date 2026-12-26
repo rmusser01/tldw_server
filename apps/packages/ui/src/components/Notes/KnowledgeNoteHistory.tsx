@@ -1,35 +1,59 @@
-import React from "react";
+import { CopyStatus, useCopyFailedHint } from "@/components/Common/CopyStatus";
+import { useCopyFeedback } from "@/components/Common/useCopyFeedback";
 import { useTranslation } from "react-i18next";
 import { resolveKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance";
+import { getRagSourceLabel, getRagSourceTranslationKey, isRagSource } from "@/services/rag/sourceMetadata";
 import {
   getKnowledgeAnswerTrustLabel,
   getKnowledgeTrustReasonMessage,
   isKnowledgeAnswerTrustState,
 } from "@/components/Option/KnowledgeQA/trustState";
 
+function CopySourceUrl({ url }: { url: string }) {
+  const { t } = useTranslation("option");
+  const { copy, status, attempt } = useCopyFeedback(2000, url);
+  const hint = useCopyFailedHint();
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => void copy(url)}
+        className="min-h-7 rounded-lg border border-border bg-surface px-1.5 py-0.5 text-control text-text hover:bg-surface2"
+      >
+        {t("notesSearch.copyUrl", "Copy URL")}
+      </button>
+      <CopyStatus
+        status={status}
+        attempt={attempt}
+        copiedLabel={t("notesSearch.copiedUrl", "Copied")}
+        failureHint={hint}
+        className="empty:sr-only"
+      />
+    </>
+  );
+}
+
 /** Retained references are descriptive text, never authority to fetch a source. */
 export function KnowledgeNoteHistory({ note }: { note: unknown }) {
-  const { t } = useTranslation("option");
-  const [copiedUrl, setCopiedUrl] = React.useState<string | null>(null);
+  const { t } = useTranslation(["option", "sidepanel"]);
   const { provenance } = resolveKnowledgeNoteProvenance(note);
   if (!provenance) return null;
   const sources =
     provenance.sources ??
     provenance.research?.sources.flatMap((source) => source.evidence.sources) ??
     [];
-  const handleCopyUrl = async (url: string) => {
-    try {
-      await navigator.clipboard?.writeText(url);
-      setCopiedUrl(url);
-      window.setTimeout(() => {
-        setCopiedUrl((current) => (current === url ? null : current));
-      }, 2000);
-    } catch {
-      // Ignore clipboard denials in restricted contexts.
-    }
-  };
+  const libraries = new Set(provenance.scope?.sources?.map(source =>
+    isRagSource(source)
+      ? t(getRagSourceTranslationKey(source), getRagSourceLabel(source))
+      : t("notesSearch.historyOtherLibrary", "Other library")
+  ));
+  const warnings = new Set(provenance.trust_reason_codes?.map(reason =>
+    getKnowledgeTrustReasonMessage(reason) ??
+      t("notesSearch.historyUnknownWarning", "Notes could not interpret all the recorded warnings.")
+  ));
+
   return (
-    <details className="mt-2 text-xs text-text-muted">
+    <details className="mt-2 text-caption text-text-muted">
       <summary className="cursor-pointer font-medium text-text">
         {t("notesSearch.sourceHistory", "Original source history")}
       </summary>
@@ -49,17 +73,11 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
         {isKnowledgeAnswerTrustState(provenance.trust_state) && (
           <p>{getKnowledgeAnswerTrustLabel(provenance.trust_state)}</p>
         )}
-        {provenance.trust_reason_codes?.map((reason, index) => (
-          <p key={index}>
-            {getKnowledgeTrustReasonMessage(
-              reason as Parameters<typeof getKnowledgeTrustReasonMessage>[0],
-            ) || reason}
-          </p>
-        ))}
-        {provenance.scope?.sources?.length ? (
+        {Array.from(warnings, warning => <p key={warning}>{warning}</p>)}
+        {libraries.size > 0 ? (
           <p>
             {t("notesSearch.historyLibraries", "Library sources:")}{" "}
-            {provenance.scope.sources.join(", ")}
+            {Array.from(libraries).join(", ")}
           </p>
         ) : null}
         {provenance.scope?.include_media_ids?.length ? (
@@ -70,7 +88,7 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
               <span
                 key={`media-${id}`}
                 aria-hidden="true"
-                className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text"
+                className="max-w-full break-words rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption text-text"
               >
                 {id}
               </span>
@@ -85,7 +103,7 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
               <span
                 key={`note-${id}`}
                 aria-hidden="true"
-                className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text"
+                className="max-w-full break-words rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption text-text"
               >
                 {id}
               </span>
@@ -113,16 +131,8 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
             <p>{source.excerpt}</p>
             {source.url && (
               <div className="mt-1 flex flex-wrap items-center gap-2">
-                <span className="break-all font-mono text-[11px]">{source.url}</span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyUrl(source.url!)}
-                  className="rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-text hover:bg-surface2"
-                >
-                  {copiedUrl === source.url
-                    ? t("notesSearch.copiedUrl", "Copied")
-                    : t("notesSearch.copyUrl", "Copy URL")}
-                </button>
+                <span className="min-w-0 break-all font-mono text-caption">{source.url}</span>
+                <CopySourceUrl url={source.url} />
               </div>
             )}
           </blockquote>

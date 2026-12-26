@@ -318,6 +318,7 @@ def test_concurrent_source_removal_does_not_shift_the_next_page(library, monkeyp
     assert len(rows(manager, SOURCE)) == 4  # nosec B101
 
 
+@pytest.mark.usefixtures("local_hf_tokenizer_lookups")
 @pytest.mark.parametrize("operation", ["delete", "regenerate"])
 def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(library, monkeypatch, operation):
     from concurrent.futures import ThreadPoolExecutor

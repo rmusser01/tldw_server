@@ -212,6 +212,7 @@ class StreamClaims:
                             answer=answer,
                             query=self.context.query,
                             documents=self.context.documents,
+                            citation_documents=self.context.documents,
                             claim_extractor=self.options.get("claim_extractor") or "auto",
                             claim_verifier=self.options.get("claim_verifier") or "hybrid",
                             claims_top_k=self.options.get("claims_top_k") or 3,

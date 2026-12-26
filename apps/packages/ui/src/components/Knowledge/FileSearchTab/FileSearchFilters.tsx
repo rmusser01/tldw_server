@@ -66,7 +66,7 @@ export const FileSearchFilters: React.FC<FileSearchFiltersProps> = ({
     } ${
       isSelected
         ? "bg-accent text-white"
-        : "bg-surface2 text-text-muted hover:bg-surface3 hover:text-text"
+        : "bg-surface2 text-text-muted hover:bg-text/10 hover:text-text"
     } ${disabled ? "opacity-50" : ""}`
 
   return (

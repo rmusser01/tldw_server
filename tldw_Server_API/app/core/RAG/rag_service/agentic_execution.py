@@ -32,7 +32,7 @@ from tldw_Server_API.app.core.Embeddings.provider_resolution import (
     _runtime_local_embedding_call_kwargs,
     embedding_call_target,
 )
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import EmbeddingInputError, LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
     BoundedDaemonPool,
     DaemonCapacityError,
@@ -673,6 +673,7 @@ class AgenticToolbox:
                         continue
                     except (
                         HTTPException,  # an admin denial: recorded with its code, never swallowed silently
+                        EmbeddingInputError,
                         ImportError,
                         AttributeError,
                         ConnectionError,
@@ -743,6 +744,7 @@ class AgenticToolbox:
                 query_vector = candidate
             except (
                 HTTPException,
+                EmbeddingInputError,
                 ImportError,
                 AttributeError,
                 ConnectionError,

@@ -93,6 +93,7 @@ RERUN_KEYWORDS: tuple[str, ...] = (
     "enable_reranking",
     "reranking_strategy",
     "rerank_top_k",
+    "rerank_keep_top",
     "reranking_model",
     "rerank_min_relevance_prob",
     "rerank_sentinel_margin",
@@ -327,7 +328,8 @@ def test_rerun_chain_rewrite_reads_through_config_and_state() -> None:
 FUNC = "unified_rag_pipeline"
 CONFIG_FILE = PIPELINE_PKG / "run_config.py"
 SHIM_RETURN = "return await run_rag_pipeline(RagRunConfig.from_call_locals(locals()))"
-ENTRY = "run_rag_pipeline"
+ENTRY = "run_rag_pipeline"  # applies the request deadline, then awaits the orchestrator
+ORCHESTRATOR = "_run_rag_pipeline"
 # The 35 parameters the body assigns; ``PipelineState`` holds them (Task 4).
 MUTATED_PARAMS = frozenset(
     {
@@ -348,11 +350,12 @@ def _pipeline_fn() -> ast.AsyncFunctionDef:
 
 
 def _entry_fn() -> ast.AsyncFunctionDef:
-    """``run_rag_pipeline``: the orchestrator, defined right after the kwargs shim."""
+    """``_run_rag_pipeline``: the orchestrator, defined right after the kwargs shim and its deadline wrapper."""
     body = parse_tree(RAG_SERVICE)[PIPELINE_FILE].body
     shim = next(i for i, n in enumerate(body) if isinstance(n, ast.AsyncFunctionDef) and n.name == FUNC)
-    entry = body[shim + 1]
-    assert isinstance(entry, ast.AsyncFunctionDef) and entry.name == ENTRY
+    wrapper, entry = body[shim + 1 : shim + 3]
+    assert isinstance(wrapper, ast.AsyncFunctionDef) and wrapper.name == ENTRY
+    assert isinstance(entry, ast.AsyncFunctionDef) and entry.name == ORCHESTRATOR
     return entry
 
 
@@ -424,7 +427,7 @@ def _bare_parameter_reads(source: str, func: str, allowed: frozenset[str], param
 def test_body_reads_read_only_parameters_through_rcfg() -> None:
     fn = _pipeline_fn()
     assert {a.arg for a in fn.args.args} >= MUTATED_PARAMS and len(MUTATED_PARAMS) == 35
-    assert _bare_parameter_reads(PIPELINE_FILE.read_text(encoding="utf-8"), ENTRY, MUTATED_PARAMS, params_of=FUNC) == set()
+    assert _bare_parameter_reads(PIPELINE_FILE.read_text(encoding="utf-8"), ORCHESTRATOR, MUTATED_PARAMS, params_of=FUNC) == set()
 
 
 # ---- PipelineState (Task 4) -----------------------------------------------------------------------
@@ -491,7 +494,7 @@ def test_state_is_the_orchestrators_first_statement() -> None:
 
 def test_orchestrator_reads_no_signature_parameter() -> None:
     """``run_rag_pipeline`` reads only ``rcfg`` and ``state``; none of the shim's 234 parameter names."""
-    assert _bare_parameter_reads(PIPELINE_FILE.read_text(encoding="utf-8"), ENTRY, frozenset(), params_of=FUNC) == set()
+    assert _bare_parameter_reads(PIPELINE_FILE.read_text(encoding="utf-8"), ORCHESTRATOR, frozenset(), params_of=FUNC) == set()
 
 
 def test_mutated_parameters_are_never_read_from_rcfg() -> None:
@@ -525,7 +528,7 @@ def test_bare_read_scan_sees_a_seeded_read() -> None:
 def test_every_rcfg_read_names_a_config_field() -> None:
     fields = _config_fields()
     assert "evaluation_query_embedder" in fields["runtime"]
-    assert len(fields) == 17 and sum(len(v) for v in fields.values()) == 250
+    assert len(fields) == 17 and sum(len(v) for v in fields.values()) == 251
     bad: list[str] = []
     files = [PIPELINE_FILE, *sorted(p for p in PIPELINE_PKG.rglob("*.py") if p != CONFIG_FILE)]
     for path in files:

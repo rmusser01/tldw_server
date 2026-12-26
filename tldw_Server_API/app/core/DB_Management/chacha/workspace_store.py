@@ -5970,6 +5970,7 @@ class WorkspaceStore:
         cursor = self._ctx.execute_query(
             "SELECT * FROM workspace_artifacts WHERE workspace_id = ? AND id = ?",
             (workspace_id, artifact_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return self._normalize_workspace_artifact_row(row)
@@ -6164,9 +6165,15 @@ class WorkspaceStore:
         *,
         expected_version: int,
         record_studio_history: bool = True,
+        record_version: bool = True,
         expected_producer_metadata_json: str | None = None,
     ) -> dict[str, Any]:
-        """Update a version, optionally guarding against a delete and recreate by a different producer."""
+        """Update a workspace artifact with optimistic locking. Sync installs the selected history separately.
+
+        ``record_version=False`` is for progress inside one job: the row and its conflict-check
+        version still change, but no snapshot is kept and the snapshot IDs stay on the last kept one.
+        ``expected_producer_metadata_json`` guards against a delete and recreate by a different producer.
+        """
         from .. import research_studio_history
 
         existing = self._get_workspace_artifact(workspace_id, artifact_id)
@@ -6184,8 +6191,11 @@ class WorkspaceStore:
             )
         next_version = expected_version + 1
         next_root_artifact_id = str(existing.get("root_artifact_id") or artifact_id)
-        previous_version_id = self._workspace_artifact_version_id(artifact_id, expected_version)
-        next_artifact_version_id = self._workspace_artifact_version_id(artifact_id, next_version)
+        previous_version_id = existing["artifact_version_id"] if record_version else existing["previous_version_id"]
+        next_artifact_version_id = (
+            self._workspace_artifact_version_id(artifact_id, next_version)
+            if record_version else existing["artifact_version_id"]
+        )
         review_state = self._normalize_workspace_artifact_review_state(
             updates.get("review_state") if "review_state" in updates else existing.get("review_state")
         )
@@ -6244,7 +6254,7 @@ class WorkspaceStore:
             params.append(expected_producer_metadata_json)
         with self._ctx.transaction() as conn:
             prior = None
-            if record_studio_history:
+            if record_studio_history and record_version:
                 prior = research_studio_history.before_edit(self._ctx.db, conn, existing, updates)
             cursor = conn.execute(query, tuple(params))
             if cursor.rowcount == 0:
@@ -6255,25 +6265,26 @@ class WorkspaceStore:
                 )
             if prior is not None:
                 research_studio_history.retain_before_edit(self._ctx.db, conn, prior, updates)
-            self._insert_workspace_artifact_version(
-                conn,
-                workspace_id=workspace_id,
-                artifact_id=artifact_id,
-                artifact_version_id=next_artifact_version_id,
-                root_artifact_id=next_root_artifact_id,
-                previous_version_id=previous_version_id,
-                version=next_version,
-                review_state=review_state,
-                title=str(updates.get("title") if "title" in updates else existing.get("title") or ""),
-                content=updates.get("content") if "content" in updates else existing.get("content"),
-                producer_metadata_json=next_json_values["producer_metadata_json"],
-                source_lineage_json=next_json_values["source_lineage_json"],
-                review_metadata_json=next_json_values["review_metadata_json"],
-                version_metadata_json=next_json_values["version_metadata_json"],
-                export_refs_json=next_json_values["export_refs_json"],
-                redaction_json=next_json_values["redaction_json"],
-                created_at=self._ctx.utc_now_iso(),
-            )
+            if record_version:
+                self._insert_workspace_artifact_version(
+                    conn,
+                    workspace_id=workspace_id,
+                    artifact_id=artifact_id,
+                    artifact_version_id=next_artifact_version_id,
+                    root_artifact_id=next_root_artifact_id,
+                    previous_version_id=previous_version_id,
+                    version=next_version,
+                    review_state=review_state,
+                    title=str(updates.get("title") if "title" in updates else existing.get("title") or ""),
+                    content=updates.get("content") if "content" in updates else existing.get("content"),
+                    producer_metadata_json=next_json_values["producer_metadata_json"],
+                    source_lineage_json=next_json_values["source_lineage_json"],
+                    review_metadata_json=next_json_values["review_metadata_json"],
+                    version_metadata_json=next_json_values["version_metadata_json"],
+                    export_refs_json=next_json_values["export_refs_json"],
+                    redaction_json=next_json_values["redaction_json"],
+                    created_at=self._ctx.utc_now_iso(),
+                )
         return self._get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]  # Reload the artifact after the versioned write succeeded.
 
     def delete_workspace_artifact(self, workspace_id: str, artifact_id: str) -> None:

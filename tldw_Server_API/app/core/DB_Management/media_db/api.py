@@ -63,6 +63,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
 from tldw_Server_API.app.core.DB_Management.media_db.services import (
     media_details_service,
 )
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 if TYPE_CHECKING:
@@ -183,15 +184,33 @@ def get_media_by_id(
     *,
     include_deleted: bool = False,
     include_trash: bool = False,
+    respect_scope: bool = False,
 ) -> dict[str, Any] | None:
-    """Return a media record by ID through the package-level read contract."""
+    """Return a media record, optionally rechecking current SQLite visibility.
+
+    PostgreSQL continues to enforce its connection's RLS scope. Scoped lookups
+    deny missing authority; custom readers must implement get_scoped_media_by_id.
+    """
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
         return MediaLookupRepository.from_legacy_db(db_instance).by_id(
             media_id,
             include_deleted=include_deleted,
             include_trash=include_trash,
+            respect_scope=respect_scope,
         )
+    if respect_scope:
+        if get_scope() is None:
+            return None
+        reader = _require_read_method(
+            db,
+            "get_scoped_media_by_id",
+            error_message="db must expose the scoped Media DB read contract.",
+        )
+        scoped: dict[str, Any] | None = reader.get_scoped_media_by_id(
+            media_id, include_deleted=include_deleted, include_trash=include_trash
+        )
+        return scoped
     reader = _require_read_method(
         db,
         "get_media_by_id",
@@ -828,6 +847,15 @@ def list_chunk_metadata(db: MediaDbLike, media_id: int) -> list[Any]:
         """,
         (media_id, _false_literal(db)),
     ).fetchall() or []
+
+
+def get_last_chunk_end(db: MediaDbLike, media_id: int) -> int | None:
+    """Where the stored chunks end in the text they were cut from, or None without offsets."""
+    row = db.execute_query(
+        "SELECT MAX(end_char) AS last_end FROM UnvectorizedMediaChunks WHERE media_id = ? AND deleted = ?",
+        (media_id, _false_literal(db)),
+    ).fetchone()
+    return None if not row or row["last_end"] is None else int(row["last_end"])
 
 
 def get_active_document_version_uuid(db: MediaDbLike, media_id: int, version_number: int) -> str | None:

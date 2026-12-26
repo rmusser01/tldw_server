@@ -12,7 +12,8 @@ export function hasVisibleAssistantResponse(
   input: AssistantResponseVisibilityInput
 ): boolean {
   const messageText = typeof input.message === "string" ? input.message.trim() : ""
-  if (messageText.length > 0) return true
+  // Chat inserts a cursor before the first streamed token arrives.
+  if (messageText.length > 0 && messageText !== "▋") return true
 
   const messageType =
     typeof input.messageType === "string"

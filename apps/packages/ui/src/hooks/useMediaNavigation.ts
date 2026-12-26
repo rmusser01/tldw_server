@@ -41,6 +41,11 @@ export type MediaNavigationResponse = {
 export type MediaNavigationContentResponse = {
   media_id: number
   node_id: string
+  navigation_version?: string
+  resolved_start_char?: number | null
+  resolved_end_char?: number | null
+  coverage_status?: "exact" | "unavailable"
+  page_spans?: Array<{ page_number: number; start_char: number; end_char: number; printed_page_label?: string }>
   title: string
   content_format: MediaNavigationFormat
   available_formats: MediaNavigationFormat[]
@@ -55,6 +60,7 @@ export type MediaNavigationContentResponse = {
 }
 
 type UseMediaNavigationOptions = {
+  vectorReady?: boolean
   enabled?: boolean
   includeGeneratedFallback?: boolean
 }
@@ -67,7 +73,7 @@ export const useMediaNavigation = (
   const includeGeneratedFallback = Boolean(options.includeGeneratedFallback)
 
   return useQuery({
-    queryKey: ["media-navigation", String(mediaId || ""), includeGeneratedFallback],
+    queryKey: ["media-navigation", String(mediaId || ""), includeGeneratedFallback, options.vectorReady],
     enabled,
     staleTime: 30_000,
     queryFn: async (): Promise<MediaNavigationResponse> => {
@@ -82,6 +88,7 @@ export const useMediaNavigation = (
 }
 
 type UseMediaSectionContentOptions = {
+  vectorReady?: boolean
   enabled?: boolean
   format?: MediaNavigationFormat
   includeAlternates?: boolean
@@ -106,7 +113,8 @@ export const useMediaSectionContent = (
       String(mediaId || ""),
       String(nodeId || ""),
       format,
-      includeAlternates
+      includeAlternates,
+      options.vectorReady
     ],
     enabled,
     staleTime: 15_000,
@@ -121,4 +129,3 @@ export const useMediaSectionContent = (
     }
   })
 }
-

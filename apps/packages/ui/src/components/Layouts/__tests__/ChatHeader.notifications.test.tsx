@@ -37,6 +37,7 @@ const props = (overrides: Partial<React.ComponentProps<typeof ChatHeader>> = {})
   isEditingTitle: false,
   onTitleChange: vi.fn(),
   onTitleEditStart: vi.fn(),
+  onTitleCancel: vi.fn(),
   onTitleCommit: vi.fn(),
   onOpenCompanionHome: vi.fn(),
   onOpenCommandPalette: vi.fn(),

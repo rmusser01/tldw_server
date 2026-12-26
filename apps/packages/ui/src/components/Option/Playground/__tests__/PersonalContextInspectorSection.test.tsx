@@ -2,6 +2,7 @@
 import React from "react"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { usePersonalContextInspector } from "@/hooks/chat/usePersonalContextInspector"
 import commonEn from "@/assets/locale/en/common.json"
 import { PersonalContextInspectorSection } from "../PersonalContextInspectorSection"
 
@@ -171,5 +172,80 @@ describe("Horizon 2.1: PersonalContextInspectorSection (X04, X07-X08)", () => {
     )
     expect(screen.getByTestId("inspector-personal-context")).toBeInTheDocument()
     expect(screen.getByText(/loading/i)).toBeInTheDocument()
+  })
+})
+
+const client = vi.hoisted(() => ({
+  getPersonalContextSnapshot: vi.fn(),
+  listPersonalContextProposals: vi.fn(),
+  getWorkspaceInstructions: vi.fn(),
+  updatePersonalContextRuntime: vi.fn(),
+  reviewPersonalContextProposal: vi.fn()
+}))
+vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: client }))
+
+function ConnectedInspector() {
+  const state = usePersonalContextInspector({ enabled: true, workspaceId: "ws" })
+  return <PersonalContextInspectorSection {...state}
+    onToggleRuntime={state.toggleRuntime} onReviewProposal={state.reviewProposal} />
+}
+
+describe("Personal Context request recovery", () => {
+  afterEach(() => {
+    cleanup()
+    vi.resetAllMocks()
+  })
+
+  it("retains loaded context and reports failed reads, prioritizing a changed account", async () => {
+    client.getPersonalContextSnapshot.mockResolvedValue({ runtime_enabled: true, items: [] })
+    client.listPersonalContextProposals.mockRejectedValue(new Error("internal_error"))
+    client.getWorkspaceInstructions.mockRejectedValue(new Error("request_config_scope_changed"))
+    render(<ConnectedInspector />)
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load all Personal Context details. The active server or account changed. Reopen the page and try again."
+    )
+    expect(screen.getByTestId("personal-context-runtime-toggle")).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("distinguishes a failed load from a server with no saved context", async () => {
+    client.getPersonalContextSnapshot.mockRejectedValue({ status: 403 })
+    render(<ConnectedInspector />)
+    expect(await screen.findByRole("alert")).toHaveTextContent("does not have permission")
+    expect(screen.queryByText(/not initialized/)).toBeNull()
+  })
+
+  it("reports an unconfirmed change without showing server text or flipping the switch", async () => {
+    client.getPersonalContextSnapshot.mockResolvedValue({ runtime_enabled: false, items: [] })
+    client.updatePersonalContextRuntime.mockRejectedValue(new Error("internal_error"))
+    render(<ConnectedInspector />)
+    const toggle = await screen.findByTestId("personal-context-runtime-toggle")
+    fireEvent.click(toggle)
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not confirm the Personal Context setting. Check Personal Context before trying again."
+    )
+    expect(toggle).toHaveAttribute("aria-pressed", "false")
+    expect(screen.queryByText(/internal_error/)).toBeNull()
+  })
+
+  it("keeps an edited proposal open on failure and clears the alert after a successful retry", async () => {
+    client.listPersonalContextProposals.mockResolvedValue({ items: [{
+      proposal_id: "a", operation: "create", proposed_record: { payload: { value: "Rust" } }
+    }] })
+    client.reviewPersonalContextProposal.mockRejectedValueOnce({ status: 429 })
+    render(<ConnectedInspector />)
+    fireEvent.click(await screen.findByTestId("proposal-edit-a"))
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "TypeScript" } })
+    fireEvent.click(screen.getByTestId("proposal-accept-a"))
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not confirm the proposal review. Wait a moment and try again."
+    )
+    expect(screen.getByRole("textbox")).toHaveValue("TypeScript")
+    client.listPersonalContextProposals.mockResolvedValue({ items: [] })
+    fireEvent.click(screen.getByTestId("proposal-accept-a"))
+    await waitFor(() => expect(screen.queryByTestId("proposal-accept-a")).toBeNull())
+    expect(client.reviewPersonalContextProposal).toHaveBeenLastCalledWith("a", {
+      action: "accept", payload: { value: "TypeScript" }
+    })
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 })

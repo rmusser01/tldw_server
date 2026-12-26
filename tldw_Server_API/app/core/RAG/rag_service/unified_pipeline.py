@@ -47,7 +47,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 from tldw_Server_API.app.core.DB_Management.scope_context import (
     ScopeContext,  # noqa: F401 - read as up.<name> by pipeline/prepare.py
     content_authorization_cache_scope,  # noqa: F401 - read as up.<name> by pipeline/prepare.py
-    get_scope,  # noqa: F401 - read as up.<name> by pipeline/prepare.py
+    get_scope,  # noqa: F401 - read as up.<name> by pipeline/prepare.py and augment.py
 )
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError  # noqa: F401 - patched here; pipeline/augment.py reads up.LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
@@ -67,11 +67,14 @@ from tldw_Server_API.app.core.testing import (
 )
 
 from .generation_executor import execute_generation_phase  # noqa: F401 -- pipeline/generation.py calls up.execute_generation_phase
+from .media_context_expansion import expand_media_context as expand_media_context
 from .hyde import _embed_texts_via_runtime
 from .retrieval_executor import execute_retrieval_phase  # noqa: F401 - patched here; pipeline/retrieval.py reads up.execute_retrieval_phase
 from .retrieval_plan import RetrievalPlan
 
 _RERANK_DEBUG_DOCUMENT_CONTENT_MAX_CHARS = 500
+# Invalidate persisted retrieval snapshots when matching behavior changes.
+_RETRIEVAL_MATCHING_POLICY_VERSION = 6
 _RAG_PROVIDER_FAILURES = (ByokResolutionError, ChatAPIError)
 
 
@@ -2111,6 +2114,7 @@ async def unified_rag_pipeline(
         "flashrank", "cross_encoder", "hybrid", "llama_cpp", "llm_scoring", "two_tier", "none"
     ] = "flashrank",
     rerank_top_k: Optional[int] = None,  # Defaults to top_k if not specified
+    rerank_keep_top: int = 0,  # Best search hits that reranking may reorder but not drop
     reranking_model: Optional[str] = None,  # Optional model id/path for rerankers (GGUF path or HF model id)
     # Two-tier specific: request-level gating overrides (optional)
     rerank_min_relevance_prob: Optional[float] = None,
@@ -2132,7 +2136,7 @@ async def unified_rag_pipeline(
     generation_prompt: Optional[str] = None,
     enable_pre_retrieval_clarification: Optional[bool] = None,
     clarification_timeout_sec: Optional[float] = None,
-    max_generation_tokens: int = 500,
+    max_generation_tokens: int = 4096,
     # Abstention & multi-turn synthesis
     enable_abstention: bool = False,
     abstention_behavior: Literal["continue", "ask", "decline"] = "continue",
@@ -2366,6 +2370,13 @@ async def unified_rag_pipeline(
 
 
 async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
+    """Bound all retrieval passes and downstream work by one request deadline."""
+    timeout = rcfg.resilience.timeout_seconds
+    async with asyncio.timeout(timeout if timeout and timeout > 0 else None):
+        return await _run_rag_pipeline(rcfg)
+
+
+async def _run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
     state = _run_state.PipelineState(rcfg)
     stage_rankings = _rerank.get_evaluation_stage_rankings()
     try:

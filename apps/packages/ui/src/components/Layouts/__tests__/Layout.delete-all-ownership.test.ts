@@ -11,6 +11,22 @@ const files = [
     "../../../../../../tldw-frontend/components/layout/WebLayout.tsx"
   )
 ]
+describe("Chat history feedback", () => {
+  it.each([
+    ...files,
+    ...["Header.tsx", "../Common/ChatSidebar/FolderChatList.tsx", "../Option/Sidebar.tsx", "../../hooks/useLoadLocalConversation.ts"]
+      .map(relative => path.resolve(__dirname, "..", relative))
+  ])("keeps static Ant Design messages out of %s", file => {
+    const ast = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+    const bypasses = ast.statements.filter(ts.isImportDeclaration).some(statement => {
+      const bindings = statement.importClause?.namedBindings
+      return ts.isStringLiteral(statement.moduleSpecifier) && statement.moduleSpecifier.text === "antd" &&
+        bindings && ts.isNamedImports(bindings) && bindings.elements.some(item => (item.propertyName ?? item.name).text === "message")
+    })
+    expect(bypasses).toBe(false)
+  })
+})
+
 const callbackFor = (file: string) => {
   const source = readFileSync(file, "utf8")
   const ast = ts.createSourceFile(

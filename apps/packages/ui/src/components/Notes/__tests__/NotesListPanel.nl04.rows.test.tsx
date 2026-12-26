@@ -7,6 +7,13 @@ import type { NoteListItem } from "../types"
 
 // NL-04 (#3101): list rows read as plain text and stay dense.
 
+const trial = vi.hoisted(() => ({ enabled: false }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [
+    key === "ff_workspaceListDensity" ? trial.enabled : fallback, vi.fn()
+  ]
+}))
+
 const APP_LANGUAGE = "de-DE"
 
 vi.mock("react-i18next", () => ({
@@ -65,6 +72,19 @@ const renderList = (
   )
 
 describe("NotesListPanel NL-04 rows", () => {
+  it.each(["active", "trash"] as const)("lets CSS truncate complete %s titles", listMode => {
+    const title = "A".repeat(79) + "👩🏽‍💻 notes"
+    const content = "B".repeat(139) + "🇯🇵 more"
+    renderList([baseNote({ title, content, deleted: listMode === "trash" })], { listMode })
+    expect(screen.getByText(title)).toHaveClass("truncate")
+    expect(screen.getByText("B".repeat(139) + "🇯🇵…")).toBeVisible()
+  })
+
+  it("shows compact Markdown table headings as plain cells after the note title", () => {
+    renderList([baseNote({ content: "# Daily log\n\n**Result** | Status\n:- | -:\nCount | Ready" })])
+    expect(screen.getByText("Result · Status")).toBeInTheDocument()
+  })
+
   it("previews one line of plain text instead of raw Markdown", () => {
     renderList([
       baseNote({ content: "# Daily log\n\n**Mood:** calm, see [[Project Alpha]]" })
@@ -103,7 +123,7 @@ describe("NotesListPanel NL-04 rows", () => {
     expect(container).not.toHaveTextContent(conversationId)
     expect(container).not.toHaveTextContent("9f1c2d3e")
     expect(container).not.toHaveTextContent("msg ")
-    expect(container).not.toHaveTextContent("Linked to conversation")
+    expect(container).not.toHaveTextContent("Linked to chat")
     // The link is not nested inside the row's open-note button.
     expect(screen.getByTestId("notes-open-button-n1")).not.toContainElement(link)
 
@@ -154,7 +174,7 @@ describe("NotesListPanel NL-04 rows", () => {
   it("gives the 'From chat' link the row controls' touch target", () => {
     renderList([baseNote({ conversation_id: "conv-7" })], { onOpenLinkedChat: vi.fn() })
     expect(screen.getByTestId("notes-from-chat-n1")).toHaveClass(
-      "min-h-6",
+      "min-h-7",
       "[@media(pointer:coarse)]:min-h-11"
     )
   })
@@ -187,4 +207,28 @@ describe("NotesListPanel NL-04 rows", () => {
     renderList([baseNote({ conversation_id: "conv-7" })])
     expect(screen.queryByTestId("notes-from-chat-n1")).not.toBeInTheDocument()
   })
+})
+
+it("offers compact note rows only in the workspace trial and retains the active row", () => {
+  const note = baseNote({ content: "**Keep this preview**" })
+  const normal = renderList([note])
+  expect(screen.queryByRole("button", { name: "Compact rows" })).toBeNull()
+  normal.unmount()
+  trial.enabled = true
+  try {
+    renderList([note], { selectedId: note.id })
+    const row = screen.getByText("Keep this preview").closest<HTMLElement>('[role="listitem"]')!
+    const toggle = screen.getByRole("button", { name: "Compact rows" })
+    expect(row).toHaveClass("py-2")
+    toggle.focus()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveFocus()
+    expect(toggle).toHaveAttribute("aria-pressed", "true")
+    expect(row).toHaveClass("py-1", "bg-primary/10")
+    expect(within(row).getByText("Keep this preview")).toBeVisible()
+    fireEvent.click(toggle)
+    expect(row).toHaveClass("py-2")
+  } finally {
+    trial.enabled = false
+  }
 })

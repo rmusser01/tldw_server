@@ -836,7 +836,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
 
   useEffect(() => {
     if (!noteFocusTarget) return
-    if (noteFocusTarget.field === "content" && editorMode === "preview") {
+    if (noteFocusTarget.field === "content" && editorMode !== "edit") {
       setEditorMode("edit")
       return
     }
@@ -849,6 +849,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
         const textArea = contentInputRef.current?.resizableTextArea?.textArea
         textArea?.focus()
       }
+      // Clearing earlier reruns this effect and cancels focus before it happens.
       clearNoteFocusTarget()
     }, 0)
 

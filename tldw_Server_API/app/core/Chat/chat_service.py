@@ -2903,6 +2903,22 @@ def _moderation_unavailable_http_error() -> HTTPException:
     )
 
 
+async def _evaluate_chat_input(operation: Callable[[], Any], length: int) -> Any:
+    """Retry once if the worker could not start. A check that found no slot has already waited for one."""
+    metadata = FailureMetadata("evaluate", "input", length)
+    with execution_scope() as scope:
+        try:
+            return await run_moderation_async(operation, metadata=metadata)
+        except ModerationExecutionError as exc:
+            if (exc.reason != "worker_unavailable"
+                    or scope.cancelled.is_set() or time.monotonic() + 0.05 >= scope.deadline):
+                raise
+            await asyncio.sleep(0.05)
+            if scope.cancelled.is_set() or time.monotonic() >= scope.deadline:
+                raise
+            return await run_moderation_async(operation, metadata=metadata)
+
+
 def _first_user_text_for_guardian(request_data: Any) -> str | None:
     """Select the first nonblank user string for the guardian notification check."""
     if request_data and request_data.messages:
@@ -3058,9 +3074,8 @@ async def moderate_input_messages(
         match_span = None
         if hasattr(moderation_service, "evaluate_action_with_match"):
             try:
-                eval_res = await run_moderation_async(
-                    lambda: moderation_service.evaluate_action_with_match(text, eff_policy, "input"),
-                    metadata=FailureMetadata("evaluate", "input", len(text)),
+                eval_res = await _evaluate_chat_input(
+                    lambda: moderation_service.evaluate_action_with_match(text, eff_policy, "input"), len(text),
                 )
                 if isinstance(eval_res, tuple) and len(eval_res) >= 3:
                     resolved_action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
@@ -3208,7 +3223,8 @@ async def moderate_input_messages(
         raise
     except MandatoryAuditWriteError:
         raise
-    except ModerationExecutionError:
+    except ModerationExecutionError as exc:
+        logger.warning("Chat input moderation unavailable: {}", exc.reason)
         raise _moderation_unavailable_http_error() from None
     except _CHAT_NONCRITICAL_EXCEPTIONS as e:
         logger.warning("Moderation input processing error: {}", exception_summary(e))

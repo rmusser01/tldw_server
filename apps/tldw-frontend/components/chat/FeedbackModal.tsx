@@ -142,10 +142,10 @@ export function FeedbackModal({
         onKeyDown={handleKeyDown}
       >
         <div className="mb-3 flex items-center justify-between">
-          <h3 id={titleId} className="text-lg font-semibold text-text">Feedback</h3>
+          <h3 id={titleId} className="text-base font-semibold text-text">Feedback</h3>
           <button
             type="button"
-            className="rounded border border-border px-2 py-1 text-xs text-text-muted hover:bg-surface2"
+            className="rounded-lg border border-border px-2 py-1 text-xs text-text-muted hover:bg-surface2"
             onClick={onClose}
             aria-label="Close feedback dialog"
           >
@@ -164,7 +164,7 @@ export function FeedbackModal({
                   key={`rating-${ratingValue}`}
                   type="button"
                   className={cn(
-                    'h-8 w-8 rounded-full border text-sm font-semibold transition',
+                    'h-8 w-8 rounded-lg border text-sm font-semibold transition',
                     active ? 'border-primary bg-primary/10 text-primary' : 'border-border text-text-muted hover:bg-surface2'
                   )}
                   onClick={() => onRatingChange(ratingValue)}
@@ -202,7 +202,7 @@ export function FeedbackModal({
           </label>
           <textarea
             id="feedback-notes"
-            className="mt-2 w-full rounded border border-border p-2 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+            className="mt-2 w-full rounded-lg border border-border p-2 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
             rows={4}
             value={notes}
             onChange={(event) => onNotesChange(event.target.value)}

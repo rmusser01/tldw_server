@@ -30,6 +30,7 @@ def persistent_chroma(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("local_hf_tokenizer_lookups")
 @pytest.mark.parametrize("provider_failure", [False, True])
 async def test_restore_reindexes_only_the_owner_once(tmp_path, monkeypatch, persistent_chroma, provider_failure):
     settings = persistent_chroma

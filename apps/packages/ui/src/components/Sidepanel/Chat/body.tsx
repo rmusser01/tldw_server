@@ -1,3 +1,4 @@
+import { isTranscriptNavigationKey, retainTranscriptRows, useRetainedReplyRow, useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import { useExplicitStopFocus } from "@/hooks/useExplicitStopFocus"
 import { resolveCharacterMessageType } from "@/utils/character-greetings"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
@@ -13,7 +14,7 @@ import { usePageAssist } from "@/context"
 import { EmptySidePanel } from "../Chat/empty"
 import { useWebUI } from "@/store/webui"
 import { useUiModeStore } from "@/store/ui-mode"
-import { useVirtualizer } from "@tanstack/react-virtual"
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
 import { useStorage } from "@plasmohq/storage/hook"
 import { applyVariantToMessage } from "@/utils/message-variants"
 import { variantBranchCursor } from "@/utils/newest-leaf-path"
@@ -99,7 +100,7 @@ export const SidePanelBody = ({
   const regenerateDisabledReason = isProtectedTrackedPersonaUnavailable(
     Boolean(historySelection), effectiveAssistantState?.kind,
     effectiveAssistantState?.mode === "overlay" ? "overlay" : "tracked"
-  ) ? t("assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null
+  ) ? t("assistant.trackedPersonaUnavailable", "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.") : null
   // CM-03: Continue and a saved reply's recorded-status actions follow the
   // full page's rules: a saved server chat's reply continues through the
   // server, and a reply the server refused to continue no longer offers it.
@@ -384,10 +385,27 @@ export const SidePanelBody = ({
     return map
   }, [messages])
 
+  // Mounting the log refreshes the virtualizer once its scroll ancestor is attached.
+  const transcriptId = useTranscriptSkipTarget(messages.length > 0)
+  const [transcript, setTranscript] = React.useState<HTMLDivElement | null>(null)
+  const owner = JSON.stringify([conversationInstanceId, historyId, serverChatId])
+  const renderedOwner = React.useRef(owner)
+  const rowKey = (index: number) => messages[index].id || messages[index].serverMessageId || String(index)
+  const lastReply = messages.at(-1)?.isBot ? messages.length - 1 : undefined
+  const replyIndex = useRetainedReplyRow(
+    streaming || isProcessing || requestPending, lastReply, lastReply === undefined ? undefined : JSON.stringify([owner, rowKey(lastReply)])
+  )
   const parentEl = scrollParentRef?.current || null
   const rowVirtualizer = useVirtualizer({
     count: messages.length,
-    getItemKey: index => messages[index].id || index,
+    getItemKey: rowKey,
+    rangeExtractor: range => retainTranscriptRows(
+      renderedOwner.current === owner ? transcript : null,
+      defaultRangeExtractor(range),
+      messages.length,
+      rowKey,
+      replyIndex
+    ),
     getScrollElement: () => parentEl,
     estimateSize: () => 120,
     // Reduced from 6 to 3 for better performance on large conversations
@@ -395,7 +413,6 @@ export const SidePanelBody = ({
     measureElement: (el) => el?.getBoundingClientRect().height || 120
   })
 
-  const transcriptRef = React.useRef<HTMLDivElement>(null)
   const pendingTranscriptFocus = React.useRef<{
     index: number
     messageKey: ReturnType<typeof transcriptMessageKey>
@@ -404,12 +421,12 @@ export const SidePanelBody = ({
   } | null>(null)
 
   React.useLayoutEffect(() => {
+    renderedOwner.current = owner
     pendingTranscriptFocus.current = null
-  }, [conversationInstanceId, historyId, serverChatId])
+  }, [owner])
 
   React.useLayoutEffect(() => {
     const request = pendingTranscriptFocus.current
-    const transcript = transcriptRef.current
     if (!request || !transcript) return
 
     const message = messages[request.index]
@@ -430,11 +447,7 @@ export const SidePanelBody = ({
   })
 
   const handleTranscriptKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.defaultPrevented || !event.altKey ||
-      event.shiftKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing ||
-      (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-    ) return
+    if (!isTranscriptNavigationKey(event)) return
 
     const transcript = event.currentTarget
     const origin = event.target
@@ -578,15 +591,16 @@ export const SidePanelBody = ({
         {messages.length === 0 && !(selectedCharacter && getAssistantSelectionMode(characterToAssistantSelection(selectedCharacter)) === "tracked" && !historyId && !serverChatId) && <EmptySidePanel inputRef={inputRef} />}
         {/* The side panel's one log: only the message rows, busy from send until the reply settles (AX-11). */}
         <div
-          ref={transcriptRef}
+          ref={setTranscript}
+          id={transcriptId}
           role="log"
           aria-label={t("playground:aria.chatTranscript", "Chat messages")}
           aria-live="polite"
           aria-relevant="additions"
-          aria-busy={streaming || requestPending || undefined}
+          aria-busy={streaming || isProcessing || requestPending || undefined}
           aria-keyshortcuts={messages.length > 0 ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
           tabIndex={messages.length > 0 ? 0 : undefined}
-          onKeyDown={handleTranscriptKeyDown}
+          onKeyDown={messages.length > 0 ? handleTranscriptKeyDown : undefined}
           className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
           style={{ height: rowVirtualizer.getTotalSize(), width: '100%', position: 'relative' }}>
           {rowVirtualizer.getVirtualItems().map((vr) => {
@@ -594,7 +608,7 @@ export const SidePanelBody = ({
             const message = messages[index]
             const previousUserMessage = previousUserMessageByIndex.get(index) ?? null
             return (
-              <div key={vr.key} ref={rowVirtualizer.measureElement} data-index={index} tabIndex={-1} style={{ position: 'absolute', top: 0, left: 0, transform: `translateY(${vr.start}px)`, width: '100%' }}>
+              <div key={vr.key} ref={rowVirtualizer.measureElement} data-index={index} data-timeline-key={vr.key} tabIndex={-1} style={{ position: 'absolute', top: 0, left: 0, transform: `translateY(${vr.start}px)`, width: '100%' }}>
                 <PlaygroundMessage
                   isBot={message.isBot}
                   message={message.message}

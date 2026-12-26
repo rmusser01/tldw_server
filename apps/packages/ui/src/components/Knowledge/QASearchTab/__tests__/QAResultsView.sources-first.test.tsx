@@ -8,7 +8,8 @@ import type { QASearchResponse } from "../../hooks/useQASearch"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string, vars?: Record<string, unknown>) => {
+    t: (_key: string, fallback?: string | { defaultValue: string }, vars?: Record<string, unknown>) => {
+      if (typeof fallback === "object") return fallback.defaultValue
       if (fallback && typeof vars?.count === "number") {
         return fallback.replace("{{count}}", String(vars.count))
       }
@@ -17,10 +18,9 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-vi.mock("react-markdown", () => ({
-  default: ({ children }: { children: React.ReactNode }) => <p>{children}</p>
+vi.mock("@/components/Common/MarkdownPreview", () => ({
+  MarkdownPreview: ({ content }: { content: string }) => <p>{content}</p>
 }))
-vi.mock("remark-gfm", () => ({ default: () => null }))
 
 const response = (
   overrides: Partial<QASearchResponse> = {}
@@ -55,6 +55,36 @@ const handlers = () => ({
 })
 
 describe("QAResultsView: sources first, answer on request", () => {
+  it("offers retry for a failed search and reserves no results for genuine misses", () => {
+    const onRetry = vi.fn()
+    const props = {
+      ...handlers(), loading: false, hasAttemptedSearch: true, timedOut: false,
+      pinnedResults: [], onRetry
+    }
+    const { rerender } = render(
+      <QAResultsView {...props} response={null} searchError="Check the server connection." />
+    )
+    expect(screen.getByRole("alert").textContent).toContain("Check the server connection.")
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(onRetry).toHaveBeenCalledOnce()
+    rerender(<QAResultsView {...props} response={response({ documents: [], errors: ["private"] })} />)
+    expect(screen.getByRole("alert").textContent).toContain("Could not search Knowledge.")
+    expect(screen.queryByText("No results found")).toBeNull()
+    rerender(<QAResultsView {...props} response={response({ documents: [] })} />)
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByText("No results found")).toBeTruthy()
+  })
+
+  it("keeps partial results and announces a safe warning without backend details", () => {
+    render(
+      <QAResultsView {...handlers()} loading={false} hasAttemptedSearch timedOut={false}
+        pinnedResults={[]} response={response({ errors: ["private", "request_config_scope_changed"] })} />
+    )
+    expect(screen.getByRole("alert").textContent).toContain("The active server or account changed.")
+    expect(document.body.textContent).not.toMatch(/private|request_config_scope_changed/)
+    expect(screen.getByRole("list", { name: "Retrieved source chunks" })).toBeTruthy()
+  })
+
   it("lists the source chunks before the generated answer", () => {
     render(
       <QAResultsView

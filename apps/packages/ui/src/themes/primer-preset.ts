@@ -1,5 +1,5 @@
 import type { ThemeDefinition } from "./types"
-import { defaultShape, defaultLayout, defaultComponents } from "./defaults"
+import { defaultTypography, defaultShape, defaultLayout, defaultComponents } from "./defaults"
 
 /**
  * Primer — cyberpunk-leaning "Young Lady's Illustrated Primer" palette.
@@ -60,12 +60,8 @@ export const primerTheme: ThemeDefinition = {
     },
   },
   typography: {
-    fontFamily: '"Inter", system-ui, sans-serif',
+    ...defaultTypography(),
     fontFamilyMono: '"JetBrains Mono", "Courier New", monospace',
-    fontSizeBody: 14,
-    fontSizeMessage: 15,
-    fontSizeCaption: 12,
-    fontSizeLabel: 11,
   },
   shape: defaultShape(),
   layout: defaultLayout(),

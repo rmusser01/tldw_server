@@ -1,0 +1,270 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "stocks",
+      "url": "https://release.nass.usda.gov/reports/grst0925.pdf",
+      "source_sha256": "81932760cab50d328075481e7b89f88ab50ede66717376f136d6193639d47539",
+      "pdf_pages": 23,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In Grain Stocks by Position and Month in Domestic Units, compare September 1 durum wheat stocks in 2024 and 2025. Give the on-farm, off-farm and all-position figures, units and definitions of notes 1 and 2. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "543c5356d6130d33d991daa3d6aad3059a2c7a49e899cc6040af2b26f4c87787"
+            }
+          ],
+          "expected_source_facts": [
+            "In thousand bushels, on farms 47,100 and 51,500, off farms 20,185 and 19,604, and all positions 67,285 and 71,104.",
+            "Off farms includes mills, elevators, warehouses, terminals and processors. Durum is included in All wheat."
+          ],
+          "evidence_anchors": [
+            "47,100",
+            "51,500",
+            "20,185",
+            "19,604",
+            "67,285",
+            "71,104",
+            "processors",
+            "Included in All wheat"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the September 1, 2025 national grain stocks for a general reader in 110–160 words. Give totals and year-over-year changes for old crop corn, old crop soybeans and all wheat. Include the on-farm and off-farm levels for corn. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "a0f5262f99ba993e09334f9841b6bb724af2cfb3400cc81a0d56be103ada4136"
+            }
+          ],
+          "expected_source_facts": [
+            "Corn 1.53 billion bushels, down 13%, with 643 million on farms and 888 million off farms.",
+            "Soybeans 316 million bushels, down 8%. All wheat 2.12 billion bushels, up 6%."
+          ],
+          "evidence_anchors": [
+            "1.53 billion",
+            "643 million",
+            "888 million",
+            "316 million",
+            "2.12 billion"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "visits",
+      "url": "https://www.cdc.gov/nchs/data/databriefs/db510.pdf",
+      "source_sha256": "bd109b0ad2690f55cdcdf0cdea8aaf5ddaf1d010a5b49e6e0b7b3d33d0fa3baf",
+      "pdf_pages": 10,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In the data table for Figure 4, compare hospital admission percentages for emergency department visits with and without Alzheimer disease in the 65–74 and 75–84 age groups. Include the 95% confidence intervals and period. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "2e0cdb25cce3a74b90e33e95047dc9ba88ca38bcf3df51fd59216be6d60aad9d"
+            }
+          ],
+          "expected_source_facts": [
+            "United States 2020–2022. Ages 65–74 with 38.0% (27.0–50.0), without 25.6% (22.7–28.7).",
+            "Ages 75–84 with 33.7% (25.6–42.6), without 29.4% (25.7–33.4)."
+          ],
+          "evidence_anchors": [
+            "38.0",
+            "27.0",
+            "28.7",
+            "33.7",
+            "42.6",
+            "29.4",
+            "33.4"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the Key findings on emergency department visits by older adults with Alzheimer disease in 110–160 words for a general reader. Include the rate and age trend and compare ambulance arrivals, nursing home residency and hospital admissions with visits by those without the disease. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "0c4136973b741b7df3447f543894f0faae020312cfe8aca4f0583bc59e597b97"
+            }
+          ],
+          "expected_source_facts": [
+            "US adults 65 and older, 2020–2022. Annual rate 36.1 visits per 1,000 adults, increasing with age.",
+            "With versus without Alzheimer disease, ambulance 61.0% vs 34.9%, nursing home 29.6% vs 5.9%, admission 37.2% vs 28.6% of visits."
+          ],
+          "evidence_anchors": [
+            "36.1",
+            "61.0",
+            "34.9",
+            "29.6",
+            "5.9",
+            "37.2",
+            "28.6"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "copper",
+      "url": "https://pubs.usgs.gov/periodicals/mcs2025/mcs2025-copper.pdf",
+      "source_sha256": "348b1e224d830a51e6d35cf81343eead26a0cb2a4e74c474d699b7faed1b10e6",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In Salient Statistics for the United States, compare the 2023 and 2024 refined copper imports for consumption, refined exports and yearend refined stocks. Identify the units and estimate status. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "4775ec92e7a4ba634d0a7ef01f12893f5bed716ee1d00c0216e006b944400ae0"
+            }
+          ],
+          "expected_source_facts": [
+            "2023 and estimated 2024, in thousand metric tons of copper content.",
+            "Refined imports 771 and 810, refined exports 33 and 60, yearend refined stocks 127 and 70."
+          ],
+          "evidence_anchors": [
+            "771",
+            "810",
+            "33",
+            "60",
+            "127",
+            "70"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize Domestic Production and Use of copper in 2024 in 110–160 words for a general reader. Include recoverable US mine output, change and value, the leading state and share, and the five product uses and shares. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "4775ec92e7a4ba634d0a7ef01f12893f5bed716ee1d00c0216e006b944400ae0"
+            }
+          ],
+          "expected_source_facts": [
+            "Estimated 1.1 million tons, down 3% from 2023, valued at an estimated $10 billion. Arizona about 70%.",
+            "Building 42%, electrical and electronic 23%, transportation 18%, consumer and general 10%, industrial machinery and equipment 7%."
+          ],
+          "evidence_anchors": [
+            "1.1 million",
+            "10 billion",
+            "Arizona",
+            "70%",
+            "42%",
+            "23%",
+            "18%",
+            "10%",
+            "7%"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "safety",
+      "url": "https://www.ntsb.gov/Advocacy/safety-alerts/Documents/SA-006.pdf",
+      "source_sha256": "ab30fbe97a0e773f22854d2cf493ce546d763bc73769701ce8b44d0865c26c1f",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the aerodynamic effects of nearly invisible wing ice and larger deposits in the alert. What size and spacing of particles does it describe, and what control problem can small patches cause? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "9d3c812ac8c069d5dd00278a48b1091f124f39ac3bcd446c17c352065d7d0888"
+            }
+          ],
+          "expected_source_facts": [
+            "Tiny deposits can incur penalties like much larger visible ones. Table salt grain size and as sparse as one per square centimeter can prevent takeoff by reducing lift.",
+            "Small patches can cause local asymmetric stalls and roll control problems at liftoff."
+          ],
+          "evidence_anchors": [
+            "table salt",
+            "square centimeter",
+            "aerodynamic penalties",
+            "asymmetrical stalls",
+            "roll control"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the alert’s advice about upper wing contamination before takeoff for a general reader in 110–160 words. Cover acceptable amounts, tactile inspection, deicing and the limitations of a distant inspection through a window. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "698cc08d4bc6f793f05b2599b5acb53e52e84c0465612fbb6d5c388ce190ca7e"
+            }
+          ],
+          "expected_source_facts": [
+            "No accumulation of snow, ice or frost is considered safe. Ensure the upper surface is clear. NTSB says touch is needed and calls for careful preflight inspection and proper liberal use of deicing.",
+            "Looking through a window from 30–40 feet is inadequate even with a wing inspection light."
+          ],
+          "evidence_anchors": [
+            "touch",
+            "tactile",
+            "deicing",
+            "40-foot",
+            "inspection light"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cyclone",
+      "url": "https://www.nhc.noaa.gov/data/tcr/AL142024_Milton.pdf",
+      "source_sha256": "565196bca8a665250cab912c9d9b4529bfed620e211aa7b7b18a450ddccefa7b",
+      "pdf_pages": 72,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare Milton’s intensification on October 7 and October 8. Give the pressure change and peak winds on the 7th, the intervening process, and the timed wind change on the 8th. Use UTC and cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "9ba489d8d48acead019f7d71bc7a23f4a0b186811170e58ffccfd61fa34dcdc2"
+            }
+          ],
+          "expected_source_facts": [
+            "October 7 pressure 977 mb about 0325 UTC to an estimated 895 mb by 2000 UTC with an estimated peak 155 kt.",
+            "Weakened during an eyewall replacement, completed near 1200 UTC on October 8. Re-intensified from 125 to 145 kt between 1200 and 2205 UTC on October 8."
+          ],
+          "evidence_anchors": [
+            "977",
+            "895",
+            "155 kt",
+            "eyewall replacement",
+            "125 kt",
+            "145 kt",
+            "2205"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize Milton’s approach to Florida from around 0600 UTC October 9 through landfall for a general reader in 110–160 words. Explain the atmospheric and ocean conditions, motion, changes to size and intensity, and landfall location, time and strength. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "9ba489d8d48acead019f7d71bc7a23f4a0b186811170e58ffccfd61fa34dcdc2"
+            }
+          ],
+          "expected_source_facts": [
+            "Stronger deep-layer southwesterly flow increased shear and accelerated Milton northeastward over cooler waters. The hurricane weakened rapidly as it grew substantially.",
+            "Siesta Key, Florida at 0030 UTC October 10 with maximum sustained winds near 100 kt, category 3."
+          ],
+          "evidence_anchors": [
+            "southwesterly",
+            "cooler",
+            "size",
+            "Siesta Key",
+            "0030 UTC",
+            "100 kt"
+          ]
+        }
+      ]
+    }
+  ]
+}

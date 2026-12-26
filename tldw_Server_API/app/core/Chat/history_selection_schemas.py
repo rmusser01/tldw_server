@@ -529,14 +529,14 @@ class SourceV1(HistoryWireModel):
     type: str
     mode: Literal["rag"]
     url: str
-    pageContent: str = Field(max_length=1000)
+    pageContent: str = Field(max_length=8000)
     metadata: SourceMetadataV1
 
     @field_validator("name", "type", "url", "pageContent")
     @classmethod
     def validate_strings(cls, value: str, info: Any) -> str:
         """Bound source text by UTF-8 bytes, allowing only the URL to be blank."""
-        limits = {"name": 1000, "type": 128, "url": 2048, "pageContent": 4000}
+        limits = {"name": 1000, "type": 128, "url": 2048, "pageContent": 32000}
         if (info.field_name != "url" and not value.strip()) or len(value.encode("utf-8")) > limits[info.field_name]:
             raise ValueError("source string is blank or exceeds UTF-8 budget")
         return value
@@ -549,15 +549,15 @@ class HistoryResultPayloadV1(HistoryWireModel):
         json_schema_extra={
             "x-tldw-source-bounds": {
                 "sources": 20,
-                "excerpt_scalars": 1000,
-                "excerpt_utf8_bytes": 4000,
-                "aggregate_excerpt_scalars": 16000,
+                "excerpt_scalars": 8000,
+                "excerpt_utf8_bytes": 32000,
+                "aggregate_excerpt_scalars": 64000,
                 "name_utf8_bytes": 1000,
                 "metadata_text_utf8_bytes": 1000,
                 "chunk_id_utf8_bytes": 512,
                 "compact_label_utf8_bytes": 128,
                 "url_utf8_bytes": 2048,
-                "result_canonical_utf8_bytes": 65536,
+                "result_canonical_utf8_bytes": 262144,
                 "distinct_excerpts": True,
                 "media_id_utf8_bytes": 512,
                 "paired_character_ranges": True,
@@ -576,11 +576,11 @@ class HistoryResultPayloadV1(HistoryWireModel):
         excerpts = [source.pageContent for source in self.sources]
         if len(set(excerpts)) != len(excerpts):
             raise ValueError("duplicate source excerpt cannot preserve evidence marker mapping")
-        if sum(map(len, excerpts)) > 16000:
+        if sum(map(len, excerpts)) > 64000:
             raise ValueError("total source excerpt scalar budget exceeded")
         payload = {"version": self.version, "sources": [source.model_dump(mode="json") for source in self.sources]}
-        if len(canonical_history_json(payload).encode("utf-8")) > 65536:
-            raise ValueError("canonical result payload exceeds 65536 UTF-8 bytes")
+        if len(canonical_history_json(payload).encode("utf-8")) > 262144:
+            raise ValueError("canonical result payload exceeds 262144 UTF-8 bytes")
         return self
 
 

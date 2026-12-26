@@ -230,7 +230,7 @@ class RouteErrorBoundaryInner extends React.Component<
     return (
       <div className="flex min-h-[70vh] w-full items-center justify-center px-6 py-12" data-testid="error-boundary">
         <div className="w-full max-w-xl rounded-xl border border-border bg-surface p-8 shadow-sm" data-testid={routeScopeId}>
-          <h1 className="text-2xl font-semibold text-text" data-testid="route-error-title">
+          <h1 className="text-xl font-semibold text-text" data-testid="route-error-title">
             This page hit an unexpected error
           </h1>
           <p className="mt-3 text-sm text-text-muted" data-testid="route-error-message">
@@ -246,7 +246,7 @@ class RouteErrorBoundaryInner extends React.Component<
           <div className="mt-6 flex flex-wrap gap-2">
             <button
               type="button"
-              className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primaryStrong focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+              className="min-h-8 rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
               onClick={this.handleRetry}
               data-testid="route-error-retry"
             >
@@ -254,7 +254,7 @@ class RouteErrorBoundaryInner extends React.Component<
             </button>
             <button
               type="button"
-              className="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+              className="min-h-8 rounded-lg border border-border px-3 py-1 text-sm text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
               onClick={() => this.handleNavigate(chatPath)}
               data-testid="route-error-go-chat"
             >
@@ -262,7 +262,7 @@ class RouteErrorBoundaryInner extends React.Component<
             </button>
             <button
               type="button"
-              className="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+              className="min-h-8 rounded-lg border border-border px-3 py-1 text-sm text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
               onClick={() => this.handleNavigate(settingsPath)}
               data-testid="route-error-open-settings"
             >
@@ -270,7 +270,7 @@ class RouteErrorBoundaryInner extends React.Component<
             </button>
             <button
               type="button"
-              className="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+              className="min-h-8 rounded-lg border border-border px-3 py-1 text-sm text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
               onClick={this.handleReload}
               data-testid="route-error-reload"
             >
@@ -281,7 +281,7 @@ class RouteErrorBoundaryInner extends React.Component<
           {showErrorDetails && this.state.error ? (
             <details className="mt-4 text-left text-xs text-text-subtle" data-testid="route-error-details">
               <summary className="cursor-pointer">View error details</summary>
-              <pre className="mt-2 whitespace-pre-wrap rounded-md bg-surface2 p-3 text-[11px] text-danger">
+              <pre className="mt-2 whitespace-pre-wrap rounded-md bg-surface2 p-3 text-caption [overflow-wrap:anywhere] text-danger">
                 {this.state.error.message}
                 {this.state.errorInfo?.componentStack ? `\n${this.state.errorInfo.componentStack}` : ""}
               </pre>

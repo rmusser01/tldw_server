@@ -61,42 +61,6 @@ except Exception as e:
 TEST_MEDIA_DIR = Path(__file__).parent / "test_media"
 TEST_MEDIA_DIR.mkdir(exist_ok=True) # Ensure directory exists
 SAMPLE_VIDEO_PATH = TEST_MEDIA_DIR / "sample.mp4"
-"""
-Prefer a valid audio file for upload tests. Use a helper location under
-Helper_Scripts/Testing-related/valid_sample.mp3. If it doesn't exist,
-create it by copying the bundled sample.wav (or generate a small WAV
-payload) but keep the .mp3 extension for test semantics.
-"""
-HELPER_MP3_DIR = Path("Helper_Scripts/Testing-related")
-HELPER_MP3_DIR.mkdir(parents=True, exist_ok=True)
-HELPER_MP3_PATH = HELPER_MP3_DIR / "valid_sample.mp3"
-
-if not HELPER_MP3_PATH.exists():
-    src_wav = TEST_MEDIA_DIR / "sample.wav"
-    try:
-        if src_wav.exists():
-            HELPER_MP3_PATH.write_bytes(src_wav.read_bytes())
-        else:
-            # Generate 1s of silence as WAV bytes and write to .mp3 path
-            import wave
-            import struct
-            framerate = 16000
-            duration_s = 1
-            nframes = framerate * duration_s
-            # Write to a temporary path, then rename to .mp3
-            tmp_wav_path = HELPER_MP3_DIR / "_tmp_valid_sample.wav"
-            with wave.open(str(tmp_wav_path), "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(framerate)
-                wf.writeframes(b"\x00\x00" * nframes)
-            HELPER_MP3_PATH.write_bytes(tmp_wav_path.read_bytes())
-            tmp_wav_path.unlink(missing_ok=True)
-    except Exception as _e:
-        # As a last resort, create a small non-empty file so conversion path engages
-        HELPER_MP3_PATH.write_bytes(b"VALIDAUDIOPLACEHOLDERDATA")
-
-SAMPLE_AUDIO_PATH = HELPER_MP3_PATH
 SAMPLE_PDF_PATH = TEST_MEDIA_DIR / "sample.pdf"
 SAMPLE_EPUB_PATH = TEST_MEDIA_DIR / "sample.epub"
 SAMPLE_TXT_PATH = TEST_MEDIA_DIR / "sample.txt"
@@ -199,7 +163,6 @@ def client(client_user_only):
     # Ensure test media files exist (run once per module)
     required_files = [
         SAMPLE_VIDEO_PATH,
-        SAMPLE_AUDIO_PATH,
         SAMPLE_PDF_PATH,
         SAMPLE_EPUB_PATH,
         SAMPLE_TXT_PATH,
@@ -212,6 +175,17 @@ def client(client_user_only):
             pytest.skip(f"Essential test file missing, skipping module: {f_path}")
 
     return client_user_only
+
+
+@pytest.fixture(scope="module")
+def sample_audio_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Encode three seconds of audio in a worker-local directory for the real WAV conversion."""
+    import soundfile
+
+    source = tmp_path_factory.mktemp("audio-upload") / "valid_sample.mp3"
+    with soundfile.SoundFile(source, "w", samplerate=16000, channels=1, format="MP3") as stream:
+        stream.buffer_write(bytes(3 * 16000 * 2), dtype="int16")
+    return source
 
 
 @pytest.fixture
@@ -643,32 +617,37 @@ class TestProcessAudios:
 
     def test_process_audio_url_success_no_analysis_no_chunking(self, client, dummy_headers, controlled_transcription, monkeypatch):
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Files
-
         from tldw_Server_API.app.core.Utils.egress import URLPolicyResult
 
+        audio_url = "https://example.com/controlled-audio.mp3"
+        downloaded_paths = []
         monkeypatch.setattr(Audio_Files, "evaluate_url_policy", lambda _url: URLPolicyResult(allowed=True))
 
         def fake_download(*, url, dest, **kwargs):
-            assert url == VALID_AUDIO_URL
+            assert url == audio_url
+            assert kwargs["require_content_type"] == "audio/"
+            downloaded_paths.append(Path(dest))
             Path(dest).write_bytes(b"ID3" + b"\x00" * 512)
 
         monkeypatch.setattr(Audio_Files, "http_download", fake_download)
         allow_egress_hosts(monkeypatch, urlparse(VALID_AUDIO_URL).hostname)
 
         form_data = {
-            "urls": [VALID_AUDIO_URL],
+            "urls": [audio_url],
             "perform_analysis": "false",
             "perform_chunking": "false"
         }
         response = client.post(self.ENDPOINT, data=form_data, headers=dummy_headers)
 
         controlled_transcription.assert_called_once()
+        assert len(downloaded_paths) == 1
+        assert Path(controlled_transcription.call_args.kwargs["audio_input"]).parent == downloaded_paths[0].parent
 
         data = check_batch_response(response, 200, expected_processed=1, expected_errors=0, check_results_len=1)
         result = data["results"][0]
         check_media_item_result(result, "Success", check_db_fields=True)
         assert result["media_type"] == "audio"
-        assert result["input_ref"] == VALID_AUDIO_URL
+        assert result["input_ref"] == audio_url
         # Expect content because transcription should still happen
         assert result["content"] is not None # Might be empty if transcription fails silently, but shouldn't be None
         assert isinstance(result["content"], str)
@@ -680,7 +659,7 @@ class TestProcessAudios:
         # Check content length only if dummy file is guaranteed to produce output
         # On real audio, check > 0: assert len(result["content"]) > 0
 
-    def test_process_audio_upload_success_defaults(self, client, dummy_headers):
+    def test_process_audio_upload_success_defaults(self, client, sample_audio_path: Path, dummy_headers):
 
         """Test processing audio file upload with default settings (chunking=True, analysis=True)."""
         # Requires analysis setup (API keys) or a mock LLM
@@ -692,8 +671,8 @@ class TestProcessAudios:
              "api_name": "mock_llm", # Example: Use a mock if available
              # "api_key": "dummy_key"
         }
-        with open(SAMPLE_AUDIO_PATH, "rb") as f:
-            files = {"files": (SAMPLE_AUDIO_PATH.name, f, "audio/mpeg")}
+        with open(sample_audio_path, "rb") as f:
+            files = {"files": (sample_audio_path.name, f, "audio/mpeg")}
             response = client.post(self.ENDPOINT, data=form_data, files=files, headers=dummy_headers)
 
         if response.status_code == 400 and "error parsing the body" in response.text.lower():
@@ -703,13 +682,13 @@ class TestProcessAudios:
         result = data["results"][0]
         check_media_item_result(result, "Success")
         assert result["media_type"] == "audio"
-        assert result["input_ref"] == SAMPLE_AUDIO_PATH.name
+        assert result["input_ref"] == sample_audio_path.name
         assert result["content"] is not None and len(result["content"]) > 0
         assert result["segments"] is not None and len(result["segments"]) > 0
         assert result["chunks"] is not None and len(result["chunks"]) > 0 # Expect chunks due to default
         assert result["analysis"] is not None and len(result["analysis"]) > 0 # Expect analysis due to default
 
-    def test_process_audio_multi_status_mixed(self, client, dummy_headers, controlled_transcription, monkeypatch):
+    def test_process_audio_multi_status_mixed(self, client, sample_audio_path: Path, dummy_headers, controlled_transcription, monkeypatch):
 
         """Test one valid upload and one invalid URL -> 207."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Files
@@ -723,13 +702,13 @@ class TestProcessAudios:
             "perform_analysis": "false", # Disable analysis for faster test
             "perform_chunking": "true"   # Keep chunking enabled (default)
         }
-        with open(SAMPLE_AUDIO_PATH, "rb") as f:
+        with open(sample_audio_path, "rb") as f:
             # Keep real upload validation and WAV conversion before the STT seam.
-            files = {"files": (SAMPLE_AUDIO_PATH.name, f, "audio/mpeg")}
+            files = {"files": (sample_audio_path.name, f, "audio/mpeg")}
             response = client.post(self.ENDPOINT, data=form_data, files=files, headers=dummy_headers)
 
         controlled_transcription.assert_called_once()
-        assert Path(controlled_transcription.call_args.kwargs["audio_input"]).name == SAMPLE_AUDIO_PATH.with_suffix(".wav").name
+        assert Path(controlled_transcription.call_args.kwargs["audio_input"]).name == sample_audio_path.with_suffix(".wav").name
 
         if response.status_code == 400 and "error parsing the body" in response.text.lower():
             pytest.fail("Still getting 400 'error parsing body' after auth fix (audio mixed).")
@@ -772,7 +751,7 @@ class TestProcessAudios:
         check_media_item_result(error_result, "Error", check_db_fields=True)
 
         # Check input refs carefully
-        assert success_result["input_ref"] == SAMPLE_AUDIO_PATH.name
+        assert success_result["input_ref"] == sample_audio_path.name
         assert error_result["input_ref"] == URL_404
 
         # Check error message for the failed URL
@@ -789,16 +768,16 @@ class TestProcessAudios:
         assert controlled_transcription.return_value[0]["Text"] in success_result["content"]
         assert success_result["chunks"] is not None # Chunking was true
 
-    def test_process_audio_upload_success(self, client, dummy_headers, controlled_transcription):
+    def test_process_audio_upload_success(self, client, sample_audio_path: Path, dummy_headers, controlled_transcription):
 
         """Test processing a single valid audio file upload."""
         form_data = {"perform_analysis": "false"}
-        with open(SAMPLE_AUDIO_PATH, "rb") as f:
-            files = {"files": (SAMPLE_AUDIO_PATH.name, f, "audio/mpeg")}
+        with open(sample_audio_path, "rb") as f:
+            files = {"files": (sample_audio_path.name, f, "audio/mpeg")}
             response = client.post(self.ENDPOINT, data=form_data, files=files, headers=dummy_headers)
 
         controlled_transcription.assert_called_once()
-        assert Path(controlled_transcription.call_args.kwargs["audio_input"]).name == SAMPLE_AUDIO_PATH.with_suffix(".wav").name
+        assert Path(controlled_transcription.call_args.kwargs["audio_input"]).name == sample_audio_path.with_suffix(".wav").name
 
         if response.status_code == 400 and "error parsing the body" in response.text.lower():
             pytest.fail("Still getting 400 'error parsing body' after auth fix (audio upload success).")
@@ -824,7 +803,7 @@ class TestProcessAudios:
         data = check_batch_response(response, 200, expected_processed=1, expected_errors=0, check_results_len=1)
         check_media_item_result(data["results"][0], "Success")
         assert data["results"][0]["media_type"] == "audio"
-        assert data["results"][0]["input_ref"] == SAMPLE_AUDIO_PATH.name
+        assert data["results"][0]["input_ref"] == sample_audio_path.name
         assert data["results"][0]["content"] is not None and len(data["results"][0]["content"]) > 0
         assert controlled_transcription.return_value[0]["Text"] in data["results"][0]["content"]
 
@@ -861,6 +840,15 @@ class TestProcessAudios:
 
 class TestProcessPdfs:
     ENDPOINT = "/api/v1/media/process-pdfs"
+
+    @pytest.fixture(autouse=True)
+    def offline_pdf_models(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Use cached Docling weights or the normal local parser fallback during upload tests."""
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        if importlib.util.find_spec("huggingface_hub") is not None:
+            from huggingface_hub import constants
+
+            monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
 
     def test_process_pdf_url_success(self, client, dummy_headers, fixture_downloads_served):
 
@@ -936,14 +924,14 @@ class TestProcessPdfs:
         assert "No valid media sources supplied" in response.json()["detail"]
 
     @pytest.mark.parametrize("pdf_engine_to_test", PDF_ENGINES_TO_TEST)
-    def test_process_pdf_upload_not_a_pdf(self, client, pdf_engine_to_test):  # Added pdf_engine_to_test param
+    def test_process_pdf_upload_not_a_pdf(self, client, sample_audio_path: Path, pdf_engine_to_test):  # Added pdf_engine_to_test param
         """Test uploading a non-PDF file (e.g., audio) with different engines."""
         logger.info(f"Testing PDF upload not a PDF with engine: {pdf_engine_to_test}")
         form_data = {
             "pdf_parsing_engine": pdf_engine_to_test  # Pass the engine
         }
-        with open(SAMPLE_AUDIO_PATH, "rb") as f:
-            files = {"files": (SAMPLE_AUDIO_PATH.name, f, "audio/mpeg")}
+        with open(sample_audio_path, "rb") as f:
+            files = {"files": (sample_audio_path.name, f, "audio/mpeg")}
             # Note: dummy_headers might be needed if your client fixture doesn't add them automatically
             # For consistency with other tests, let's assume it's not needed here if client handles it globally.
             # If it's per-call, add `headers=dummy_headers`
@@ -959,7 +947,7 @@ class TestProcessPdfs:
         data = check_batch_response(response, 207, expected_processed=0, expected_errors=1, check_results_len=1)
         result = data["results"][0]
         check_media_item_result(result, "Error", check_db_fields=True)
-        assert result["input_ref"] == SAMPLE_AUDIO_PATH.name
+        assert result["input_ref"] == sample_audio_path.name
         # The error could be "Invalid file type" from _save_uploaded_files if ALLOWED_PDF_EXTENSIONS is strict,
         # or "PDF processing failed" if it reaches the process_pdf_task.
         # This assertion needs to be robust to either.

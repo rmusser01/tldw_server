@@ -1,6 +1,9 @@
 import { KnowledgeIcon } from "@/components/Option/Knowledge/KnowledgeIcon"
+import { resolveOptionsHref } from "@/utils/browser-runtime"
+import { buildDocumentPagePath } from "@/routes/route-paths"
 import { parseHttpOrigin } from "@/utils/absolute-url-guard"
 import { safeExternalUrl } from "@/utils/safe-external-url"
+import { projectPdfPageSpans } from "@/utils/knowledge-note-provenance"
 import { useTranslation } from "react-i18next"
 import React from "react"
 
@@ -45,6 +48,12 @@ type Props = {
       rationale?: string
       selection_reason?: string
       why_selected?: string
+      media_id?: string | number
+      media_type?: string
+      page_number?: number
+      citation_index?: number
+      printed_page_label?: string
+      page_spans?: Array<{ page_number: number; start_char?: number; end_char?: number; printed_page_label?: string }>
       page?: number
       loc?: {
         lines?: {
@@ -54,6 +63,7 @@ type Props = {
       }
     }
   }
+  sourceIndex?: number
   onSourceClick?: (source: any) => void
   onSourceNavigate?: (source: any) => void
   onSourceDwell?: (source: any, dwellMs: number) => void
@@ -62,6 +72,7 @@ type Props = {
 
 export const MessageSource: React.FC<Props> = ({
   source,
+  sourceIndex,
   onSourceClick,
   onSourceNavigate,
   onSourceDwell,
@@ -84,11 +95,32 @@ export const MessageSource: React.FC<Props> = ({
     source?.snippet ||
     ""
   const url = source?.url
+  const page = source?.metadata?.page_number ?? source?.metadata?.page
+  const citationIndex = source.metadata?.citation_index ?? (sourceIndex != null ? sourceIndex + 1 : null)
+  const pageSpans = source.metadata?.page_spans
+  const printedPage = source.metadata?.printed_page_label || (Array.isArray(pageSpans)
+    ? pageSpans.find(span => span && typeof span === "object" && span.page_number === page)?.printed_page_label : undefined)
+  const locations = projectPdfPageSpans(pageSpans) || [{ pageNumber: page, printedPageLabel: printedPage }]
+  const isPdf = source.type === "pdf" || source.metadata?.media_type === "pdf" || source.metadata?.type === "pdf"
+  const pdfLinks = isPdf ? locations.flatMap(location => {
+    const path = buildDocumentPagePath(source.metadata?.media_id, location.pageNumber)
+    return path ? [{ ...location, href: resolveOptionsHref(path) }] : []
+  }) : []
   const candidateUrl = safeExternalUrl(url)
-  const safeUrl =
+  const externalUrl =
     candidateUrl && /^https?:\/\//i.test(candidateUrl) && parseHttpOrigin(candidateUrl)
       ? candidateUrl
       : null
+  const safeUrl = pdfLinks[0]?.href || externalUrl
+  const rangeLabel = (values: string[]) => values.length > 1 && values.every((value, index) => /^\d+$/.test(value) && Number(value) === Number(values[0]) + index)
+    ? `${values[0]}–${values[values.length - 1]}` : values.join(", ")
+  const pagePrefix = pdfLinks.length > 1 ? "pp." : "p."
+  const pageLabel = pdfLinks.length ? [
+    ...(pdfLinks.every(location => location.printedPageLabel) ? [`Printed ${pagePrefix} ${rangeLabel(pdfLinks.map(location => location.printedPageLabel!))}`] : []),
+    `PDF ${pagePrefix} ${rangeLabel(pdfLinks.map(location => String(location.pageNumber)))}`,
+  ].join(" · ") : null
+  const openLinks = pdfLinks.length ? pdfLinks.map(location => ({ href: location.href, label: `Open PDF page ${location.pageNumber}` }))
+    : safeUrl ? [{ href: safeUrl, label: t("sourceOpen", "Open source") }] : []
   const verificationStatus = source?.verification_status
   const isBlockedSource =
     verificationStatus === "deleted" || verificationStatus === "locked"
@@ -102,7 +134,6 @@ export const MessageSource: React.FC<Props> = ({
           : verificationStatus === "locked"
             ? t("sourceStatusLocked", "Access restricted")
             : null
-  const page = source?.metadata?.page
   const lineFrom = source?.metadata?.loc?.lines?.from
   const lineTo = source?.metadata?.loc?.lines?.to
   const isExpandable = Boolean(content)
@@ -210,7 +241,7 @@ export const MessageSource: React.FC<Props> = ({
           onClick={() => {
             onSourceNavigate && onSourceNavigate(source)
           }}
-          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80 transition-shadow duration-200 ease-in-out hover:bg-surface hover:opacity-100 hover:shadow-md">
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80 transition-shadow duration-200 ease-in-out hover:bg-surface hover:opacity-100 hover:shadow-md">
           <span className="text-caption">{label}</span>
           {verificationBadgeLabel && (
             <span
@@ -267,7 +298,9 @@ export const MessageSource: React.FC<Props> = ({
         {isKnowledge && (
           <KnowledgeIcon type={source.type} className="h-3 w-3" />
         )}
+        {citationIndex != null && <span className="font-medium">[{citationIndex}]</span>}
         <span className="text-caption">{label}</span>
+        {pageLabel && <span className="text-text-muted">{pageLabel}</span>}
         {verificationBadgeLabel && (
           <span
             data-testid={`source-verification-badge-${verificationStatus}`}
@@ -316,7 +349,7 @@ export const MessageSource: React.FC<Props> = ({
           <div className="mt-2 flex flex-wrap gap-2 text-text-subtle">
             {page != null && (
               <span className="rounded-md border border-border bg-surface2 px-2 py-0.5">
-                {`Page ${page}`}
+                {pdfLinks.length > 1 ? `Pages ${rangeLabel(pdfLinks.map(location => String(location.pageNumber)))}` : `Page ${page}`}
               </span>
             )}
             {lineFrom != null && lineTo != null && (
@@ -324,19 +357,20 @@ export const MessageSource: React.FC<Props> = ({
                 {`Line ${lineFrom} - ${lineTo}`}
               </span>
             )}
-            {safeUrl && !isBlockedSource && (
+            {!isBlockedSource && openLinks.map(link => (
               <a
-                href={safeUrl}
+                key={link.href}
+                href={link.href}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => {
                   onSourceNavigate && onSourceNavigate(source)
                 }}
-                className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
+                className="rounded-lg border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
               >
-                {t("sourceOpen", "Open source")}
+                {link.label}
               </a>
-            )}
+            ))}
           </div>
         )}
         {onOpenKnowledgePanel && (
@@ -344,7 +378,7 @@ export const MessageSource: React.FC<Props> = ({
             <button
               type="button"
               onClick={onOpenKnowledgePanel}
-              className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
+              className="rounded-lg border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
             >
               {t("sourceOpenKnowledgePanel", "Open Search & Context")}
             </button>

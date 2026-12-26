@@ -1,0 +1,263 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "cloud",
+      "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-145.pdf",
+      "source_sha256": "7b0c1a9fdfc67218b8ba2098f448c100c27070db91736b3c87fed63bfa21d418",
+      "pdf_pages": 7,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare what the consumer can deploy or use and what the consumer controls in Software as a Service and Platform as a Service. Include the limits on configuration. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "7bcd9aa60e3f5e61c4f5a2f20de6717078dd201a2f527ceb470ee19bfa8577c3"
+            },
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "b65660214e7e8dc7843d901be70560fc9ab7067c21dc6ce133bacd82c4989563"
+            }
+          ],
+          "expected_source_facts": [
+            "SaaS lets consumers use the provider's applications with at most limited user-specific settings.",
+            "PaaS lets consumers deploy created or acquired applications with supported tools, control those apps and possibly configure the hosting environment.",
+            "Neither gives the consumer management of the underlying cloud infrastructure."
+          ],
+          "evidence_anchors": [
+            "application configuration settings",
+            "deployed applications",
+            "hosting environment"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain resource pooling and measured service in cloud computing. What can customers know about location and resource use? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "7bcd9aa60e3f5e61c4f5a2f20de6717078dd201a2f527ceb470ee19bfa8577c3"
+            }
+          ],
+          "expected_source_facts": [
+            "Pooled resources serve multiple consumers and are assigned dynamically according to demand.",
+            "Customers generally lack precise location control or knowledge but may specify a broader location.",
+            "Metering supports monitoring, control and reporting of usage for transparency."
+          ],
+          "evidence_anchors": [
+            "multi-tenant",
+            "location independence",
+            "metering"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scrum",
+      "url": "https://scrumguides.org/docs/scrumguide/v2020/2020-Scrum-Guide-US.pdf",
+      "source_sha256": "ed83eb2378459c9e5da5e695844a24c3770fba33687cafaf0a0683ad5070b3ec",
+      "pdf_pages": 14,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the Developers’ and Product Owner’s accountabilities for planning and managing work. What can the Product Owner delegate, and who stays accountable? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "c62d4ab93341c627fad2af887e75b6b25e7c97e54766dcedab702ffa357f8aea"
+            },
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "37db712cc0ecfa5361d66edce833214db3cc5416efd4f68d4d977a8fecbd9964"
+            }
+          ],
+          "expected_source_facts": [
+            "Developers create the Sprint Backlog and adapt the plan daily toward the Sprint Goal.",
+            "The Product Owner maximizes value and manages the Product Backlog, including the Product Goal, clear items, ordering and transparency.",
+            "The Product Owner may delegate this management work but retains accountability."
+          ],
+          "evidence_anchors": [
+            "adapting their plan",
+            "ordering product backlog",
+            "remains accountable"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain how the Sprint Review and Sprint Retrospective help a Scrum Team improve. Include who participates, what they inspect and what may change. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 10,
+              "extracted_page_sha256": "8c85ad0eb6922e42681edb30b549844d68aac0753ecef3b91f7457ee131a9827"
+            },
+            {
+              "pdf_page": 11,
+              "extracted_page_sha256": "c722efedd0da2f553e8edbcb50f066b8cce42a647f5dbf9837505848947287ab"
+            }
+          ],
+          "expected_source_facts": [
+            "The team and stakeholders inspect Sprint outcomes, changed circumstances and progress toward the Product Goal, then collaborate on next steps, possibly adapting the Product Backlog.",
+            "The team inspects how the Sprint went, identifies improvements to quality and effectiveness and may add them to the next Sprint Backlog."
+          ],
+          "evidence_anchors": [
+            "stakeholders",
+            "product backlog",
+            "effectiveness",
+            "next sprint"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "space",
+      "url": "https://www.nasa.gov/wp-content/uploads/2017/09/asteroid-comets-meteors-litho-04232019.pdf",
+      "source_sha256": "485081479fb7b2d29a4189da2c0b79ca616cf3ba48cdc5b5fd79a9f6af0d3afc",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare how asteroids and comets originated, what they are made of and which physical changes the fact sheet attributes to encounters with planets or proximity to the Sun. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "14b0f8e1d2ae6279af7c7886d5b36908344e3492bb2b04ad2bb3fca8e25406df"
+            }
+          ],
+          "expected_source_facts": [
+            "Both date from the early solar system. Asteroids are rocky, comets largely ice with a dark organic coating.",
+            "Planetary gravity or close encounters can knock asteroids out of the main belt.",
+            "Solar heating turns comet ice to gas, creating a coma, and sunlight and solar wind drive dust and gas away into tails."
+          ],
+          "evidence_anchors": [
+            "rocky remnants",
+            "close encounters",
+            "organic material",
+            "coma",
+            "solar wind"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain why scientists monitor Earth-crossing and near-Earth asteroids. Distinguish the two groups and describe how radar helps. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "14b0f8e1d2ae6279af7c7886d5b36908344e3492bb2b04ad2bb3fca8e25406df"
+            }
+          ],
+          "expected_source_facts": [
+            "Earth-crossing paths intersect Earth's orbit. Near-Earth asteroids approach Earth's orbital distance within about 45 million kilometers.",
+            "Possible impacts motivate monitoring. Reflected signals provide images and information about properties such as orbit and size."
+          ],
+          "evidence_anchors": [
+            "intersect",
+            "45 million",
+            "echoes"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "slides",
+      "url": "https://pubs.usgs.gov/fs/2004/3072/FS2004-3072.pdf",
+      "source_sha256": "eb8fd37e2e43c2f744d9bca60f499639ffbb23bf991202d4e904add4a68da1ce",
+      "pdf_pages": 4,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare rotational and translational slides. Explain what makes both slides, how their rupture surfaces and motion differ, and where a block slide fits. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "bf0421927b96f95d1bb85f6ddaa389c432259a9822e587d0322ee3ccd3e7751f"
+            }
+          ],
+          "expected_source_facts": [
+            "Both move across a zone of weakness separating moving from stable material.",
+            "Rotational slides turn along an upward-curving surface. Translational slides move along a roughly planar surface with little rotation or backward tilt.",
+            "A block slide is translational and moves as one or a few related units."
+          ],
+          "evidence_anchors": [
+            "zone of weakness",
+            "concavely",
+            "planar",
+            "block slide"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain the two-way relationship between water and landslides. Give an example of how water triggers movement and how a landslide can lead to flooding. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "9c540677b8bcb7d7ceeea3fe2c791b7700653811f3ecf60edd5f3515714b43ec"
+            }
+          ],
+          "expected_source_facts": [
+            "Saturation can trigger landslides, for example after intense rainfall or snowmelt.",
+            "Landslides can block streams and back up water, causing flooding upstream or downstream if the dam fails."
+          ],
+          "evidence_anchors": [
+            "saturation",
+            "stream channels",
+            "downstream"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "water",
+      "url": "https://www.usbr.gov/research/docs/ks/ks-2014-04.pdf",
+      "source_sha256": "b4690b248430c81959afe04d5d8696658c7079bec583b56b18d4448c901a8e6d",
+      "pdf_pages": 52,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the engineering work of John Germann and Jim DeHaan in Featured Faces. Give each engineer’s specialty and explain the purpose of one research project for each. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "8c6cd95162fc0d46f1bb9c41476656242ffcf0b835c92812e4799de1e8113e4f"
+            },
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "b6ceeeb26d3381f3715f02d7e254593abeef14c1f762fc3011cff860048efc6e"
+            }
+          ],
+          "expected_source_facts": [
+            "Germann works on mechanical equipment and hydromachinery, including detecting cavitation or predicting shear pin failures.",
+            "DeHaan works on electrical diagnostics and testing, including grounding safety or generator condition monitoring."
+          ],
+          "evidence_anchors": [
+            "mechanical equipment",
+            "cavitation",
+            "electrical engineer",
+            "condition monitoring"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain Jim DeHaan’s research on personal protective grounds. How did measured exposure compare to the prediction, why did location matter and how were the results used? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "b6ceeeb26d3381f3715f02d7e254593abeef14c1f762fc3011cff860048efc6e"
+            }
+          ],
+          "expected_source_facts": [
+            "Energizing grounded power equipment measured potential worker voltages two to three times the drop predicted across the grounds alone.",
+            "Exposure varied with worker position relative to the grounding arrangement.",
+            "The researchers developed and checked mathematical methods for calculating voltage and incorporated them into IEEE guidance."
+          ],
+          "evidence_anchors": [
+            "worker",
+            "geometry",
+            "mathematical methods",
+            "1246"
+          ]
+        }
+      ]
+    }
+  ]
+}

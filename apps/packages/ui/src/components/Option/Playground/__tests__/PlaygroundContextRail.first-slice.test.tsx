@@ -71,8 +71,8 @@ const compositionSummary = (): PlaygroundCompositionPreviewSummary => ({
     {
       id: "tools",
       kind: "tools",
-      label: "MCP tools",
-      title: "MCP tools",
+      label: "Model tools",
+      title: "Model tools",
       detail: "2 chat tools available",
       state: "active",
     },
@@ -118,8 +118,8 @@ const noPromptCompositionSummary = (): PlaygroundCompositionPreviewSummary => ({
     {
       id: "tools",
       kind: "tools",
-      label: "MCP tools",
-      title: "MCP tools",
+      label: "Model tools",
+      title: "Model tools",
       detail: "2 chat tools available",
       state: "active",
     },
@@ -191,7 +191,7 @@ describe("PlaygroundContextRail first-slice controls", () => {
       screen
         .getAllByRole("heading", { level: 2 })
         .map((heading) => heading.textContent),
-    ).toEqual(["Instructions", "Sources", "Conversation", "Request preview"]);
+    ).toEqual(["Instructions", "Sources", "Chat", "Request preview"]);
   });
 
   it("places the optional character sessions panel before the generic session controls", () => {
@@ -213,7 +213,7 @@ describe("PlaygroundContextRail first-slice controls", () => {
       "Instructions",
       "Sources",
       "Character sessions",
-      "Conversation",
+      "Chat",
       "Request preview",
     ]);
   });
@@ -236,7 +236,7 @@ describe("PlaygroundContextRail first-slice controls", () => {
     });
 
     expect(
-      screen.getByRole("region", { name: "Next message composition" }),
+      screen.getByRole("region", { name: "Request preview" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { name: "Instructions" }),
@@ -251,7 +251,7 @@ describe("PlaygroundContextRail first-slice controls", () => {
       screen.getByRole("button", { name: "Add sources from Search & Context" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "Conversation" }),
+      screen.getByRole("heading", { name: "Chat" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Use temporary chat" }),
@@ -261,10 +261,13 @@ describe("PlaygroundContextRail first-slice controls", () => {
   it("lets each left rail section collapse without removing the rail", () => {
     renderRail({ compositionPreviewSummary: compositionSummary() });
     const rail = screen.getByTestId("playground-context-rail");
-    for (const title of ["Instructions", "Sources", "Conversation"]) {
+    for (const title of ["Instructions", "Sources", "Chat"]) {
+      expect(within(rail).getByRole("heading", { name: title })).toHaveClass("text-body");
       const toggle = within(rail).getByRole("button", {
         name: `Collapse ${title}`,
       });
+      expect(toggle).toHaveClass("min-h-11");
+      expect(within(toggle).getByText(title)).toHaveClass("break-words");
       const panel = document.getElementById(
         toggle.getAttribute("aria-controls")!,
       );
@@ -301,7 +304,7 @@ describe("PlaygroundContextRail first-slice controls", () => {
       within(rail).getByRole("button", { name: "Expand Instructions" }),
     ).toHaveAttribute("aria-expanded", "false");
     expect(
-      within(rail).getByRole("button", { name: "Expand Conversation" }),
+      within(rail).getByRole("button", { name: "Expand Chat" }),
     ).toHaveAttribute("aria-expanded", "false");
     expect(
       within(rail).queryByRole("button", { name: "Select a prompt" }),
@@ -338,6 +341,12 @@ describe("PlaygroundContextRail first-slice controls", () => {
       },
     });
 
+    for (const name of ["Clear instructions", "Clear files", "Add sources from Search & Context"]) {
+      expect(screen.getByRole("button", { name })).toHaveClass(
+        "min-h-11", "sm:min-h-8", "[@media(pointer:coarse)]:min-h-11",
+        "rounded-lg", "text-control", "[overflow-wrap:anywhere]",
+      );
+    }
     fireEvent.click(screen.getByRole("button", { name: "Clear instructions" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Add sources from Search & Context" }),
@@ -363,12 +372,12 @@ describe("PlaygroundContextRail first-slice controls", () => {
     });
 
     const preview = screen.getByRole("region", {
-      name: "Next message composition",
+      name: "Request preview",
     });
 
     expect(preview).toHaveTextContent("Research brief");
     expect(preview).toHaveTextContent("openai:gpt-4.1-mini");
-    expect(preview).toHaveTextContent("MCP tools");
+    expect(preview).toHaveTextContent("Model tools");
   });
 
   it("does not repeat the no-prompt empty state in prompt management", () => {
@@ -387,7 +396,7 @@ describe("PlaygroundContextRail first-slice controls", () => {
     });
 
     expect(
-      screen.getByRole("region", { name: "Next message composition" }),
+      screen.getByRole("region", { name: "Request preview" }),
     ).toHaveTextContent("No prompt selected");
 
     const promptManagement = screen.getByRole("region", {
@@ -430,7 +439,9 @@ describe("PlaygroundContextRail first-slice controls", () => {
       ],
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Disable web search" }));
+    const disable = screen.getByRole("button", { name: "Disable web search" });
+    expect(disable).toHaveClass("h-11", "w-11", "sm:h-8", "sm:w-8", "rounded-lg");
+    fireEvent.click(disable);
     expect(onRemove).toHaveBeenCalledTimes(1);
   });
 

@@ -17,6 +17,11 @@ const verifiedOwner = vi.hoisted(() => ({
 const folderListProps = vi.hoisted(() => vi.fn())
 vi.mock("@/hooks/useChatDraftOwner", () => ({ useChatDraftOwner: () => verifiedOwner }))
 const serverListProps = vi.hoisted(() => vi.fn())
+const trial = vi.hoisted(() => ({ enabled: false }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) =>
+    [key === "ff_workspaceListDensity" ? trial.enabled : fallback, vi.fn()]
+}))
 const activeTab = vi.hoisted(() => ({ value: "server" }))
 const useServerChatHistoryMock = vi.hoisted(() =>
   vi.fn((..._args: [string, Record<string, unknown>]) => ({
@@ -80,7 +85,7 @@ vi.mock("@/store/route-transition", () => ({
 vi.mock("../ServerChatList", () => ({
   ServerChatList: (props: Record<string, unknown>) => {
     serverListProps(props)
-    return <div data-testid="server-chat-list" />
+    return <div data-testid="server-chat-list" data-compact={String(props.compact)} />
   }
 }))
 
@@ -108,6 +113,7 @@ describe("ChatSidebar lazy history loading", () => {
     optionState.temporaryChat = false
     verifiedOwner.verificationState = "ready"
     folderListProps.mockClear()
+    trial.enabled = false
     activeTab.value = "server"
     serverListProps.mockClear()
     useSettingMock.mockReset()
@@ -151,7 +157,7 @@ describe("ChatSidebar lazy history loading", () => {
   it.each(["server", "folders"])("opens Folders with history collapsed from saved %s view", async (savedView) => {
     activeTab.value = savedView
     render(<MemoryRouter initialEntries={["/chat"]}><ChatSidebar collapsed={false} /></MemoryRouter>)
-    const history = screen.getByRole("button", { name: /Recent conversations/i })
+    const history = screen.getByRole("button", { name: /Recent chats/i })
     expect(history).toHaveAttribute("aria-expanded", "false")
     const folders = screen.getByRole("radio", { name: "Folders" })
     expect(folders.closest("label")).toBeVisible()
@@ -165,7 +171,7 @@ describe("ChatSidebar lazy history loading", () => {
     expect(useServerChatHistoryMock).toHaveBeenLastCalledWith("", expect.objectContaining({ enabled: false }))
   })
 
-  it("keeps server history overview disabled while recent conversations are collapsed", async () => {
+  it("keeps server history overview disabled while recent chats are collapsed", async () => {
     useChatSurfaceCoordinatorStore.setState({
       engagedPanels: {
         "server-history": true,
@@ -201,7 +207,7 @@ describe("ChatSidebar lazy history loading", () => {
       </MemoryRouter>
     )
 
-    fireEvent.click(screen.getByRole("button", { name: /Recent conversations/i }))
+    fireEvent.click(screen.getByRole("button", { name: /Recent chats/i }))
 
     const list = screen.getByTestId("server-chat-list")
     expect(list.closest(".pointer-events-none")).toBeNull()
@@ -221,20 +227,20 @@ describe("ChatSidebar lazy history loading", () => {
       </MemoryRouter>
     )
 
-    fireEvent.click(screen.getByRole("button", { name: /Recent conversations/i }))
+    fireEvent.click(screen.getByRole("button", { name: /Recent chats/i }))
 
     expect(screen.getByTestId("folder-chat-list").closest(".pointer-events-none")).toBeNull()
     expect(folderListProps).toHaveBeenLastCalledWith(expect.objectContaining({readOnly: true}))
   })
 
-  it("enables server history overview after the user expands recent conversations", async () => {
+  it("enables server history overview after the user expands recent chats", async () => {
     render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatSidebar collapsed={false} />
       </MemoryRouter>
     )
 
-    fireEvent.click(screen.getByRole("button", { name: /Recent conversations/i }))
+    fireEvent.click(screen.getByRole("button", { name: /Recent chats/i }))
 
     await waitFor(() => {
       expect(useServerChatHistoryMock).toHaveBeenLastCalledWith(
@@ -254,7 +260,7 @@ describe("ChatSidebar lazy history loading", () => {
       </MemoryRouter>
     )
 
-    fireEvent.click(screen.getByRole("button", { name: /Recent conversations/i }))
+    fireEvent.click(screen.getByRole("button", { name: /Recent chats/i }))
     fireEvent.change(screen.getByTestId("chat-sidebar-search"), {
       target: { value: "alpha" }
     })
@@ -276,10 +282,38 @@ describe("ChatSidebar lazy history loading", () => {
     })
   })
 
+  it("uses one shared density toggle across both sources and hides it in folders", () => {
+    activeTab.value = "all"
+    const tree = () => <MemoryRouter initialEntries={["/chat"]}><ChatSidebar collapsed={false} /></MemoryRouter>
+    const view = render(tree())
+    const toggle = () => screen.queryByRole("button", { name: "Compact rows" })
+    const expand = () => fireEvent.click(screen.getByRole("button", { name: /Recent chats/i }))
+    expand()
+    expect(toggle()).toBeNull()
+    trial.enabled = true
+    view.rerender(tree())
+    const button = screen.getByRole("button", { name: "Compact rows" })
+    expect(button).toHaveAttribute("aria-pressed", "false")
+    button.focus()
+    fireEvent.click(button)
+    expect(button).toHaveFocus()
+    expect(button).toHaveAttribute("aria-pressed", "true")
+    for (const source of ["server", "local"]) {
+      expect(screen.getByTestId(source + "-chat-list")).toHaveAttribute("data-compact", "true")
+    }
+    expand()
+    expect(toggle()).toBeNull()
+    expand()
+    fireEvent.click(screen.getByRole("radio", { name: /On this device/i }))
+    expect(toggle()).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(screen.getByRole("radio", { name: /Folders/i }))
+    expect(toggle()).toBeNull()
+  })
+
   it("does not authorize server history from expansion before account verification", () => {
     verifiedOwner.verificationState = "pending"
     render(<MemoryRouter initialEntries={["/chat"]}><ChatSidebar collapsed={false} /></MemoryRouter>)
-    fireEvent.click(screen.getByRole("button", {name: /Recent conversations/i}))
+    fireEvent.click(screen.getByRole("button", {name: /Recent chats/i}))
     expect(useServerChatHistoryMock).toHaveBeenLastCalledWith("", expect.objectContaining({enabled: false, owner: undefined}))
   })
 
@@ -309,7 +343,7 @@ it("lazily mounts On this device while leaving the server coordinator disabled",
   activeTab.value = "local"
   const view = render(<MemoryRouter initialEntries={["/chat"]}><ChatSidebar collapsed={false} /></MemoryRouter>)
   expect(screen.queryByTestId("local-chat-list")).toBeNull()
-  fireEvent.click(screen.getByRole("button", { name: /Recent conversations/i }))
+  fireEvent.click(screen.getByRole("button", { name: /Recent chats/i }))
   expect(screen.getByTestId("local-chat-list")).toBeInTheDocument()
   expect(screen.getByText("On this device")).toBeInTheDocument()
   expect(useServerChatHistoryMock).toHaveBeenLastCalledWith("", expect.objectContaining({ enabled: false }))
@@ -320,4 +354,4 @@ it("lazily mounts On this device while leaving the server coordinator disabled",
 
 })
 
-vi.mock("../LocalChatList", () => ({ LocalChatList: () => <div data-testid="local-chat-list" /> }))
+vi.mock("../LocalChatList", () => ({ LocalChatList: ({ compact }: { compact: boolean }) => <div data-testid="local-chat-list" data-compact={String(compact)} /> }))

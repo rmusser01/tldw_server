@@ -2,6 +2,15 @@ import { create } from "zustand"
 import type { ClientPath } from "@/services/tldw/openapi-guard"
 import { toChatScopeParams, type ChatScope } from "@/types/chat-scope"
 
+export class SavedChatFileError extends Error {
+  constructor(
+    readonly reason: "fileLimit" | "invalidFile" | "fileMismatch" | "accountChanged",
+    message: string
+  ) {
+    super(message)
+  }
+}
+
 export type SavedChatFile = {
   position: number
   display_name: string | null
@@ -47,7 +56,7 @@ const validateInfo = (name: unknown, mime: unknown, size: unknown) => {
     (mime.startsWith("image/") &&
       (!(size as number) || (size as number) > imageMaxBytes))
   ) {
-    throw new Error("Invalid saved Chat file name, type or size.")
+    throw new SavedChatFileError("invalidFile", "Invalid saved Chat file name, type or size.")
   }
 }
 export function readSavedChatFiles(value: unknown): SavedChatFile[] {
@@ -86,9 +95,9 @@ export async function verifySavedChatFile(
   bytes: ArrayBuffer
 ) {
   if (bytes.byteLength !== file.size_bytes)
-    throw new Error("Saved Chat file size changed.")
+    throw new SavedChatFileError("fileMismatch", "Saved Chat file size changed.")
   if ((await sha256(bytes)) !== file.sha256)
-    throw new Error("Saved Chat file digest changed.")
+    throw new SavedChatFileError("fileMismatch", "Saved Chat file digest changed.")
 }
 export function fullyDescribedImages(row: {
   images?: string[]
@@ -134,7 +143,7 @@ export async function prepareSavedChatFiles(files: File[]) {
     files.length > 16 ||
     files.reduce((sum, f) => sum + f.size, 0) > maxBytes
   )
-    throw new Error("Choose up to 16 files totaling 32 MiB.")
+    throw new SavedChatFileError("fileLimit", "Choose up to 16 files totaling 32 MiB.")
   const inputs: SavedChatFileInput[] = []
   const metadata: SavedChatFile[] = []
   for (const file of files) {
@@ -196,7 +205,7 @@ export async function downloadSavedChatFile(
   const snapshot = await loadServicePromptSnapshot([])
   try {
     if (serverChatMirrorOwnerKey(snapshot) !== ownerKey)
-      throw new Error("The connected Chat account changed.")
+      throw new SavedChatFileError("accountChanged", "The connected Chat account changed.")
     const fields = requestScopeFields(snapshot.requestScope)
     const path =
       `/api/v1/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/attachments/${file.position}?${new URLSearchParams(toChatScopeParams(scope))}` as const

@@ -23,7 +23,7 @@ pytestmark = pytest.mark.unit
 # R12: parameters per group, and the 14 ``**kwargs`` keys that became typed fields.
 PARAMS_PER_GROUP = {
     "request": 3, "scope": 10, "runtime": 11, "retrieval": 24, "processing": 20, "query_prep": 20,
-    "cache": 4, "safety": 14, "rerank": 8, "generation": 18, "citations": 6, "verification": 27,
+    "cache": 4, "safety": 14, "rerank": 9, "generation": 18, "citations": 6, "verification": 27,
     "self_correct": 28, "research": 12, "observability": 14, "resilience": 5, "inert": 9,
 }  # fmt: skip
 HIDDEN_KEYS = {
@@ -71,9 +71,9 @@ CONFIG_ONLY = frozenset(
 
 
 def test_every_parameter_is_exactly_one_config_field() -> None:
-    assert len(PARAMS) == 233
+    assert len(PARAMS) == 234
     assert set(FIELD_GROUP) == set(PARAMS) | HIDDEN | ENTRY_ONLY
-    assert len(FIELD_GROUP) == 250 == len(FIELDS)
+    assert len(FIELD_GROUP) == 251 == len(FIELDS)
     sizes = Counter(g for k, g in FIELD_GROUP.items() if k in PARAMS)
     assert dict(sizes) == PARAMS_PER_GROUP
     hidden = {g: {k for k, kg in FIELD_GROUP.items() if kg == g and k in HIDDEN} for g in HIDDEN_KEYS}
@@ -107,7 +107,7 @@ def _sentinel_call_locals() -> tuple[dict[str, object], dict[str, object]]:
 def test_from_call_locals_keeps_every_value_by_identity() -> None:
     values, call_locals = _sentinel_call_locals()
     out = RagRunConfig.from_call_locals(call_locals).as_kwargs()
-    assert set(out) == set(values) and len(out) == 250
+    assert set(out) == set(values) and len(out) == 251
     assert all(out[k] is v for k, v in values.items())
 
 
@@ -144,7 +144,7 @@ def test_config_is_frozen() -> None:
 def test_config_tracks_the_request_schema() -> None:
     model = UnifiedRAGRequest.model_fields
     shared = set(FIELD_GROUP) & set(model)
-    assert len(shared) == 195
+    assert len(shared) == 196
     assert set(model) - set(FIELD_GROUP) == REQUEST_ONLY and len(REQUEST_ONLY) == 36
     assert set(FIELD_GROUP) - set(model) == CONFIG_ONLY and len(CONFIG_ONLY) == 55
 

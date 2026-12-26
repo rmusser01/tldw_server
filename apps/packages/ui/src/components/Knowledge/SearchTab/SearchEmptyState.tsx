@@ -1,7 +1,27 @@
 import React from "react"
+import { Button } from "antd"
 import { AlertCircle, Search, RefreshCw } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { EmptyState } from "@/components/ui/feedback/EmptyState"
+
+export const SearchWarning = ({ message, onRetry }: {
+  message: string
+  onRetry?: () => void
+}) => {
+  const { t } = useTranslation(["sidepanel"])
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/30 bg-warn/5 p-3">
+      <p role="alert" className="min-w-0 text-caption text-warn [overflow-wrap:anywhere]">
+        {message}
+      </p>
+      {onRetry && (
+        <Button size="small" onClick={onRetry}>
+          {t("sidepanel:rag.timeout.retry", "Retry")}
+        </Button>
+      )}
+    </div>
+  )
+}
 
 type EmptyStateVariant = "initial" | "no-results" | "timeout" | "disconnected"
 
@@ -95,7 +115,7 @@ export const SearchEmptyState: React.FC<SearchEmptyStateProps> = ({
           "Connect to server to search knowledge base"
         )}
         icon={AlertCircle}
-        iconClassName="text-error"
+        iconClassName="text-danger"
         size="md"
         variant="inline"
         className="py-8"

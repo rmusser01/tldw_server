@@ -3,6 +3,7 @@ import { Button, Card, Empty, Input, Space, Tag, Typography } from "antd"
 import { Lightbulb, MessageSquareText, Sparkles, Volume2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Link as RouterLink, useInRouterContext } from "react-router-dom"
+import { appendDictationTranscript, type DictationSession } from "@/components/Chat/composer/utils"
 import { Alert } from "@/components/ui/primitives"
 import { useSpeechRecognition } from "@/hooks/useSpeechRecognition"
 import { useTTS } from "@/hooks/useTTS"
@@ -262,6 +263,7 @@ export const FlashcardStudyAssistantPanel: React.FC<FlashcardStudyAssistantPanel
   const [reloadedContext, setReloadedContext] = React.useState<StudyAssistantContextResponse | null>(null)
   const [followUpText, setFollowUpText] = React.useState("")
   const [factCheckTranscript, setFactCheckTranscript] = React.useState("")
+  const dictationSessionRef = React.useRef<DictationSession>({})
   const [factCheckOpen, setFactCheckOpen] = React.useState(false)
   const [isExpanded, setIsExpanded] = React.useState(defaultExpanded)
   const lastAutoSubmitTokenRef = React.useRef<number | null>(null)
@@ -343,8 +345,8 @@ export const FlashcardStudyAssistantPanel: React.FC<FlashcardStudyAssistantPanel
 
   React.useEffect(() => {
     if (!factCheckOpen || !isListening) return
-    setFactCheckTranscript(transcript)
-  }, [factCheckOpen, isListening, transcript])
+    setFactCheckTranscript(appendDictationTranscript(factCheckTranscript, transcript, dictationSessionRef.current))
+  }, [factCheckOpen, factCheckTranscript, isListening, transcript])
 
   const closeFactCheckFlow = React.useCallback(() => {
     if (isListening) {
@@ -453,14 +455,11 @@ export const FlashcardStudyAssistantPanel: React.FC<FlashcardStudyAssistantPanel
     async (action: StudyAssistantAction) => {
       if (action === "fact_check") {
         setFactCheckOpen(true)
-        if (transcript) {
-          setFactCheckTranscript(transcript)
-        }
         return
       }
       await submitRequest({ action })
     },
-    [submitRequest, transcript]
+    [submitRequest]
   )
 
   const handleSubmitFollowUp = React.useCallback(async () => {
@@ -670,7 +669,10 @@ export const FlashcardStudyAssistantPanel: React.FC<FlashcardStudyAssistantPanel
               supported={supported}
               isSubmitting={isResponding || isConflictRecovering}
               onTranscriptChange={setFactCheckTranscript}
-              onStartListening={() => start()}
+              onStartListening={() => {
+                dictationSessionRef.current = {}
+                start()
+              }}
               onStopListening={stop}
               onCancel={handleCancelFactCheck}
               onSubmit={() => void handleSubmitFactCheck()}

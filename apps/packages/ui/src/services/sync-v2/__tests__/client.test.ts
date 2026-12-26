@@ -1,5 +1,6 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const store = vi.hoisted(() => ({
@@ -470,6 +471,14 @@ describe("Sync v2 H4 Browser Client Engine (F04, F06, F07)", () => {
     })
     fireEvent.click(screen.getByTestId("sync-conflicts-trigger"))
 
+    const user = userEvent.setup()
+    const close = screen.getByRole("button", { name: "Close" })
+    const keepServer = screen.getByRole("button", { name: "Keep Server" })
+    expect(document.activeElement).toBe(close)
+    await user.tab({ shift: true })
+    expect(document.activeElement).toBe(keepServer)
+    await user.tab()
+    expect(document.activeElement).toBe(close)
     const dialog = screen.getByRole("dialog")
     expect(dialog.getAttribute("aria-modal")).toBe("true")
     expect(screen.getByText("Alice secret local text")).toBeTruthy()
@@ -477,22 +486,35 @@ describe("Sync v2 H4 Browser Client Engine (F04, F06, F07)", () => {
 
     // Failing resolveConflict displays a visible error alert (no unhandled rejection)
     vi.spyOn(tldwClient, "request").mockRejectedValueOnce(
-      new Error("Device revoked")
+      Object.assign(new Error("private device id"), { status: 403, detail: { code: "device_revoked" } })
     )
     fireEvent.click(screen.getByRole("button", { name: "Use Mine" }))
     await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("Device revoked")
+      expect(screen.getByRole("alert").textContent).toContain("This device no longer has permission to sync.")
+      expect(screen.getByRole("alert").textContent).not.toContain("private device id")
     })
 
     // Escape closes the drawer
-    fireEvent.keyDown(window, { key: "Escape" })
+    fireEvent(dialog, new Event("cancel", { cancelable: true }))
     expect(screen.queryByRole("dialog")).toBeNull()
+
+    expect(document.activeElement).toBe(screen.getByTestId("sync-conflicts-trigger"))
 
     // Reopen and verify backdrop click dismisses it
     fireEvent.click(screen.getByTestId("sync-conflicts-trigger"))
     expect(screen.getByRole("dialog")).toBeTruthy()
     fireEvent.click(screen.getByTestId("sync-conflict-backdrop"))
     expect(screen.queryByRole("dialog")).toBeNull()
+
+    let rejectResolution!: (error: Error) => void
+    const delayed = new Promise<never>((_, reject) => { rejectResolution = reject })
+    const resolve = vi.spyOn(ChatSyncV2Client.prototype, "resolveConflict").mockReturnValueOnce(delayed)
+    fireEvent.click(screen.getByTestId("sync-conflicts-trigger"))
+    await user.click(screen.getByRole("button", { name: "Keep Both" }))
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }))
+    await user.tab()
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }))
+    expect(resolve).toHaveBeenCalledWith("c-alice", "duplicate_rename")
 
     // Account switch resets local state and shows only Bob's conflict
     rerender(
@@ -506,5 +528,7 @@ describe("Sync v2 H4 Browser Client Engine (F04, F06, F07)", () => {
     fireEvent.click(screen.getByTestId("sync-conflicts-trigger"))
     expect(screen.getByText("Bob private conflict")).toBeTruthy()
     expect(screen.queryByText("Alice secret local text")).toBeNull()
+    await act(async () => { rejectResolution(new Error("late error")) })
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 })

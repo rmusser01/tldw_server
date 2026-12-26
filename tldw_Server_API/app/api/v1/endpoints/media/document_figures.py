@@ -16,14 +16,14 @@ from tldw_Server_API.app.api.v1.schemas.document_figures import (
     DocumentFiguresResponse,
     Figure,
 )
-from tldw_Server_API.app.core.Storage.storage_interface import StorageError
-from tldw_Server_API.app.services.media_pdf_original import MAX_PDF_FILE_SIZE as MAX_FIGURES_FILE_SIZE
-from tldw_Server_API.app.services.media_pdf_original import (
+from tldw_Server_API.app.core.Media.pdf_original import MAX_PDF_FILE_SIZE as MAX_FIGURES_FILE_SIZE
+from tldw_Server_API.app.core.Media.pdf_original import (
     OriginalLookupError,
     OriginalTooLarge,
     load_pdf_original,
 )
-from tldw_Server_API.app.services.media_pdf_original import pymupdf_available as _check_pymupdf_available
+from tldw_Server_API.app.core.Media.pdf_original import pymupdf_available as _check_pymupdf_available
+from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 
 router = APIRouter(tags=["Document Workspace"])
 

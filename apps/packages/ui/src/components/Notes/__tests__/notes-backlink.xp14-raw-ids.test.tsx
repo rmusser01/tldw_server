@@ -68,13 +68,13 @@ describe("note chat backlinks without raw ids (XP-14)", () => {
 
     fireEvent.mouseEnter(link)
     expect(
-      await screen.findByText(`Conversation ID: ${CONVERSATION_ID} · Message ID: ${MESSAGE_ID}`)
+      await screen.findByText(`Chat ID: ${CONVERSATION_ID} · Message ID: ${MESSAGE_ID}`)
     ).toBeInTheDocument()
   })
 
   it("names the chat by its title once it resolves", () => {
     const { container } = renderHeader("Research session")
-    expect(container).toHaveTextContent("Linked to conversation: Research session")
+    expect(container).toHaveTextContent("Linked to chat: Research session")
     expect(container).not.toHaveTextContent(MESSAGE_ID)
   })
 

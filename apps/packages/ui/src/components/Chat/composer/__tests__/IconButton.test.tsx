@@ -80,25 +80,13 @@ describe("IconButton", () => {
     expect(onClick).not.toHaveBeenCalled()
   })
 
-  it("uses compact size classes at density='compact'", () => {
-    const { container } = render(
-      <IconButton label="x" density="compact">
-        ◉
-      </IconButton>
+  it.each([
+    ["compact", "size-7"],
+    ["desktop", "size-8"]
+  ] as const)("uses the shared %s size and preserves touch targets", (density, size) => {
+    render(<IconButton label="Voice" density={density}>◉</IconButton>)
+    expect(screen.getByRole("button", { name: "Voice" })).toHaveClass(
+      size, "shrink-0", "rounded-lg", "[@media(pointer:coarse)]:size-11"
     )
-    const btn = container.querySelector("button")
-    expect(btn?.className).toContain("w-6")
-    expect(btn?.className).toContain("h-6")
-  })
-
-  it("uses larger size classes at density='desktop'", () => {
-    const { container } = render(
-      <IconButton label="x" density="desktop">
-        ◉
-      </IconButton>
-    )
-    const btn = container.querySelector("button")
-    expect(btn?.className).toContain("w-7")
-    expect(btn?.className).toContain("h-7")
   })
 })

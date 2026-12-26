@@ -10,6 +10,8 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Sync.v2.chat_first_link import CHAT_DOMAINS
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -33,27 +35,26 @@ def document_api(request, credentialed_test_client, tmp_path, monkeypatch, auth_
 
 
 def activate_document_sync_profile(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Expose the fixture owner's personal dataset through the real Sync lookup."""
-    from tldw_Server_API.app.core.Sync.v2.chat_first_link import CHAT_DOMAINS
+    """Exercise the real Sync enrollment check with a device that selected both Chat domains."""
     from tldw_Server_API.app.core.Sync.v2.factory import default_sync_v2_registry
     from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 
-    dataset = SimpleNamespace(
-        scope_type="personal",
-        metadata={"default_personal": True, "client_family": "chatbook"},
-        domains=CHAT_DOMAINS,
-    )
     device = SimpleNamespace(
-        device_id="document-chat-device",
-        client_type="chatbook",
-        status="active",
-        capabilities={"requested_domains": CHAT_DOMAINS},
+        device_id="pdf-client", client_type="chatbook", status="active",
+        capabilities={"requested_domains": list(CHAT_DOMAINS)},
+    )
+    dataset = SimpleNamespace(
+        scope_type="personal", domains=CHAT_DOMAINS,
+        metadata={
+            "default_personal": True, "client_family": "chatbook",
+            PRODUCT_SELECTIONS: {device.device_id: list(CHAT_DOMAINS)},
+        },
     )
     service = SyncV2Service(
         adapters=default_sync_v2_registry(),
         store=SimpleNamespace(
-            list_datasets_for_user=lambda _: [dataset],
-            list_devices_for_user=lambda _: [device],
+            list_datasets_for_user=lambda owner: [dataset] if owner == "1" else [],
+            list_devices_for_user=lambda owner: [device] if owner == "1" else [],
         ),
     )
     monkeypatch.setattr(

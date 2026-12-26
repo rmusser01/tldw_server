@@ -9,6 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tldw_Server_API.tests.CI.test_required_workflow_contracts import (
+    _assert_browser_runner_supports_locked_playwright,
+)
 from tldw_Server_API.tests.CI.test_admin_ui_vitest_ratchet_workflow import _evaluate_flat_expression
 
 
@@ -53,6 +56,24 @@ def test_frontend_required_gates_webui_typecheck() -> None:
     assert step["working-directory"] == "apps/tldw-frontend"
     assert step["run"] == "bun run typecheck --incremental false"
     assert not step.get("continue-on-error", False)
+
+
+def test_frontend_required_checks_chat_and_notes_color_output() -> None:
+    data = yaml.safe_load(Path(".github/workflows/frontend-required.yml").read_text())
+    steps = data["jobs"]["frontend-required"]["steps"]
+    name = "Check Chat and Notes Tailwind color output"
+    expected = {
+        "if": "inputs.tldw_frontend_changed == 'true'",
+        "working-directory": "apps/packages/ui",
+        "run": "bunx vitest run chat-notes-color-classes.guard.test.ts",
+        "continue-on-error": False,
+    }
+    step = next((item for item in steps if item.get("name") == name), None)
+    if step is None:
+        pytest.fail(f"Missing required step {name}")
+    for key, value in expected.items():
+        if step.get(key, False) != value:
+            pytest.fail(f"{name} requires {key}={value!r}, got {step.get(key)!r}")
 
 
 def test_frontend_required_lints_chat_and_notes_copy_for_changed_dev_prs() -> None:
@@ -273,6 +294,31 @@ def test_shared_coverage_merge_rejects_missing_shards(
         check=False,
     )
     assert (result.returncode == 0) == (missing is None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("workflow_name", "job_name"),
+    [
+        ("frontend-required.yml", "frontend-required"),
+        ("frontend-ux-gates.yml", "onboarding-gate"),
+        ("frontend-ux-gates.yml", "smoke-gate"),
+        ("frontend-e2e-tiers.yml", "critical"),
+        ("frontend-e2e-tiers.yml", "features"),
+        ("frontend-e2e-tiers.yml", "admin"),
+        ("frontend-e2e-tiers.yml", "ux-regression"),
+        ("ui-research-workspace-parity.yml", "webui-research-workspace-parity"),
+        ("ui-research-workspace-parity.yml", "extension-research-workspace-parity"),
+    ],
+)
+def test_ux_browser_jobs_select_a_host_supported_by_locked_playwright(
+    workflow_name: str, job_name: str,
+) -> None:
+    """Keep every UX host compatible with the actual locked browser toolchain."""
+    data = yaml.safe_load((Path(".github/workflows") / workflow_name).read_text())
+    _assert_browser_runner_supports_locked_playwright(
+        data["jobs"][job_name]["runs-on"], Path("apps/bun.lock").read_text(encoding="utf-8")
+    )
 
 
 @pytest.mark.unit

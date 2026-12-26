@@ -910,6 +910,7 @@ async def agentic_rag_pipeline(
                             answer=result.generated_answer,
                             query=effective_query,
                             documents=[synthetic],
+                            citation_documents=[],  # Synthetic context has no trusted source numbering.
                             claim_extractor="auto",
                             claim_verifier=claim_verifier,
                             claims_top_k=claims_top_k,

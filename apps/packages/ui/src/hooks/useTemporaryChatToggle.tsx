@@ -1,3 +1,4 @@
+import { temporaryChatCopy } from "@/utils/chat-persistence-status"
 import React from "react"
 import { Modal } from "antd"
 import { useTranslation } from "react-i18next"
@@ -65,11 +66,11 @@ export const useTemporaryChatToggle = (
         notification.warning({
           message: t(
             "sidepanel:composer.privateChatLockedTitle",
-            "Private chat is locked"
+            temporaryChatCopy.lockedTitle
           ),
           description: t(
             "sidepanel:composer.privateChatLockedBody",
-            "Start a new chat to switch back to saved conversations."
+            temporaryChatCopy.lockedBody
           )
         })
         return
@@ -80,11 +81,11 @@ export const useTemporaryChatToggle = (
         Modal.confirm({
           title: t(
             "sidepanel:composer.tempChatConfirmTitle",
-            "Enable temporary mode?"
+            temporaryChatCopy.startTitle
           ),
           content: t(
             "sidepanel:composer.tempChatConfirmContent",
-            "This will clear your current conversation. New Temporary messages can remain on this device across reloads until you close or clear the chat. They will not be added to server history."
+            temporaryChatCopy.startBody
           ),
           okText: t("common:confirm", "Confirm"),
           cancelText: t("common:cancel", "Cancel"),
@@ -109,11 +110,11 @@ export const useTemporaryChatToggle = (
         Modal.confirm({
           title: t(
             "sidepanel:composer.tempChatDisableConfirmTitle",
-            "Disable temporary mode?"
+            "Leave Temporary chat?"
           ),
           content: t(
             "sidepanel:composer.tempChatDisableConfirmContent",
-            "This will clear your current Temporary conversation. New messages can be stored in chat history."
+            "This will clear your current Temporary chat. New messages can be stored in chat history."
           ),
           okText: t("common:confirm", "Confirm"),
           cancelText: t("common:cancel", "Cancel"),

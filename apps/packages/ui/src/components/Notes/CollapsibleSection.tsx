@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 
 interface CollapsibleSectionProps {
   title: React.ReactNode
+  toggleRef?: React.Ref<HTMLButtonElement>
   titleAccessory?: React.ReactNode
   badge?: string | number | null
   defaultOpen?: boolean
@@ -17,6 +18,7 @@ interface CollapsibleSectionProps {
 const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
   title,
   titleAccessory,
+  toggleRef,
   badge,
   defaultOpen = false,
   storageKey,
@@ -60,6 +62,7 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
         <Heading className="m-0 flex min-w-0 flex-1 font-normal">
           <button
             type="button"
+            ref={toggleRef}
             onClick={toggle}
             className="flex min-w-0 flex-1 items-center justify-between py-1.5 text-label uppercase text-text-muted hover:text-text transition-colors"
             aria-expanded={open}

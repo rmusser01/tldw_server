@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
     DocumentVersionsRepository,
 )
+from tldw_Server_API.app.core.Media.page_provenance import without_page_map
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
 
@@ -203,7 +204,7 @@ async def list_versions(
                     created_at=created_at_dt,
                     prompt=rv.get("prompt"),
                     analysis_content=rv.get("analysis_content"),
-                    safe_metadata=safe_md,
+                    safe_metadata=safe_md if include_content else without_page_map(safe_md),
                     content=rv.get("content") if include_content else None,
                 )
             )
@@ -367,8 +368,6 @@ async def create_version(
         pass
 
     try:
-        import json as _json
-
         if request_body.content is not None and not _api.check_media_exists(db, media_id=media_id):
             logger.warning(
                 "Cannot create version: Media ID {} not found or deleted.",
@@ -381,16 +380,6 @@ async def create_version(
 
         normalized = _normalized_metadata(request_body.safe_metadata) if request_body.safe_metadata is not None else None
         with db.transaction():
-            safe_metadata_json: str | None = None
-            if normalized is not None:
-                try:
-                    safe_metadata_json = _json.dumps(
-                        normalized,
-                        ensure_ascii=False,
-                    )
-                except (TypeError, ValueError) as exc:
-                    raise InputError("safe_metadata is not JSON-serializable") from exc
-
             content = request_body.content
             if content is None:
                 content = _media_analysis.read_saved_media_text(db, media_id, owner_user_id=current_user.id, for_update=True)
@@ -399,6 +388,10 @@ async def create_version(
                         "code": "media_analysis_source_changed",
                         "message": "This item changed during analysis. Run the analysis again.",
                     })
+            try:
+                safe_metadata_json = json.dumps(normalized, ensure_ascii=False) if normalized is not None else None
+            except (TypeError, ValueError) as exc:
+                raise InputError("safe_metadata is not JSON-serializable") from exc
             result_dict = db.create_document_version(
                 media_id=media_id,
                 content=content,

@@ -86,11 +86,74 @@ beforeEach(() => {
 })
 
 describe("history review", () => {
+  it("keeps a keyboard check in history through retries, loading and completion", () => {
+    const selection = controller()
+    const review = (status: HistorySelectionController["status"]) => (
+      <HistorySelectionReview selection={{ ...selection, status }} />
+    )
+    const { rerender } = render(review("pending_unknown"))
+    const check = () => screen.getByRole("button", { name: "Check selection" })
+    const region = screen.getByRole("region", { name: "Chat history selection" })
+    check().focus()
+    fireEvent.click(check())
+    rerender(review("pending"))
+    expect(region).toHaveFocus()
+    rerender(review("pending_unknown"))
+    expect(check()).toHaveFocus()
+    fireEvent.click(check())
+    rerender(review("pending"))
+    rerender(review("loading"))
+    expect(region).toHaveFocus()
+    rerender(review("ready"))
+    expect(screen.getByRole("button", { name: "Review chat history" })).toHaveFocus()
+  })
+
+  it("respects focus outside an expanded review when confirmation goes stale", () => {
+    const selection = controller()
+    const review = (status: HistorySelectionController["status"]) => (
+      <><textarea /><HistorySelectionReview selection={{ ...selection, status }} /></>
+    )
+    const { rerender } = render(review("legacy_review_required"))
+    fireEvent.click(screen.getByRole("button", { name: "Review chat history" }))
+    const confirm = screen.getByRole("button", { name: "Confirm selected history" })
+    confirm.focus()
+    fireEvent.click(confirm)
+    rerender(review("pending"))
+    expect(screen.getByRole("region", { name: "Chat history selection" })).toHaveFocus()
+    const composer = screen.getByRole("textbox")
+    composer.focus()
+    rerender(review("stale_selection"))
+    expect(composer).toHaveFocus()
+  })
+
+  it("returns Cancel review to the check action while the review trigger is disabled", () => {
+    const selection = controller()
+    const { rerender } = render(<HistorySelectionReview selection={selection} />)
+    fireEvent.click(screen.getByRole("button", { name: "Review chat history" }))
+    rerender(<HistorySelectionReview selection={{ ...selection, status: "pending_unknown" }} />)
+    fireEvent.click(screen.getByRole("button", { name: "Cancel review" }))
+    expect(screen.getByRole("button", { name: "Check selection" })).toHaveFocus()
+  })
+
+  it("only offers to check a selection when the save result is unknown", () => {
+    const selection = controller()
+    const { rerender } = render(
+      <HistorySelectionReview selection={{ ...selection, status: "pending" }} />
+    )
+    expect(screen.getByRole("status")).toHaveTextContent("Saving your message selection")
+    expect(screen.queryByRole("button", { name: "Check selection" })).toBeNull()
+    rerender(<HistorySelectionReview selection={{ ...selection, status: "pending_unknown" }} />)
+    const alert = screen.getByRole("alert")
+    expect(alert).toHaveTextContent("We couldn't confirm whether your selection was saved.")
+    fireEvent.click(within(alert).getByRole("button", { name: "Check selection" }))
+    expect(selection.confirm).toHaveBeenCalledWith([], { kind: "empty" })
+  })
+
   it("keeps omitted alternatives in the complete source and confirms the complete proposed order", () => {
     const selection = controller()
     render(<HistorySelectionReview selection={selection} />)
     fireEvent.click(
-      screen.getByRole("button", { name: "Review conversation history" })
+      screen.getByRole("button", { name: "Review chat history" })
     )
     const checkbox = screen.getByRole("checkbox", {
       name: /Include.*Message 0/
@@ -116,7 +179,7 @@ describe("history review", () => {
       <HistorySelectionReview selection={selection} />
     )
     const trigger = screen.getByRole("button", {
-      name: "Review conversation history"
+      name: "Review chat history"
     })
     fireEvent.click(trigger)
     fireEvent.click(
@@ -132,8 +195,9 @@ describe("history review", () => {
       />
     )
     expect(screen.getByRole("alert").textContent).toContain(
-      "Conversation history changed"
+      "Chat history changed"
     )
+    expect(screen.getByRole("alert")).toHaveTextContent("choose where to continue")
     expect(
       screen.getByRole("checkbox", { name: /Include.*Message 0/ })
     ).not.toBeChecked()
@@ -159,14 +223,14 @@ describe("history review", () => {
     } as unknown as HistorySelectionController
     const { rerender } = render(<HistorySelectionReview selection={first} />)
     fireEvent.click(
-      screen.getByRole("button", { name: "Review conversation history" })
+      screen.getByRole("button", { name: "Review chat history" })
     )
     rerender(<HistorySelectionReview selection={second} />)
     expect(
       screen.queryByRole("button", { name: "Confirm selected history" })
     ).toBeNull()
     fireEvent.click(
-      screen.getByRole("button", { name: "Review conversation history" })
+      screen.getByRole("button", { name: "Review chat history" })
     )
     fireEvent.click(
       screen.getByRole("button", { name: "Confirm selected history" })
@@ -182,7 +246,7 @@ it("reorders included history by keyboard without changing virtual row identity"
   const selection = controller()
   render(<HistorySelectionReview selection={selection} />)
   fireEvent.click(
-    screen.getByRole("button", { name: "Review conversation history" })
+    screen.getByRole("button", { name: "Review chat history" })
   )
   const first = screen.getAllByRole("listitem")[0]
   expect(first).toHaveAttribute("data-history-message-id", "m0")
@@ -636,30 +700,44 @@ describe("choosing what the AI sees (CC-04)", () => {
 
   it("shows no history controls for a single exchange", () => {
     render(<HistorySelectionReview selection={readySelection(twoExchanges.slice(0, 2), { kind: "after_message", message_id: "a1" })} />)
-    expect(screen.queryByRole("button", { name: "Review conversation history" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Review chat history" })).toBeNull()
     expect(screen.queryByRole("button", { name: "Use no prior messages" })).toBeNull()
   })
 
   it("offers the review for two exchanges, without a one-click way to hide them", () => {
     render(<HistorySelectionReview selection={readySelection(twoExchanges, { kind: "after_message", message_id: "a2" })} />)
-    expect(screen.getByRole("button", { name: "Review conversation history" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Review chat history" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Use no prior messages" })).toBeNull()
     expect(screen.queryByText(/AI sees/)).toBeNull()
   })
 
   it("lists the review in plain words: You and Assistant, no markdown, no path jargon", () => {
     render(<HistorySelectionReview selection={readySelection(twoExchanges, { kind: "after_message", message_id: "a2" })} />)
-    fireEvent.click(screen.getByRole("button", { name: "Review conversation history" }))
+    fireEvent.click(screen.getByRole("button", { name: "Review chat history" }))
     expect(screen.getByText("4 of 4 messages included")).toBeInTheDocument()
     expect(screen.getAllByText(/^You · user text u\d$/)).toHaveLength(2)
     expect(screen.getAllByText(/^Assistant · assistant text a\d$/)).toHaveLength(2)
     expect(screen.queryByText(/Path position|saved interpretation|Complete source/)).toBeNull()
   })
 
+  it("formats the same assistant preview in included and hidden history", () => {
+    const nodes = twoExchanges.map(node => node.id === "a1"
+      ? { ...node, preview: "<reason>private</reason>## Plan\n- [x] **Ready**" }
+      : node)
+    const full = readySelection(nodes, { kind: "after_message", message_id: "a2" })
+    const { rerender } = render(<HistorySelectionReview selection={full} />)
+    fireEvent.click(screen.getByRole("button", { name: "Review chat history" }))
+    expect(screen.getByText("Assistant · Plan Ready")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Start fresh" }))
+    rerender(<HistorySelectionReview selection={readySelection(nodes, { kind: "empty" })} />)
+    const hidden = screen.getByRole("list", { name: "Earlier messages, hidden from the AI" })
+    expect(within(hidden).getByText("Assistant · Plan Ready")).toBeInTheDocument()
+  })
+
   it("Start fresh hides earlier messages, then moves focus to Restore all", () => {
     const full = readySelection(twoExchanges, { kind: "after_message", message_id: "a2" })
     const { rerender } = render(<HistorySelectionReview selection={full} />)
-    fireEvent.click(screen.getByRole("button", { name: "Review conversation history" }))
+    fireEvent.click(screen.getByRole("button", { name: "Review chat history" }))
     fireEvent.click(screen.getByRole("button", { name: "Start fresh" }))
     expect(full.choose).toHaveBeenCalledWith({ kind: "empty" })
 
@@ -676,7 +754,7 @@ describe("choosing what the AI sees (CC-04)", () => {
     ]
     const onBranchOne = readySelection(branched, { kind: "after_message", message_id: "a2" })
     const { rerender } = render(<HistorySelectionReview selection={onBranchOne} />)
-    fireEvent.click(screen.getByRole("button", { name: "Review conversation history" }))
+    fireEvent.click(screen.getByRole("button", { name: "Review chat history" }))
     fireEvent.click(screen.getByRole("button", { name: "Start fresh" }))
 
     const fresh = readySelection(branched, { kind: "empty" })
@@ -741,7 +819,7 @@ describe("available history-path actions (TASK-13550)", () => {
       screen.queryByRole("button", { name: "Use no prior messages" })
     ).toBeNull()
     expect(
-      screen.queryByRole("button", { name: "Review conversation history" })
+      screen.queryByRole("button", { name: "Review chat history" })
     ).toBeNull()
   })
 
@@ -779,7 +857,7 @@ describe("available history-path actions (TASK-13550)", () => {
 
   // A slow load still shows its panel, after a short delay (CM-14); see "loading panel" below.
   it.each([
-    { status: "stale_selection", title: "Conversation history changed" },
+    { status: "stale_selection", title: "Chat history changed" },
     {
       status: "unsupported_history_capability",
       title: "Selected history unavailable"
@@ -2169,8 +2247,8 @@ it("explains explicit saved-history review before continuing an uncertain native
   const originalView = selection.view
   render(<HistorySelectionReview selection={selection} />)
   fireEvent.click(screen.getByText(/Earlier messages to review \(1\)/))
-  expect(screen.getByText("The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review conversation history before trying again. Nothing is sent again automatically.")).toBeVisible()
-  expect(screen.getByRole("button", { name: "Review conversation history" })).toBeVisible()
+  expect(screen.getByText("The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review chat history before trying again. Nothing is sent again automatically.")).toBeVisible()
+  expect(screen.getByRole("button", { name: "Review chat history" })).toBeVisible()
   expect(selection.view).toBe(originalView)
   expect(selection.choose).not.toHaveBeenCalled()
 })
@@ -2259,7 +2337,7 @@ it("warns about latest unknown retry while retaining an earlier unsaved reply", 
   expect(screen.getByText(/including while an earlier request is still running/)).toBeVisible()
   expect(screen.getByRole('button', { name: 'Copy recovered text' })).toBeEnabled()
 })
-it.each(["history_retry_input_changed", "request_config_scope_changed", "provider detail with dummy-private-marker"])("Retry failure details expose only a known refusal (%s)", async reason => {
+it.each(["history_retry_input_changed", "request_config_scope_changed", "provider detail with dummy-private-marker"])("Retry failure details explain a known refusal (%s)", async reason => {
   const selection = recoveryController("client", "accepted_unsent")
   Object.assign(selection, { fence: () => () => true })
   const context = { model: "qwen", systemPrompts: [], isCurrent: () => true }
@@ -2277,10 +2355,12 @@ it.each(["history_retry_input_changed", "request_config_scope_changed", "provide
     return
   }
   fireEvent.click(screen.getByText("Retry details"))
-  expect(screen.getByText(reason)).toBeVisible()
+  expect(screen.queryByText(reason)).toBeNull()
+  expect(screen.getByText(reason === "history_retry_input_changed"
+    ? /The saved question changed/ : /The active server or account changed/)).toBeVisible()
   fireEvent.click(screen.getByRole("button", { name: "Review retry" }))
   await screen.findByText("No System/Prompt instruction is currently applied.")
-  expect(screen.queryByText(reason)).toBeNull()
+  expect(screen.queryByText("Retry details")).toBeNull()
 })
 
 
@@ -2290,10 +2370,10 @@ it.each([true, false])("offers local import consent only for a live resumable ca
   render(<HistorySelectionReview selection={selection} onBind={onBind} />)
   if (canBindUnavailable) {
     expect(onBind).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole("button", { name: "Use this local conversation" }))
+    fireEvent.click(screen.getByRole("button", { name: "Use this local chat" }))
     expect(onBind).toHaveBeenCalledTimes(1)
   } else {
-    expect(screen.queryByRole("button", { name: "Use this local conversation" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Use this local chat" })).toBeNull()
     expect(onBind).not.toHaveBeenCalled()
   }
 })
@@ -2302,7 +2382,7 @@ it("hides Connect for a retired native binding candidate", () => {
   const onBind = vi.fn()
   const selection = { ...controller(), owner: { kind: "unavailable", code: "unbound_server_mirror" }, status: "unsupported_history_capability", error: "unbound_server_mirror", capture: null, view: null, canBindUnavailable: false } as unknown as HistorySelectionController
   render(<HistorySelectionReview selection={selection} onBind={onBind} />)
-  expect(screen.queryByRole("button", { name: "Connect this conversation" })).toBeNull()
+  expect(screen.queryByRole("button", { name: "Connect this chat" })).toBeNull()
   expect(onBind).not.toHaveBeenCalled()
 })
 
@@ -2337,7 +2417,7 @@ it.each([false, true])("B02 reviews a saved question before explicit retry (stal
   const close = openSavedChat("character")
   try {
     let current = true
-    const review = {id: "saved-user", revision: "r1", text: "My unanswered question", model: "llamacpp:qwen", isCurrent: () => current}
+    const review = {id: "saved-user", revision: "r1", text: "My unanswered question", model: "llamacpp:qwen", instructionsSupported: false, isCurrent: () => current}
     const retry = vi.fn(async () => ({status: "submitted" as const}))
     const getReview = vi.fn(async () => review)
     render(<HistorySelectionReview selection={savedQuestionSelection(null)} getSavedQuestionReview={getReview} onRetrySavedQuestion={retry} />)
@@ -2364,6 +2444,41 @@ describe("plain-chat saved-question review (8B)", () => {
     render(<HistorySelectionReview selection={selection} getSavedQuestionReview={vi.fn()} onRetrySavedQuestion={vi.fn()} />)
     return screen.queryByRole("button", {name: "Review saved question"}) !== null
   }
+
+  it("explains a structured scope change when review fails", async () => {
+    const failed = vi.fn().mockRejectedValue({
+      status: 412, details: { detail: { code: "request_config_scope_changed" } }
+    })
+    render(<HistorySelectionReview selection={selected()} getSavedQuestionReview={failed} onRetrySavedQuestion={vi.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: "Review saved question" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("The active server or account changed")
+  })
+
+  it.each(["review", "retry"])("retires a pending %s when the selection changes", async stage => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const getReview = async () => {
+      if (stage === "review") await pending
+      return review({ instructions: ["Earlier private prompt"] })
+    }
+    const retry = async () => {
+      await pending
+      return { status: "failed" as const, errorMessage: "request_config_scope_changed" }
+    }
+    const panel = (session: string) => {
+      const selection = selected()
+      Object.assign(selection.view!, { view_session_id: session })
+      return <HistorySelectionReview selection={selection} getSavedQuestionReview={getReview} onRetrySavedQuestion={retry} />
+    }
+    const { rerender } = render(panel("first"))
+    fireEvent.click(screen.getByRole("button", { name: "Review saved question" }))
+    if (stage === "retry") fireEvent.click(await screen.findByRole("button", { name: "Retry saved question" }))
+    rerender(panel("second"))
+    expect(screen.getByRole("button", { name: "Review saved question" })).toBeEnabled()
+    await act(async () => { finish(); await pending })
+    expect(screen.queryByText("Earlier private prompt")).toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
 
   it("shows the System/Prompt instructions the Retry carries as a labelled list, not the character wording", async () => {
     const retry = vi.fn(async () => ({status: "submitted" as const}))
@@ -2507,7 +2622,7 @@ describe("legacy chats with alternative replies (CM-N2)", () => {
   it("proposes the newest path and leaves the older alternative reply out", () => {
     const selection = legacyBranched()
     render(<HistorySelectionReview selection={selection} />)
-    fireEvent.click(screen.getByRole("button", { name: "Review conversation history" }))
+    fireEvent.click(screen.getByRole("button", { name: "Review chat history" }))
     expect(screen.getByText("4 of 5 messages included")).toBeInTheDocument()
     expect(screen.getByRole("checkbox", { name: /Include Assistant: assistant text a1$/ })).not.toBeChecked()
     expect(screen.getByRole("checkbox", { name: /Include Assistant: assistant text a1b$/ })).toBeChecked()

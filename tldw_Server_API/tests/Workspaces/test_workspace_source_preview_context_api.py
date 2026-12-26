@@ -233,7 +233,7 @@ def _media_db() -> _MediaPreviewDB:
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "suffix",
-    ["", "/sources", "/artifacts", "/notes", "/sources/src-ready/preview"],
+    ["", "/sources", "/artifacts", "/artifacts/draft", "/artifact-revisions", "/notes", "/sources/src-ready/preview"],
 )
 @pytest.mark.parametrize("expected_user_id", ["2", " "])
 def test_workspace_content_reads_reject_stale_expected_user(
@@ -267,7 +267,7 @@ def test_workspace_content_reads_reject_stale_expected_user(
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "suffix",
-    ["", "/sources", "/artifacts", "/notes", "/sources/src-ready/preview"],
+    ["", "/sources", "/artifacts", "/artifacts/draft", "/artifact-revisions", "/notes", "/sources/src-ready/preview"],
 )
 @pytest.mark.parametrize("expected_user_id", [None, "1"])
 def test_workspace_content_reads_accept_current_or_unasserted_user(
@@ -298,6 +298,10 @@ def test_workspace_content_reads_accept_current_or_unasserted_user(
             assert [source["id"] for source in payload] == ["src-ready", "src-pending", "src-missing"]
         elif suffix == "/artifacts":
             assert [artifact["title"] for artifact in payload] == ["Workspace draft"]
+        elif suffix == "/artifacts/draft":
+            assert payload["title"] == "Workspace draft"
+        elif suffix == "/artifact-revisions":
+            assert [artifact["id"] for artifact in payload] == ["draft"]
         elif suffix == "/notes":
             assert [note["content"] for note in payload] == ["Evidence to review"]
         else:

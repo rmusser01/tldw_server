@@ -1,6 +1,7 @@
 """Shared validation checks for generated workspace artifacts."""
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -218,6 +219,62 @@ def _reject_failed_claims_report(report: Mapping[str, Any]) -> None:
         raise WorkspaceArtifactExportStateError("workspace_artifact_claims_validation_failed")
 
 
+def render_source_quote(quote: str) -> str:
+    """Quote source text in Markdown so that none of its lines can leave the blockquote."""
+    return "  > " + re.sub(r"\r(?!\n)|\n", r"\g<0>  > ", quote)
+
+
+def _check_section_citations(artifact: Mapping[str, Any]) -> None:
+    """Revalidate legacy and accepted versions against their own section evidence."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import section_references
+
+    analysis = _walk_mapping(artifact, ("version_metadata", "workspaceClient", "data", "sectionAnalysis"))
+    if not analysis:
+        return
+
+    def records(parent: Mapping[str, Any], key: str) -> list[Mapping[str, Any]]:
+        rows = parent.get(key, [])
+        if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
+            raise WorkspaceArtifactExportStateError("workspace_artifact_unresolved_citation")
+        return rows
+
+    def check(text: Any, receipt: Any, allowed: set[str]) -> None:
+        findings = records(_as_mapping(receipt), "findings")
+        numeric = {key for key, value in _walk_mapping(_as_mapping(receipt), ("evidence",)).items()
+                   if isinstance(key, str) and key.isdecimal() and isinstance(value, Mapping)}
+        if section_references(str(text or ""), supplied) - allowed - numeric or any(
+            _as_mapping(item).get("reason") in {"citation_not_resolved", "citation_source_changed_or_unresolved"}
+            for item in findings
+        ):
+            raise WorkspaceArtifactExportStateError("workspace_artifact_unresolved_citation")
+
+    body = str(artifact.get("content") or "") + "\n"  # The last quote may end the text.
+    all_ids: set[str] = set()
+    # Only text of the source. An indented list of numbers has no "[1]" on one line.
+    supplied = json.dumps([analysis.get("title"), [
+        [section.get("title"), section.get("attribution_contexts"),
+         [entry.get("quote") for batch in records(section, "batches") for entry in records(batch, "evidence")]]
+        for section in records(analysis, "sections")
+    ]], ensure_ascii=False, indent=0, default=str)
+    for section in records(analysis, "sections"):
+        local: set[str] = set()
+        for batch in records(section, "batches"):
+            for entry in records(batch, "evidence"):
+                identifier = entry.get("id")
+                if isinstance(identifier, str) and re.fullmatch(r"E\d+\.\d+\.\d+", identifier):
+                    local.add(identifier)
+                    # The renderer appends literal PDF excerpts, including source footnotes.
+                    quote = entry.get("quote")
+                    if isinstance(quote, str) and section_references(quote):
+                        # Outputs saved earlier prefixed only the first line of a quote.
+                        for rendered in (render_source_quote(quote), f"  > {quote}"):
+                            body = body.replace(f"\n{rendered}\n", "\n")
+        check(section.get("content"), section.get("claim_verification"), local)
+        all_ids.update(local)
+    check(analysis.get("synthesis"), analysis.get("synthesis_verification"), all_ids)
+    check(body, None, all_ids)
+
+
 def validate_workspace_artifact_for_export(artifact: Mapping[str, Any]) -> dict[str, Any]:
     """Validate a workspace artifact immediately before export."""
     if str(artifact.get("review_state") or "draft") != "accepted":
@@ -226,6 +283,7 @@ def validate_workspace_artifact_for_export(artifact: Mapping[str, Any]) -> dict[
     family = _artifact_family(artifact)
     _reject_placeholder_content(artifact, family)
 
+    _check_section_citations(artifact)
     claims_required = _claims_validation_required(artifact)
     claims_report = _find_claims_report(artifact)
     if claims_required and not claims_report:

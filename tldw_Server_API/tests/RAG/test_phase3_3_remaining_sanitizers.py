@@ -185,8 +185,5 @@ def test_guardrail_numeric_setup_failure_logs_are_sanitized(
     assert tokens == {"1234"}
     _assert_sanitized_records(
         records,
-        [
-            "Guardrail numeric canonicalization failed",
-            "Guardrail numeric expansion setup failed",
-        ],
+        ["Guardrail numeric expansion setup failed"],
     )

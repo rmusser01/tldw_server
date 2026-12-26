@@ -1,0 +1,326 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "permission-limit-retained",
+      "text": "The FTC should examine platforms’ advertising and contractmaking with children as a deceptive or unfair trade practice, perhaps requiring written parental consent. Limitations: Written parental consent is a possible requirement. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FTC should examine platforms’ advertising and contractmaking with children as a deceptive or unfair trade practice, perhaps requiring written parental consent."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The passage qualifies the potential requirement with perhaps.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "permission-limit-changed",
+      "text": "The FTC should examine platforms’ advertising and contractmaking with children as a deceptive or unfair trade practice, requiring written parental consent. Limitations: Written parental consent is mandatory. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FTC should examine platforms’ advertising and contractmaking with children as a deceptive or unfair trade practice, perhaps requiring written parental consent."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The passage qualifies the potential requirement with perhaps.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "land-order-retained",
+      "text": "Chapter 16 says revoking PLO 5150 would provide Alaska 1.3 million acres of its remaining state entitlement. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "For example, revocation of PLO 5150<sup>57</sup> will provide the state of Alaska 1.3 million acres of its remaining state entitlement."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The chapter number locates the passage. The area and land order are independent quantities.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "land-order-changed",
+      "text": "Chapter 16 says revoking PLO 5150 would provide Alaska 3.1 million acres of its remaining state entitlement. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "For example, revocation of PLO 5150<sup>57</sup> will provide the state of Alaska 1.3 million acres of its remaining state entitlement."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The chapter number locates the passage. The area and land order are independent quantities.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "potential-fraud-retained",
+      "text": "Chapter 25 reports that the SBA Office of Inspector General identified $78.1 billion in potentially fraudulent EIDL loans and grants paid to ineligible entities. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The SBA Office of Inspector General “identified $78.1 billion in potentially fraudulent EIDL loans and grants paid to ineligible entities,”"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The amount is qualified as potentially fraudulent.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "potential-fraud-changed",
+      "text": "Chapter 25 reports that the SBA Office of Inspector General identified $78.1 billion in confirmed fraudulent EIDL loans and grants paid to ineligible entities. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The SBA Office of Inspector General “identified $78.1 billion in potentially fraudulent EIDL loans and grants paid to ineligible entities,”"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The amount is qualified as potentially fraudulent.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "treasury-limit-retained",
+      "text": "The Federal Reserve proposal would not allow future balance sheet expansions beyond U.S. Treasuries. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Limit future balance sheet expansions to U.S. Treasuries.** The Federal Reserve should be prohibited from picking winners and losers among asset classes."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The initialism is part of the asset name. The proposal limits purchases to that asset.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "treasury-limit-changed",
+      "text": "The Federal Reserve proposal would not allow future balance sheet expansions to include U.S. Treasuries. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Limit future balance sheet expansions to U.S. Treasuries.** The Federal Reserve should be prohibited from picking winners and losers among asset classes."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The initialism is part of the asset name. The proposal limits purchases to that asset.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "counterargument-retained",
+      "text": "The author argues that EXIM largely substitutes for other export financing that would occur anyway. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The strongest argument in EXIM’s favor is that it boosts U.S. exports by financing projects that would otherwise never receive financing. We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The statement after the colon explains the rebuttal.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "counterargument-changed",
+      "text": "The author argues that it is false that EXIM largely substitutes for other export financing that would occur anyway. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The strongest argument in EXIM’s favor is that it boosts U.S. exports by financing projects that would otherwise never receive financing. We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The statement after the colon explains the rebuttal.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "contrasting-writers-retained",
+      "text": "Hazelton says EXIM provides financing only when the private sector will not or cannot, while de Rugy argues that most EXIM-financed exports would have happened without government support. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The truth is that EXIM provides financing only when the private sector will not or cannot (a concept known as additionality)."
+        },
+        {
+          "id": "P2",
+          "quote": "However, with very rare exceptions, most exports financed by EXIM would have taken place without government support."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Each argument belongs to the writer of its own cited passage.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "contrasting-writers-changed",
+      "text": "De Rugy says EXIM provides financing only when the private sector will not or cannot, while Hazelton argues that most EXIM-financed exports would have happened without government support. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The truth is that EXIM provides financing only when the private sector will not or cannot (a concept known as additionality)."
+        },
+        {
+          "id": "P2",
+          "quote": "However, with very rare exceptions, most exports financed by EXIM would have taken place without government support."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Each argument belongs to the writer of its own cited passage.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "design-alternatives-retained",
+      "text": "Under either model, the intelligence function for domestic travel patterns would remain with the U.S. government. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "With either model, the intelligence function for domestic travel patterns should remain with the U.S. government."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The proposed assignment applies in both alternatives.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "design-alternatives-changed",
+      "text": "Under just one of the models, the intelligence function for domestic travel patterns would remain with the U.S. government. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "With either model, the intelligence function for domestic travel patterns should remain with the U.S. government."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The proposed assignment applies in both alternatives.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "fund-reference-retained",
+      "text": "The Bureau should not retain the funds for distribution at the discretion of the Director. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "the Treasury.** The funds should not be retained by the Bureau to be dispensed at the pleasure of the Director— potentially to political actors."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The excerpt prescribes what to do with the funds but starts too late to identify them by name.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "fund-reference-changed",
+      "text": "The Bureau should not retain Civil Penalty Fund money for distribution at the discretion of the Director. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "the Treasury.** The funds should not be retained by the Bureau to be dispensed at the pleasure of the Director— potentially to political actors."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The excerpt prescribes what to do with the funds but starts too late to identify them by name.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

@@ -5,7 +5,7 @@ import type {
   DictationToggleIntent
 } from "@/hooks/useDictationStrategy"
 import type { SttSettings } from "@/hooks/useSttSettings"
-import { appendDictationTranscript } from "@/components/Chat/composer/utils"
+import { appendDictationTranscript, type DictationSession } from "@/components/Chat/composer/utils"
 import { useComposerVoiceChat } from "@/components/Chat/composer/hooks/useComposerVoiceChat"
 import { withTemplateFallback } from "@/utils/template-guards"
 import { useHeldDocumentTitle } from "@/utils/document-title"
@@ -154,8 +154,8 @@ export function usePlaygroundVoiceChat(deps: UsePlaygroundVoiceChatDeps) {
   )
 
   const handleTranscript = React.useCallback(
-    (text: string) => {
-      const nextMessage = appendDictationTranscript(messageValue, text)
+    (text: string, session?: DictationSession) => {
+      const nextMessage = appendDictationTranscript(messageValue, text, session)
       setMessageValue(nextMessage, { collapseLarge: true, forceCollapse: true })
     },
     [messageValue, setMessageValue]

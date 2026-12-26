@@ -126,7 +126,10 @@ async def test_retained_batch_charges_active_originals_and_continues_after_denia
     case = upload_case
     first, rejected, last = await case.submit((0, 3 * _MIB // 4), (1, _MIB // 2), (2, _MIB // 4))
     assert first["original_file_stored"] and last["original_file_stored"]
-    assert rejected["status"] == "Success" and _DENIED in rejected["warnings"]
+    # Processing succeeded but the requested original was not retained.
+    assert rejected["status"] == "Warning"
+    assert rejected["original_file_stored"] is False
+    assert _DENIED in rejected["warnings"]
     assert case.db.get_media_file(case.ids[1]) is None
     assert await case.charged() == _MIB
     assert sum(p.stat().st_size for p in case.storage.base_path.rglob(f"*.{case.suffix}")) == _MIB

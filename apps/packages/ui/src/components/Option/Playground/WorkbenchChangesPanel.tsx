@@ -5,11 +5,19 @@ import {
   MessageSquarePlus,
   RotateCcw,
 } from "lucide-react"
+import { useTranslation } from "react-i18next"
+import { describeUndoRequestError, formatServerRequestErrorToast } from "@/utils/server-error-message"
+import { getStructuredApiErrorCode } from "@/services/tldw/api-error"
 import { parseDiff } from "@/components/Agent/DiffViewer"
 import type { TurnDiffSnapshot } from "@/services/execution-host/execution-host-types"
 import { cn } from "@/libs/utils"
 
+type WriteResult = { refreshFailed?: boolean }
+type Draft = { comment: string; hunk: number }
+type Notice = { target: string; error: boolean; text: string }
+
 export interface WorkbenchChangesPanelProps {
+  disconnected?: boolean
   turnDiffs: TurnDiffSnapshot[]
   onAddFeedback?: (params: {
     workspaceId: string
@@ -17,13 +25,13 @@ export interface WorkbenchChangesPanelProps {
     filePath: string
     hunkIndex: number
     comment: string
-  }) => Promise<void> | void
+  }) => Promise<WriteResult | void> | void
   onGuardedUndo?: (params: {
     workspaceId: string
     attemptId: string
     paths?: string[]
     expectedNewSha256ByPath: Record<string, string | null>
-  }) => Promise<{ conflict?: boolean; conflictMessage?: string } | void> | void
+  }) => Promise<(WriteResult & { conflict?: boolean; conflictMessage?: string }) | void> | void
 }
 
 /**
@@ -32,6 +40,7 @@ export interface WorkbenchChangesPanelProps {
  */
 export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
   turnDiffs,
+  disconnected = false,
   onAddFeedback,
   onGuardedUndo,
 }) => {
@@ -39,10 +48,10 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
     () => turnDiffs[0]?.attempt_id || ""
   )
   const [selectedFilePath, setSelectedFilePath] = useState<string>("")
-  const [feedbackDraft, setFeedbackDraft] = useState("")
-  const [feedbackHunkIndex, setFeedbackHunkIndex] = useState(0)
-  const [conflictBanner, setConflictBanner] = useState<string | null>(null)
-  const [undoBusy, setUndoBusy] = useState(false)
+  const { t } = useTranslation(["playground", "common"])
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({})
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const [pending, setPending] = useState<{ target: string; action: "undo" | "comment" } | null>(null)
 
   const activeDiff = useMemo(
     () =>
@@ -73,10 +82,9 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
         className="flex flex-col items-center justify-center gap-2 p-6 text-center text-caption text-text-muted"
       >
         <FileDiffIcon className="size-6 text-text-muted" aria-hidden="true" />
-        <p className="text-body font-medium text-text">No turn file changes yet</p>
+        <p className="text-body font-medium text-text">{t("playground:turnChanges.empty", "No file changes yet")}</p>
         <p>
-          File edits made during an agent turn appear here with unified diffs,
-          anchored feedback, and SHA-256 guarded undo.
+          {t("playground:turnChanges.emptyHint", "When the agent edits a file, you can review the changes here, leave comments or undo the edits.")}
         </p>
       </div>
     )
@@ -86,10 +94,23 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
     (fb) => !activeFile || fb.file_path === activeFile.path
   )
 
+  const turnKey = JSON.stringify([activeDiff.workspace_id, activeDiff.attempt_id, activeDiff.id])
+  const fileKey = JSON.stringify([turnKey, activeFile?.path])
+  const draft = drafts[fileKey] ?? { comment: "", hunk: 0 }
+  const updateDraft = (change: Partial<Draft>) =>
+    setDrafts(current => ({ ...current, [fileKey]: { ...draft, ...change } }))
+  const visible = notice?.target === turnKey || notice?.target === fileKey ? notice : null
+  const unavailable = disconnected || pending !== null
+
   const handleUndo = async (paths?: string[]) => {
-    if (!onGuardedUndo) return
-    setConflictBanner(null)
-    setUndoBusy(true)
+    if (!onGuardedUndo || unavailable) return
+    const target = paths ? fileKey : turnKey
+    setNotice(null)
+    setPending({ target, action: "undo" })
+    const conflict = () => setNotice({
+      target, error: true,
+      text: t("playground:turnChanges.conflict", "A file changed after the agent finished. Review the latest changes before undoing.")
+    })
     try {
       const targetFiles = paths
         ? activeDiff.files.filter((f) => paths.includes(f.path))
@@ -104,38 +125,55 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
         paths,
         expectedNewSha256ByPath: expectedMap,
       })
-      if (res && res.conflict) {
-        setConflictBanner(
-          res.conflictMessage ||
-            "File was modified since the turn completed (409 file_modified_since_turn). Review changes before undoing."
-        )
-      }
-    } catch (err: unknown) {
-      const apiErr = err as { status?: number; code?: string; message?: string }
-      if (apiErr?.status === 409 || apiErr?.code === "file_modified_since_turn") {
-        setConflictBanner(
-          apiErr.message ||
-            "File was modified since the turn completed (409 file_modified_since_turn)."
-        )
+      if (res && res.conflict) return conflict()
+      setNotice({
+        target, error: false,
+        text: res && res.refreshFailed
+          ? t("playground:turnChanges.undoRefresh", "Undo completed, but the file list could not refresh. Check the files before continuing.")
+          : t("playground:turnChanges.undone", "Undo completed.")
+      })
+    } catch (error) {
+      if ((error as { status?: number })?.status === 409 || getStructuredApiErrorCode(error) === "file_modified_since_turn") {
+        conflict()
       } else {
-        setConflictBanner(apiErr?.message || "Failed to undo turn changes.")
+        setNotice({ target, error: true, text: describeUndoRequestError(error, t) })
       }
     } finally {
-      setUndoBusy(false)
+      setPending(null)
     }
   }
 
   const handleFeedbackSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!activeFile || !feedbackDraft.trim() || !onAddFeedback) return
-    await onAddFeedback({
-      workspaceId: activeDiff.workspace_id,
-      attemptId: activeDiff.attempt_id,
-      filePath: activeFile.path,
-      hunkIndex: feedbackHunkIndex,
-      comment: feedbackDraft.trim(),
-    })
-    setFeedbackDraft("")
+    if (!activeFile || !draft.comment.trim() || !onAddFeedback || unavailable) return
+    setNotice(null)
+    setPending({ target: fileKey, action: "comment" })
+    try {
+      const result = await onAddFeedback({
+        workspaceId: activeDiff.workspace_id,
+        attemptId: activeDiff.attempt_id,
+        filePath: activeFile.path,
+        hunkIndex: draft.hunk,
+        comment: draft.comment.trim(),
+      })
+      setDrafts(current => {
+        if (current[fileKey] !== draft) return current
+        const next = { ...current }
+        delete next[fileKey]
+        return next
+      })
+      setNotice({
+        target: fileKey, error: false,
+        text: result && result.refreshFailed
+          ? t("playground:turnChanges.commentRefresh", "Comment saved, but the list could not refresh. Check the comments before posting again.")
+          : t("playground:turnChanges.commented", "Comment saved.")
+      })
+    } catch (error) {
+      const summary = t("playground:turnChanges.commentFailed", "Could not confirm the comment. Your draft is still here.")
+      setNotice({ target: fileKey, error: true, text: formatServerRequestErrorToast(error, summary, t) })
+    } finally {
+      setPending(null)
+    }
   }
 
   return (
@@ -144,14 +182,14 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-2 text-body font-semibold text-text">
             <FileDiffIcon className="size-4 shrink-0 text-primary" aria-hidden="true" />
-            Turn changes
+            {t("playground:turnChanges.title", "File changes")}
           </span>
           {turnDiffs.length > 1 ? (
             <select
-              aria-label="Select turn attempt"
+              aria-label={t("playground:turnChanges.selectAttempt", "Choose an attempt")}
               value={activeDiff.attempt_id}
               onChange={(e) => setSelectedAttemptId(e.target.value)}
-              className="min-h-8 min-w-0 max-w-full rounded-md border border-border bg-surface2 py-1 pl-2 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="min-h-8 min-w-0 max-w-full rounded-lg border border-border bg-surface2 py-1 pl-2 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {turnDiffs.map((d) => (
                 <option key={d.attempt_id} value={d.attempt_id}>
@@ -163,23 +201,30 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
         </div>
         <button
           type="button"
-          disabled={undoBusy || activeDiff.reverted}
+          disabled={!onGuardedUndo || disconnected || activeDiff.reverted}
+          aria-disabled={pending ? true : undefined}
+          aria-busy={pending?.target === turnKey || undefined}
           onClick={() => void handleUndo()}
-          className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border bg-surface2 px-2.5 py-1 font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border bg-surface2 px-2.5 py-1 font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:opacity-50"
         >
           <RotateCcw className="size-3.5" aria-hidden="true" />
-          {activeDiff.reverted ? "Reverted" : "Undo turn"}
+          {activeDiff.reverted ? t("playground:turnChanges.reverted", "Reverted") : t("playground:turnChanges.undoAll", "Undo edits from this attempt")}
         </button>
       </div>
 
-      {conflictBanner ? (
+      <div role="status" className="empty:sr-only [overflow-wrap:anywhere]">
+        {disconnected
+          ? t("playground:turnChanges.disconnected", "Connect to the server to undo changes or post comments.")
+          : visible && !visible.error ? visible.text : null}
+      </div>
+      {visible?.error ? (
         <div
           role="alert"
           data-testid="workbench-undo-conflict-banner"
           className="flex items-start gap-2 rounded-md border border-danger/50 bg-surface2 p-2.5 text-danger"
         >
           <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 break-words">{conflictBanner}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{visible.text}</span>
         </div>
       ) : null}
 
@@ -192,7 +237,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
               type="button"
               onClick={() => setSelectedFilePath(file.path)}
               className={cn(
-                "min-h-7 min-w-0 max-w-full break-words rounded-md border px-2 py-1 text-start font-mono transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                "min-h-7 min-w-0 max-w-full break-words rounded-lg border px-2 py-1 text-start font-mono transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
                 active
                   ? "border-primary bg-surface2 font-medium text-text"
                   : "border-border bg-surface text-text-muted hover:text-text"
@@ -213,9 +258,11 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
             </code>
             <button
               type="button"
-              disabled={undoBusy || activeFile.reverted}
+              disabled={!onGuardedUndo || disconnected || activeFile.reverted}
+              aria-disabled={pending ? true : undefined}
+              aria-busy={(pending?.target === fileKey && pending.action === "undo") || undefined}
               onClick={() => void handleUndo([activeFile.path])}
-              className="min-h-7 rounded-md border border-border px-2 py-0.5 text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+              className="min-h-7 rounded-lg border border-border px-2 py-0.5 text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 aria-disabled:opacity-50"
             >
               Undo file
             </button>
@@ -231,8 +278,8 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={() => setFeedbackHunkIndex(hIdx)}
-                        className="min-h-7 rounded-md px-1 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        onClick={() => updateDraft({ hunk: hIdx })}
+                        className="min-h-7 rounded-lg px-1 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         Anchor hunk #{hIdx}
                       </button>
@@ -265,22 +312,24 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
           <div className="flex items-start gap-1 font-medium text-text">
             <MessageSquarePlus className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
             <span className="min-w-0 break-words">
-              Anchored feedback ({activeFile.path} · hunk #{feedbackHunkIndex})
+              Anchored feedback ({activeFile.path} · hunk #{draft.hunk})
             </span>
           </div>
           <div className="flex flex-wrap gap-1.5">
             <input
               type="text"
-              value={feedbackDraft}
-              onChange={(e) => setFeedbackDraft(e.target.value)}
+              value={draft.comment}
+              onChange={(e) => updateDraft({ comment: e.target.value })}
               placeholder="Leave feedback on this hunk..."
               aria-label="Hunk feedback comment"
-              className="min-h-8 min-w-0 grow basis-36 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="min-h-8 min-w-0 grow basis-36 rounded-lg border border-border bg-surface2 px-2 py-1 text-caption text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             />
             <button
               type="submit"
-              disabled={!feedbackDraft.trim()}
-              className="min-h-8 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+              disabled={disconnected || !draft.comment.trim()}
+              aria-disabled={pending ? true : undefined}
+              aria-busy={(pending?.target === fileKey && pending.action === "comment") || undefined}
+              className="min-h-8 rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 aria-disabled:opacity-50"
             >
               Comment
             </button>

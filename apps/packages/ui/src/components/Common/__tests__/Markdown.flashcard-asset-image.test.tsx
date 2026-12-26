@@ -45,7 +45,7 @@ describe("Markdown flashcard asset images", () => {
     render(<Markdown message="![Broken](flashcard-asset://asset-404)" />)
 
     await waitFor(() => {
-      expect(screen.getByText("Image unavailable: Broken")).toBeInTheDocument()
+      expect(screen.getByText("Image unavailable: Broken")).toHaveClass("text-caption", "[overflow-wrap:anywhere]")
     })
   })
 })

@@ -8,9 +8,11 @@ import hashlib
 import inspect
 import json
 import logging
+import mimetypes
 import os
 import sqlite3
 import time
+from bisect import bisect_left, bisect_right
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -38,6 +40,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError a
 from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
+    get_media_by_id,
     get_media_by_url,
     get_media_repository,
 )
@@ -825,6 +828,8 @@ _CHUNK_CONSISTENCY_SKIP_DB_MESSAGE_MARKERS = (
     "already exists",
     "url canonicalized",
 )
+# The writer ends its message this way when the saved text is this upload's text.
+SAVED_TEXT_DB_MESSAGE_ENDINGS = ("' added.", "' updated to new version.", "' is already up-to-date.")
 
 _METADATA_COMMON_TYPED_KEYS: dict[str, tuple[type, ...]] = {
     "title": (str,),
@@ -1460,6 +1465,10 @@ _SAFE_METADATA_ALLOWED_KEYS = frozenset(
         "source_key",
         "email_source_provider",
         "labels",
+        "page_count",
+        "page_map",
+        "page_map_content_hash",
+        "page_map_source_hash",
     }
 )
 
@@ -2803,8 +2812,216 @@ def determine_add_media_final_status(results: list[dict[str, Any]]) -> int:
     return status.HTTP_207_MULTI_STATUS
 
 
+def _kept_existing_item(result: dict[str, Any]) -> bool:
+    """Tell a result for an item that kept its earlier text from one that saved this upload."""
+    message = str(result.get("db_message") or "")
+    if message.endswith(SAVED_TEXT_DB_MESSAGE_ENDINGS):
+        return False
+    return str(result.get("status")).lower() == "skipped" or _skip_chunk_consistency_for_db_message(message)
+
+
+def _is_source_of_kept_item(
+    db: MediaDatabase, result: dict[str, Any], source_file: FilePath, temp_dir: FilePath,
+) -> bool:
+    """Only the file that a kept item's text came from may become its original."""
+    digest, _ = _compute_source_hash_safe(source_file, temp_dir)
+    original = db.get_media_file(result["db_id"], "original")
+    media = get_media_by_id(db, result["db_id"]) or {}
+    # An overlapping overwrite could leave another upload's file here, so the text's own source decides.
+    known = media.get("source_hash") or (original.get("checksum") if original else None)
+    if original or known:
+        return digest is not None and known == digest
+    # Items saved before uploads recorded their hash: the same text is the best proof left.
+    content = result.get("content")
+    return isinstance(content, str) and hashlib.sha256(content.encode()).hexdigest() == media.get("content_hash")
+
+
+async def store_original_files(
+    *,
+    results: list[dict[str, Any]],
+    form_data: Any,
+    db: MediaDatabase,
+    user_id: str,
+    temp_dir: str | FilePath,
+    saved_files_info: list[dict[str, Any]],
+    url_list: list[str] | tuple[str, ...] = (),
+) -> None:
+    """Retain requested uploaded originals before either orchestrator removes staging."""
+    if not getattr(form_data, "keep_original_file", False):
+        return
+    temp_dir_path = FilePath(temp_dir)
+    eligible = [
+        result
+        for result in results
+        if result.get("db_id")
+        and str(result.get("status")).lower() in {"success", "warning", "skipped"}
+        and result.get("input_ref") not in url_list
+    ]
+    for result in eligible:
+        result["original_file_stored"] = False
+    if not eligible:
+        return
+    uploads = {str(item["path"]): item["original_filename"] for item in saved_files_info}
+    try:
+        from tldw_Server_API.app.core.Storage import get_storage_backend
+
+        storage = get_storage_backend()
+        user_id_str = str(user_id)
+
+        for result in eligible:
+            media_id = result["db_id"]
+            source_path = str(result.get("original_processing_source") or result.get("processing_source") or "")
+            # Processors may return a converted file. Only an unambiguous upload can replace it.
+            if source_path not in uploads:
+                candidates = [path for path, name in uploads.items() if name == result.get("input_ref")]
+                if len(candidates) != 1:
+                    _ensure_warnings_list(result).append("Original not stored: uploaded source unavailable")
+                    continue
+                source_path = candidates[0]
+
+            # Check if the source file exists and is within temp_dir
+            safe_source = resolve_safe_local_path(
+                FilePath(source_path),
+                temp_dir_path,
+            )
+            if safe_source is None:
+                logger.warning(
+                    "Original file path rejected outside temp dir: {}",
+                    source_path,
+                )
+                _ensure_warnings_list(result).append("Original file not stored: unsafe local path")
+                continue
+            source_file = safe_source
+            if not source_file.exists():
+                logger.warning(
+                    "Original file not found for storage: {}",
+                    source_path,
+                )
+                continue
+
+            if _kept_existing_item(result) and not await asyncio.to_thread(
+                _is_source_of_kept_item, db, result, source_file, temp_dir_path,
+            ):
+                _ensure_warnings_list(result).append(
+                    "This item already exists, so its text and original file were not changed. "
+                    "To use this file instead, upload it again with overwrite turned on."
+                )
+                continue
+
+            try:
+                # Get file info
+                original_filename = FilePath(str(uploads[source_path]).replace("\\", "/")).name
+                if form_data.media_type == "pdf":
+                    mime_type = "application/pdf"
+                else:
+                    mime_type = mimetypes.guess_type(original_filename)[0] or "application/octet-stream"
+
+                from tldw_Server_API.app.services.storage_quota_service import get_storage_quota_service
+
+                quota_service = get_storage_quota_service()
+                # Hash and store in permanent storage
+                storage_path, checksum = await _hash_and_store_original_file(
+                    storage,
+                    source_file,
+                    temp_dir_path,
+                    user_id=user_id_str,
+                    media_id=media_id,
+                    mime_type=mime_type,
+                )
+
+                try:
+                    file_size = await storage.get_size(storage_path)
+                    await quota_service.register_media_original(
+                        int(user_id), db, media_id=media_id, storage_path=storage_path,
+                        original_filename=original_filename, file_size=file_size,
+                        mime_type=mime_type, checksum=checksum,
+                    )
+                except (Exception, asyncio.CancelledError) as registration_error:
+                    # The two databases commit independently. A lost acknowledgement
+                    # cannot authorize deleting bytes already referenced by MediaFiles.
+                    if not isinstance(registration_error, QuotaExceededError) and any(
+                        row.get("storage_path") == storage_path for row in db.get_media_files(media_id)
+                    ):
+                        if isinstance(registration_error, asyncio.CancelledError):
+                            raise
+                        await quota_service.reconcile_media_originals(int(user_id), db)
+                    else:
+                        try:
+                            deleted = await storage.delete(storage_path)
+                            if not deleted:
+                                logger.warning(
+                                    "Stored original file {} was not deleted after registration failure "
+                                    "for media_id={}",
+                                    storage_path,
+                                    media_id,
+                                )
+                        except Exception as cleanup_err:  # noqa: BLE001 - cleanup failure must not mask registration error
+                            logger.warning(
+                                "Failed to delete stored original file {} after registration failure "
+                                "for media_id={}: {}",
+                                storage_path,
+                                media_id,
+                                cleanup_err,
+                            )
+                        raise
+
+                logger.info(f"Stored original file for media_id={media_id}: {storage_path}")
+                result["original_file_stored"] = True
+                try:
+                    cleanup_warnings = await cleanup_superseded_original_files(
+                        db, storage, media_id, user_id=user_id_str,
+                    )
+                    if cleanup_warnings:
+                        _ensure_warnings_list(result).extend(cleanup_warnings)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as cleanup_err:  # noqa: BLE001 - preserve committed replacement on cleanup errors
+                    logger.opt(exception=True).warning(
+                        "Failed to clean up superseded originals for media_id={}: {}", media_id, cleanup_err,
+                    )
+                    _ensure_warnings_list(result).append(
+                        "Original stored, but cleanup of older originals failed."
+                    )
+
+            except asyncio.CancelledError:
+                raise
+            except QuotaExceededError:
+                _ensure_warnings_list(result).append("Original file not stored: storage quota exceeded")
+            except ConflictError:
+                _ensure_warnings_list(result).append(
+                    "A newer upload replaced this item's text, so this original file was not kept. "
+                    "To use this file instead, upload it again with overwrite turned on."
+                )
+            except (StorageError, UserRegistrationException, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS) as store_err:
+                reason = (
+                    "Storage backend unavailable"
+                    if isinstance(store_err, (StorageError, UserRegistrationException)) else str(store_err)
+                )
+                logger.error("Failed to store original file for media_id={}: {}", media_id, reason)
+                # Non-fatal - don't fail the entire ingestion
+                result["original_file_stored"] = False
+                _ensure_warnings_list(result).append(f"Failed to store original file: {reason}")
+
+    except asyncio.CancelledError:
+        raise
+    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as storage_init_err:
+        logger.error(f"Failed to initialize storage backend: {storage_init_err}")
+
+    for result in eligible:
+        if result.get("original_file_stored") is False:
+            if str(result["status"]).lower() != "skipped":
+                result["status"] = "Warning"
+            if not any("original" in str(warning).lower() for warning in result.get("warnings") or []):
+                _ensure_warnings_list(result).append("Original file was not retained; text was saved.")
+
+
 async def cleanup_superseded_original_files(
-    db: Any, storage: Any, media_id: int, *, user_id: str | None = None, owner_uuid: str | None = None,
+    db: Any,
+    storage: Any,
+    media_id: int,
+    *,
+    user_id: str | None = None,
+    owner_uuid: str | None = None,
 ) -> list[str]:
     """Retire older originals after a replacement commits, preserving plaintext history.
 
@@ -3522,155 +3739,11 @@ async def add_media_orchestrate(
                     else:
                         results.append(result)
 
-            # --- 6a. Store Original Files if Requested ---
-            # A retained upload is registered in the normal native file reader for every supported input type.
-            if form_data.keep_original_file:
-                try:
-                    from tldw_Server_API.app.core.Storage import get_storage_backend
-
-                    storage = get_storage_backend()
-                    user_id_str = str(current_user.id) if hasattr(current_user, "id") else "anonymous"
-
-                    for result in results:
-                        if str(result.get("status")).lower() not in {"success", "warning"} or not result.get("db_id"):
-                            continue
-
-                        media_id = result["db_id"]
-                        input_ref = result.get("input_ref")
-                        source_path = result.get("original_processing_source") or result.get("processing_source")
-
-                        # Only file handles selected by the multipart receiver can establish custody.
-                        # Some processors report the converted file: pair its exact original upload by
-                        # name only when the request supplied exactly one candidate of that name.
-                        if input_ref in url_list:
-                            continue
-                        if source_path not in uploaded_file_paths:
-                            candidates = [str(item["path"]) for item in saved_files_info
-                                          if item["original_filename"] == input_ref]
-                            if len(candidates) != 1:
-                                _ensure_warnings_list(result).append("Original not stored: uploaded source unavailable")
-                                continue
-                            source_path = candidates[0]
-
-                        # Check if the source file exists and is within temp_dir
-                        safe_source = resolve_safe_local_path(
-                            FilePath(source_path),
-                            temp_dir_path,
-                        )
-                        if safe_source is None:
-                            logger.warning(
-                                "Original file path rejected outside temp dir: {}",
-                                source_path,
-                            )
-                            _ensure_warnings_list(result).append("Original file not stored: unsafe local path")
-                            continue
-                        source_file = safe_source
-                        if not source_file.exists():
-                            logger.warning(
-                                "Original file not found for storage: {}",
-                                source_path,
-                            )
-                            continue
-
-                        try:
-                            # Get file info
-                            import mimetypes
-
-                            upload_name = next(
-                                item["original_filename"] for item in saved_files_info if str(item["path"]) == source_path
-                            )
-                            original_filename = FilePath(str(upload_name).replace("\\", "/")).name
-                            if form_data.media_type == "pdf":
-                                mime_type = "application/pdf"
-                            else:
-                                mime_type = mimetypes.guess_type(original_filename)[0] or "application/octet-stream"
-
-                            from tldw_Server_API.app.services.storage_quota_service import get_storage_quota_service
-
-                            quota_service = get_storage_quota_service()
-                            # Hash and store in permanent storage
-                            storage_path, checksum = await _hash_and_store_original_file(
-                                storage,
-                                source_file,
-                                temp_dir_path,
-                                user_id=user_id_str,
-                                media_id=media_id,
-                                mime_type=mime_type,
-                            )
-
-                            try:
-                                file_size = await storage.get_size(storage_path)
-                                await quota_service.register_media_original(
-                                    int(current_user.id), db, media_id=media_id, storage_path=storage_path,
-                                    original_filename=original_filename, file_size=file_size,
-                                    mime_type=mime_type, checksum=checksum,
-                                )
-                            except (Exception, asyncio.CancelledError) as registration_error:
-                                # The two databases commit independently. A lost acknowledgement
-                                # cannot authorize deleting bytes already referenced by MediaFiles.
-                                if not isinstance(registration_error, QuotaExceededError) and any(
-                                    row.get("storage_path") == storage_path for row in db.get_media_files(media_id)
-                                ):
-                                    if isinstance(registration_error, asyncio.CancelledError):
-                                        raise
-                                    await quota_service.reconcile_media_originals(int(current_user.id), db)
-                                else:
-                                    try:
-                                        deleted = await storage.delete(storage_path)
-                                        if not deleted:
-                                            logger.warning(
-                                                "Stored original file {} was not deleted after registration failure "
-                                                "for media_id={}",
-                                                storage_path,
-                                                media_id,
-                                            )
-                                    except Exception as cleanup_err:  # noqa: BLE001 - cleanup failure must not mask registration error
-                                        logger.warning(
-                                            "Failed to delete stored original file {} after registration failure "
-                                            "for media_id={}: {}",
-                                            storage_path,
-                                            media_id,
-                                            cleanup_err,
-                                        )
-                                    raise
-
-                            logger.info(f"Stored original file for media_id={media_id}: {storage_path}")
-                            result["original_file_stored"] = True
-                            try:
-                                cleanup_warnings = await cleanup_superseded_original_files(
-                                    db, storage, media_id, user_id=user_id_str,
-                                )
-                                if cleanup_warnings:
-                                    _ensure_warnings_list(result).extend(cleanup_warnings)
-                            except asyncio.CancelledError:
-                                raise
-                            except Exception as cleanup_err:  # noqa: BLE001 - preserve committed replacement on cleanup errors
-                                logger.opt(exception=True).warning(
-                                    "Failed to clean up superseded originals for media_id={}: {}", media_id, cleanup_err,
-                                )
-                                _ensure_warnings_list(result).append(
-                                    "Original stored, but cleanup of older originals failed."
-                                )
-
-                        except asyncio.CancelledError:
-                            raise
-                        except QuotaExceededError:
-                            result["original_file_stored"] = False
-                            _ensure_warnings_list(result).append("Original file not stored: storage quota exceeded")
-                        except (StorageError, UserRegistrationException, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS) as store_err:
-                            reason = (
-                                "Storage backend unavailable"
-                                if isinstance(store_err, (StorageError, UserRegistrationException)) else str(store_err)
-                            )
-                            logger.error("Failed to store original file for media_id={}: {}", media_id, reason)
-                            # Non-fatal - don't fail the entire ingestion
-                            result["original_file_stored"] = False
-                            _ensure_warnings_list(result).append(f"Failed to store original file: {reason}")
-
-                except asyncio.CancelledError:
-                    raise
-                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as storage_init_err:
-                    logger.error(f"Failed to initialize storage backend: {storage_init_err}")
+            await store_original_files(
+                results=results, form_data=form_data, db=db,
+                user_id=str(current_user.id), temp_dir=temp_dir_path, url_list=url_list,
+                saved_files_info=saved_files_info,
+            )
 
         # --- 6b. Dual-write to Collections content_items ---
         try:
@@ -5048,6 +5121,7 @@ async def process_document_like_item(
     *,
     file_validator: Any | None = None,
     process_document_content: Callable[..., Any] | None = None,
+    initial_version_uuid: str | None = None,
 ) -> dict[str, Any]:
     """
     Core helper that handles download/prep, processing, and DB persistence for
@@ -5772,6 +5846,10 @@ async def process_document_like_item(
             email_tenant_id=email_tenant_id,
             loop=loop,
             claims_context=claims_context,
+            source_hash=None if is_url or processing_filepath is None else (
+                await asyncio.to_thread(_compute_source_hash_safe, processing_filepath, FilePath(temp_dir))
+            )[0],
+            initial_version_uuid=initial_version_uuid,
         )
     else:
         final_result["db_message"] = "DB operation skipped (processing failed)."
@@ -5807,6 +5885,69 @@ def is_bodyless_parsed_email(result: dict[str, Any]) -> bool:
     )
 
 
+async def _prepare_document_chunk_rows(
+    content: str, opts: dict[str, Any], metadata: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Keep the event loop available for Jobs heartbeats during long document splits."""
+    def prepare() -> list[dict[str, Any]]:
+        from tldw_Server_API.app.core.Chunking.chunker import Chunker
+
+        chunker = Chunker()
+        flat_chunks = chunker.chunk_text_hierarchical_flat(
+            content,
+            method=opts.get("method") or "sentences",
+            max_size=opts.get("max_size") or 500,
+            overlap=opts.get("overlap") or 50,
+        )
+        return _build_document_chunk_rows(flat_chunks, chunker, metadata, content)
+
+    return await asyncio.to_thread(prepare)
+
+
+def _build_document_chunk_rows(
+    flat_chunks: list[dict[str, Any]], chunker: Any, safe_metadata: dict[str, Any], content: str,
+) -> list[dict[str, Any]]:
+    """Project document chunks into SQL rows with their verified page provenance."""
+    from tldw_Server_API.app.core.Media.page_provenance import (
+        page_map_for_content,
+        page_spans_for_range,
+    )
+
+    chunks_for_sql: list[dict[str, Any]] = []
+    page_map = page_map_for_content(safe_metadata, content)
+    page_starts = [page["start_char"] for page in page_map]
+    page_ends = [page["end_char"] for page in page_map]
+    for item in flat_chunks:
+        meta = item.get("metadata") or {}
+        chunk_type = (
+            chunker.normalize_chunk_type(meta.get("chunk_type") or meta.get("paragraph_kind")) or "text"
+        )
+        small_meta: dict[str, Any] = {}
+        if meta.get("ancestry_titles"):
+            small_meta["ancestry_titles"] = meta.get("ancestry_titles")
+        if meta.get("section_path"):
+            small_meta["section_path"] = meta.get("section_path")
+        start, end = meta.get("start_offset"), meta.get("end_offset")
+        # Look only at the pages that the chunk can touch: a book has thousands of both.
+        nearby = page_map[bisect_right(page_ends, start) : bisect_left(page_starts, end)] if (
+            type(start) is int and type(end) is int
+        ) else []
+        page_spans = page_spans_for_range(nearby, start, end)
+        if page_spans:
+            small_meta["page_number"] = page_spans[0]["page_number"]
+            small_meta["page_spans"] = page_spans
+        chunks_for_sql.append(
+            {
+                "text": item.get("text", ""),
+                "start_char": meta.get("start_offset"),
+                "end_char": meta.get("end_offset"),
+                "chunk_type": chunk_type,
+                "metadata": small_meta,
+            }
+        )
+    return chunks_for_sql
+
+
 def _persist_doc_media_with_visuals(
     worker_db: MediaDatabase,
     media_writer: Any,
@@ -5822,9 +5963,7 @@ def _persist_doc_media_with_visuals(
     with worker_db.transaction() if visual_scan else contextlib.nullcontext():
         media_id_local, media_uuid_local, db_message_local = media_writer.add_media_with_keywords(**db_add_kwargs)
         # A deduplication or URL-canonicalization receipt can carry an existing media id.
-        if visual_scan and media_id_local and str(db_message_local).endswith(
-            ("' added.", "' updated to new version.", "' is already up-to-date.")
-        ):
+        if visual_scan and media_id_local and str(db_message_local).endswith(SAVED_TEXT_DB_MESSAGE_ENDINGS):
             from tldw_Server_API.app.core.Ingestion_Media_Processing.visual_ingestion import (
                 persist_visual_documents_from_analysis,
             )
@@ -5853,6 +5992,8 @@ async def persist_doc_item_and_children(
     loop: Any,
     claims_context: dict[str, Any] | None,
     email_tenant_id: str | None = None,
+    source_hash: str | None = None,
+    initial_version_uuid: str | None = None,
 ) -> None:
     """
     Persist a single document/email item (and any children) produced by the /add
@@ -6012,37 +6153,7 @@ async def persist_doc_item_and_children(
             try:
                 opts = resolved_chunk_options or {}
                 if opts:
-                    from tldw_Server_API.app.core.Chunking.chunker import (  # type: ignore
-                        Chunker as _Chunker,
-                    )
-
-                    chunker = _Chunker()
-                    flat_chunks = chunker.chunk_text_hierarchical_flat(
-                        content_for_db,
-                        method=opts.get("method") or "sentences",
-                        max_size=opts.get("max_size") or 500,
-                        overlap=opts.get("overlap") or 50,
-                    )
-                    chunks_for_sql = []
-                    for item in flat_chunks:
-                        meta = item.get("metadata") or {}
-                        chunk_type = (
-                            chunker.normalize_chunk_type(meta.get("chunk_type") or meta.get("paragraph_kind")) or "text"
-                        )
-                        small_meta: dict[str, Any] = {}
-                        if meta.get("ancestry_titles"):
-                            small_meta["ancestry_titles"] = meta.get("ancestry_titles")
-                        if meta.get("section_path"):
-                            small_meta["section_path"] = meta.get("section_path")
-                        chunks_for_sql.append(
-                            {
-                                "text": item.get("text", ""),
-                                "start_char": meta.get("start_offset"),
-                                "end_char": meta.get("end_offset"),
-                                "chunk_type": chunk_type,
-                                "metadata": small_meta,
-                            }
-                        )
+                    chunks_for_sql = await _prepare_document_chunk_rows(content_for_db, opts, safe_meta)
             except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                 chunks_for_sql = None
 
@@ -6055,12 +6166,13 @@ async def persist_doc_item_and_children(
                 "prompt": getattr(form_data, "custom_prompt", None),
                 "analysis_content": analysis_for_db,
                 "safe_metadata": safe_metadata_json,
-                "source_hash": source_hash_for_db,
+                "source_hash": source_hash or source_hash_for_db,
                 "transcription_model": model_used,
                 "author": author_for_db,
                 "overwrite": getattr(form_data, "overwrite_existing", False),
                 "chunk_options": resolved_chunk_options,
                 "chunks": chunks_for_sql,
+                **({"initial_version_uuid": initial_version_uuid} if initial_version_uuid is not None else {}),
             }
 
             def _db_worker() -> Any:
@@ -6130,7 +6242,12 @@ async def persist_doc_item_and_children(
                 _db_worker,
             )
             if db_worker_result is _PDF_SAVE_CANCELLED:
-                _mark_document_processing_cancelled(final_result)
+                # No write started. The Jobs owner checks for actual cancellation or lease loss
+                # before treating a refused progress update as a retryable pre-save failure.
+                final_result.update(
+                    status="Error", error="Could not confirm the PDF save stage.", retryable=True,
+                    db_id=None, media_uuid=None, db_message="PDF save did not start.",
+                )
                 return
             if isinstance(db_worker_result, tuple) and len(db_worker_result) == 4:
                 (

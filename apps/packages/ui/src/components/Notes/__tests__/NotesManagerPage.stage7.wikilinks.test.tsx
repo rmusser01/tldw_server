@@ -201,8 +201,8 @@ vi.mock("@/components/Notes/NotesListPanel", () => ({
   default: () => <div data-testid="notes-list-panel" />
 }))
 
-const renderPage = () => {
-  const queryClient = new QueryClient({
+const renderPage = (client?: QueryClient) => {
+  const queryClient = client ?? new QueryClient({
     defaultOptions: {
       queries: { retry: false },
       mutations: { retry: false }
@@ -310,6 +310,151 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
 
   const getEditor = () =>
     screen.getByPlaceholderText("Write your note here... (Markdown supported)")
+
+  const openWikilink = async (mode: string, value: string, queryClient?: QueryClient) => {
+    renderPage(queryClient)
+    if (mode === "Markdown") {
+      const textarea = getEditor()
+      fireEvent.change(textarea, { target: { value } })
+      return textarea
+    }
+    fireEvent.click(screen.getByTestId("notes-input-mode-wysiwyg"))
+    const editor = await screen.findByTestId("notes-wysiwyg-editor")
+    editor.focus()
+    editor.textContent = value
+    window.getSelection()?.collapse(editor.firstChild, value.length)
+    fireEvent.keyUp(editor, { key: value.slice(-1) })
+    return editor
+  }
+
+  it.each(["Markdown", "Rich"])("%s identifies the eighth option when the ninth has the same title", async mode => {
+    const client = new QueryClient()
+    const editor = await openWikilink(mode, "[[weekly", client)
+    const list = await screen.findByTestId("notes-wikilink-suggestions")
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(2))
+    client.setQueriesData({ queryKey: ["notes-wikilink-suggest"] }, [
+      ...Array.from({ length: 7 }, (_, i) => ({ id: String(i + 1), title: `Weekly agenda ${i}` })),
+      ...LIBRARY.filter(note => note.title === "Weekly sync")
+    ])
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(8))
+    fireEvent.keyDown(editor, { key: "ArrowUp" })
+    const chosen = within(list).getByRole("option", { selected: true })
+    expect(chosen).toHaveAccessibleName(`Weekly sync (${WEEKLY_OLD_ID})`)
+    fireEvent.keyDown(editor, { key: "Tab" })
+    const link = `[[id:${WEEKLY_OLD_ID}]]`
+    if (mode === "Markdown") expect(editor).toHaveValue(link)
+    else expect(editor).toHaveTextContent(link)
+  })
+
+  it.each(["Markdown", "Rich"])("%s keeps the chosen wikilink when library results reorder", async mode => {
+    const client = new QueryClient()
+    const editor = await openWikilink(mode, "[[weekly", client)
+    const list = await screen.findByTestId("notes-wikilink-suggestions")
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(2))
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    const active = () => editor.getAttribute("aria-activedescendant")
+    expect(active()).toBe(within(list).getAllByRole("option")[1].id)
+    client.setQueriesData({ queryKey: ["notes-wikilink-suggest"] }, [
+      { id: FAR_NOTE_ID, title: "Weekly agenda" },
+      ...LIBRARY.filter(note => note.title === "Weekly sync")
+    ])
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(3))
+    const chosen = within(list).getAllByRole("option")[2]
+    expect(active()).toBe(chosen.id)
+    expect(chosen).toHaveAttribute("aria-selected", "true")
+    fireEvent.keyDown(editor, { key: "Enter" })
+    const link = `[[id:${WEEKLY_NEW_ID}]]`
+    if (mode === "Markdown") expect(editor).toHaveValue(link)
+    else expect(editor).toHaveTextContent(link)
+  })
+
+  it.each(["Markdown", "Rich"])("%s preserves native editing keys during wikilink selection", async (mode) => {
+    const editor = await openWikilink(mode, "[[Li")
+    const list = await screen.findByTestId("notes-wikilink-suggestions")
+    expect(list).toHaveTextContent("Linked note")
+    for (const key of [
+      { key: "Enter", isComposing: true },
+      { key: "Escape", keyCode: 229 },
+      { key: "ArrowUp", shiftKey: true },
+      { key: "Tab", shiftKey: true },
+      { key: "Enter", shiftKey: true }
+    ]) {
+      expect(fireEvent.keyDown(editor, key)).toBe(true)
+      expect(list).toBeInTheDocument()
+    }
+    expect(fireEvent.keyDown(editor, { key: "Tab" })).toBe(false)
+    if (mode === "Markdown") expect(editor).toHaveValue("[[Linked note]]")
+    else expect(editor).toHaveTextContent("[[Linked note]]")
+  })
+
+  it.each(["Markdown", "Rich"])("%s matches repeated spaces before offering to create a duplicate", async mode => {
+    const editor = await openWikilink(mode, "[[Attention  is all you need")
+    const match = await screen.findByRole("option", { name: "Attention is all you need" })
+    expect(editor).toHaveAttribute("aria-activedescendant", match.id)
+    expect(screen.queryByTestId("notes-wikilink-suggestion-create")).not.toBeInTheDocument()
+    fireEvent.keyDown(editor, { key: "Enter" })
+    if (mode === "Markdown") expect(editor).toHaveValue("[[Attention is all you need]]")
+    else expect(editor).toHaveTextContent("[[Attention is all you need]]")
+  })
+
+  it.each(["Markdown", "Rich"])("%s restores the editor only when the focused Create note action disappears", async mode => {
+    const client = new QueryClient()
+    const editor = await openWikilink(mode, "[[weekly", client)
+    const list = await screen.findByTestId("notes-wikilink-suggestions")
+    await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(2))
+    const create = screen.getByTestId("notes-wikilink-suggestion-create")
+    create.focus()
+    const update = (title: string) => client.setQueriesData({ queryKey: ["notes-wikilink-suggest"] }, [
+      { id: FAR_NOTE_ID, title }
+    ])
+    update("Weekly agenda")
+    await within(list).findByRole("option", { name: "Weekly agenda" })
+    expect(create).toHaveFocus()
+    update("Weekly")
+    await waitFor(() => expect(create).not.toBeInTheDocument())
+    expect(editor).toHaveFocus()
+    if (mode === "Markdown") expect(editor).toHaveValue("[[weekly")
+    else expect(editor).toHaveTextContent("[[weekly")
+  })
+
+  it.each(["Markdown", "Rich"])("%s reaches Create note after the last match without accepting it", async mode => {
+    const editor = await openWikilink(mode, "[[Li")
+    const list = await screen.findByTestId("notes-wikilink-suggestions")
+    expect(list).toHaveTextContent("Linked note")
+    const create = screen.getByTestId("notes-wikilink-suggestion-create")
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    expect(create).toHaveFocus()
+    fireEvent.keyDown(create, { key: "ArrowUp" })
+    expect(editor).toHaveFocus()
+    expect(create).toBeInTheDocument()
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    expect(create).toHaveFocus()
+    fireEvent.keyDown(create, { key: "Escape" })
+    expect(editor).toHaveFocus()
+    expect(create).not.toBeInTheDocument()
+    if (mode === "Markdown") expect(editor).toHaveValue("[[Li")
+    else expect(editor).toHaveTextContent("[[Li")
+  })
+
+  it.each(["Markdown", "Rich"])("%s closes Create note when focus leaves the suggestions", async mode => {
+    const editor = await openWikilink(mode, "[[Novel title")
+    const create = await screen.findByTestId("notes-wikilink-suggestion-create")
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    expect(create).toHaveFocus()
+    const title = screen.getByPlaceholderText("Title")
+    title.focus()
+    await waitFor(() => expect(create).not.toBeInTheDocument())
+    expect(title).toHaveFocus()
+  })
+
+  it.each(["Markdown", "Rich"])("%s dismisses a create-only offer without editing", async (mode) => {
+    const editor = await openWikilink(mode, "[[Novel title")
+    const create = await screen.findByTestId("notes-wikilink-suggestion-create")
+    fireEvent.keyDown(editor, { key: "Escape" })
+    expect(create).not.toBeInTheDocument()
+    if (mode === "Markdown") expect(editor).toHaveValue("[[Novel title")
+    else expect(editor).toHaveTextContent("[[Novel title")
+  })
 
   it("shows wikilink suggestions and inserts selected title", async () => {
     renderPage()

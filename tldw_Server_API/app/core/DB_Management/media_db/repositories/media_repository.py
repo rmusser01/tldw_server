@@ -19,6 +19,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_files_repository import (
+    MediaFilesRepository,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.collections import (
     load_collections_database_cls,
 )
@@ -640,9 +643,7 @@ class MediaRepository:
                         effective_owner_user_id = (
                             owner_user_id if owner_user_id is not None else existing_owner_user_id
                         )
-                        effective_source_hash = (
-                            source_hash_norm if source_hash_norm is not None else existing_source_hash
-                        )
+                        effective_source_hash = source_hash_norm or existing_source_hash
                         payload = _media_payload(
                             media_uuid,
                             new_ver,
@@ -707,6 +708,8 @@ class MediaRepository:
                             safe_metadata=safe_metadata,
                         )
                         _persist_chunks(conn, media_id)
+                        if source_hash_norm is not None:
+                            MediaFilesRepository(db).retire_original_of_replaced_text(conn, media_id, source_hash_norm)
                         # This table is part of the Media schema. Reuse the write
                         # connection: initializing Collections here can deadlock
                         # SQLite through a second connection, including in nested

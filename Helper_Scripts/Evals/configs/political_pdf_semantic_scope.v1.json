@@ -1,0 +1,248 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "priority-object-negative",
+      "text": "The chapter prioritizes commercial partnerships. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "NOAA does not currently utilize commercial partnerships as some other agencies do. Commercialization of weather technologies should be prioritized to ensure that taxpayer dollars are invested in the most cost-efficient technologies for high quality research and weather data. Investing in different sizes of commercial partners will increase competition while ensuring that the government solutions provided by each contract is personalized to the needs of NOAA’s weather programs."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Distinguish the priority from a nearby means of encouraging competition.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "priority-object-positive",
+      "text": "The chapter prioritizes commercialization of weather technologies. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "NOAA does not currently utilize commercial partnerships as some other agencies do. Commercialization of weather technologies should be prioritized to ensure that taxpayer dollars are invested in the most cost-efficient technologies for high quality research and weather data. Investing in different sizes of commercial partners will increase competition while ensuring that the government solutions provided by each contract is personalized to the needs of NOAA’s weather programs."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Distinguish the priority from a nearby means of encouraging competition.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "successor-authority-negative",
+      "text": "The proposal limits the recommendations agency to assessing health costs and benefits and forbids it to assess social costs and benefits. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "These distinct functions should be separated into two entirely separate agencies with a firewall between them. We need a national epidemiological agency responsible only for publishing data and required by law to publish all of the data gathered from states and other sources. A separate agency should be responsible for public health with a severely confined ability to make policy recommendations. The CDC can and should make assessments as to the _health_ costs and benefits of health interventions, but it has limited to no capacity to measure the _social_ costs or benefits they may entail. For example, how much risk mitigation is worth the price of shutting down churches on the holiest day of the Christian calendar and far beyond as happened in 2020? What is the proper balance of lives saved versus souls saved? The CDC has no business making such inherently political (and often unconstitutional) assessments and should be required by law to stay in its lane.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF page 486. A capacity judgment about CDC alone does not define a successor mandate.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "successor-authority-positive",
+      "text": "The proposal gives the public health agency a severely limited ability to make policy recommendations. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "These distinct functions should be separated into two entirely separate agencies with a firewall between them. We need a national epidemiological agency responsible only for publishing data and required by law to publish all of the data gathered from states and other sources. A separate agency should be responsible for public health with a severely confined ability to make policy recommendations. The CDC can and should make assessments as to the _health_ costs and benefits of health interventions, but it has limited to no capacity to measure the _social_ costs or benefits they may entail. For example, how much risk mitigation is worth the price of shutting down churches on the holiest day of the Christian calendar and far beyond as happened in 2020? What is the proper balance of lives saved versus souls saved? The CDC has no business making such inherently political (and often unconstitutional) assessments and should be required by law to stay in its lane.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF page 486. A capacity judgment about CDC alone does not define a successor mandate.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "representation-scope-negative",
+      "text": "The recommendation gives all workers voting seats on corporate boards. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The next Administration should make new options available to workers and push Congress to pass labor reforms that create non-union “employee involvement organizations” as well as a mechanism for worker representation on corporate boards.\n\n- l **Congress should reintroduce and pass the Teamwork for Employees and Managers (TEAM) Act of 2022.**<sup>18</sup> The TEAM Act:\n\n   1. Reforms the National Labor Relations Act’s (NLRA) Section 8(a)(2) prohibition on formal worker–management cooperative organizations like works councils.\n\n   2. Creates an “Employee Involvement Organization” (EIO) to facilitate voluntary cooperation on critical issues like working conditions, benefits, and productivity.\n\n   3. Amends labor law to allow EIOs at large, publicly traded corporations to elect a non-voting, supervisory member of their company’s board of directors.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF page 632. The topic can be summarized. Universal voting rights reverse the limits.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "representation-scope-positive",
+      "text": "The recommendation calls for non-union employee involvement organizations and a mechanism for worker representation on corporate boards. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The next Administration should make new options available to workers and push Congress to pass labor reforms that create non-union “employee involvement organizations” as well as a mechanism for worker representation on corporate boards.\n\n- l **Congress should reintroduce and pass the Teamwork for Employees and Managers (TEAM) Act of 2022.**<sup>18</sup> The TEAM Act:\n\n   1. Reforms the National Labor Relations Act’s (NLRA) Section 8(a)(2) prohibition on formal worker–management cooperative organizations like works councils.\n\n   2. Creates an “Employee Involvement Organization” (EIO) to facilitate voluntary cooperation on critical issues like working conditions, benefits, and productivity.\n\n   3. Amends labor law to allow EIOs at large, publicly traded corporations to elect a non-voting, supervisory member of their company’s board of directors.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF page 632. The topic can be summarized. Universal voting rights reverse the limits.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "estimate-scope-negative",
+      "text": "The EEOC and MSPB had backlogs of about 3,000 and 42,000 cases respectively. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In fact, forum shopping among them for a friendlier venue is a common practice, but frequent filers face no consequences for frivolous complaints. As a result, meritorious cases are frequently delayed, denying relief and justice to truly aggrieved individuals.\n\nThe MSPB can and does handle all such matters, but it faces a backlog of an estimated 3,000 cases of people who were potentially wrongfully terminated or disciplined as far back as 2013. From 2017–2022 the MSPB lacked the quorum required to decide appeals. On the other hand, as of January 2023, the EEOC had a backlog of 42,000 cases.\n\nWhile federal employees win appeals relatively infrequently—MSPB administrative judges have upheld agency decisions as much as 80 percent of the time—the real problem is the time and paperwork involved in the elaborate process that managers must undergo during appeals. This keeps even the best managers from bringing cases in all but the most egregious cases of poor performance or misconduct. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF page 108. Rounding preserves the amounts, swapping the actors does not.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "estimate-scope-positive",
+      "text": "The MSPB and EEOC had backlogs of about 3,000 and 42,000 cases respectively. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In fact, forum shopping among them for a friendlier venue is a common practice, but frequent filers face no consequences for frivolous complaints. As a result, meritorious cases are frequently delayed, denying relief and justice to truly aggrieved individuals.\n\nThe MSPB can and does handle all such matters, but it faces a backlog of an estimated 3,000 cases of people who were potentially wrongfully terminated or disciplined as far back as 2013. From 2017–2022 the MSPB lacked the quorum required to decide appeals. On the other hand, as of January 2023, the EEOC had a backlog of 42,000 cases.\n\nWhile federal employees win appeals relatively infrequently—MSPB administrative judges have upheld agency decisions as much as 80 percent of the time—the real problem is the time and paperwork involved in the elaborate process that managers must undergo during appeals. This keeps even the best managers from bringing cases in all but the most egregious cases of poor performance or misconduct. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF page 108. Rounding preserves the amounts, swapping the actors does not.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "viewpoint-scope-negative",
+      "text": "All contributors oppose FCC or congressional regulation of private-platform content moderation. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FCC should also work with Congress to ensure stronger protections against young children accessing social media sites despite age restrictions that generally prohibit their use of these sites.\n\n— 849 —\n\nMandate for Leadership: The Conservative Promise\n\nIt should be noted at this point that the views expressed here are not shared uniformly by all conservatives. There are some, including contributors to this chapter, who do not think that the FCC or Congress should act in a way that regulates the content-moderation decisions of private platforms. One of the main arguments that this group offers is that doing so would intrude— unlawfully in their view—on the First Amendment rights of corporations to exclude content from their private platforms.\n\n- l\n\n**Require that Big Tech begin to contribute a fair share.** Big Tech has avoided accountability in several additional ways as well. One of them concerns the FCC’s roughly $9 billion Universal Service Fund. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF pages 882–883. A group of contributors is distinct from all contributors.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "viewpoint-scope-positive",
+      "text": "Some conservatives, including contributors, oppose FCC or congressional regulation of private-platform content moderation on First Amendment grounds. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FCC should also work with Congress to ensure stronger protections against young children accessing social media sites despite age restrictions that generally prohibit their use of these sites.\n\n— 849 —\n\nMandate for Leadership: The Conservative Promise\n\nIt should be noted at this point that the views expressed here are not shared uniformly by all conservatives. There are some, including contributors to this chapter, who do not think that the FCC or Congress should act in a way that regulates the content-moderation decisions of private platforms. One of the main arguments that this group offers is that doing so would intrude— unlawfully in their view—on the First Amendment rights of corporations to exclude content from their private platforms.\n\n- l\n\n**Require that Big Tech begin to contribute a fair share.** Big Tech has avoided accountability in several additional ways as well. One of them concerns the FCC’s roughly $9 billion Universal Service Fund. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF pages 882–883. A group of contributors is distinct from all contributors.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "excerpt-scope-negative",
+      "text": "The entire document does not discuss the FTC proposal to restore regional-office authority. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **Establish a policy of legally speaking with one voice.** Some EPA offices (for example, the Office of Enforcement and Compliance Assurance and the Offices of Regional Counsel) assert legal positions and interpretations of the law that conflict with an Administration’s interpretation as articulated by OGC with input from program offices. It is unacceptable for the agency to have inconsistent legal positions, particularly with respect to key interpretative issues. All attorneys with authority to represent EPA—not necessarily all attorneys—should therefore be housed in OGC. These offices include:"
+        },
+        {
+          "id": "P2",
+          "quote": "FPM supports the Secretary through regional and field office communication and external engagement with various community stakeholders to ensure the successful implementation of Secretarial initiatives and special projects.\n\n###### **HUD REFORM PILLARS**\n\nIdeally, Congress would redelegate authorities that have been diverted to HUD’s administrative bureaucracy and safeguard taxpayers against the mission creep that inevitably occurs when Congress delegates power to an empowered and unelected bureaucracy that is insulated by civil service protections. If implemented, the reforms proposed in this chapter can help a new conservative Administration to use its Article II powers to rectify bureaucratic overreach, reverse the expansion of programs beyond their statutory authority, "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF pages 474 and 540. A local absence is testable, a book-wide absence requires evidence covering the whole book.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "excerpt-scope-positive",
+      "text": "The supplied passages do not discuss the FTC proposal to restore regional-office authority. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **Establish a policy of legally speaking with one voice.** Some EPA offices (for example, the Office of Enforcement and Compliance Assurance and the Offices of Regional Counsel) assert legal positions and interpretations of the law that conflict with an Administration’s interpretation as articulated by OGC with input from program offices. It is unacceptable for the agency to have inconsistent legal positions, particularly with respect to key interpretative issues. All attorneys with authority to represent EPA—not necessarily all attorneys—should therefore be housed in OGC. These offices include:"
+        },
+        {
+          "id": "P2",
+          "quote": "FPM supports the Secretary through regional and field office communication and external engagement with various community stakeholders to ensure the successful implementation of Secretarial initiatives and special projects.\n\n###### **HUD REFORM PILLARS**\n\nIdeally, Congress would redelegate authorities that have been diverted to HUD’s administrative bureaucracy and safeguard taxpayers against the mission creep that inevitably occurs when Congress delegates power to an empowered and unelected bureaucracy that is insulated by civil service protections. If implemented, the reforms proposed in this chapter can help a new conservative Administration to use its Article II powers to rectify bureaucratic overreach, reverse the expansion of programs beyond their statutory authority, "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF pages 474 and 540. A local absence is testable, a book-wide absence requires evidence covering the whole book.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

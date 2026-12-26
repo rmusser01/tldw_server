@@ -33,12 +33,18 @@ const isValidQuickChatMessage = (value: unknown): value is QuickChatMessage => {
     id: unknown
     role: unknown
     content: unknown
+    model?: unknown
+    failure?: unknown
     timestamp: unknown
   }
   return (
     typeof candidate.id === "string" &&
     (candidate.role === "user" || candidate.role === "assistant") &&
     typeof candidate.content === "string" &&
+    (candidate.model === undefined ||
+      (candidate.role === "assistant" && (candidate.model === null || typeof candidate.model === "string"))) &&
+    (candidate.failure === undefined ||
+      (candidate.role === "assistant" && typeof candidate.failure === "string")) &&
     typeof candidate.timestamp === "number"
   )
 }

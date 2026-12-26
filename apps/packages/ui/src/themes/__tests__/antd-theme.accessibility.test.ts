@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import postcss from "postcss"
+import tailwindcss from "tailwindcss"
 import { theme } from "antd"
 import { describe, expect, it } from "vitest"
 import { buildAntdThemeConfig, rgbTripleToHex } from "../antd-theme"
@@ -367,6 +368,31 @@ describe("default palette text tokens", () => {
   })
 })
 
+describe("selector menu density typography", () => {
+  it.each(["tldw-frontend", "extension"])("uses theme sizes in %s", async client => {
+    const config = require(`../../../../../${client}/tailwind.config.js`)
+    const shared = readFileSync(require.resolve("../../assets/tailwind-shared.css"), "utf8")
+    const result = await postcss([tailwindcss({
+      ...config,
+      content: [{ raw: '<div class="text-control" data-density="compact"><input class="panel-input" /></div>' }]
+    })]).process(shared + "\n@tailwind base; @tailwind components; @tailwind utilities;", { from: undefined })
+    const sizes = new Map<string, string>()
+    result.root.walkRules(rule => {
+      rule.walkDecls("font-size", decl => {
+        for (const selector of rule.selectors) sizes.set(selector, decl.value)
+      })
+    })
+    expect(sizes.get('[data-density="compact"] .panel-input')).toBe(config.theme.extend.fontSize.control)
+    for (const density of ["compact", "comfortable"]) {
+      const menu = `.menu-density-${density} .ant-dropdown-menu-`
+      const role = density === "compact" ? "caption" : "body"
+      expect(sizes.get(menu + "item")).toBe(`var(--font-size-${role})`)
+      expect(sizes.get(menu + "submenu-title")).toBe(`var(--font-size-${role})`)
+      expect(sizes.get(menu + "item-group-title")).toBe("var(--font-size-caption)")
+    }
+  })
+})
+
 describe("antd control heights", () => {
   it.each([
     { density: undefined, expected: [28, 32, 40] },
@@ -384,5 +410,34 @@ describe("antd control heights", () => {
       const tokens = theme.getDesignToken(config)
       expect([tokens.controlHeightSM, tokens.controlHeight, tokens.controlHeightLG], mode).toEqual(expected)
     }
+  })
+})
+
+describe("antd control corners", () => {
+  it.each([
+    { density: "default", radius: 8 },
+    { density: "comfortable", radius: 12 },
+    { density: "compact", radius: 0 },
+  ] as const)("matches the shared toolbar at $density density", ({ density, radius }) => {
+    const preset = getDefaultTheme()
+    const shape = { ...preset.shape, radiusLg: radius }
+    for (const mode of MODES) {
+      const config = buildAntdThemeConfig(
+        preset.palette[mode], mode === "dark", preset.typography, shape, { ...preset.layout, density }
+      )
+      for (const name of ["Button", "Input", "InputNumber", "Select", "Radio", "Segmented"] as const) {
+        expect(config.components?.[name], name).toMatchObject({
+          borderRadiusSM: radius, borderRadius: radius, borderRadiusLG: radius
+        })
+      }
+      expect(config.token?.borderRadiusSM).toBe(shape.radiusSm)
+      expect(config.token?.borderRadius).toBe(shape.radiusMd)
+    }
+  })
+
+  it("uses the default toolbar radius when no shape is supplied", () => {
+    const preset = getDefaultTheme()
+    const config = buildAntdThemeConfig(preset.palette.light, false)
+    expect(config.components?.Button?.borderRadius).toBe(preset.shape.radiusLg)
   })
 })

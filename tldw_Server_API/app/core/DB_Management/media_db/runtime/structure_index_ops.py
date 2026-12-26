@@ -13,7 +13,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.section_paths import chunk_section_path
+from tldw_Server_API.app.core.DB_Management.media_db.section_paths import chunk_section_path, section_runs
 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
@@ -57,7 +57,7 @@ def _structure_from_chunks(
     chunks: list[dict[str, Any]], text_field: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Collect each canonical heading prefix and preserve original paragraph order."""
-    sections: dict[tuple[str, ...], dict[str, Any]] = {}
+    chunk_paths: list[tuple[list[str], int, int]] = []
     paragraphs: list[dict[str, Any]] = []
     for chunk in chunks:
         if not isinstance(chunk, dict) or chunk.get(text_field) is None:
@@ -68,23 +68,7 @@ def _structure_from_chunks(
             continue
         metadata = chunk.get("metadata")
         parts = chunk_section_path(metadata)
-        key: tuple[str, ...] = ()
-        for depth, title in enumerate(parts, 1):
-            key += (title,)
-            if key in sections:
-                section = sections[key]
-                section["start_char"] = min(start, section["start_char"])
-                section["end_char"] = max(end, section["end_char"])
-            else:
-                sections[key] = {
-                    "level": depth,
-                    "title": title,
-                    "path": " / ".join(key),
-                    "parts": key,
-                    "start_char": start,
-                    "end_char": end,
-                    "order_index": len(sections),
-                }
+        chunk_paths.append((parts, start, end))
         kind = chunk.get("chunk_type") or (metadata.get("chunk_type") if isinstance(metadata, dict) else None)
         if kind is None or (
             isinstance(kind, str) and kind.strip().lower() in ("", "text", "paragraph", "list", "code", "quote")
@@ -92,13 +76,16 @@ def _structure_from_chunks(
             paragraphs.append(
                 {
                     "kind": "paragraph",
-                    "path": sections[key]["path"] if key else None,
+                    "path": " / ".join(parts) or None,
                     "order_index": len(paragraphs),
                     "start_char": start,
                     "end_char": end,
                 }
             )
-    return sorted(sections.values(), key=lambda section: section["level"]), paragraphs
+    sections = section_runs(chunk_paths)
+    for section in sections:
+        section["path"] = " / ".join(section["parts"])
+    return sorted(sections, key=lambda section: section["level"]), paragraphs
 
 
 def _parents_at_offsets(ranked_sections, offsets: Iterable[int]) -> dict[int, int]:
@@ -157,12 +144,9 @@ def replace_chunk_structure(db, conn, media_id: int, chunks: list[dict[str, Any]
     sections, paragraphs = _structure_from_chunks(chunks, text_field)
     db._execute_with_connection(conn, "DELETE FROM DocumentStructureIndex WHERE media_id = ?", (media_id,))
     now = db._get_current_utc_timestamp_str()
-    section_ids: dict[tuple[str, ...], int] = {}
     for section in sections:
-        parts = section["parts"]
-        section["parent_id"] = section_ids.get(parts[:-1])
+        section["parent_id"] = section["parent"]["id"] if section["parent"] else None
         section["id"] = _insert_record(db, conn, media_id, section, now, return_id=True)
-        section_ids[parts] = section["id"]
     ranked = sorted(sections, key=lambda row: (-row["level"], -row["start_char"], row["id"]))
     parents = _parents_at_offsets(ranked, (p["start_char"] for p in paragraphs)) if ranked else {}
     for paragraph in paragraphs:

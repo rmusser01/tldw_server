@@ -2,6 +2,7 @@ import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
 import { removeAcknowledgedServerMirrorMessage, serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { nativeRegenerationFeedback } from "@/hooks/chat/native-character-preflight"
 import i18n from "i18next"
+import { describeChatBranchFailure } from "@/utils/server-error-message"
 import { getMessageEditFeedback } from "@/utils/message-edit-feedback"
 
 import { captureChatDraftLoad } from "@/hooks/chat/chat-draft-transition"
@@ -388,20 +389,21 @@ export const createNativeDeleteMessage = (options: {
           useStoreMessageOption.getState().clearReplyTarget()
         return refreshed.isCurrent()
       }
-      const copy = getMessageDeleteFeedback("message_delete_refresh_failed")
-      options.notification.warning({
-        message: i18n.t("common:deleted", "Deleted"),
-        description: i18n.t(`common:${copy.key}`, copy.fallback)
-      })
-      return false
     } catch (error) {
       if (!sourceCurrent() || !viewCurrent()) return false
-      const copy = getMessageDeleteFeedback(
-        acknowledged ? "message_delete_refresh_failed" : error
-      )
-      const description = i18n.t(`common:${copy.key}`, copy.fallback)
-      throw Object.assign(new Error(description), { cause: error })
+      if (!acknowledged) {
+        const copy = getMessageDeleteFeedback(error)
+        const description = i18n.t(`common:${copy.key}`, copy.fallback)
+        throw Object.assign(new Error(description), { cause: error })
+      }
     }
+    // A thrown refresh and an uninstalled snapshot have the same saved outcome.
+    const copy = getMessageDeleteFeedback("message_delete_refresh_failed")
+    options.notification.warning({
+      message: i18n.t("common:deleted", "Deleted"),
+      description: i18n.t(`common:${copy.key}`, copy.fallback)
+    })
+    return false
   }
 }
 
@@ -701,7 +703,7 @@ export const createBranchMessage =
 
     captureViewFence?: () => () => boolean
   }) =>
-  async (request: ForkRequestV1): Promise<ForkResultV1> => {
+  async (request: ForkRequestV1, { deferFailureNotice = false } = {}): Promise<ForkResultV1> => {
     const binding = {
       operation_id: request.operation_id,
       owner_key: request.owner_key
@@ -989,25 +991,25 @@ export const createBranchMessage =
         options.notification.warning({
           message: outcomeRecorded
             ? i18n.t("playground:historySelection.copyOpenFailed", {
-                defaultValue: "Copy saved; opening failed"
+                defaultValue: "Copy saved but could not open"
               })
             : i18n.t("playground:historySelection.copyRecordFailed", {
-                defaultValue: "Copy saved; recovery record update failed"
+                defaultValue: "Copy saved but recovery details could not be updated"
               }),
           description: outcomeRecorded
-            ? code
+            ? i18n.t("playground:historySelection.copyOpenFailedDetail", {
+                defaultValue: "Open the saved copy from History."
+              })
             : i18n.t("playground:historySelection.copyRecordFailedDetail", {
-                defaultValue:
-                  "Saved copy: {{childId}}. Its recovery record could not be updated. Reason: {{code}}",
-                childId: observed.child_id,
-                code
+                defaultValue: "Check History before creating another branch."
               })
         })
-      } else
-        options.notification.error({
-          message: "Branch failed",
-          description: code
-        })
+      } else if (!deferFailureNotice && current()) {
+        options.notification.error(describeChatBranchFailure(
+          [observed ?? { state: "rejected", code }],
+          (key, options) => i18n.t(key, options) || options.defaultValue
+        ))
+      }
       const result = observed ?? {
         ...binding,
         state: "rejected" as const,

@@ -78,6 +78,35 @@ afterEach(() => {
 })
 
 describe("message More actions menu", () => {
+  it("bounds the action list and wraps long labels and disabled explanations", async () => {
+    const reason = "Unavailable".repeat(50)
+    mount({ canSaveToNotes: false, saveToNotesUnavailableReason: reason })
+    const { menu } = await openMenu()
+    expect(menu).toHaveClass("overflow-y-auto", "overscroll-contain")
+    const save = within(menu).getByRole("menuitem", { name: "Save to Notes" })
+    expect(save).toHaveClass("text-control")
+    expect(save).toHaveAccessibleDescription(reason)
+    expect(within(menu).getByText(reason)).toHaveClass("[overflow-wrap:anywhere]")
+    expect(within(menu).getByText("Save to Notes")).toHaveClass("[overflow-wrap:anywhere]")
+  })
+
+  it("opens at either end with unmodified arrows and resets on click", async () => {
+    const user = userEvent.setup()
+    mount()
+    const trigger = screen.getByRole("button", { name: "More actions" })
+    trigger.focus()
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}")
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    for (const key of ["ArrowDown", "ArrowUp", "click"]) {
+      if (key === "click") await user.click(trigger)
+      else await user.keyboard(`{${key}}`)
+      const name = key === "ArrowUp" ? "Delete" : "Reply"
+      await waitFor(() => expect(screen.getByRole("menuitem", { name })).toHaveFocus())
+      await user.keyboard("{Escape}")
+      expect(trigger).toHaveFocus()
+    }
+  })
+
   it("is a menu button whose actions are menu items", async () => {
     mount()
     const trigger = screen.getByRole("button", { name: "More actions" })
@@ -103,6 +132,9 @@ describe("message More actions menu", () => {
     const items = within(menu).getAllByRole("menuitem")
     await waitFor(() => expect(items[0]).toHaveFocus())
 
+    expect(fireEvent.keyDown(items[0], { key: "ArrowDown", keyCode: 229 })).toBe(true)
+    expect(fireEvent.keyDown(items[0], { key: "ArrowDown", altKey: true })).toBe(true)
+    expect(items[0]).toHaveFocus()
     fireEvent.keyDown(items[0], { key: "ArrowDown" })
     expect(items[1]).toHaveFocus()
     fireEvent.keyDown(items[1], { key: "End" })

@@ -74,6 +74,7 @@ import { dispatchOpenInstructions } from "@/utils/instructions-events"
 import { PROMPT_TEMPLATES } from "../SystemPromptTemplates"
 
 const queuedDocumentPreparation = vi.hoisted(() => vi.fn())
+const notificationInfo = vi.hoisted(() => vi.fn())
 const notificationWarning = vi.hoisted(() => vi.fn())
 vi.mock("@/services/chat-document-processing", async original => ({
   ...await original<typeof import("@/services/chat-document-processing")>(),
@@ -676,17 +677,28 @@ vi.mock("antd", async (original) => {
 
   const ModalComponent = ({
     open,
+    afterOpenChange,
     title,
     children,
     footer
   }: {
     open?: boolean
+    afterOpenChange?: (visible: boolean) => void
     title?: React.ReactNode
     children?: React.ReactNode
     footer?: React.ReactNode
-  }) =>
-    open ? (
+  }) => {
+    const dialog = React.useRef<HTMLDivElement>(null)
+    const onOpenedRef = React.useRef(afterOpenChange)
+    React.useEffect(() => {
+      if (!open || !onOpenedRef.current) return
+      dialog.current?.focus()
+      onOpenedRef.current(true)
+    }, [open])
+    return open ? (
       <div
+        ref={dialog}
+        tabIndex={-1}
         role="dialog"
         aria-label={typeof title === "string" ? title : "modal"}>
         {title ? <h2>{title}</h2> : null}
@@ -694,6 +706,7 @@ vi.mock("antd", async (original) => {
         {footer ? <div>{footer}</div> : null}
       </div>
     ) : null
+  }
   ModalComponent.confirm = vi.fn()
   ModalComponent.useModal = actual.Modal.useModal
 
@@ -1232,15 +1245,18 @@ vi.mock("../ComposerTextarea", () => ({
   ComposerTextarea: ({
     value,
     onChange,
+    onKeyDown,
     placeholder
   }: {
     value: string
     onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => void
+    onKeyDown: React.KeyboardEventHandler<HTMLTextAreaElement>
     placeholder?: string
   }) => (
     <textarea
       value={value}
       onChange={onChange}
+      onKeyDown={onKeyDown}
       placeholder={placeholder}
       data-testid="composer-textarea"
     />
@@ -1673,7 +1689,7 @@ vi.mock("@/hooks/useAntdNotification", () => ({
     success: vi.fn(),
     error: nativeSetupFixture.error,
     warning: notificationWarning,
-    info: vi.fn()
+    info: notificationInfo
   })
 }))
 
@@ -4929,7 +4945,7 @@ describe("PlaygroundForm role-play starter", () => {
       await user.type(input, "Keep this exact persona draft  ")
       const before = { chatDraftAddress: f.source.chatDraftAddress, chatDraftRevision: f.source.chatDraftRevision,
         historyId: f.source.historyId, serverChatId: f.source.serverChatId, history: f.source.history, messages: f.source.messages }
-      expect(screen.getByText(/Tracked persona chat is unavailable here/)).toBeVisible()
+      expect(screen.getByText(/Persona chats are unavailable here/)).toBeVisible()
       const sends = screen.getAllByRole("button", { name: /send message/i })
       sends.forEach(send => expect(send).toBeDisabled())
       await user.click(sends[0])
@@ -4976,7 +4992,7 @@ describe("PlaygroundForm role-play starter", () => {
         else {
           expect(await apply()).toBe(false)
           expect(nativeSetupFixture.error).toHaveBeenCalledWith(expect.objectContaining({
-            description: expect.stringMatching(/persona.*not supported.*overlay/i)
+            description: expect.stringMatching(/persona.*not supported.*reply style/i)
           }))
         }
       })
@@ -5189,23 +5205,65 @@ describe("PlaygroundForm role-play starter", () => {
     expect(screen.getByTestId("knowledge-ask")).toBeVisible()
   })
 
-  // The Tools picker is gone: the starter event opens Character & scene with its picker (Stage 4, Task 18).
-  it("opens Character & scene with its picker for the character starter event", async () => {
+  const preparePickerScene = () => {
+    const { target } = prepareQualifiedSceneSource("native")
+    sceneBucket.records.set(`actorSettings:owned:${target.key}`, {
+      value: createDefaultActorSettings(),
+      updatedAt: 1730000000000
+    })
+    nativeSetupFixture.realDrawer = true
+  }
+
+  it("keeps the scene load error accessible instead of opening a disabled character picker", async () => {
+    preparePickerScene()
+    sceneBucket.get.mockRejectedValueOnce(new Error("physical Scene storage unavailable"))
+    const user = userEvent.setup()
+    render(<PlaygroundForm droppedFiles={[]} />)
+    act(() => window.dispatchEvent(new CustomEvent("tldw:open-assistant-select", { detail: { tab: "character" } })))
+    await screen.findByText(/Scene settings could not be loaded/)
+    expect(screen.getByTestId("character-select")).toBeDisabled()
+    expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(screen.getByTestId("character-select")).toBeEnabled())
+    expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument()
+  })
+
+  it.each(["wait", "navigate"])("waits for an editable scene before opening the character picker (%s)", async action => {
+    preparePickerScene()
+    const held = sceneSelectionGate<void>()
+    sceneBucket.get.mockImplementationOnce(async key => {
+      await held.promise
+      return structuredClone(sceneBucket.records.get(key))
+    })
     viewportState.mode = "casual"
     viewportState.realToolbar = true
-    nativeSetupFixture.realDrawer = true
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
     const trigger = screen.getByTestId("composer-options-toggle")
     await waitFor(() => expect(trigger).toBeEnabled())
     act(() => window.dispatchEvent(new CustomEvent("tldw:open-assistant-select", { detail: { tab: "character" } })))
     const sheet = await screen.findByTestId("role-play-setup-drawer")
+    await waitFor(() => expect(sceneBucket.get).toHaveBeenCalledOnce())
+    const picker = screen.getByTestId("character-select")
+    expect(picker).toBeDisabled()
+    expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument()
+    const cancel = screen.getByRole("button", { name: "Cancel" })
+    if (action === "navigate") cancel.focus()
+    await act(async () => { held.resolve(); await held.promise })
+    await waitFor(() => expect(picker).toBeEnabled())
+    if (action === "navigate") {
+      expect(cancel).toHaveFocus()
+      expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument()
+      return
+    }
     const tab = await screen.findByRole("tab", { name: "Characters" })
     expect(tab).toHaveAttribute("aria-selected", "true")
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Search characters and personas" })).toHaveFocus())
     tab.focus()
     await user.keyboard("{Escape}")
     // The picker takes Escape first; the sheet stays, and Tools never opened.
     await waitFor(() => expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument())
+    await waitFor(() => expect(picker).toHaveFocus())
     expect(sheet).toBeInTheDocument()
     expect(trigger).toHaveAttribute("aria-expanded", "false")
     expect(selectedAssistantMock.setSelectedAssistant).not.toHaveBeenCalled()
@@ -7096,7 +7154,7 @@ describe("PlaygroundForm role-play starter", () => {
     const modelBefore = nativeSetupFixture.actualSettingsStore!.getState()
     try {
       await act(async () => { expect(await apply()).toBe(false) })
-      expect(nativeSetupFixture.error).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringMatching(/persona.*not supported.*overlay/i) }))
+      expect(nativeSetupFixture.error).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringMatching(/persona.*not supported.*reply style/i) }))
       expect(selectedAssistantMock.setSelectedAssistant).not.toHaveBeenCalled()
       expect(f.source.setChatDraftAddress).not.toHaveBeenCalled()
       expect(f.source.setHistoryId).not.toHaveBeenCalled()
@@ -7760,6 +7818,27 @@ it("names only the server connection when selected-model readiness is unknown", 
   )
 })
 
+it("explains a blocked keyboard send while history loads and keeps the exact draft", async () => {
+  prepareNativeSource()
+  Object.assign(nativeSetupFixture.controller!, { status: "loading" })
+  const user = userEvent.setup()
+  render(<PlaygroundForm droppedFiles={[]} />)
+  const input = screen.getByTestId("composer-textarea")
+  notificationInfo.mockClear()
+  await user.click(input)
+  await user.keyboard("{Enter}Keep this{Shift>}{Enter}{/Shift}draft  ")
+  expect(notificationInfo).not.toHaveBeenCalled()
+  await user.keyboard("{Enter}")
+  expect(notificationInfo).toHaveBeenCalledTimes(1)
+  expect(notificationInfo).toHaveBeenCalledWith({
+    key: "playground-send-needs-history",
+    message: "Your message wasn’t sent. Try again when chat history finishes loading."
+  })
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue("Keep this\ndraft  ")
+  expect(onSubmitMock).not.toHaveBeenCalled()
+})
+
 it("keeps offline connection guidance with a selected model", () => {
   playgroundFormConnectionState.phase = "disconnected"
   playgroundFormConnectionState.isConnected = false
@@ -7836,6 +7915,7 @@ describe("Character & scene through the real form", () => {
       )
       await screen.findByTestId("role-play-setup-drawer")
       const ada = await screen.findByRole("button", { name: "Ada" })
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Search characters and personas" })).toHaveFocus())
       await user.click(ada)
       await waitFor(() => expect(route).toHaveBeenCalledOnce())
       expect((route.mock.calls[0][0] as CustomEvent<ChatRouteReplacementDetail>).detail).toMatchObject({

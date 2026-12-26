@@ -255,9 +255,14 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Chatbooks.chatbook_service:ChatbookService._import_chatbook_sync": {
-    "lines": 393,
+    "lines": 396,
     "params": 7,
-    "reason": null
+    "reason": "TASK-15505: returns the new note IDs, so that a restored research pack can point to its restored notes"
+  },
+  "tldw_Server_API.app.core.Claims_Extraction.claims_engine:HybridClaimVerifier.verify": {
+    "lines": 307,
+    "params": 12,
+    "reason": "TASK-15505: the strict citation check uses its own evidence, prompt, schema and deadline inside the shared verifier"
   },
   "tldw_Server_API.app.core.Claims_Extraction.ingestion_claims:extract_claims_for_chunks": {
     "lines": 346,
@@ -485,9 +490,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.persistence:persist_doc_item_and_children": {
-    "lines": 880,
-    "params": 12,
-    "reason": null
+    "lines": 858,
+    "params": 14,
+    "reason": "TASK-15505.63: a retried upload finds the item its first attempt saved, and a kept item records which file it came from"
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.persistence:persist_primary_av_item": {
     "lines": 418,
@@ -500,9 +505,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.persistence:process_document_like_item": {
-    "lines": 762,
-    "params": 18,
-    "reason": null
+    "lines": 767,
+    "params": 19,
+    "reason": "TASK-15505.63: passes the upload identity and file hash that keep a retry from replacing another file"
   },
   "tldw_Server_API.app.core.Jobs.manager:JobManager._complete_job": {
     "lines": 625,
@@ -625,14 +630,14 @@
     "reason": "moved from tldw_Server_API.app.core.AuthNZ.byok_runtime:resolve_byok_credentials (TASK-13950.17); TASK-2294.3.2 adds explicit authoritative_scope and fail-closed validation without changing the 12 legacy parameters; retain the security checks rather than hiding typed authority in kwargs."
   },
   "tldw_Server_API.app.core.RAG.rag_service.agentic_chunker:agentic_rag_pipeline": {
-    "lines": 847,
+    "lines": 848,
     "params": 39,
-    "reason": "user_id binds retrieval to the owning principal (TASK-15721.2556, security)"
+    "reason": "TASK-15505.63: the fallback search also matches titles, which the chunk index does not hold; retrieval stays bound to the owning principal"
   },
   "tldw_Server_API.app.core.RAG.rag_service.database_retrievers:MediaDBRetriever._retrieve_vector": {
-    "lines": 399,
+    "lines": 418,
     "params": 4,
-    "reason": null
+    "reason": "TASK-15505: tells the caller when vector search was unavailable or the question was too long for it"
   },
   "tldw_Server_API.app.core.RAG.rag_service.post_generation_verifier:PostGenerationVerifier.verify_and_maybe_fix": {
     "lines": 367,
@@ -650,14 +655,19 @@
     "reason": null
   },
   "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline:unified_rag_pipeline": {
-    "lines": 341,
-    "params": 234,
-    "reason": "TASK-13950.24 PR L: now the kwargs shim (signature + docstring + one return); run_rag_pipeline holds the orchestration"
+    "lines": 342,
+    "params": 235,
+    "reason": "TASK-15505.59: rerank_keep_top is one more request option on the kwargs shim (signature + docstring + one return)"
   },
   "tldw_Server_API.app.core.Research.discovery.executor:execute_discovery_plan": {
     "lines": 357,
     "params": 9,
     "reason": null
+  },
+  "tldw_Server_API.app.core.Research_Workspace.section_summaries:process_section_summary": {
+    "lines": 454,
+    "params": 10,
+    "reason": "TASK-15505: one resumable section run, with its checkpoints, retries and cancellation in order"
   },
   "tldw_Server_API.app.core.Resource_Governance.governor_redis:RedisResourceGovernor.check": {
     "lines": 375,
@@ -833,6 +843,11 @@
     "lines": 427,
     "params": 8,
     "reason": null
+  },
+  "tldw_Server_API.app.services.media_ingest_jobs_worker:_handle_job_in_scope": {
+    "lines": 329,
+    "params": 3,
+    "reason": "TASK-15505: the job stores the original PDF, waits for its search index and recognizes what an earlier attempt saved"
   },
   "tldw_Server_API.app.services.standalone_html_generation_jobs_worker:process_standalone_html_generation_job": {
     "lines": 425,
