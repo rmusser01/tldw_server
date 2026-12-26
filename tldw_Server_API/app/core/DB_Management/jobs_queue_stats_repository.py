@@ -9,6 +9,7 @@ dialect differs only in placeholders and time arithmetic, and every caller-suppl
 from __future__ import annotations
 
 import contextlib
+import json
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -71,6 +72,26 @@ class JobsQueueStatsRepository:
             )
             total += int(self._fetch_one(sql, [domain, *batch])["active"])
         return total
+
+    def count_live_claims(self, claims: set[tuple[int, str]]) -> int:
+        """Count exact local job and lease pairs that are still live on the database clock."""
+        if not claims:
+            return 0
+        ids = list({job_id for job_id, _ in claims})
+        if self._pg:
+            rows = self._fetch_all(
+                """SELECT id, lease_id FROM jobs
+                   WHERE id = ANY(%s) AND status = 'processing' AND leased_until > clock_timestamp()""",
+                [ids],
+            )
+        else:
+            rows = self._fetch_all(
+                """SELECT id, lease_id FROM jobs
+                   WHERE id IN (SELECT value FROM json_each(?)) AND status = 'processing'
+                     AND julianday(leased_until) > julianday('now')""",
+                [json.dumps(ids)],
+            )
+        return sum((row["id"], row["lease_id"]) in claims for row in rows)
 
     def daily_throughput(
         self, *, domain: str | None, queue: str | None, job_type: str | None,
