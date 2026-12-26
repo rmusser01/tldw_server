@@ -1075,6 +1075,12 @@ mcp-unified-gateway runtime-restart search
 mcp-unified-gateway runtime-refresh search
 ```
 
+For each server, a later start, restart, or stop supersedes a start or
+restart still in progress. The earlier request reports
+`external_server_start_failed` and closes its candidate transport when
+discovery finishes. Other servers can start independently. Gateway shutdown
+invalidates pending starts and rejects new ones while active transports close.
+
 Refresh or reconcile all servers:
 
 ```bash
