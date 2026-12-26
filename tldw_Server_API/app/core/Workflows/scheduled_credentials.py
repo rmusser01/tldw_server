@@ -11,14 +11,18 @@ from tldw_Server_API.app.core.config_sections.workflows import (
     scheduled_virtual_keys_enabled,
 )
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowRun
-from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
+from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import (
+    TERMINAL_DISPATCH_CURSOR,
+    WorkflowsSchedulerDB,
+)
 
 
 def _schedule_matches(schedule_id: str, run: WorkflowRun, mode: str, inputs: dict[str, Any]) -> bool:
     """An ID from a queue is a lookup hint. Only the live schedule grants authority."""
     schedule = WorkflowsSchedulerDB.lookup_for_worker(int(run.user_id), schedule_id)
     return bool(
-        schedule and schedule.enabled
+        schedule
+        and (schedule.enabled or schedule.dispatch_cursor == TERMINAL_DISPATCH_CURSOR)
         and schedule.id == schedule_id
         and str(schedule.user_id) == str(run.user_id)
         and schedule.tenant_id == run.tenant_id

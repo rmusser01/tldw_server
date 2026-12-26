@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from tldw_Server_API.app.core.Workflows.adapters._base import BaseAdapterConfig
 
@@ -93,12 +93,21 @@ class ScheduleWorkflowConfig(BaseAdapterConfig):
     """Config for workflow scheduling adapter."""
 
     workflow_id: str = Field(..., description="Workflow ID to schedule")
-    schedule: str = Field(..., description="Cron expression or schedule spec")
+    schedule: str | None = Field(None, description="Five-field cron expression or ISO timestamp")
+    cron: str | None = Field(None, description="Legacy alias for a cron expression")
+    delay_seconds: int | None = Field(None, gt=0, description="Delay before a single execution")
     inputs: dict[str, Any] | None = Field(None, description="Workflow inputs")
     enabled: bool = Field(True, description="Whether schedule is enabled")
     timezone: str = Field("UTC", description="Timezone for schedule")
     start_date: str | None = Field(None, description="Schedule start date (ISO format)")
     end_date: str | None = Field(None, description="Schedule end date (ISO format)")
+
+    @model_validator(mode="after")
+    def validate_timing(self) -> ScheduleWorkflowConfig:
+        """Require an unambiguous trigger."""
+        if sum(value is not None for value in (self.schedule, self.cron, self.delay_seconds)) != 1:
+            raise ValueError("Provide exactly one of schedule, cron or delay_seconds")
+        return self
 
 
 class TimingStartConfig(BaseAdapterConfig):

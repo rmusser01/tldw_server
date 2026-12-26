@@ -1056,36 +1056,39 @@ async def test_screenshot_capture_adapter_sanitizes_backend_errors(monkeypatch):
 # =============================================================================
 
 
+@pytest.fixture
+def step_owner():
+    from types import SimpleNamespace
+
+    definition = SimpleNamespace(owner_id="41", tenant_id="test_tenant", is_active=True, definition_json="{}")
+    return {"user_id": "41", "tenant_id": "test_tenant", "get_scheduled_definition": lambda _: definition}
+
+
 @pytest.mark.asyncio
-async def test_schedule_workflow_adapter_delay():
+async def test_schedule_workflow_adapter_delay(step_scheduler, step_owner):
     """Test schedule workflow adapter with delay_seconds."""
-    config = {
-        "workflow_id": "test_workflow",
-        "delay_seconds": 60,
-        "inputs": {"key": "value"}
-    }
-    context = {"tenant_id": "test_tenant"}
+    config = {"workflow_id": "7", "delay_seconds": 60, "inputs": {"key": "value"}}
+    context = step_owner
 
     result = await run_schedule_workflow_adapter(config, context)
 
     assert result["scheduled"] is True
+    assert step_scheduler.get(result["schedule_id"]).workflow_id == 7
     assert "schedule_id" in result
-    assert result["workflow_id"] == "test_workflow"
+    assert result["workflow_id"] == "7"
     assert result["run_at"] is not None
 
 
 @pytest.mark.asyncio
-async def test_schedule_workflow_adapter_cron():
+async def test_schedule_workflow_adapter_cron(step_scheduler, step_owner):
     """Test schedule workflow adapter with cron expression."""
-    config = {
-        "workflow_id": "test_workflow",
-        "cron": "0 9 * * *"  # Every day at 9 AM
-    }
-    context = {"tenant_id": "test_tenant"}
+    config = {"workflow_id": "7", "cron": "0 9 * * *"}  # Every day at 9 AM
+    context = step_owner
 
     result = await run_schedule_workflow_adapter(config, context)
 
     assert result["scheduled"] is True
+    assert step_scheduler.get(result["schedule_id"]).workflow_id == 7
     assert result["cron"] == "0 9 * * *"
 
 
@@ -1125,18 +1128,19 @@ async def test_schedule_workflow_adapter_cancelled():
 
 
 @pytest.mark.asyncio
-async def test_schedule_workflow_adapter_template_interpolation():
+async def test_schedule_workflow_adapter_template_interpolation(step_scheduler, step_owner):
     """Test schedule workflow adapter with template interpolation."""
     config = {
         "workflow_id": "{{ inputs.workflow_name }}",
         "delay_seconds": 120
     }
-    context = {"inputs": {"workflow_name": "dynamic_workflow"}}
+    context = {**step_owner, "inputs": {"workflow_name": "7"}}
 
     result = await run_schedule_workflow_adapter(config, context)
 
     assert result["scheduled"] is True
-    assert result["workflow_id"] == "dynamic_workflow"
+    assert step_scheduler.get(result["schedule_id"]).workflow_id == 7
+    assert result["workflow_id"] == "7"
 
 
 @pytest.mark.asyncio
