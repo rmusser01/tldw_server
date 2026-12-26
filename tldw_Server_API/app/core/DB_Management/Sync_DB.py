@@ -6035,37 +6035,52 @@ class SyncDatabase:
                 ) or {}
                 blob_completeness: dict[str, int] = {}
                 if domain == "attachment.ref":
-                    attachment_row = _first(
+                    # Match get_blob_object(attachment_id=...) once per reference.
+                    # A completed product upload overrides legacy ID/hash matches.
+                    counts = _first(
                         self.execute(
                             """
-                            SELECT COUNT(*) AS required_blob_count
-                              FROM sync_attachments
-                             WHERE dataset_id = ?
+                            WITH available AS (
+                                SELECT blob_id, attachment_id, payload_hash
+                                  FROM sync_blob_objects
+                                 WHERE dataset_id = ? AND status = 'available' AND deleted_at IS NULL
+                            ), uploads AS (
+                                SELECT attachment_id, blob_id,
+                                       ROW_NUMBER() OVER (
+                                           PARTITION BY attachment_id ORDER BY updated_at DESC, upload_id DESC
+                                       ) AS position
+                                  FROM sync_blob_upload_sessions
+                                 WHERE dataset_id = ? AND status = 'complete'
+                                   AND domain IN ('chat.message', 'media.item')
+                            )
+                            SELECT COUNT(*) AS required_blob_count,
+                                   SUM(CASE
+                                       WHEN retired.attachment_id IS NOT NULL THEN 0
+                                       WHEN upload.blob_id IN (SELECT blob_id FROM available) THEN 1
+                                       WHEN upload.attachment_id IS NOT NULL THEN 0
+                                       WHEN ref.attachment_id IN (SELECT attachment_id FROM available)
+                                         OR ref.payload_hash IN (SELECT payload_hash FROM available) THEN 1
+                                       ELSE 0
+                                   END) AS available_blob_count
+                              FROM sync_attachments AS ref
+                              LEFT JOIN uploads AS upload
+                                ON upload.attachment_id = ref.attachment_id AND upload.position = 1
+                              LEFT JOIN sync_notes_purge_attachment_ids AS retired
+                                ON retired.dataset_id = ref.dataset_id
+                               AND retired.attachment_id = ref.attachment_id
+                             WHERE ref.dataset_id = ?
                             """,
-                            (dataset_id,),
+                            (dataset_id, dataset_id, dataset_id),
                             connection=conn,
                         )
                     ) or {}
-                    available_row = _first(
-                        self.execute(
-                            """
-                            SELECT COUNT(*) AS available_blob_count
-                              FROM sync_blob_objects
-                             WHERE dataset_id = ?
-                               AND status = 'available'
-                               AND deleted_at IS NULL
-                            """,
-                            (dataset_id,),
-                            connection=conn,
-                        )
-                    ) or {}
-                    required = int(attachment_row.get("required_blob_count") or 0)
-                    available = int(available_row.get("available_blob_count") or 0)
-                    if required or available:
+                    required = int(counts.get("required_blob_count") or 0)
+                    available = int(counts.get("available_blob_count") or 0)
+                    if required:
                         blob_completeness = {
                             "required_blob_count": required,
                             "available_blob_count": available,
-                            "missing_blob_count": max(required - available, 0),
+                            "missing_blob_count": required - available,
                         }
                 statuses.append(
                     SyncBackgroundDomainStatus(
@@ -13507,11 +13522,12 @@ class SyncDatabase:
                 logical = _first(self.execute(
                     "SELECT blob_id,content_type FROM sync_blob_upload_sessions "
                     "WHERE dataset_id=? AND attachment_id=? AND status='complete' AND domain IN ('chat.message','media.item') "
-                    "AND (CAST(? AS TEXT) IS NULL OR owner_user_id=?) ORDER BY updated_at DESC LIMIT 1",
+                    "AND (CAST(? AS TEXT) IS NULL OR owner_user_id=?) "
+                    "ORDER BY updated_at DESC, upload_id DESC LIMIT 1",
                     (dataset_id, attachment_id, owner_user_id, owner_user_id), connection=conn,
                 ))
                 if logical:
-                    if blob_id and blob_id != logical["blob_id"]:
+                    if logical["blob_id"] is None or (blob_id and blob_id != logical["blob_id"]):
                         return None
                     blob_id = logical["blob_id"]
             row = _first(
@@ -13520,7 +13536,7 @@ class SyncDatabase:
                     SELECT *
                       FROM sync_blob_objects
                      WHERE dataset_id = ?
-                       AND (? = 1 OR status = 'available')
+                       AND (? = 1 OR (status = 'available' AND deleted_at IS NULL))
                        AND (CAST(? AS TEXT) IS NULL OR owner_user_id = ?)
                        AND (CAST(? AS TEXT) IS NULL OR blob_id = ?)
                        AND (CAST(? AS TEXT) IS NULL OR payload_hash = ?)

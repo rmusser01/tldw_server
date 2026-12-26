@@ -262,6 +262,14 @@ These settings are environment-only (including values supplied through `.env`); 
 - `EMBEDDINGS_JOBS_RETRY_BACKOFF_SECONDS`: Backoff for retryable errors (default `10`).
 - `EMBEDDINGS_JOBS_EXPOSE_PROGRESS`: Include `progress_percent`/`total_chunks` in public jobs responses (`true|false`, default `false`).
 
+## CodeGraph Jobs
+
+The worker reads these positive integers locally for queued indexing and sync. An explicit request can lower the file limit.
+
+- `CODEGRAPH_JOBS_MAX_FILES` bounds eligible files per workspace (default `10000`).
+- `CODEGRAPH_JOBS_MAX_BYTES` bounds their total size (default `1000000000` bytes).
+- `CODEGRAPH_JOBS_MAX_SECONDS` sets the cooperative wall-clock budget for each attempt (default `300` seconds).
+
 ## Data Tables Jobs
 - `DATA_TABLES_JOBS_WORKER_ENABLED`: Enable the in-process data tables jobs worker (`true|false`, default follows route policy for `data-tables`). When false, run `python -m tldw_Server_API.app.core.Data_Tables.jobs_worker`.
 - `DATA_TABLES_JOBS_QUEUE`: Queue for data table generation jobs (default `default`).

@@ -10,6 +10,8 @@ from tldw_Server_API.app.core.Watchlists import academic_monitor as radar
 from tldw_Server_API.app.services import research_radar_health
 from tldw_Server_API.tests.Watchlists.test_radar_runs import scenario as scenario
 
+_radar_queue = research_radar_health._radar_queue
+
 
 @pytest.fixture(autouse=True)
 def queue(monkeypatch):
@@ -53,6 +55,12 @@ async def test_worker_recovery_isolates_queues_and_preserves_capacity(monkeypatc
     core.get_queue_status.side_effect = [RuntimeError("temporarily unavailable"), {"size": 1}, {"size": 1}]
     await research_radar_health._restore_queue_workers()
     assert core.scale_workers.await_args_list == restored
+
+
+async def test_catchup_reaches_the_external_workers_of_a_submit_only_scheduler(monkeypatch):
+    core = SimpleNamespace(worker_pool=None, scale_workers=AsyncMock(side_effect=AssertionError("no local pool")))
+    monkeypatch.setattr(research_radar_health, "get_global_scheduler", AsyncMock(return_value=core))
+    assert await _radar_queue() is core
 
 
 async def test_missed_once_and_manual_does_not_clear(scenario, monkeypatch):

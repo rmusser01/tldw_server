@@ -951,9 +951,12 @@ async def get_existing_global_scheduler() -> Optional[Scheduler]:
 
 
 async def ensure_schedule_queue_worker(core: Scheduler, queue_name: str) -> None:
-    """Require real queue capacity without downscaling existing workers."""
+    """Require capacity on local worker pools and respect submit-only deployments."""
     pool = core.worker_pool
-    workers = pool.get_status().get("workers_by_queue", {}) if pool else {}
+    if pool is None:
+        # start_workers=False delegates consumption to a separate worker process.
+        return
+    workers = pool.get_status().get("workers_by_queue", {})
     if workers.get(queue_name, 0) < 1:
         if await core.scale_workers(1, queue_name) < 1:
             raise SchedulerError(f"No worker capacity for queue {queue_name}")

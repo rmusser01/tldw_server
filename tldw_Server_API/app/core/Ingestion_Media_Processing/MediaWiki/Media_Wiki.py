@@ -30,6 +30,7 @@ from loguru import logger as _base_logger
 
 from tldw_Server_API.app.core.Chunking.strategies.fixed_size import FixedSizeChunkingStrategy
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 
 #
@@ -619,6 +620,7 @@ def _store_mediawiki_chunks_in_vector_db(
     api_key_vector_db: Optional[str],
     vector_user_id: Optional[str] = None,
     chroma_manager: Any | None = None,
+    vector_root: Path | None = None,
 ) -> tuple[bool, str]:
     indexed_chunks = [
         (idx, ch)
@@ -638,23 +640,16 @@ def _store_mediawiki_chunks_in_vector_db(
     if not embedding_config:
         return False, "Embeddings configuration missing or invalid."
 
-    user_db_base_dir = settings.get("USER_DB_BASE_DIR")
-    if not user_db_base_dir:
-        return False, "USER_DB_BASE_DIR is not configured."
-
-    user_embedding_config: dict[str, Any] = {
-        "USER_DB_BASE_DIR": user_db_base_dir,
-        "embedding_config": embedding_config,
-    }
-
-    resolved_vector_user_id = _mediawiki_vector_user_id(vector_user_id)
     owns_manager = chroma_manager is None
     manager = chroma_manager
     if manager is None:
         try:
             manager = ChromaDBManager(
-                user_id=resolved_vector_user_id,
-                user_embedding_config=user_embedding_config,
+                user_id=_mediawiki_vector_user_id(vector_user_id),
+                user_embedding_config={
+                    "USER_DB_BASE_DIR": vector_root or DatabasePaths.resolve_user_db_base_dir(),
+                    "embedding_config": embedding_config,
+                },
             )
         except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
             return False, f"Vector store init failed: {exc}"
@@ -743,6 +738,7 @@ def process_single_item(
         vector_user_id: Optional[str] = None,
         chroma_manager: Any | None = None,
         stop_requested: Callable[[], bool] | None = None,
+        vector_root: Path | None = None,
 ) -> dict[str, Any]:
     try:
         logging.debug(
@@ -856,6 +852,7 @@ def process_single_item(
                     api_key_vector_db=api_key_vector_db,
                     vector_user_id=vector_user_id,
                     chroma_manager=chroma_manager,
+                    vector_root=vector_root,
                 )
                 if success:
                     processed_data["message"] = f"{processed_data['message']} {message}"
@@ -1049,6 +1046,8 @@ def import_mediawiki_dump(
         with contextlib.ExitStack() as stack:
             checkpoint_file = None
             completed_revisions = 0
+            # Pin the same destination for resume, the shared manager and any per-item retries.
+            vector_root = DatabasePaths.resolve_user_db_base_dir() if store_to_db and store_to_vector_db else None
             shared_media_writer = media_writer
             checkpoint_scope = None
             if store_to_db:
@@ -1071,6 +1070,7 @@ def import_mediawiki_dump(
                     model = (embedding_config or {}).get("models", {}).get(model_id, {})
                     vector_target = {
                         "user": _mediawiki_vector_user_id(vector_user_id),
+                        "root": str(vector_root),
                         "collection": _mediawiki_collection_name(wiki_name),
                         "model": model_id,
                         "api_url": model.get("api_url"),
@@ -1105,11 +1105,10 @@ def import_mediawiki_dump(
                     api_name_vector_db=api_name_vector_db,
                     api_key_vector_db=api_key_vector_db,
                 )
-                user_db_base_dir = settings.get("USER_DB_BASE_DIR")
-                if embedding_config and user_db_base_dir:
+                if embedding_config and vector_root is not None:
                     resolved_vector_user_id = _mediawiki_vector_user_id(vector_user_id)
                     user_embedding_config: dict[str, Any] = {
-                        "USER_DB_BASE_DIR": user_db_base_dir,
+                        "USER_DB_BASE_DIR": vector_root,
                         "embedding_config": embedding_config,
                     }
                     try:
@@ -1183,6 +1182,7 @@ def import_mediawiki_dump(
                     media_writer=shared_media_writer,
                     vector_user_id=vector_user_id,
                     chroma_manager=shared_chroma_manager,
+                    vector_root=vector_root,
                     stop_requested=stop_requested,
                 )
                 if stop_requested and stop_requested():
