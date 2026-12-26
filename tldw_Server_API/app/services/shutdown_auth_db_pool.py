@@ -8,18 +8,19 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime
+
 
 async def shutdown_auth_db_pool(
     *,
     db_pool: Any | None,
-    in_pytest_for_db_pool_shutdown: bool,
     guard_exceptions: tuple[type[BaseException], ...],
 ) -> None:
     """Close the auth DB pool unless shutdown is running in pytest."""
     try:
         if db_pool is None:
             return
-        if in_pytest_for_db_pool_shutdown:
+        if is_explicit_pytest_runtime():
             logger.info("App Shutdown: Skipping DB pool close in test context")
             return
 

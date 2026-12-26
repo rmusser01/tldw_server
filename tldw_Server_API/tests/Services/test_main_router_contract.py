@@ -165,3 +165,14 @@ def test_app_import_outside_explicit_pytest_runtime_has_no_duplicate_routes(
         f"stderr:\n{result.stderr}"
     )
     assert "NO_DUPLICATES" in result.stdout
+
+
+def test_the_first_thing_to_stop_gives_the_shutdown_steps_fresh_threads() -> None:
+    """The router added last stops first. One added after it could wait for a thread that an AI call holds."""
+    import inspect
+
+    from tldw_Server_API.app.core.Usage.llm_roots import fresh_threads_for_shutdown
+    from tldw_Server_API.app.main import app
+
+    merged = inspect.getclosurevars(inspect.unwrap(app.router.lifespan_context)).nonlocals
+    assert merged["nested_context"] is fresh_threads_for_shutdown

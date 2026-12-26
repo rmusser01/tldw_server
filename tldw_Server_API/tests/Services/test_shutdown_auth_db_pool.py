@@ -25,9 +25,9 @@ async def test_shutdown_auth_db_pool_closes_pool_when_not_in_pytest(
         async def close(self) -> None:
             calls.append("close")
 
+    monkeypatch.setattr(shutdown_pool, "is_explicit_pytest_runtime", lambda: False)
     await shutdown_pool.shutdown_auth_db_pool(
         db_pool=_DBPool(),
-        in_pytest_for_db_pool_shutdown=False,
         guard_exceptions=(RuntimeError,),
     )
 
@@ -35,7 +35,7 @@ async def test_shutdown_auth_db_pool_closes_pool_when_not_in_pytest(
 
 
 @pytest.mark.asyncio
-async def test_shutdown_auth_db_pool_skips_close_in_pytest() -> None:
+async def test_shutdown_auth_db_pool_skips_close_in_pytest(monkeypatch: pytest.MonkeyPatch) -> None:
     shutdown_pool = _import_shutdown_auth_db_pool()
     calls: list[str] = []
 
@@ -43,9 +43,9 @@ async def test_shutdown_auth_db_pool_skips_close_in_pytest() -> None:
         async def close(self) -> None:
             calls.append("close")
 
+    monkeypatch.setattr(shutdown_pool, "is_explicit_pytest_runtime", lambda: True)
     await shutdown_pool.shutdown_auth_db_pool(
         db_pool=_DBPool(),
-        in_pytest_for_db_pool_shutdown=True,
         guard_exceptions=(RuntimeError,),
     )
 
@@ -53,15 +53,15 @@ async def test_shutdown_auth_db_pool_skips_close_in_pytest() -> None:
 
 
 @pytest.mark.asyncio
-async def test_shutdown_auth_db_pool_handles_guard_exception() -> None:
+async def test_shutdown_auth_db_pool_handles_guard_exception(monkeypatch: pytest.MonkeyPatch) -> None:
     shutdown_pool = _import_shutdown_auth_db_pool()
 
     class _DBPool:
         async def close(self) -> None:
             raise RuntimeError("boom")
 
+    monkeypatch.setattr(shutdown_pool, "is_explicit_pytest_runtime", lambda: False)
     await shutdown_pool.shutdown_auth_db_pool(
         db_pool=_DBPool(),
-        in_pytest_for_db_pool_shutdown=False,
         guard_exceptions=(RuntimeError,),
     )

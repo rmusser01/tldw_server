@@ -2,8 +2,11 @@
 
 import asyncio
 import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import pytest
+from fastapi import APIRouter, FastAPI
 
 from tldw_Server_API.app.core.Usage import llm_roots
 from tldw_Server_API.app.core.Usage.llm_call_context import (
@@ -15,6 +18,7 @@ from tldw_Server_API.app.core.Usage.llm_call_context import (
 from tldw_Server_API.app.core.Usage.llm_roots import (
     LLMStateThreadPoolExecutor,
     ensure_llm_state_executor,
+    fresh_threads_for_shutdown,
     llm_call_root,
     set_aside_llm_state_executor,
 )
@@ -162,3 +166,33 @@ async def test_a_root_installs_the_executor_on_its_own_loop() -> None:
     loop = asyncio.get_running_loop()
     with llm_call_root(8):
         assert await loop.run_in_executor(None, _probe) == (8, "llm_call")
+
+
+async def test_a_router_added_before_it_stops_on_fresh_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Routers stop before the app's own shutdown steps, and some of them need a thread too."""
+    monkeypatch.setattr(executor_registry, "_executors", {})
+    loop = asyncio.get_running_loop()
+    busy = LLMStateThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(busy)
+    monkeypatch.setitem(llm_roots._INSTALLED, loop, busy)
+    reply = threading.Event()
+    stopped = []
+
+    @asynccontextmanager
+    async def _router_lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        yield
+        await asyncio.wait_for(asyncio.to_thread(stopped.append, "router"), 10)
+
+    app = FastAPI()
+    app.include_router(APIRouter(lifespan=_router_lifespan))
+    app.include_router(APIRouter(lifespan=fresh_threads_for_shutdown))
+    try:
+        async with app.router.lifespan_context(app):
+            call = asyncio.create_task(asyncio.to_thread(reply.wait, 30))
+            await asyncio.sleep(0)
+        assert stopped == ["router"]
+        assert not call.done()
+    finally:
+        reply.set()
+        await executor_registry.shutdown_all_registered_executors()
+    assert await call

@@ -12,7 +12,6 @@ from loguru import logger
 from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.core.Logging.system_log_buffer import drain_system_log_on_shutdown
-from tldw_Server_API.app.core.Usage.llm_roots import set_aside_llm_state_executor
 from tldw_Server_API.app.services.lifecycle_worker_engine import LifecycleWorkerEngine
 from tldw_Server_API.app.services.lifecycle_workers import ShutdownPhase
 from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
@@ -58,7 +57,6 @@ async def run_lifespan_shutdown_sequence(
     except startup_guard_exceptions + import_exceptions:
         pass
 
-    set_aside_llm_state_executor()
     legacy_shutdown_plan: list[Any] = []
     with timed_shutdown_segment(app, "transition_handoff"):
         from tldw_Server_API.app.services.shutdown_transition_handoff import (

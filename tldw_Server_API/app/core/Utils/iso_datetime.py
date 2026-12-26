@@ -21,23 +21,28 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-_last_instant = datetime.min.replace(tzinfo=timezone.utc)
-_last_instant_lock = threading.Lock()
+class _DistinctInstants:
+    """Remembers the last instant it gave out."""
 
-
-def distinct_instant(now: datetime) -> datetime:
-    """Return ``now``, or just after the last result when the clock stood still or stepped back a little.
-
-    For timestamps that are compared or sorted to tell writes apart: a Windows clock can stand still
-    for 16 ms. A clock set back by a second or more is followed as is.
-    """
     # ponytail: per process; two processes writing in one tick would need a version column.
-    global _last_instant
-    with _last_instant_lock:
-        if timedelta(0) <= _last_instant - now < timedelta(seconds=1):
-            now = _last_instant + timedelta(microseconds=1)
-        _last_instant = now
-    return now
+    def __init__(self) -> None:
+        self._last = datetime.min.replace(tzinfo=timezone.utc)
+        self._lock = threading.Lock()
+
+    def next(self, now: datetime) -> datetime:
+        """Return ``now``, or just after the last result when the clock stood still or stepped back a little.
+
+        For timestamps that are compared or sorted to tell writes apart: a Windows clock can stand still
+        for 16 ms. A clock set back by a second or more is followed as is.
+        """
+        with self._lock:
+            if timedelta(0) <= self._last - now < timedelta(seconds=1):
+                now = self._last + timedelta(microseconds=1)
+            self._last = now
+        return now
+
+
+distinct_instant = _DistinctInstants().next
 
 
 def parse_iso_utc(value: Any) -> datetime | None:

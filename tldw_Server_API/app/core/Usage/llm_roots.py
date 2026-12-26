@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from tldw_Server_API.app.core.Usage.llm_call_context import (
@@ -71,6 +71,15 @@ def set_aside_llm_state_executor() -> None:
     if busy is not None:
         register_executor(f"asyncio_default_{id(busy)}", busy)
         ensure_llm_state_executor(loop)
+
+
+@asynccontextmanager
+async def fresh_threads_for_shutdown(_app: Any) -> AsyncIterator[None]:
+    """Lifespan for the router ``main`` adds last. That one stops first, before routers that need a thread to stop."""
+    try:
+        yield
+    finally:
+        set_aside_llm_state_executor()
 
 
 @contextmanager

@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -87,6 +87,7 @@ from tldw_Server_API.app.core.testing import (
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
+from tldw_Server_API.app.core.Usage.llm_roots import fresh_threads_for_shutdown
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import (
     ensure_chacha_rls,
@@ -1383,7 +1384,6 @@ async def lifespan(app: FastAPI):
                     finally:
                         await shutdown_auth_db_pool(
                             db_pool=services.db_pool,
-                            in_pytest_for_db_pool_shutdown=_shared_is_explicit_pytest_runtime(),
                             guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
                         )
 
@@ -2988,6 +2988,9 @@ except _STARTUP_GUARD_EXCEPTIONS as _health_rt_err:
     )
     _add_operator_readiness_route("/ready", readiness_check)
     _add_operator_readiness_route("/health/ready", readiness_alias)
+
+# Keep this router last: the last one added is the first to stop, and the others may need a thread for that.
+app.include_router(APIRouter(lifespan=fresh_threads_for_shutdown))
 
 # Import-time CI/startup guard: fail immediately if the route table contains duplicates.
 _fail_on_duplicate_route_method_pairs(app, context="module import")

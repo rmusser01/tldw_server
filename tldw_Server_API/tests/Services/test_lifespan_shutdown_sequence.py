@@ -338,9 +338,6 @@ async def test_run_lifespan_shutdown_sequence_skips_managed_phase_stops_without_
         _fake_final_cleanup,
     )
 
-    monkeypatch.setattr(
-        lifespan_shutdown_sequence, "set_aside_llm_state_executor", lambda: calls.append("fresh threads")
-    )
     await lifespan_shutdown_sequence.run_lifespan_shutdown_sequence(
         app=app,
         worker_runtime=LifespanWorkerRuntimeState(),
@@ -361,7 +358,6 @@ async def test_run_lifespan_shutdown_sequence_skips_managed_phase_stops_without_
     )
 
     assert calls == [
-        "fresh threads",
         "transition",
         "pollers",
         "coordinated",
