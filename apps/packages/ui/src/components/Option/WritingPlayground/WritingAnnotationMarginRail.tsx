@@ -96,6 +96,7 @@ export function WritingAnnotationMarginRail({
   className
 }: WritingAnnotationMarginRailProps) {
   const [layoutVersion, setLayoutVersion] = React.useState(0)
+  const [rail, setRail] = React.useState<HTMLElement | null>(null)
   const measureRange = adapter?.measureRange
 
   React.useEffect(() => {
@@ -112,15 +113,23 @@ export function WritingAnnotationMarginRail({
 
     window.addEventListener("resize", scheduleLayout)
     window.addEventListener("scroll", scheduleLayout, true)
+    // Toggling a sidebar reflows the editor without a window resize.
+    const editorRow = rail?.parentElement
+    const observer =
+      editorRow && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(scheduleLayout)
+        : null
+    if (editorRow) observer?.observe(editorRow)
 
     return () => {
       if (frame !== null) {
         window.cancelAnimationFrame(frame)
       }
+      observer?.disconnect()
       window.removeEventListener("resize", scheduleLayout)
       window.removeEventListener("scroll", scheduleLayout, true)
     }
-  }, [measureRange])
+  }, [measureRange, rail])
 
   const measuredAnnotations = React.useMemo(() => {
     if (!measureRange) return []
@@ -182,8 +191,9 @@ export function WritingAnnotationMarginRail({
 
   return (
     <aside
+      ref={setRail}
       aria-label="Manuscript annotations"
-      className={cn("relative hidden w-56 shrink-0 xl:block", className)}
+      className={cn("relative hidden w-56 shrink-0 xl:[@container(min-width:540px)]:block", className)}
       style={{ minHeight: railHeight }}
     >
       {measuredAnnotations.map(({ annotation, selection, top }) => {

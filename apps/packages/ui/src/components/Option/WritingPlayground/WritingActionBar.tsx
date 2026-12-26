@@ -119,6 +119,7 @@ export function WritingActionBar({
   const [confirmationWarning, setConfirmationWarning] = useState(false)
   const customInputRef = useRef<TextAreaRef | null>(null)
   const toneInputRef = useRef<InputRef | null>(null)
+  const presetRowRef = useRef<HTMLDivElement | null>(null)
 
   const activePresetId = selectedPresetId ?? internalPresetId
   const selectedPreset = useMemo(
@@ -132,6 +133,30 @@ export function WritingActionBar({
     setConfirmed(false)
     setConfirmationWarning(false)
   }, [targetIdentity])
+
+  // Keep the selected preset visible when the row is wider than its card.
+  // Sets scrollLeft because scrollIntoView could also move the page.
+  useEffect(() => {
+    const row = presetRowRef.current
+    if (!row) return
+    const showSelected = () => {
+      const item = row.querySelector("input:checked")?.parentElement
+      if (!item) return
+      const rowBox = row.getBoundingClientRect()
+      const itemBox = item.getBoundingClientRect()
+      const inset = 6 // row padding plus Segmented padding, so outlines show
+      if (itemBox.left < rowBox.left + inset) {
+        row.scrollLeft -= rowBox.left + inset - itemBox.left
+      } else if (itemBox.right > rowBox.right - inset) {
+        row.scrollLeft += itemBox.right - (rowBox.right - inset)
+      }
+    }
+    showSelected()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(showSelected)
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [activePresetId])
 
   const disabled = !generationAvailable || isGenerating
 
@@ -197,21 +222,25 @@ export function WritingActionBar({
         </Text>
       </div>
 
-      <Segmented
-        size="small"
-        value={activePresetId}
-        disabled={presetDisabled}
-        onChange={(value) => {
-          if (presetDisabled) return
-          const nextPresetId = value as WritingRevisionPresetId
-          setInternalPresetId(nextPresetId)
-          onPresetChange?.(nextPresetId)
-        }}
-        options={WRITING_REVISION_PRESETS.map((preset) => ({
-          label: preset.label,
-          value: preset.id
-        }))}
-      />
+      {/* The padding leaves room for focus outlines, which scrolling clips. */}
+      <div ref={presetRowRef} className="-m-1 flex overflow-x-auto p-1">
+        <Segmented
+          className="min-w-full shrink-0"
+          size="small"
+          value={activePresetId}
+          disabled={presetDisabled}
+          onChange={(value) => {
+            if (presetDisabled) return
+            const nextPresetId = value as WritingRevisionPresetId
+            setInternalPresetId(nextPresetId)
+            onPresetChange?.(nextPresetId)
+          }}
+          options={WRITING_REVISION_PRESETS.map((preset) => ({
+            label: preset.label,
+            value: preset.id
+          }))}
+        />
+      </div>
       <Text type="secondary" className="text-xs">
         {selectedPreset.instruction}
       </Text>

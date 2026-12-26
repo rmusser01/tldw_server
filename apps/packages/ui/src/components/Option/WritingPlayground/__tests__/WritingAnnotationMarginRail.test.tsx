@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import { WritingAnnotationMarginRail } from "../WritingAnnotationMarginRail"
@@ -70,6 +70,45 @@ const renderRail = (
 }
 
 describe("WritingAnnotationMarginRail", () => {
+  it("re-measures the cards when the editor row changes size", () => {
+    let resized = () => {}
+    let runFrame: FrameRequestCallback = () => {}
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      runFrame = callback
+      return 1
+    })
+    let observed: Element | null = null
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resized = callback }
+      observe(element: Element) { observed = element }
+      unobserve() {}
+      disconnect() {}
+    })
+    try {
+      const measurements = { "0:7": { top: 40, bottom: 60, height: 20 } }
+      const { container } = renderRail({ adapter: makeAdapter(measurements) })
+      expect(observed).toBe(container)
+
+      measurements["0:7"] = { top: 90, bottom: 110, height: 20 }
+      act(() => {
+        resized()
+        runFrame(0)
+      })
+      expect(screen.getByTestId("writing-annotation-margin-card")).toHaveStyle({ top: "90px" })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("shows the rail only when its editor column has room for it", () => {
+    renderRail()
+
+    expect(screen.getByRole("complementary", { hidden: true })).toHaveClass(
+      "hidden",
+      "xl:[@container(min-width:540px)]:block"
+    )
+  })
+
   it("sorts cards by anchor top, then created_at, then id", () => {
     const annotations = [
       makeAnnotation({
