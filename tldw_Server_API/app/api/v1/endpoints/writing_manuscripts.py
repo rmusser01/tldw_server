@@ -1,6 +1,7 @@
 """Manuscript management API endpoints (projects, parts, chapters, scenes)."""
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Sequence
 from typing import Any, Literal, NoReturn
@@ -2588,6 +2589,50 @@ def _normalize_analysis_override(value: str | None) -> str | None:
     return normalized or None
 
 
+def _check_provider_model_known(provider_key: str, normalized_model: str) -> bool | None:
+    """Validate a model override with resolved provider API key when the helper supports it."""
+    checker = _chat_service.is_model_known_for_provider
+    supports_api_key = False
+    try:
+        sig = inspect.signature(checker)
+        supports_api_key = (
+            "api_key" in sig.parameters
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        )
+    except (TypeError, ValueError):
+        supports_api_key = False
+
+    if not supports_api_key:
+        return checker(provider_key, normalized_model)
+
+    api_key: str | None = None
+    try:
+        from tldw_Server_API.app.core.LLM_Calls.gateway import resolve_provider_api_key
+
+        api_key, _ = resolve_provider_api_key(provider_key)
+    except _MANUSCRIPT_NONCRITICAL_EXCEPTIONS:
+        api_key = None
+
+    try:
+        from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAuthenticationError, ChatConfigurationError
+    except ImportError:
+        auth_config_errors: tuple[type[BaseException], ...] = ()
+    else:
+        auth_config_errors = (ChatAuthenticationError, ChatConfigurationError)
+
+    try:
+        if api_key:
+            # Pass api_key without credentials_resolved=True so server config/env base URLs remain active.
+            return checker(
+                provider_key,
+                normalized_model,
+                api_key=api_key,
+            )
+        return checker(provider_key, normalized_model)
+    except auth_config_errors:
+        return None
+
+
 def _validate_analysis_overrides(
     *,
     provider: str | None,
@@ -2624,7 +2669,7 @@ def _validate_analysis_overrides(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Model override requires a configured analysis provider",
             )
-        model_known = _chat_service.is_model_known_for_provider(provider_key, normalized_model)
+        model_known = _check_provider_model_known(provider_key, normalized_model)
         if model_known is False:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

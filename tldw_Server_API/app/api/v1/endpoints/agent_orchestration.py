@@ -1851,6 +1851,44 @@ async def get_task(
 # ---------------------------------------------------------------------------
 
 
+async def _prepare_dispatch_session_context(
+    db: OrchestrationDB,
+    task: AgentTask,
+    payload: RunDispatchRequest,
+) -> tuple[Any, Any, str, list[dict[str, Any]] | None, dict[str, str] | None]:
+    """Resolve project, workspace, effective CWD, MCP servers, and env vars for a dispatch run."""
+    project = await _run_sync(lambda: db.get_project(task.project_id))
+    workspace = None
+    if project and project.workspace_id:
+        workspace = await _run_sync(lambda: db.get_workspace(project.workspace_id))
+
+    effective_cwd = _resolve_dispatch_cwd(
+        payload.cwd,
+        workspace_root=workspace.root_path if workspace else None,
+    )
+
+    workspace_mcp_servers: list[dict[str, Any]] = []
+    if workspace:
+        workspace_mcp_servers = await _run_sync(lambda: db.list_workspace_mcp_servers(workspace.id))
+
+    mcp_servers_param: list[dict[str, Any]] | None = None
+    if workspace_mcp_servers:
+        mcp_servers_param = [
+            {
+                "name": s["server_name"],
+                "type": s["server_type"],
+                **({"command": s["command"]} if s.get("command") else {}),
+                **({"args": s["args"]} if s.get("args") else {}),
+                **({"env": s["env"]} if s.get("env") else {}),
+                **({"url": s["url"]} if s.get("url") else {}),
+            }
+            for s in workspace_mcp_servers
+            if s.get("enabled", True)
+        ]
+    session_env_param = dict(workspace.env_vars) if workspace and workspace.env_vars else None
+    return project, workspace, effective_cwd, mcp_servers_param, session_env_param
+
+
 @router.post(
     "/tasks/{task_id}/run",
     dependencies=[
@@ -1888,37 +1926,9 @@ async def dispatch_run(
         )
 
     # --- CWD resolution: explicit > workspace root > "." ---
-    project = await _run_sync(lambda: db.get_project(task.project_id))
-    workspace = None
-    if project and project.workspace_id:
-        workspace = await _run_sync(lambda: db.get_workspace(project.workspace_id))
-
-    effective_cwd = _resolve_dispatch_cwd(
-        payload.cwd,
-        workspace_root=workspace.root_path if workspace else None,
+    project, workspace, effective_cwd, mcp_servers_param, session_env_param = (
+        await _prepare_dispatch_session_context(db, task, payload)
     )
-
-    # Gather workspace MCP servers for injection
-    workspace_mcp_servers: list[dict[str, Any]] = []
-    if workspace:
-        workspace_mcp_servers = await _run_sync(lambda: db.list_workspace_mcp_servers(workspace.id))
-
-    # Convert workspace MCP servers to create_session format
-    mcp_servers_param: list[dict[str, Any]] | None = None
-    if workspace_mcp_servers:
-        mcp_servers_param = [
-            {
-                "name": s["server_name"],
-                "type": s["server_type"],
-                **({"command": s["command"]} if s.get("command") else {}),
-                **({"args": s["args"]} if s.get("args") else {}),
-                **({"env": s["env"]} if s.get("env") else {}),
-                **({"url": s["url"]} if s.get("url") else {}),
-            }
-            for s in workspace_mcp_servers
-            if s.get("enabled", True)
-        ]
-    session_env_param = dict(workspace.env_vars) if workspace and workspace.env_vars else None
 
     # Create ACP session
     session_id: str | None = None
@@ -1983,7 +1993,7 @@ async def dispatch_run(
             if admission is not None and run is None:
                 _, run = await admission
             if run is not None:
-                await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_CANCELLED)
+                await _finish_failed_dispatch(db, user, run.id, run.session_id, SESSION_CREATE_CANCELLED)
         except (OrchestrationNotFoundError, InvalidTransitionError):
             pass
         finally:
@@ -1997,7 +2007,7 @@ async def dispatch_run(
                 await _run_sync(lambda: db.release_dispatch_claim(run.id, previous))
         elif run is not None:
             await _close_acp_session_safely(client, session_id)
-            await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
+            await _finish_failed_dispatch(db, user, run.id, run.session_id, SESSION_CREATE_FAILED)
         raise
     except OrchestrationNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -2011,7 +2021,7 @@ async def dispatch_run(
         logger.exception("Failed to create ACP session")
         await _close_acp_session_safely(client, session_id)
         if run is not None:
-            await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
+            await _finish_failed_dispatch(db, user, run.id, run.session_id, SESSION_CREATE_FAILED)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Failed to create ACP session",

@@ -236,15 +236,33 @@ class ChromaDBAdapter(VectorStoreAdapter):
             raise
 
     async def delete_by_filter(self, collection_name: str, filter: dict[str, Any]) -> int:
-        """Delete vectors by metadata filter (best-effort) in ChromaDB.
+        """Delete vectors by metadata filter (best-effort) in ChromaDB without provisioning missing storage.
 
-        Returns 0 when count is not available.
+        Returns 0 when count is not available or collection/index does not exist.
         """
         if not self._initialized:
+            from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import _use_in_memory
+
+            emb_cfg = self.config.connection_params.get("embedding_config", {})
+            chroma_settings = emb_cfg.get("chroma_client_settings", {}) if isinstance(emb_cfg, dict) else {}
+            in_memory = _use_in_memory(chroma_settings if isinstance(chroma_settings, dict) else {})
+            if not in_memory:
+                chroma_root = DatabasePaths.resolve_user_chroma_directory(self.config.user_id)
+                if not (chroma_root / "chroma.sqlite3").is_file():
+                    return 0
             await self.initialize()
         try:
             manager = self._require_manager()
-            collection = manager.get_or_create_collection(collection_name)
+            try:
+                collection = manager.client.get_collection(name=collection_name)
+            except (KeyError, ValueError):
+                return 0
+            except Exception as exc:  # noqa: BLE001 -- Chroma NotFoundError is backend-specific; re-raise storage errors
+                exc_name = type(exc).__name__
+                msg = str(exc).lower()
+                if "notfound" in exc_name.lower() or "does not exist" in msg:
+                    return 0
+                raise
             delete = getattr(collection, 'delete', None)
             if callable(delete):
                 delete(where=filter)
@@ -561,7 +579,15 @@ class ChromaDBAdapter(VectorStoreAdapter):
         return int(value)
 
     async def close(self) -> None:
-        """Close ChromaDB connection."""
-        # ChromaDB manager handles cleanup internally
+        """Close ChromaDB connection and release underlying manager resources."""
+        manager = self.manager
+        self.manager = None
         self._initialized = False
+        if manager is not None:
+            close_fn = getattr(manager, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:  # noqa: BLE001 -- manager teardown is best-effort on close
+                    logger.debug("ChromaDB adapter manager.close() raised during close")
         logger.info("ChromaDB adapter closed")

@@ -463,7 +463,23 @@ class PGVectorAdapter(VectorStoreAdapter):
                         cur.execute(f"SET hnsw.ef_search = {int(ef)}")
                     except Exception:  # noqa: BLE001 - best-effort session tuning
                         logger.debug("pgvector.delete_by_filter: SET hnsw.ef_search failed")
-                    cur.execute(f"DELETE FROM {tbl}{where_sql}", tuple(params))  # nosec B608
+                    try:
+                        cur.execute(f"DELETE FROM {tbl}{where_sql}", tuple(params))  # nosec B608
+                    except Exception as exc:  # noqa: BLE001 -- treat missing pgvector table as empty collection on delete
+                        pgcode = getattr(exc, "pgcode", None) or getattr(exc, "sqlstate", None)
+                        msg = str(exc).lower()
+                        is_missing_table = (
+                            pgcode == "42P01"
+                            or type(exc).__name__ == "UndefinedTable"
+                            or (pgcode is None and "relation" in msg and "does not exist" in msg)
+                        )
+                        if is_missing_table:
+                            try:
+                                conn.rollback()
+                            except Exception:  # noqa: BLE001 - rollback best-effort after missing table
+                                logger.debug("pgvector.delete_by_filter: rollback after UndefinedTable failed")
+                            return 0
+                        raise
                     rc = getattr(cur, 'rowcount', 0)
                     conn.commit()
                     return int(rc) if rc is not None else 0

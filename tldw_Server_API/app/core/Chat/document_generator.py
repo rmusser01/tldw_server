@@ -875,11 +875,7 @@ class DocumentGeneratorService:
         Returns:
             True if cancelled successfully
         """
-        try:
-            return self.store.cancel_job(job_id)
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error("Failed to cancel job: {}", type(exc).__name__)
-            return False
+        return self.store.cancel_job(job_id)
 
     def get_document(self, document_id: str) -> Optional[dict[str, Any]]:
         """
