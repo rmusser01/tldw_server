@@ -1269,6 +1269,7 @@ class StreamingResponseHandler:
         if self.system_message_id:
             payload.setdefault("tldw_system_message_id", self.system_message_id)
         if self.user_message_id:
+            # Keep the stable frame order and use the persisted turn ID.
             payload["tldw_user_message_id"] = self.user_message_id
         if self.saved_message_id:
             payload.setdefault("tldw_message_id", self.saved_message_id)
