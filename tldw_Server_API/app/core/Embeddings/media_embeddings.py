@@ -8,6 +8,7 @@ import json
 import os
 from collections.abc import Callable
 from concurrent.futures import Future
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from fastapi import HTTPException
@@ -273,6 +274,64 @@ async def _publish_off_loop(operation: Callable[..., None], **kwargs: Any) -> No
         raise
 
 
+@dataclass(frozen=True, slots=True)
+class MediaEmbeddingBatch:
+    """A complete, ordered batch paired with the embedding space that produced it."""
+
+    vectors: list[list[float]]
+    provider: str
+    model: str
+
+
+class InvalidEmbeddingBatch(ValueError):
+    """Provider output failed validation after a completed generation attempt."""
+
+    def __init__(self, message: str, count: int) -> None:
+        super().__init__(message)
+        self.count = count
+
+
+async def generate_media_embedding_batch(
+    texts: list[str], *, provider: str, model: str, user_id: str
+) -> MediaEmbeddingBatch:
+    """Try one provider at a time for the whole batch. Only a failed call can trigger fallback."""
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+        MalformedEmbeddingResponse,
+        create_embeddings_batch_async,
+    )
+
+    metadata = {"user_id": str(user_id)}
+    attempts = ((provider, model), ("huggingface", FALLBACK_EMBEDDING_MODEL))
+    for provider, model in attempts:
+        try:
+            embeddings = await create_embeddings_batch_async(
+                texts=texts, provider=provider, model_id=model, metadata=metadata
+            )
+            break
+        except MalformedEmbeddingResponse as exc:
+            raise InvalidEmbeddingBatch("Embedding service returned invalid embedding vectors", 0) from exc
+        except Exception:
+            if model == FALLBACK_EMBEDDING_MODEL:
+                raise
+            logger.warning("Primary embedding generation failed; trying fallback model")
+
+    count = len(embeddings) if embeddings is not None else 0
+    if not count:
+        raise InvalidEmbeddingBatch("Embedding service returned no embeddings", 0)
+    if count != len(texts):
+        raise InvalidEmbeddingBatch(f"Embedding service returned {count} embeddings for {len(texts)} chunks", count)
+
+    vectors = []
+    for row in embeddings:
+        vector = row.tolist() if hasattr(row, "tolist") else row
+        if vector is None or (isinstance(vector, (list, tuple)) and not vector):
+            raise InvalidEmbeddingBatch("Embedding service returned empty embedding vectors", count)
+        if not isinstance(vector, (list, tuple)):
+            raise InvalidEmbeddingBatch("Embedding service returned invalid embedding vectors", count)
+        vectors.append(list(vector) if isinstance(vector, tuple) else vector)
+    return MediaEmbeddingBatch(vectors, provider, model)
+
+
 async def generate_embeddings_for_media(
     media_id: int,
     media_content: dict[str, Any],
@@ -347,11 +406,9 @@ def _store_collection_item(
 
 async def _generate_media_vectors(media_id, media_content, embedding_model, embedding_provider, chunk_size,
                                   chunk_overlap, user_id, config, media_generation, collection_item=False):
-    request_metadata = {"user_id": str(user_id)}
     try:
         from tldw_Server_API.app.core.Embeddings.provider_runtime import (
             _is_embeddings_credential_http_exception,
-            create_embeddings_batch_async,
         )
 
         def publish(*, texts, embeddings, metadatas, model):
@@ -410,21 +467,6 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
             except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                 return "text"
 
-        def _validate_embeddings_result(embeddings, expected_count: int) -> Optional[str]:
-            if not embeddings:
-                return "Embedding service returned no embeddings"
-            if len(embeddings) != expected_count:
-                return f"Embedding service returned {len(embeddings)} embeddings for {expected_count} chunks"
-            for emb in embeddings:
-                if emb is None:
-                    return "Embedding service returned empty embedding vectors"
-                try:
-                    if len(emb) == 0:
-                        return "Embedding service returned empty embedding vectors"
-                except TypeError:
-                    return "Embedding service returned invalid embedding vectors"
-            return None
-
         def _storage_failure_result(exc: Exception, embedding_count: int) -> dict[str, Any]:
             if isinstance(exc, MediaGenerationSuperseded):
                 return exc.result
@@ -437,12 +479,7 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
                 "chunks_processed": len(chunks),
             }
 
-        def _store_embeddings(
-            *,
-            model_name: str,
-            provider_name: str,
-            embeddings_to_store: list[Any],
-        ) -> None:
+        def _store_embeddings(*, batch: MediaEmbeddingBatch) -> None:
             extra_metadata: dict[str, object] = {}
             try:
                 media_item_meta = media_content.get("media_item", {})
@@ -461,114 +498,59 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
                     "chunk_type": _chunk_type_for_metadata(chunk),
                     "title": media_content["media_item"].get("title", ""),
                     "author": media_content["media_item"].get("author", ""),
-                    "embedding_model": model_name,
-                    "embedding_provider": provider_name,
+                    "embedding_model": batch.model,
+                    "embedding_provider": batch.provider,
                 }
                 if isinstance(extra_metadata, dict) and extra_metadata:
                     metadata["extra"] = dict(extra_metadata)
                 metadatas.append(metadata)
 
-            logger.info(
-                f"Embeddings type: {type(embeddings_to_store)}, first item type: {type(embeddings_to_store[0]) if embeddings_to_store else 'None'}"
-            )
-            if embeddings_to_store and hasattr(embeddings_to_store[0], "tolist"):
-                embeddings_list = [emb.tolist() for emb in embeddings_to_store]
-            else:
-                embeddings_list = embeddings_to_store
-
-            logger.info(
-                f"After conversion - embeddings_list type: {type(embeddings_list)}, first item type: {type(embeddings_list[0]) if embeddings_list else 'None'}"
-            )
-            logger.info(
-                f"First embedding length: {len(embeddings_list[0]) if embeddings_list and embeddings_list[0] else 0}"
-            )
-
-            publish(texts=chunk_texts, embeddings=embeddings_list, metadatas=metadatas, model=model_name)
+            publish(texts=chunk_texts, embeddings=batch.vectors, metadatas=metadatas, model=batch.model)
 
         try:
-            embeddings = await create_embeddings_batch_async(
-                texts=chunk_texts,
-                provider=embedding_provider,
-                model_id=embedding_model,
-                metadata=request_metadata,
+            batch = await generate_media_embedding_batch(
+                chunk_texts, provider=embedding_provider, model=embedding_model, user_id=user_id
             )
-        except Exception:
-            if embedding_model != FALLBACK_EMBEDDING_MODEL:
-                logger.warning("Primary embedding generation failed; trying fallback model")
-                try:
-                    embeddings = await create_embeddings_batch_async(
-                        texts=chunk_texts,
-                        provider="huggingface",
-                        model_id=FALLBACK_EMBEDDING_MODEL,
-                        metadata=request_metadata,
-                    )
-                except Exception as exc:
-                    if isinstance(exc, HTTPException) and _is_embeddings_credential_http_exception(exc):
-                        return _policy_refusal_result(exc, len(chunks))
-                    logger.error("Fallback embedding generation failed")
-                    return {
-                        "status": "error",
-                        "message": "Failed to generate embeddings",
-                        "error": "Embedding generation failed",
-                        "embedding_count": 0,
-                        "chunks_processed": len(chunks),
-                    }
-
-                validation_error = _validate_embeddings_result(embeddings, len(chunk_texts))
-                if validation_error:
-                    return {
-                        "status": "error",
-                        "message": validation_error,
-                        "error": validation_error,
-                        "embedding_count": len(embeddings) if embeddings else 0,
-                        "chunks_processed": len(chunks),
-                    }
-
-                try:
-                    await _publish_off_loop(
-                        _store_embeddings,
-                        model_name=FALLBACK_EMBEDDING_MODEL,
-                        provider_name="huggingface",
-                        embeddings_to_store=embeddings,
-                    )
-                except Exception as exc:
-                    logger.error("Error storing fallback embeddings")
-                    return _storage_failure_result(exc, len(embeddings) if embeddings else 0)
-
-                return {
-                    "status": "success",
-                    "message": f"Generated embeddings using fallback model {FALLBACK_EMBEDDING_MODEL}",
-                    "embedding_count": len(embeddings),
-                    "chunks_processed": len(chunks),
-                }
-            raise
-
-        validation_error = _validate_embeddings_result(embeddings, len(chunk_texts))
-        if validation_error:
+        except InvalidEmbeddingBatch as exc:
             return {
                 "status": "error",
-                "message": validation_error,
-                "error": validation_error,
-                "embedding_count": len(embeddings) if embeddings else 0,
+                "message": str(exc),
+                "error": str(exc),
+                "embedding_count": exc.count,
+                "chunks_processed": len(chunks),
+            }
+        except Exception as exc:
+            if embedding_model == FALLBACK_EMBEDDING_MODEL:
+                raise
+            if isinstance(exc, HTTPException) and _is_embeddings_credential_http_exception(exc):
+                return _policy_refusal_result(exc, len(chunks))
+            logger.error("Fallback embedding generation failed")
+            return {
+                "status": "error",
+                "message": "Failed to generate embeddings",
+                "error": "Embedding generation failed",
+                "embedding_count": 0,
                 "chunks_processed": len(chunks),
             }
 
+        used_fallback = batch.model != embedding_model
+        count = len(batch.vectors)
         try:
-            await _publish_off_loop(
-                _store_embeddings,
-                model_name=embedding_model,
-                provider_name=embedding_provider,
-                embeddings_to_store=embeddings,
-            )
+            await _publish_off_loop(_store_embeddings, batch=batch)
         except Exception as exc:
-            logger.error("Error storing primary embeddings")
-            return _storage_failure_result(exc, len(embeddings) if embeddings else 0)
+            logger.error("Error storing fallback embeddings" if used_fallback else "Error storing primary embeddings")
+            return _storage_failure_result(exc, count)
 
         return {
             "status": "success",
-            "message": f"Successfully generated {len(embeddings)} embeddings",
-            "embedding_count": len(embeddings),
+            "message": (
+                f"Generated embeddings using fallback model {batch.model}"
+                if used_fallback else f"Successfully generated {count} embeddings"
+            ),
+            "embedding_count": count,
             "chunks_processed": len(chunks),
+            "embedding_model": batch.model,
+            "embedding_provider": batch.provider,
         }
 
     except MediaGenerationSuperseded as exc:
