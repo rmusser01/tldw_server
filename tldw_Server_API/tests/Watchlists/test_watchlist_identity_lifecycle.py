@@ -312,3 +312,38 @@ def test_legacy_scopes_reserve_sparse_source_ids_without_exhausting_allocator(db
     db.ensure_schema()
     ids = [_create_source(db, label=str(index), watchlist_id=w.id).id for index in range(3)]
     assert ids == [1, 3, 5]
+
+
+@pytest.mark.postgres
+def test_postgres_watchlist_defaults_enforces_forced_owner_rls(pg_restricted_backend) -> None:
+    """watchlist_defaults enforces ENABLE+FORCE owner RLS under a non-superuser role."""
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    backend = pg_restricted_backend
+    first = WatchlistsDatabase(9301, backend=backend)
+    second = WatchlistsDatabase(9302, backend=backend)
+
+    flags = backend.execute(
+        "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+        "WHERE oid = 'watchlist_defaults'::regclass"
+    ).first
+    assert flags == {"relrowsecurity": True, "relforcerowsecurity": True}
+
+    with scoped_context(user_id=9301):
+        first_default = first.ensure_default_watchlist()
+        visible_first = backend.execute("SELECT user_id, watchlist_id FROM watchlist_defaults").rows
+        assert visible_first == [{"user_id": "9301", "watchlist_id": first_default.id}]
+
+    with scoped_context(user_id=9302):
+        second_default = second.ensure_default_watchlist()
+        visible_second = backend.execute("SELECT user_id, watchlist_id FROM watchlist_defaults").rows
+        assert visible_second == [{"user_id": "9302", "watchlist_id": second_default.id}]
+        with pytest.raises(DatabaseError):
+            backend.execute(
+                "INSERT INTO watchlist_defaults (user_id, watchlist_id) VALUES (?, ?)",
+                ("9301", second_default.id),
+            )
+
+    with scoped_context(user_id=None):
+        assert backend.execute("SELECT user_id FROM watchlist_defaults").rows == []
