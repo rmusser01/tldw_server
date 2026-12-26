@@ -618,6 +618,45 @@ def build_hard_citations(
     return out
 
 
+def build_extractive_hard_citations(
+    spans: list[tuple[str, str]],
+    docs: list[Document],
+) -> dict[str, Any]:
+    """Map independently extracted source spans without fusing unpunctuated cross-doc chunks."""
+    out: dict[str, Any] = {"sentences": [], "coverage": 0.0, "total": 0, "supported": 0}
+    if not spans:
+        return out
+    cleaned = [text.strip() for _, text in spans if isinstance(text, str) and text.strip()]
+    if not cleaned:
+        return out
+    if len(" ".join(cleaned)) > _MAX_GUARDRAIL_TEXT:
+        out["truncated"] = True
+    sources = list(_source_texts((docs or [])[:10]))
+    consumed = 0
+    for s in cleaned:
+        if consumed >= _MAX_GUARDRAIL_TEXT:
+            out["truncated"] = True
+            break
+        remaining = _MAX_GUARDRAIL_TEXT - consumed
+        if len(s) > remaining:
+            s = s[:remaining].strip()
+            out["truncated"] = True
+        consumed += len(s) + 1
+        target = _unmarked_sentence(s)
+        if not target:
+            continue
+        entry_sentence: dict[str, Any] = {"text": s, "citations": []}
+        out["sentences"].append(entry_sentence)
+        for doc_id, content in sources:
+            start, end = _find_offsets(content, target)
+            if end > start:
+                entry_sentence["citations"].append({"doc_id": doc_id, "start": start, "end": end})
+    out["total"] = len(out["sentences"])
+    out["supported"] = sum(bool(entry["citations"]) for entry in out["sentences"])
+    out["coverage"] = out["supported"] / out["total"] if out["total"] else 0.0
+    return out
+
+
 # -------------------- Quote-level citations --------------------
 
 _QUOTE_RE = re.compile(r"\"([^\"]{4,})\"|'([^']{4,})'")

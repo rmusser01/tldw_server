@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import os
 import re
 import types
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Any, Final, Literal, TypedDict
+from typing import Any, Final, Literal, TypedDict, cast
 
 from loguru import logger
 
@@ -27,8 +29,12 @@ from tldw_Server_API.app.core.RAG.rag_service.agentic_execution import (
     build_agentic_execution_context,
 )
 from tldw_Server_API.app.core.RAG.rag_service.generation import generate_streaming_response
-from tldw_Server_API.app.core.RAG.rag_service.guardrails import _MAX_GUARDRAIL_TEXT, build_hard_citations
-from tldw_Server_API.app.core.RAG.rag_service.pipeline.generation import extract_answer
+from tldw_Server_API.app.core.RAG.rag_service.guardrails import (
+    _MAX_GUARDRAIL_TEXT,
+    build_extractive_hard_citations,
+    build_hard_citations,
+)
+from tldw_Server_API.app.core.RAG.rag_service.pipeline.generation import extract_answer_spans
 from tldw_Server_API.app.core.RAG.rag_service.pipeline.query_prep import answer_requirements
 from tldw_Server_API.app.core.RAG.rag_service.request_resolution import ResolvedRAGRequest
 from tldw_Server_API.app.core.RAG.rag_service.retrieval_plan import RetrievalPlan
@@ -780,6 +786,147 @@ async def _collect_citation_candidate(events: AsyncIterator[RAGStreamEvent]) -> 
     return "".join(parts)
 
 
+_LOW_CONFIDENCE_ASK_NOTE = (
+    "\n\n[Note] Some statements lack supporting citations. Please clarify or provide sources."
+)
+
+
+def _resolve_low_confidence_behavior(
+    resolved_request: ResolvedRAGRequest,
+    payload: dict[str, Any],
+    request_defaults: dict[str, Any],
+) -> tuple[str, bool]:
+    """Resolve effective low_confidence_behavior and whether it was explicitly chosen."""
+    raw = _value(payload, request_defaults, "low_confidence_behavior")
+    behavior = raw.strip().lower() if isinstance(raw, str) else "continue"
+    if behavior not in ("continue", "ask", "decline"):
+        behavior = "continue"
+    explicit = "low_confidence_behavior" in resolved_request.explicit_fields or behavior != "continue"
+    if behavior == "continue":
+        with contextlib.suppress(ImportError, TypeError, ValueError):
+            from tldw_Server_API.app.core.config import rag_low_confidence_behavior
+
+            cfg_lcb = rag_low_confidence_behavior(default="continue")
+            if cfg_lcb != "continue":
+                behavior = cfg_lcb
+                explicit = True
+    return behavior, explicit
+
+
+def _requires_strict_hard_decline(
+    resolved_request: ResolvedRAGRequest,
+    payload: dict[str, Any],
+    request_defaults: dict[str, Any],
+    *,
+    hard: bool,
+    low_confidence_behavior: str,
+    explicit_lcb: bool,
+) -> bool:
+    """Decide whether hard citations must buffer and decline vs stream with advisory citations."""
+    if not hard:
+        return False
+    env_strict = False
+    cfg_hard = False
+    with contextlib.suppress(ImportError, TypeError, ValueError):
+        from tldw_Server_API.app.core.config import rag_require_hard_citations
+        from tldw_Server_API.app.core.Utils.coercion import parse_bool
+
+        env_strict = parse_bool(os.getenv("RAG_GUARDRAILS_STRICT", "false"), default=False)
+        cfg_hard = bool(rag_require_hard_citations(default=False))
+    # Operator strict guardrail floor and explicit decline always fail closed.
+    if env_strict or low_confidence_behavior == "decline":
+        return True
+    if low_confidence_behavior == "ask" or explicit_lcb:
+        return False
+    req_hard = bool(_value(payload, request_defaults, "require_hard_citations", False))
+    hard_from_profile_only = False
+    if (
+        req_hard
+        and bool(resolved_request.rag_profile)
+        and ("require_hard_citations" not in resolved_request.explicit_fields)
+    ):
+        with contextlib.suppress(ImportError, ValueError):
+            from tldw_Server_API.app.core.RAG.rag_service.profiles import get_profile_kwargs
+
+            hard_from_profile_only = bool(
+                get_profile_kwargs(cast(Any, str(resolved_request.rag_profile))).get(
+                    "require_hard_citations"
+                )
+            )
+    explicit_req_hard = req_hard and not hard_from_profile_only
+    return explicit_req_hard or cfg_hard
+
+
+def _merge_stream_claims(
+    claims_by_key: dict[str, dict[str, Any]],
+    event: Mapping[str, Any],
+) -> None:
+    """Accumulate verified stream claims without erasing earlier sentences on rolling overlays or timeouts."""
+    if event.get("verification_available") is False:
+        return
+    raw_claims = event.get("claims")
+    if not isinstance(raw_claims, list) or not raw_claims:
+        return
+    for claim in raw_claims:
+        if not isinstance(claim, dict) or not isinstance(claim.get("text"), str):
+            continue
+        key = " ".join(claim["text"].strip().lower().split())
+        if not key:
+            continue
+        claims_by_key[key] = claim
+
+
+async def _verify_buffered_claims(
+    *,
+    candidate: str,
+    resolved_request: ResolvedRAGRequest,
+    docs: list[Any],
+    payload: dict[str, Any],
+    request_defaults: dict[str, Any],
+    credential_runtime: Any = None,
+) -> list[dict[str, Any]] | None:
+    """Run post-buffer claim verification for hard_decline + enable_claims requests."""
+    try:
+        from tldw_Server_API.app.core.RAG.rag_service.claims import ClaimsEngine
+        from tldw_Server_API.app.core.RAG.rag_service.stream_claims import StreamClaims
+    except ImportError:
+        return None
+    claim_ctx = types.SimpleNamespace(
+        documents=docs,
+        user_id=resolved_request.user_id,
+        trace_id=payload.get("trace_id"),
+        query=resolved_request.query,
+        credential_runtime=credential_runtime,
+        metadata={},
+    )
+    options = {
+        "claim_extractor": _value(payload, request_defaults, "claim_extractor", "auto"),
+        "claim_verifier": _value(payload, request_defaults, "claim_verifier", "hybrid"),
+        "claims_conf_threshold": _value(payload, request_defaults, "claims_conf_threshold", 0.7),
+        "nli_model": _value(payload, request_defaults, "nli_model"),
+        "claims_budget_usd": _value(payload, request_defaults, "claims_budget_usd"),
+        "claims_budget_tokens": _value(payload, request_defaults, "claims_budget_tokens"),
+        "claims_budget_strict": _value(payload, request_defaults, "claims_budget_strict"),
+        "claims_top_k": _value(payload, request_defaults, "claims_top_k"),
+        "claims_max": _value(payload, request_defaults, "claims_max"),
+        "claims_concurrency": _value(payload, request_defaults, "claims_concurrency"),
+    }
+    try:
+        verifier = StreamClaims(claim_ctx, ClaimsEngine, options)
+        verifier.pending = candidate
+        await verifier.run_pending()
+        overlay = claim_ctx.metadata.get("claims_overlay")
+        if isinstance(overlay, dict) and overlay.get("verification_available") is not False:
+            claims = overlay.get("claims")
+            if isinstance(claims, list) and claims:
+                return claims
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - fail closed if post-buffer claim verification is unavailable
+        logger.warning("Post-buffer claims verification failed ({})", type(exc).__name__)
+    return None
+
+
 def _insufficient_evidence() -> RAGTerminalEvent:
     """Decline without authorizing a second, ungrounded request."""
     return _rag_terminal_event(
@@ -880,6 +1027,17 @@ async def stream_rag_events(
             bool(_value(payload, request_defaults, "strict_extractive", False)),
             bool(_value(payload, request_defaults, "require_hard_citations", False)),
         )
+        low_confidence_behavior, explicit_lcb = _resolve_low_confidence_behavior(
+            resolved_request, payload, request_defaults
+        )
+        hard_decline = _requires_strict_hard_decline(
+            resolved_request,
+            payload,
+            request_defaults,
+            hard=hard,
+            low_confidence_behavior=low_confidence_behavior,
+            explicit_lcb=explicit_lcb,
+        )
         # Ground answers only in contexts exposed to the client.
         if extractive or hard or bool(_value(payload, request_defaults, "enable_citations", False)):
             visible_limit = min(10, _to_int(_value(payload, request_defaults, "top_k", 10), 10))
@@ -893,7 +1051,7 @@ async def stream_rag_events(
         ):
             yield event
 
-        if (extractive or hard) and not any((doc.content or "").strip() for doc in docs):
+        if (extractive or hard_decline) and not any((doc.content or "").strip() for doc in docs):
             yield _insufficient_evidence()
             return
 
@@ -901,10 +1059,12 @@ async def stream_rag_events(
             yield rag_complete_event(output_emitted=False)
             return
 
-        if extractive or hard:
+        if extractive or hard_decline:
             if extractive:
-                candidate = extract_answer(resolved_request.query, docs)
+                spans = extract_answer_spans(resolved_request.query, docs)
+                candidate = " ".join(text for _, text in spans)
             else:
+                spans = []
                 generation_events = _stream_generation_events(
                     resolved_request=resolved_request,
                     docs=docs,
@@ -922,15 +1082,44 @@ async def stream_rag_events(
             if not candidate.strip():
                 yield _insufficient_evidence()
                 return
+            citations: dict[str, Any] | None = None
             if hard:
-                citations = build_hard_citations(candidate, docs)
-                if citations.get("coverage") != 1.0 or citations.get("truncated"):
+                if extractive:
+                    citations = build_extractive_hard_citations(spans, docs)
+                else:
+                    citations = build_hard_citations(candidate, docs)
+                    if (
+                        hard_decline
+                        and bool(_value(payload, request_defaults, "enable_claims", False))
+                        and not citations.get("truncated")
+                        and citations.get("coverage") != 1.0
+                    ):
+                        verified_claims = await _verify_buffered_claims(
+                            candidate=candidate,
+                            resolved_request=resolved_request,
+                            docs=docs,
+                            payload=payload,
+                            request_defaults=request_defaults,
+                            credential_runtime=context.get("credential_runtime"),
+                        )
+                        if verified_claims:
+                            citations = build_hard_citations(
+                                candidate, docs, claims_payload=verified_claims
+                            )
+                if hard_decline and (citations.get("coverage") != 1.0 or citations.get("truncated")):
                     yield _insufficient_evidence()
                     return
                 citation_event: RAGStreamEvent = {"type": "hard_citations", **citations}
                 yield citation_event
             output_emitted = True
             yield {"type": "delta", "text": candidate}
+            if (
+                citations is not None
+                and not hard_decline
+                and low_confidence_behavior == "ask"
+                and (citations.get("coverage") != 1.0 or citations.get("truncated"))
+            ):
+                yield {"type": "delta", "text": _LOW_CONFIDENCE_ASK_NOTE}
         else:
             generation_events = _stream_generation_events(
                 resolved_request=resolved_request,
@@ -941,13 +1130,39 @@ async def stream_rag_events(
                 claims_tasks=claims_tasks,
                 credential_runtime=context.get("credential_runtime"),
             )
+            collected_parts: list[str] = []
+            collected_len = 0
+            collected_limit = _MAX_GUARDRAIL_TEXT + 1
+            claims_by_key: dict[str, dict[str, Any]] = {}
             try:
                 async for event in generation_events:
-                    if event.get("type") == "delta" and bool(event.get("text")):
+                    event_type = event.get("type")
+                    if event_type == "delta" and bool(event.get("text")):
                         output_emitted = True
+                        if hard and collected_len < collected_limit:
+                            text_piece = str(event["text"])
+                            take = text_piece[: collected_limit - collected_len]
+                            collected_parts.append(take)
+                            collected_len += len(take)
+                    elif hard and event_type in ("final_claims", "claims_overlay"):
+                        _merge_stream_claims(claims_by_key, event)
                     yield event
             finally:
                 await close_provider_stream(generation_events)
+            if hard and collected_parts:
+                collected_text = "".join(collected_parts)
+                if collected_text.strip():
+                    claims_payload = list(claims_by_key.values()) if claims_by_key else None
+                    citations = build_hard_citations(
+                        collected_text, docs, claims_payload=claims_payload
+                    )
+                    citation_event = {"type": "hard_citations", **citations}
+                    yield citation_event
+                    if low_confidence_behavior == "ask" and (
+                        citations.get("coverage") != 1.0 or citations.get("truncated")
+                    ):
+                        output_emitted = True
+                        yield {"type": "delta", "text": _LOW_CONFIDENCE_ASK_NOTE}
         yield rag_complete_event(output_emitted=output_emitted)
     except asyncio.CancelledError:
         raise

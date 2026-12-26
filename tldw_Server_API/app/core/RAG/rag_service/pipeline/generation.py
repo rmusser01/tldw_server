@@ -15,11 +15,14 @@ if TYPE_CHECKING:
     from .run_state import PipelineState
 
 
-def extract_answer(query: str, documents: list[Any]) -> str:
-    """Select one distinct sentence per top source, preferring query terms."""
+def extract_answer_spans(query: str, documents: list[Any], *, max_spans: int = 5) -> list[tuple[str, str]]:
+    """Select one distinct sentence per non-empty top source, preferring query terms."""
     terms = [word.lower() for word in re.findall(r"[A-Za-z0-9_-]{3,}", query or "")][:10]
-    chosen: list[str] = []
-    for doc in (documents or [])[:5]:
+    chosen: list[tuple[str, str]] = []
+    seen_text: set[str] = set()
+    for doc in documents or []:
+        if len(chosen) >= max_spans:
+            break
         text = (getattr(doc, "content", "") or "").strip()
         if not text:
             continue
@@ -28,9 +31,15 @@ def extract_answer(query: str, documents: list[Any]) -> str:
             (sentence for sentence in sentences if any(term in sentence.lower() for term in terms)),
             sentences[0],
         )
-        if hit not in chosen:
-            chosen.append(hit)
-    return " ".join(chosen)
+        if hit not in seen_text:
+            seen_text.add(hit)
+            chosen.append((str(getattr(doc, "id", "") or ""), hit))
+    return chosen
+
+
+def extract_answer(query: str, documents: list[Any]) -> str:
+    """Select one distinct sentence per top source, preferring query terms."""
+    return " ".join(span for _, span in extract_answer_spans(query, documents))
 
 
 def prepare_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:
