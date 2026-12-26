@@ -24,12 +24,6 @@ async def test_shutdown_cleanup_timed_segments_runs_steps_in_order(
     logged_messages: list[str] = []
     app = SimpleNamespace(state=SimpleNamespace())
 
-    async def _record_auth_db_pool(*, db_pool, in_pytest_for_db_pool_shutdown, guard_exceptions):
-        assert db_pool == "db-pool"
-        assert in_pytest_for_db_pool_shutdown is True
-        assert guard_exceptions == (RuntimeError,)
-        calls.append("auth-db-pool")
-
     async def _record_resource_cleanup(
         *,
         app,
@@ -77,7 +71,6 @@ async def test_shutdown_cleanup_timed_segments_runs_steps_in_order(
         finally:
             calls.append(f"exit:{segment_name}")
 
-    monkeypatch.setattr(cleanup_tail, "_shutdown_auth_db_pool", _record_auth_db_pool)
     monkeypatch.setattr(cleanup_tail, "_shutdown_resource_cleanup", _record_resource_cleanup)
     monkeypatch.setattr(cleanup_tail, "_shutdown_evaluations_resources", _record_evaluations_resources)
     monkeypatch.setattr(cleanup_tail, "_shutdown_unified_audit_services", _record_unified_audit_services)
@@ -92,10 +85,8 @@ async def test_shutdown_cleanup_timed_segments_runs_steps_in_order(
 
     handles = await cleanup_tail.shutdown_cleanup_timed_segments(
         app=app,
-        db_pool="db-pool",
         session_manager="session-manager",
         heavy_startup_handles="heavy-handles",
-        in_pytest_for_db_pool_shutdown=True,
         in_pytest_for_tts_shutdown=False,
         import_exceptions=(LookupError,),
         startup_guard_exceptions=(RuntimeError,),
@@ -108,7 +99,6 @@ async def test_shutdown_cleanup_timed_segments_runs_steps_in_order(
         "App Shutdown: Audit services cleanup handled by dependency injection",
     ]
     assert calls == [
-        "auth-db-pool",
         "resource-cleanup",
         "enter:evaluations_pool_shutdown",
         "evaluations",

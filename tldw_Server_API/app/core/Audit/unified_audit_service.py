@@ -2124,31 +2124,38 @@ class UnifiedAuditService:
             with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await self._close_abandoned_connection(pool)
 
-    @staticmethod
-    async def _close_abandoned_connection(pool: aiosqlite.Connection) -> None:
+    # Longer than SQLite's 5 s busy timeout: a dead loop's flush can still be waiting for the lock.
+    _ABANDONED_CONNECTION_WAIT_S = 6.0
+
+    async def _close_abandoned_connection(self, pool: aiosqlite.Connection) -> None:
         """Roll back and close a dead loop's connection, or its open transaction keeps the database locked."""
         # Before aiosqlite 0.22 the connection is itself the worker thread.
         worker, connection = getattr(pool, "_thread", pool), pool._connection
         if connection is None:
             return
-        # End a statement still running for the dead loop. The worker dies when it reports to a closed one.
-        connection.interrupt()
-        rollback = asyncio.ensure_future(pool.rollback())
-        rollback.add_done_callback(lambda task: task.cancelled() or task.exception())
-        deadline = time.monotonic() + 2
-        while worker.is_alive() and not rollback.done() and time.monotonic() < deadline:
-            await asyncio.sleep(0.01)
-        if worker.is_alive():
-            # Not close(): since aiosqlite 0.22 it hangs, even when cancelled, if the worker dies now.
-            closing = pool.stop() if hasattr(pool, "stop") else asyncio.ensure_future(pool.close())
-            if closing is not None:
-                await asyncio.wait({closing}, timeout=2)
-        rollback.cancel()
-        if not worker.is_alive():
-            for release in (connection.rollback, connection.close):
-                with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
-                    release()
+
+        def roll_back() -> None:
+            with suppress(aiosqlite.Error):
+                connection.rollback()
+
+        def release() -> None:
+            worker.join()
+            roll_back()
+            with suppress(aiosqlite.Error):
+                connection.close()
             pool._connection = None
+
+        # After its current statement the worker either dies reporting to a closed loop or runs what is queued here.
+        # Not close(): since aiosqlite 0.22 it hangs if the worker dies. Not interrupt(): with a read cursor
+        # still open, SQLite then refuses the rollback as well.
+        pool._tx.put_nowait((asyncio.get_running_loop().create_future(), roll_back))
+        (pool.stop if hasattr(pool, "stop") else pool._stop_running)()
+        # A thread frees the database whenever the worker ends, even if this wait is over or cancelled by then.
+        releaser = threading.Thread(target=release, name="audit-connection-release", daemon=True)
+        releaser.start()
+        deadline = time.monotonic() + self._ABANDONED_CONNECTION_WAIT_S
+        while releaser.is_alive() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
 
     async def stop(self):
         """Stop background tasks and flush remaining events"""
@@ -2179,11 +2186,10 @@ class UnifiedAuditService:
 
         await self._drain_requested_flush_task(current_loop)
 
-        # Recheck: an overlapping stop() may have taken over already.
-        if owner_closed and self._owner_loop_is_dead():
-            await self._take_over_from_dead_loop(current_loop)
-
         try:
+            # Recheck: an overlapping stop() may have taken over already.
+            if owner_closed and self._owner_loop_is_dead():
+                await self._take_over_from_dead_loop(current_loop)
             # Finish existing work before sealing admission. Producers may already
             # have received receipts for events submitted while this write ran.
             await self.flush(raise_on_failure=True)
@@ -2193,26 +2199,24 @@ class UnifiedAuditService:
             await self._drain_requested_flush_task(current_loop)
             await self.flush(raise_on_failure=True)
         except asyncio.CancelledError:
+            # Usually the shutdown time limit. Nothing flushes these events any more, so keep them on disk.
+            await self._drain_requested_flush_task(current_loop, cancel=True)
+            try:
+                fb_path = await self._spill_unsaved_events()
+            except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
+                logger.error("Audit stop was cut short and its events could not be kept: {}", spill_error)
+            else:
+                if fb_path is not None:
+                    logger.warning("Audit stop was cut short; unsaved events kept in {}", fb_path)
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
             await self._drain_requested_flush_task(current_loop)
-            async with self.buffer_lock:
-                remaining = list(self.event_buffer)
-            fb_path: Optional[Path] = None
+            fb_path = None
             spill_exc: Optional[BaseException] = None
-            if remaining:
-                try:
-                    fb_path = await self._spill_events_to_fallback(remaining)
-                except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
-                    spill_exc = spill_error
-                else:
-                    async with self.buffer_lock:
-                        spilled_ids = {event.event_id for event in remaining if event.event_id}
-                        if spilled_ids:
-                            self.event_buffer = [
-                                event for event in self.event_buffer
-                                if event.event_id not in spilled_ids
-                            ]
+            try:
+                fb_path = await self._spill_unsaved_events()
+            except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
+                spill_exc = spill_error
 
             detail = "UnifiedAuditService.stop failed to complete a durable shutdown"
             if fb_path is not None:
@@ -2661,6 +2665,19 @@ class UnifiedAuditService:
                 fb.write(json.dumps(ev.to_dict(), ensure_ascii=False) + "\n")
             fb.flush()
             os.fsync(fb.fileno())
+
+    async def _spill_unsaved_events(self) -> Optional[Path]:
+        """Move every event without a confirmed commit to the fallback queue; its replay skips stored ones."""
+        async with self.buffer_lock:
+            unsaved = [*self._in_flight, *self.event_buffer]
+        if not unsaved:
+            return None
+        fb_path = await self._spill_events_to_fallback(unsaved)
+        async with self.buffer_lock:
+            spilled = {event.event_id for event in unsaved if event.event_id}
+            self._in_flight = [event for event in self._in_flight if event.event_id not in spilled]
+            self.event_buffer = [event for event in self.event_buffer if event.event_id not in spilled]
+        return fb_path
 
     async def _spill_events_to_fallback(self, events: list[AuditEvent]) -> Path:
         fb_path = self._fallback_queue_path()

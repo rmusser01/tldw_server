@@ -1725,13 +1725,11 @@ def test_lifespan_shutdown_delegates_final_cleanup_tail(
     assert "authnz_scheduler_started" not in recorded_calls[0]
     assert "stopped_background_worker_names" not in recorded_calls[0]
     assert "coordinated_legacy_component_names" not in recorded_calls[0]
-    assert recorded_calls[0]["in_pytest_for_db_pool_shutdown"] is True
     assert recorded_calls[0]["in_pytest_for_tts_shutdown"] is True
     assert recorded_calls[0]["timed_shutdown_segment"] is main_module._timed_shutdown_segment
     assert "test_db_instance_ref" in recorded_calls[0]
     assert recorded_calls[0]["import_exceptions"] == main_module._IMPORT_EXCEPTIONS
     assert recorded_calls[0]["startup_guard_exceptions"] == main_module._STARTUP_GUARD_EXCEPTIONS
-    assert "db_pool" in recorded_calls[0]
     assert "session_manager" in recorded_calls[0]
     assert "heavy_startup_handles" in recorded_calls[0]
 

@@ -1274,10 +1274,14 @@ async def lifespan(app: FastAPI):
     from tldw_Server_API.app.core.Usage.llm_accounting import get_accounting_loop, set_accounting_loop, stop_accounting
     from tldw_Server_API.app.services.startup_rollback import on_startup_failure, rollback_failed_startup
 
-    async with rollback_failed_startup(lambda: _apply_shutdown_transition_gate(app, READINESS_STATE)):
-        previous_loop = get_accounting_loop()
+    previous_loop = get_accounting_loop()
+
+    async def _drain_failed_startup() -> None:
+        _apply_shutdown_transition_gate(app, READINESS_STATE)
+        await stop_accounting(previous_loop)
+
+    async with rollback_failed_startup(_drain_failed_startup):
         set_accounting_loop(asyncio.get_running_loop())
-        on_startup_failure(set_accounting_loop, previous_loop)
         from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
 
         ensure_llm_state_executor(asyncio.get_running_loop())
@@ -1342,6 +1346,7 @@ async def lifespan(app: FastAPI):
         from tldw_Server_API.app.services.lifespan_shutdown_sequence import (
             run_lifespan_shutdown_sequence,
         )
+        from tldw_Server_API.app.services.shutdown_auth_db_pool import shutdown_auth_db_pool
         from tldw_Server_API.app.services.startup_auxiliary_services import (
             drain_owned_personalization_consolidation,
         )
@@ -1351,7 +1356,6 @@ async def lifespan(app: FastAPI):
                 app=app,
                 worker_runtime=worker_runtime,
                 readiness_state=READINESS_STATE,
-                db_pool=services.db_pool,
                 session_manager=services.session_manager,
                 heavy_startup_handles=heavy_startup_handles,
                 build_legacy_shutdown_context=_build_legacy_shutdown_context,
@@ -1373,8 +1377,15 @@ async def lifespan(app: FastAPI):
                 try:
                     await consolidation_lifespan.drain_manual()
                 finally:
-                    # Last, so calls made during shutdown are still recorded.
-                    await stop_accounting(previous_loop)
+                    # Last, so calls made during shutdown are still recorded. They need the AuthNZ pool.
+                    try:
+                        await stop_accounting(previous_loop)
+                    finally:
+                        await shutdown_auth_db_pool(
+                            db_pool=services.db_pool,
+                            in_pytest_for_db_pool_shutdown=_shared_is_explicit_pytest_runtime(),
+                            guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
+                        )
 
 
 #

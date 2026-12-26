@@ -24,7 +24,6 @@ async def run_lifespan_shutdown_sequence(
     app: FastAPI,
     worker_runtime: LifespanWorkerRuntimeState,
     readiness_state: dict[str, Any],
-    db_pool: Any,
     session_manager: Any,
     heavy_startup_handles: Any,
     build_legacy_shutdown_context: Any,
@@ -159,10 +158,8 @@ async def run_lifespan_shutdown_sequence(
 
     await shutdown_final_cleanup_tail(
         app=app,
-        db_pool=db_pool,
         session_manager=session_manager,
         heavy_startup_handles=heavy_startup_handles,
-        in_pytest_for_db_pool_shutdown=in_pytest_runtime,
         in_pytest_for_tts_shutdown=in_pytest_runtime,
         import_exceptions=import_exceptions,
         startup_guard_exceptions=startup_guard_exceptions,

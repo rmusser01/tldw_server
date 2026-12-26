@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 import sys
+import threading
 
 import pytest
 
@@ -128,3 +130,26 @@ async def test_shutdown_evaluations_audit_adapter_handles_guard_exception(
     await shutdown_audit._shutdown_evaluations_audit_adapter(
         guard_exceptions=(RuntimeError,),
     )
+
+
+@pytest.mark.parametrize("package", ["Embeddings", "Evaluations"])
+def test_stopping_an_adapter_loop_lets_a_write_in_progress_clean_up(package: str) -> None:
+    """A write cut off by the closing loop keeps the audit database locked (TASK-16558)."""
+    adapter = importlib.import_module(f"tldw_Server_API.app.core.{package}.audit_adapter")
+    started, cleaned = threading.Event(), threading.Event()
+
+    async def _write() -> None:
+        """Roll back over several loop turns when cancelled."""
+        try:
+            started.set()
+            await asyncio.sleep(60)
+        finally:
+            await asyncio.sleep(0.05)
+            cleaned.set()
+
+    loop = adapter._ensure_sync_loop()
+    assert loop is not None
+    asyncio.run_coroutine_threadsafe(_write(), loop)
+    assert started.wait(10)
+    adapter._stop_sync_loop()
+    assert cleaned.wait(10)

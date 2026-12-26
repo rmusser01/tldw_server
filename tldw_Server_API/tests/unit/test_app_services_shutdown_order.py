@@ -18,7 +18,7 @@ from tldw_Server_API.app.services import (
 pytestmark = pytest.mark.unit
 
 ORDER = [
-    "db_pool", "session_manager", "mcp_server", "mcp_server.wait",
+    "session_manager", "mcp_server", "mcp_server.wait",
     "mcp_rate_limiter", "tts_service", "tts_resource_manager", "http_client",
     "chacha", "prompts", "chat_workflows", "provider_manager", "request_queue", "local_llm_manager",
     "evaluations", "unified_audit", "executors", "cpu_pools", "telemetry",
@@ -82,12 +82,10 @@ async def test_final_cleanup_closes_the_container_services_in_adr_021_order(monk
 
     handles = await timed.shutdown_cleanup_timed_segments(
         app=SimpleNamespace(state=SimpleNamespace()),
-        db_pool=_Service("db_pool", events),
         session_manager=_Service("session_manager", events),
         heavy_startup_handles=SimpleNamespace(
             mcp_server=_Service("mcp_server", events), provider_manager=None, request_queue=None
         ),
-        in_pytest_for_db_pool_shutdown=False,
         in_pytest_for_tts_shutdown=False,
         import_exceptions=(ImportError,),
         startup_guard_exceptions=(RuntimeError,),

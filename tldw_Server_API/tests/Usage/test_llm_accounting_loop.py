@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+import time
 
 import pytest
 
@@ -151,3 +152,42 @@ async def test_draining_does_not_wait_for_a_write_left_on_another_loop(accountin
         await asyncio.wait_for(llm_accounting.drain_accounting(), timeout=1)
     finally:
         llm_accounting._pending.pop(abandoned)
+
+
+async def test_stopping_accounting_waits_for_a_write_that_is_just_being_handed_over(
+    accounting_loop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thread that already chose this loop must not schedule its write after the stop looked for pending ones."""
+    finished: list[bool] = []
+    choosing = threading.Event()
+    hand_over = asyncio.run_coroutine_threadsafe
+
+    async def _write() -> None:
+        """Take a few loop turns."""
+        await asyncio.sleep(0.05)
+        finished.append(True)
+
+    def _slow_hand_over(coro, loop):
+        """Stand between choosing the loop and scheduling on it."""
+        choosing.set()
+        time.sleep(0.3)
+        return hand_over(coro, loop)
+
+    monkeypatch.setattr(llm_accounting.asyncio, "run_coroutine_threadsafe", _slow_hand_over)
+    worker = threading.Thread(target=llm_accounting.submit_accounting, args=(_write,))
+    worker.start()
+    assert await asyncio.to_thread(choosing.wait, 10)
+    await llm_accounting.stop_accounting()
+    assert finished == [True]
+    worker.join()
+
+
+async def test_stopping_accounting_leaves_a_loop_another_app_has_set_since(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With two overlapping apps, the first one to stop must not take accounting away from the second."""
+    other = asyncio.new_event_loop()
+    monkeypatch.setattr(llm_accounting, "_accounting_loop", other)
+    try:
+        await llm_accounting.stop_accounting(None)
+        assert llm_accounting._accounting_loop is other
+    finally:
+        other.close()

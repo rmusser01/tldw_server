@@ -78,7 +78,7 @@ async def _release(close: Callable[..., Any], *args: Any, **kwargs: Any) -> None
 
 
 @asynccontextmanager
-async def rollback_failed_startup(drain: Callable[[], None]) -> AsyncIterator[None]:
+async def rollback_failed_startup(drain: Callable[[], Any]) -> AsyncIterator[None]:
     """Drain before rollback, preserving the startup failure or cancellation."""
     resources = _StartupResources()
     token = _current.set(resources)

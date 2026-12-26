@@ -68,13 +68,13 @@ def _ensure_sync_loop() -> asyncio.AbstractEventLoop | None:
         _SYNC_LOOP_READY.clear()
 
         def _run() -> None:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
             global _SYNC_LOOP
-            _SYNC_LOOP = loop
-            _SYNC_LOOP_READY.set()
-            loop.run_forever()
-            loop.close()
+            # The runner cancels what is left and waits for it before closing the loop. A write
+            # cut off by the close would keep the audit database locked.
+            with asyncio.Runner() as runner:
+                _SYNC_LOOP = runner.get_loop()
+                _SYNC_LOOP_READY.set()
+                _SYNC_LOOP.run_forever()
 
         _SYNC_LOOP_THREAD = threading.Thread(
             target=_run,

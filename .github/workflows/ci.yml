@@ -1673,6 +1673,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_import_local_chats.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_lorebook_diagnostics.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_message_citations.py
+          # This shard and the next split on the sixth character after "test_", so test_chat_e* runs apart.
           - name: chat-integration-a-c
             paths: >-
               tldw_Server_API/tests/Chat/integration/test_[a-c]????[!e]*.py
@@ -1892,6 +1893,7 @@ jobs:
           - name: product-notes-legacy
             paths: >-
               tldw_Server_API/tests/Notes
+          # This shard and the next split on the seventh character after "test_", so test_notes_a* runs apart.
           - name: product-notes-new-integration
             paths: >-
               tldw_Server_API/tests/Notes_NEW/integration/test_n?????[!a]*.py
@@ -1902,6 +1904,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Notes_NEW/integration/test_[a-mo-z]*.py
               tldw_Server_API/tests/Notes_NEW/unit
+          # This shard and the next split on the ninth character after "test_", so test_persona_v* to z* run apart.
           - name: product-persona
             paths: >-
               tldw_Server_API/tests/Persona/test_[a-oq-z]*.py
@@ -3561,6 +3564,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_import_local_chats.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_lorebook_diagnostics.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_message_citations.py
+          # This shard and the next split on the sixth character after "test_", so test_chat_e* runs apart.
           - name: chat-integration-a-c
             paths: >-
               tldw_Server_API/tests/Chat/integration/test_[a-c]????[!e]*.py
@@ -3741,6 +3745,7 @@ jobs:
           - name: product-notes-legacy
             paths: >-
               tldw_Server_API/tests/Notes
+          # This shard and the next split on the seventh character after "test_", so test_notes_a* runs apart.
           - name: product-notes-new-integration
             paths: >-
               tldw_Server_API/tests/Notes_NEW/integration/test_n?????[!a]*.py
@@ -3751,6 +3756,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Notes_NEW/integration/test_[a-mo-z]*.py
               tldw_Server_API/tests/Notes_NEW/unit
+          # This shard and the next split on the ninth character after "test_", so test_persona_v* to z* run apart.
           - name: product-persona
             paths: >-
               tldw_Server_API/tests/Persona/test_[a-oq-z]*.py
@@ -5182,6 +5188,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_import_local_chats.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_lorebook_diagnostics.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_message_citations.py
+          # This shard and the next split on the sixth character after "test_", so test_chat_e* runs apart.
           - name: chat-integration-a-c
             paths: >-
               tldw_Server_API/tests/Chat/integration/test_[a-c]????[!e]*.py
@@ -5362,6 +5369,7 @@ jobs:
           - name: product-notes-legacy
             paths: >-
               tldw_Server_API/tests/Notes
+          # This shard and the next split on the seventh character after "test_", so test_notes_a* runs apart.
           - name: product-notes-new-integration
             paths: >-
               tldw_Server_API/tests/Notes_NEW/integration/test_n?????[!a]*.py
@@ -5372,6 +5380,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Notes_NEW/integration/test_[a-mo-z]*.py
               tldw_Server_API/tests/Notes_NEW/unit
+          # This shard and the next split on the ninth character after "test_", so test_persona_v* to z* run apart.
           - name: product-persona
             paths: >-
               tldw_Server_API/tests/Persona/test_[a-oq-z]*.py

@@ -662,9 +662,9 @@ def standalone_llm_provider_overrides_sync() -> Iterator[None]:
     store's refresh.
     """
     from tldw_Server_API.app.core.Usage.llm_accounting import (
-        drain_accounting,
         get_accounting_loop,
         set_accounting_loop,
+        stop_accounting,
     )
 
     loop = asyncio.new_event_loop()
@@ -678,8 +678,7 @@ def standalone_llm_provider_overrides_sync() -> Iterator[None]:
         try:
             yield
         finally:
-            set_accounting_loop(previous_accounting_loop)
-            asyncio.run_coroutine_threadsafe(drain_accounting(), loop).result()
+            asyncio.run_coroutine_threadsafe(stop_accounting(previous_accounting_loop), loop).result()
             asyncio.run_coroutine_threadsafe(store.__aexit__(None, None, None), loop).result()
     finally:
         loop.call_soon_threadsafe(loop.stop)
