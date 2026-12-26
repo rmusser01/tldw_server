@@ -752,18 +752,12 @@ class WorkflowEngine:
         except _WF_NONCRITICAL_EXCEPTIONS:
             inputs = {}
 
-        # Shared context for templating and execution
-        # Include tenant/user for adapters and inject scoped secrets (if any)
-        _tenant = self.config.tenant_id
-        _user_id = None
-        try:
-            context_run = self.db.get_run(run_id)
-            if context_run is not None:
-                _user_id = context_run.user_id
-                _tenant = context_run.tenant_id
-        except _WF_NONCRITICAL_EXCEPTIONS:
-            pass
-        context: dict[str, Any] = {"inputs": inputs, "tenant_id": _tenant}
+        # Identity and inputs come from the same persisted run snapshot.
+        _user_id = run.user_id
+        context: dict[str, Any] = {
+            "inputs": inputs,
+            "tenant_id": run.tenant_id or self.config.tenant_id,
+        }
         try:
             meta = definition.get("metadata") if isinstance(definition, dict) else None
             if isinstance(meta, dict):
@@ -2058,6 +2052,10 @@ class WorkflowEngine:
         # Inject helper hooks
         ctx = {**context, "prev": last_outputs}
         ctx["run_id"] = run_id
+        # A previous step ID can also be a context key. Never let its output
+        # stand in for the persisted owner or tenant on dispatch or resume.
+        ctx["user_id"] = run.user_id
+        ctx["tenant_id"] = run.tenant_id or self.config.tenant_id
         if step_run_id:
             ctx["step_run_id"] = step_run_id
         ctx["is_cancelled"] = lambda: self.db.is_cancel_requested(run_id)
@@ -2075,9 +2073,7 @@ class WorkflowEngine:
             # Add artifact helper
             def _add_artifact(type: str, uri: str, size_bytes: int | None = None, mime_type: str | None = None, checksum_sha256: str | None = None, metadata: dict[str, Any] | None = None, artifact_id: str | None = None) -> None:
                 try:
-                    _run = self.db.get_run(run_id)
-                    tenant_id = _run.tenant_id if _run else self.config.tenant_id
-                    ctx["tenant_id"] = tenant_id
+                    tenant_id = run.tenant_id or self.config.tenant_id
                     # Optional field-level encryption for metadata
                     enc_name = None
                     meta_to_store = metadata or {}

@@ -15,7 +15,6 @@ import asyncio
 import contextlib
 import sqlite3
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 from loguru import logger
@@ -24,7 +23,6 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
-from tldw_Server_API.app.core.Workflows.adapters._common import resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.knowledge._config import (
     ChunkingConfig,
@@ -63,8 +61,18 @@ def _workflow_media_db(user_id: str) -> Iterator[Any]:
 
 
 def _resolve_workflow_user_id(context: dict[str, Any]) -> str | None:
+    """Only the persisted owner selects user data. Inputs are template data."""
+    from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
+
     try:
-        return resolve_context_user_id(context)
+        owner = context.get("user_id")
+        if owner is None and is_single_user_mode():
+            owner = DatabasePaths.get_single_user_id()
+        raw = str(owner)
+        if not raw.isascii() or not raw.isdecimal():
+            return None
+        numeric = int(raw)
+        return str(numeric) if numeric > 0 else None
     except _KNOWLEDGE_CRUD_NONCRITICAL_EXCEPTIONS:
         return None
 
@@ -138,11 +146,7 @@ async def run_notes_adapter(config: dict[str, Any], context: dict[str, Any]) -> 
 
     user_id = _resolve_workflow_user_id(context)
     if not user_id:
-        try:
-            user_id = str(DatabasePaths.get_single_user_id())
-        except _KNOWLEDGE_CRUD_NONCRITICAL_EXCEPTIONS:
-            return {"error": "missing_user_id"}
-    user_id = str(user_id)
+        return {"error": "missing_user_id"}
 
     action = str(config.get("action") or "").strip().lower()
     if not action:
@@ -169,18 +173,14 @@ async def run_notes_adapter(config: dict[str, Any], context: dict[str, Any]) -> 
             return {"notes": [], "count": 0, "simulated": True}
         return {"error": f"unknown_action:{action}", "simulated": True}
 
-    service = None
-    try:
-        from tldw_Server_API.app.core.Notes.Notes_Library import NotesInteropService
+    from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_db_for_user_id
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+    from tldw_Server_API.app.core.Notes.Notes_Library import NotesInteropService
+    from tldw_Server_API.app.core.Sync_Contracts.errors import SyncStoreError
 
-        # Resolve notes DB directory
-        try:
-            notes_base_dir = DatabasePaths.get_user_base_directory(int(user_id))
-        except _KNOWLEDGE_CRUD_NONCRITICAL_EXCEPTIONS:
-            notes_base_dir = Path("Databases") / "user_databases"
-
-        service = NotesInteropService(base_db_directory=notes_base_dir, api_client_id="workflow_engine")
-
+    def _execute(service: NotesInteropService) -> dict[str, Any]:
         if action == "create":
             title = _render(config.get("title") or "")
             content = _render(config.get("content") or "")
@@ -253,17 +253,13 @@ async def run_notes_adapter(config: dict[str, Any], context: dict[str, Any]) -> 
 
         return {"error": f"unknown_action:{action}"}
 
-    except _KNOWLEDGE_CRUD_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Notes adapter error")
+    try:
+        db = await get_chacha_db_for_user_id(int(user_id))
+        service = NotesInteropService(base_db_directory=None, api_client_id=user_id, borrowed_db=db)
+        return await asyncio.to_thread(chacha_operation(independent=True)(_execute), service)
+    except (*_KNOWLEDGE_CRUD_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError, DatabaseError, SyncStoreError) as exc:
+        logger.warning("Notes adapter failed: {}", type(exc).__name__)
         return {"error": "notes_error"}
-    finally:
-        if service is not None:
-            close_connections = getattr(service, "close_all_user_connections", None)
-            if callable(close_connections):
-                try:
-                    close_connections()
-                except _KNOWLEDGE_CRUD_NONCRITICAL_EXCEPTIONS as close_err:
-                    logger.warning("Notes adapter failed to close user DB connections: {}", type(close_err).__name__)
 
 
 @registry.register(
@@ -430,11 +426,7 @@ async def run_collections_adapter(config: dict[str, Any], context: dict[str, Any
 
     user_id = _resolve_workflow_user_id(context)
     if not user_id:
-        try:
-            user_id = str(DatabasePaths.get_single_user_id())
-        except _KNOWLEDGE_CRUD_NONCRITICAL_EXCEPTIONS:
-            return {"error": "missing_user_id"}
-    user_id = str(user_id)
+        return {"error": "missing_user_id"}
 
     action = str(config.get("action") or "").strip().lower()
     if not action:
@@ -736,11 +728,7 @@ async def run_claims_extract_adapter(config: dict[str, Any], context: dict[str, 
 
     user_id = _resolve_workflow_user_id(context)
     if not user_id:
-        try:
-            user_id = str(DatabasePaths.get_single_user_id())
-        except _KNOWLEDGE_CRUD_NONCRITICAL_EXCEPTIONS:
-            return {"error": "missing_user_id"}
-    user_id = str(user_id)
+        return {"error": "missing_user_id"}
 
     action = str(config.get("action") or "").strip().lower()
     if not action:
