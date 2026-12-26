@@ -1781,6 +1781,7 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
 class CollectionsDatabase:
     """Adapter for Collections tables stored in the per-user Media DB."""
 
+    OUTPUT_PURGE_PAGE_SIZE = 250
     _bootstrapped_backend_targets: set[str] = set()
 
     def __init__(
@@ -10715,7 +10716,7 @@ class CollectionsDatabase:
             f"AND {column} IS NOT NULL AND (substr({column}, 5, 1) <> '-' OR substr({column}, 8, 1) <> '-' "
             f"OR substr({column}, 1, 10) COLLATE {collation} <= ?)"
         )
-        page_size = 250
+        page_size = self.OUTPUT_PURGE_PAGE_SIZE
         after_id = None
         while True:
             params: tuple = (self.user_id, last_local_day)
@@ -10731,13 +10732,17 @@ class CollectionsDatabase:
                 return
             after_id = rows[-1]["id"]
 
+    def iter_due_output_paths(
+        self, *, now_iso: str, soft_deleted_grace_days: int | None = None,
+    ) -> Generator[tuple[int, str], None, None]:
+        """Stream expired retention or aged deletions in ascending owner-local ID order."""
+        for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days):
+            for row in batch:
+                yield int(row["id"]), row["storage_path"]
+
     def list_due_output_paths(self, *, now_iso: str, soft_deleted_grace_days: int | None = None) -> dict[int, str]:
-        """List retained outputs due by now, or aged soft deletions when given a grace period."""
-        return {
-            int(row["id"]): row["storage_path"]
-            for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days)
-            for row in batch
-        }
+        """Materialize due paths for callers requiring a mapping."""
+        return dict(self.iter_due_output_paths(now_iso=now_iso, soft_deleted_grace_days=soft_deleted_grace_days))
 
     def _delete_due_outputs(self, backend: DatabaseBackend, now: str, grace_days: int | None) -> int:
         """Delete each page only while the selected owner, status and original deadline still apply."""

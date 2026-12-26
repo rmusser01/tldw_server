@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path as PathlibPath
 
@@ -877,8 +878,8 @@ async def purge_outputs(
         raise HTTPException(status_code=403, detail="invalid user_id")
     now = utc_now_iso()
     try:
-        paths = await run_in_threadpool(
-            _outputs_service.find_outputs_to_purge, cdb=cdb, now_iso=now, soft_deleted_grace_days=payload.soft_deleted_grace_days,
+        paths: Iterator[tuple[int, str]] | dict[int, str] = await run_in_threadpool(
+            _outputs_service.iter_outputs_to_purge, cdb=cdb, now_iso=now, soft_deleted_grace_days=payload.soft_deleted_grace_days,
             include_retention=payload.include_retention,
         )
     except (*_OUTPUTS_NONCRITICAL_EXCEPTIONS, DatabaseError):
