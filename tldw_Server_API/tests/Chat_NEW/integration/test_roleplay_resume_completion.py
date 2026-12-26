@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import secrets
+
 import pytest
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
@@ -1003,3 +1006,248 @@ def test_completed_resume_replay_ignores_new_llm_quota(resume_api, monkeypatch, 
     assert reads == []
     assert provider.call_count == 1
     assert db.conversation_resume_store.get_roleplay_resume_state(cid) == before
+
+
+def _resume_stream(resume_api, monkeypatch, terminal="stop"):
+    """Produce two visible deltas through the authenticated completion endpoint."""
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    monkeypatch.setenv("ROLEPLAY_RESUME_SIGNING_SECRET", secrets.token_hex(32))
+
+    def provider(**kwargs):
+        assert kwargs["streaming"] and kwargs["call_policy"].allow_streaming
+        assert "Original saved archivist" in str(kwargs["messages_payload"])
+        lines = [
+            "data: " + json.dumps({"choices": [{"delta": {"content": piece}}], "persist": "spoof"}) + "\n\n"
+            for piece in ("Emote: joyful\nA ", "reply 🎻 ")
+        ]
+        if terminal == "normalized-eof":
+            import httpx
+
+            from tldw_Server_API.app.core.LLM_Calls.streaming import iter_sse_lines_raising
+
+            response = httpx.Response(200, text="".join(lines))
+            yield from iter_sse_lines_raising(response, provider="openai")
+            return
+        yield from lines
+        if terminal == "stop":
+            yield 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+            yield "data: [DONE]\n\n"
+        elif terminal:
+            yield terminal
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json={**body, "stream": True})
+    assert response.status_code == 200, response.text
+    assert "spoof" not in response.text
+    assert db.count_messages_for_conversation(cid) == 3
+    events = [
+        json.loads(line[5:])
+        for line in response.text.splitlines()
+        if line.startswith("data:") and line[5:].strip() != "[DONE]"
+    ]
+    assert events[0]["tldw_roleplay_resume_v1"] == body["tldw_roleplay_resume_v1"]
+    assert "reply 🎻" in events[2]["choices"][0]["delta"]["content"]
+    return events
+
+
+def test_protected_stream_refuses_unpersistable_assistant_ids_before_dispatch(resume_api, monkeypatch):
+    """Stream admission must reject IDs the corresponding protected persist would refuse."""
+    from unittest.mock import Mock
+
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    monkeypatch.setenv("ROLEPLAY_RESUME_SIGNING_SECRET", secrets.token_hex(32))
+    provider = Mock(return_value="unused")
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    for candidate in (" reply ", "   "):
+        body["tldw_roleplay_resume_v1"]["assistant_message_id"] = candidate
+        response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json={**body, "stream": True})
+        assert response.status_code == 422
+    provider.assert_not_called()
+    assert db.count_messages_for_conversation(cid) == 3
+
+
+def test_protected_stream_requires_dedicated_key_before_dispatch(resume_api, monkeypatch):
+    """Capability and admission share the same fail-closed configuration."""
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    monkeypatch.delenv("ROLEPLAY_RESUME_SIGNING_SECRET", raising=False)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+        lambda **kwargs: pytest.fail("stream dispatched without key"),
+    )
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json={**body, "stream": True})
+    assert response.status_code == 422
+    base = client.get("/api/v1/config/docs-info", headers=headers).json()["capabilities"]
+    assert set(base["roleplay_resume_features"]) == _RESUME_FEATURES
+    monkeypatch.setenv("ROLEPLAY_RESUME_SIGNING_SECRET", secrets.token_hex(32))
+    caps = client.get("/api/v1/config/docs-info", headers=headers).json()["capabilities"]
+    assert set(caps["roleplay_resume_features"]) == _RESUME_FEATURES | {"stream_assistant_persist"}
+    assert "roleplay_resume_features" not in client.get("/api/v1/config/docs-info").json()["capabilities"]
+
+
+def test_protected_stream_persists_once_and_replays_after_change(resume_api, monkeypatch):
+    """A lost response can be retried with the same receipt, even after a later edit."""
+    client, db, cid, headers = resume_api
+    persist = _resume_stream(resume_api, monkeypatch)[-1]["persist"]
+    assert persist["assistant_content"].strip() == "A reply 🎻"
+    path = f"/api/v1/chats/{cid}/completions/persist"
+    for attempt in (0, 1):
+        response = client.post(path, headers=headers, json=persist)
+        assert response.status_code == 200, response.text
+        assert response.json()["saved"] and response.json()["assistant_message_id"] == "resume-assistant"
+        assert response.json()["user_message_id"] == "resume-chosen"
+        assert response.headers["Idempotency-Replayed"] == ("true" if attempt else "false")
+        assert db.count_messages_for_conversation(cid) == 4
+        if not attempt:
+            db.update_message("resume-ancestor", {"content": "Changed"}, 1)
+
+
+def test_protected_stream_rejects_tampering_then_fences_ancestor_edit(resume_api, monkeypatch):
+    """Neither a different payload nor an intervening history change may create a branch."""
+    client, db, cid, headers = resume_api
+    persist = _resume_stream(resume_api, monkeypatch)[-1]["persist"]
+    path = f"/api/v1/chats/{cid}/completions/persist"
+    proof = persist["tldw_roleplay_resume_v1"]
+    for changes in (
+        {"assistant_content": persist["assistant_content"] + " "},
+        {"tldw_roleplay_resume_v1": {**proof, "grant": "bad." + proof["grant"]}},
+    ):
+        response = client.post(path, headers=headers, json={**persist, **changes})
+        assert response.status_code == 403
+        assert proof["grant"] not in response.text
+    assert client.post(path.replace(cid, "unknown"), headers=headers, json=persist).status_code == 403
+    for changes in ({"assistant_message_id": "other"}, {"user_message_id": "other"}, {"mood_label": "forged"}):
+        assert client.post(path, headers=headers, json={**persist, **changes}).status_code == 422
+    db.update_message("resume-ancestor", {"content": "Changed"}, 1)
+    conflict = client.post(path, headers=headers, json=persist)
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["detail"] == {"saved": False, "code": "generation_fence_changed"}
+    assert db.count_messages_for_conversation(cid) == 3
+
+
+@pytest.mark.parametrize(
+    "terminal",
+    [
+        "",
+        "normalized-eof",
+        'data: {"error":"internal"}\n\n',
+        'data: {"choices":[{"finish_reason":"length"}]}',
+        'data: {"choices":[{"index":1,"finish_reason":"stop"}]}',
+    ],
+)
+def test_protected_stream_partial_reply_never_authorizes_persistence(resume_api, monkeypatch, terminal):
+    """An incomplete provider response cannot produce a signed persist request."""
+    events = _resume_stream(resume_api, monkeypatch, terminal)
+    assert events[-1]["saved"] is False
+    assert all("persist" not in event for event in events)
+
+
+def test_protected_stream_reconciles_a_lost_commit_receipt(resume_api, monkeypatch):
+    """A transport failure after commit cannot authorize another row or trigger a fresh generation."""
+    client, db, cid, headers = resume_api
+    persist = _resume_stream(resume_api, monkeypatch)[-1]["persist"]
+    path = f"/api/v1/chats/{cid}/completions/persist"
+    store = db.conversation_resume_store
+    commit = store.commit_roleplay_resume_generation
+
+    def lose_receipt(*args, **kwargs):
+        commit(*args, **kwargs)
+        raise ConnectionError("receipt lost")
+
+    monkeypatch.setattr(store, "commit_roleplay_resume_generation", lose_receipt)
+    unknown = client.post(path, headers=headers, json=persist)
+    assert unknown.status_code == 503
+    assert unknown.json()["detail"] == {"code": "persistence_unknown", "saved": None}
+    replay = client.post(path, headers=headers, json=persist)
+    assert replay.status_code == 200
+    assert replay.json()["assistant_message_id"] == "resume-assistant"
+    assert replay.headers["Idempotency-Replayed"] == "true"
+    assert db.count_messages_for_conversation(cid) == 4
+
+
+@pytest.mark.parametrize("failure", ["expired", "other-owner"])
+def test_protected_stream_denies_receipt_outside_original_authority(resume_api, monkeypatch, failure):
+    """Both invalid proofs fail at the endpoint without exposing a conversation or a reply."""
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
+    from tldw_Server_API.app.core.Character_Chat import roleplay_stream_grant
+
+    client, db, cid, headers = resume_api
+    if failure == "expired":
+        monkeypatch.setattr(roleplay_stream_grant, "GRANT_TTL_SECONDS", -1)
+    persist = _resume_stream(resume_api, monkeypatch)[-1]["persist"]
+    if failure == "other-owner":
+        monkeypatch.setitem(client.app.dependency_overrides, get_request_user, lambda: SimpleNamespace(id=2))
+    response = client.post(f"/api/v1/chats/{cid}/completions/persist", headers=headers, json=persist)
+    assert response.status_code == 403
+    assert response.json()["detail"] == {"code": "invalid_persist_grant", "saved": False}
+    assert db.count_messages_for_conversation(cid) == 3
+
+
+def test_protected_stream_mismatched_acknowledgement_is_unknown(resume_api, monkeypatch):
+    """A degraded commit response must never become a fabricated success."""
+    client, db, cid, headers = resume_api
+    persist = _resume_stream(resume_api, monkeypatch)[-1]["persist"]
+    store = db.conversation_resume_store
+    commit = store.commit_roleplay_resume_generation
+
+    def change_receipt(*args, **kwargs):
+        receipt, replayed = commit(*args, **kwargs)
+        return {**receipt, "saved": False, "user_message_id": "other"}, replayed
+
+    monkeypatch.setattr(store, "commit_roleplay_resume_generation", change_receipt)
+    path = f"/api/v1/chats/{cid}/completions/persist"
+    unknown = client.post(path, headers=headers, json=persist)
+    assert unknown.status_code == 503
+    assert unknown.json()["detail"] == {"code": "persistence_unknown", "saved": None}
+    replay = client.post(path, headers=headers, json=persist)
+    assert replay.status_code == 200
+    assert replay.json()["user_message_id"] == "resume-chosen"
+    assert db.count_messages_for_conversation(cid) == 4
+
+
+@pytest.mark.parametrize("failure", ["lost", "invalid", "mismatched", "unknown"])
+def test_nonstream_resume_uncertain_commit_reconciles_original_receipt(resume_api, monkeypatch, failure):
+    """A commit that already landed cannot be reported as an unsaved reply or dispatched twice."""
+    from unittest.mock import Mock
+
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    provider = Mock(return_value="The light is burning.")
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    store = db.conversation_resume_store
+    commit = store.commit_roleplay_resume_generation
+
+    def disrupt_receipt(*args, **kwargs):
+        receipt, replayed = commit(*args, **kwargs)
+        if failure == "invalid":
+            return {**receipt, "chat_id": None}, replayed
+        if failure == "mismatched":
+            return {
+                **receipt,
+                "chat_id": "foreign",
+                "assistant_content": "Other",
+                "tldw_roleplay_resume_v1": None,
+            }, replayed
+        if failure == "unknown":
+            transient.setattr(store, "prepare_roleplay_resume_generation", Mock(side_effect=ConnectionError()))
+        raise ConnectionError("lost acknowledgement")
+
+    path = f"/api/v1/chats/{cid}/complete-v2"
+    with monkeypatch.context() as transient:
+        transient.setattr(store, "commit_roleplay_resume_generation", disrupt_receipt)
+        response = client.post(path, headers=headers, json=body)
+    if failure == "unknown":
+        assert response.status_code == 503
+        assert response.json()["detail"] == {"code": "persistence_unknown", "saved": None}
+        response = client.post(path, headers=headers, json=body)
+    assert response.status_code == 200
+    assert response.headers.get("Idempotency-Replayed") == "true"
+    assert response.json()["saved"] is True
+    assert response.json()["assistant_message_id"] == "resume-assistant"
+    assert response.json()["assistant_content"] == "The light is burning."
+    assert db.count_messages_for_conversation(cid) == 4
+    assert provider.call_count == 1

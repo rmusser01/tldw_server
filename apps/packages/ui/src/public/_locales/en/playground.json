@@ -1089,7 +1089,37 @@
     "message": "Settings could not be applied. Your draft is still here; retry Apply."
   },
   "composer_rolePlayScenePartialSaveError": {
-    "message": "The character was applied, but the scene couldn't be saved. Your changes are still here; retry Apply."
+    "message": "Setup accepted. The scene save on this device is unconfirmed. Review the saved scene before retrying."
+  },
+  "composer_sceneActivationPending": {
+    "message": "Scene saved on this device. Apply again to activate it in this conversation."
+  },
+  "composer_savedLore": {
+    "message": "Saved lore"
+  },
+  "composer_savedLoreHelp": {
+    "message": "Check this conversation’s saved history for world book matches. This check excludes your draft. The next message may change the result."
+  },
+  "composer_checkSavedLore": {
+    "message": "Check saved lore"
+  },
+  "composer_savedLoreChecking": {
+    "message": "Checking saved history…"
+  },
+  "composer_savedLoreFound": {
+    "message": "The server matched saved lore for this history."
+  },
+  "composer_savedLoreEmpty": {
+    "message": "No saved lore matched this history. Inherited books may still be configured."
+  },
+  "composer_savedLoreUnknown": {
+    "message": "Could not confirm saved lore for this history."
+  },
+  "composer_savedLoreLimited": {
+    "message": "The server matched saved lore and shortened it to fit the token budget."
+  },
+  "composer_rolePlaySceneScope": {
+    "message": "This conversation · Apply saves the scene on this device. Cancel discards only unsaved edits."
   },
   "composer_behaviorDefault": {
     "message": "Default"

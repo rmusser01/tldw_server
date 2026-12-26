@@ -156,7 +156,7 @@ import {
   WatchlistChatHandoffBanner,
   useWatchlistChatHandoff,
 } from "./WatchlistChatHandoffBanner";
-import { saveActorSettingsForChat } from "@/services/actor-settings";
+import { commitRolePlayScene, SceneActivationError } from "./role-play-scene-commit";
 import {
   shouldEnableOptionalResource,
   useChatSurfaceCoordinatorStore,
@@ -3234,27 +3234,9 @@ export const PlaygroundForm = ({
         if (!target) throw new Error("actor_settings_unavailable")
         const nextScene =
           proposal.template.rolePlay.scene ?? createDefaultActorSettings()
-        const saved = await saveActorSettingsForChat({
-          historyId: proposal.destination.historyId,
-          serverChatId: proposal.destination.serverChatId,
-          settings: nextScene,
-          target,
-          expectedRecord: proposal.destination.expectedRecord,
-          validate_lease: isCurrent
-        })
-        if (!isCurrent()) return false
-        if (!saved) throw new Error("Scene settings save failed")
-        const preview = summarizeRolePlayScene(nextScene)
-        if (
-          !applyActorScene({
-            target,
-            settings: nextScene,
-            preview: preview.prompt,
-            tokenCount: preview.tokenCount
-          })
-        )
-          return false
-        if (!isCurrent()) return false
+        if (!(await commitRolePlayScene(
+          proposal.destination, target, nextScene, isCurrent, applyActorScene
+        ))) return false
       }
       setModeAnnouncement(
         proposal.template.rolePlay
@@ -3276,10 +3258,12 @@ export const PlaygroundForm = ({
         message: t("common:error", "Error"),
         description:
           nativeCharacterPreflightMessage(error, t) ??
-          (proposal.settingsAccepted && proposal.template.rolePlay
+          (error instanceof SceneActivationError
+            ? t("playground:composer.sceneActivationPending", "Scene saved on this device. Apply again to activate it in this conversation.")
+            : proposal.settingsAccepted && proposal.template.rolePlay
             ? t(
                 "playground:composer.rolePlayScenePartialSaveError",
-                "The character was applied, but the scene couldn't be saved. Your changes are still here; retry Apply."
+                "Setup accepted. The scene save on this device is unconfirmed. Review the saved scene before retrying."
               )
             : t(
                 "playground:composer.rolePlayApplyError",

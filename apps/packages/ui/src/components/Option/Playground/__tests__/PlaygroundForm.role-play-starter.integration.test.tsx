@@ -2170,6 +2170,11 @@ const ownedStartupBundle = (
     }
   })
 
+const findApplyCharacterSetup = async () => {
+  const setup = await screen.findByLabelText("Role-play setup")
+  return within(setup).getByRole("button", { name: "Apply Character setup" })
+}
+
 const openOwnedStartupPreview = async () => {
   const user = userEvent.setup()
   const view = render(<PlaygroundForm droppedFiles={[]} />)
@@ -2383,9 +2388,7 @@ describe("PlaygroundForm role-play starter", () => {
         await user.click(
           screen.getByTestId("composer-role-play-setup")
         )
-        await user.click(
-          await screen.findByRole("button", { name: "Apply Character setup" })
-        )
+        await user.click(await findApplyCharacterSetup())
         await screen.findByText("Applied")
         expect(nativeSetupFixture.actor).not.toHaveBeenCalled()
         expect(nativeSetupFixture.scene).not.toHaveBeenCalled()
@@ -2418,9 +2421,7 @@ describe("PlaygroundForm role-play starter", () => {
     try {
       await user.type(screen.getByTestId("composer-textarea"), "half a thought")
       await user.click(screen.getByTestId("composer-role-play-setup"))
-      await user.click(
-        await screen.findByRole("button", { name: "Apply Character setup" })
-      )
+      await user.click(await findApplyCharacterSetup())
       await screen.findByText("Applied")
       expect(f.source.chatDraftAddress).not.toBe(f.address)
       expect(screen.getByTestId("composer-textarea")).toHaveValue("half a thought")
@@ -2464,9 +2465,7 @@ describe("PlaygroundForm role-play starter", () => {
         await user.click(
           screen.getByTestId("composer-role-play-setup")
         )
-        await user.click(
-          await screen.findByRole("button", { name: "Apply Character setup" })
-        )
+        await user.click(await findApplyCharacterSetup())
         await screen.findByText(enabled ? "Apply failed" : "Applied")
         expect(nativeSetupFixture.actor).not.toHaveBeenCalled()
         expect(nativeSetupFixture.scene).toHaveBeenCalledExactlyOnceWith(
@@ -2512,9 +2511,7 @@ describe("PlaygroundForm role-play starter", () => {
         await user.click(
           screen.getByTestId("composer-role-play-setup")
         )
-        await user.click(
-          await screen.findByRole("button", { name: "Apply Character setup" })
-        )
+        await user.click(await findApplyCharacterSetup())
         await screen.findByText("Applied")
         expect(nativeSetupFixture.actor).not.toHaveBeenCalled()
         expect(sceneBucket.get).toHaveBeenCalledExactlyOnceWith(
@@ -2560,9 +2557,7 @@ describe("PlaygroundForm role-play starter", () => {
         await user.click(
           screen.getByTestId("composer-role-play-setup")
         )
-        await user.click(
-          await screen.findByRole("button", { name: "Apply Character setup" })
-        )
+        await user.click(await findApplyCharacterSetup())
         await screen.findByText("Apply failed")
         expect(nativeSetupFixture.actor).not.toHaveBeenCalled()
         expect(sceneBucket.get).toHaveBeenCalledTimes(
@@ -2665,9 +2660,7 @@ describe("PlaygroundForm role-play starter", () => {
         await user.click(
           screen.getByTestId("composer-role-play-setup")
         )
-        await user.click(
-          await screen.findByRole("button", { name: "Apply Character setup" })
-        )
+        await user.click(await findApplyCharacterSetup())
         await waitFor(() =>
           expect(
             nativeSetupFixture.actor.mock.calls.length +
@@ -2783,9 +2776,7 @@ describe("PlaygroundForm role-play starter", () => {
         await user.click(
           screen.getByTestId("composer-role-play-setup")
         )
-        await user.click(
-          await screen.findByRole("button", { name: "Apply Character setup" })
-        )
+        await user.click(await findApplyCharacterSetup())
         await screen.findByText("Apply failed")
         expect(armed).toBe(false)
         expect(replacement).toBeDefined()
@@ -3224,9 +3215,7 @@ describe("PlaygroundForm role-play starter", () => {
         await user.click(
           screen.getByTestId("composer-role-play-setup")
         )
-        await user.click(
-          await screen.findByRole("button", { name: "Apply Character setup" })
-        )
+        await user.click(await findApplyCharacterSetup())
         let accepted: boolean | void
         await act(async () => {
           accepted = await nativeSetupFixture.selectionApply
@@ -3993,9 +3982,7 @@ describe("PlaygroundForm role-play starter", () => {
         await user.click(
           screen.getByTestId("composer-role-play-setup")
         )
-        await user.click(
-          await screen.findByRole("button", { name: "Apply Character setup" })
-        )
+        await user.click(await findApplyCharacterSetup())
         let accepted: boolean | void
         await act(async () => {
           accepted = await nativeSetupFixture.selectionApply
@@ -5946,9 +5933,7 @@ describe("PlaygroundForm role-play starter", () => {
       await user.click(
         screen.getByTestId("composer-role-play-setup")
       )
-      await user.click(
-        await screen.findByRole("button", { name: "Apply Character setup" })
-      )
+      await user.click(await findApplyCharacterSetup())
       await screen.findByText(outcome === "accepted" ? "Applied" : "Apply failed")
       window.removeEventListener("tldw:chat-route-replacement", listener)
       expect(events).toEqual(
@@ -5980,7 +5965,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       await user.click(screen.getByTestId("composer-role-play-setup"))
-      await user.click(await screen.findByRole("button", { name: "Apply Character setup" }))
+      await user.click(await findApplyCharacterSetup())
       await screen.findByText("Applied")
       expect(events).toEqual([{ detail: expect.objectContaining({ href: window.location.href,
         characterId: "char-new", serverChatId: "saved-source", historyId: "saved-history" }),
@@ -6406,9 +6391,7 @@ describe("PlaygroundForm role-play starter", () => {
       await user.click(
         screen.getByTestId("composer-role-play-setup")
       )
-      await user.click(
-        await screen.findByRole("button", { name: "Apply Character setup" })
-      )
+      await user.click(await findApplyCharacterSetup())
       await screen.findByText(blocked ? "Apply failed" : "Applied")
       expect(reset).toHaveBeenCalledTimes(blocked ? 0 : 1)
       expect(source.setHistoryId).toHaveBeenCalledTimes(blocked ? 0 : 1)
@@ -6451,7 +6434,7 @@ describe("PlaygroundForm role-play starter", () => {
       const user = userEvent.setup()
       render(<PlaygroundForm droppedFiles={[]} />)
       await user.click(screen.getByTestId("composer-role-play-setup"))
-      await user.click(await screen.findByRole("button", { name: "Apply Character setup" }))
+      await user.click(await findApplyCharacterSetup())
       await screen.findByText("Applied")
       expect(reset).toHaveBeenCalledOnce()
       expect(modelStore.getState().topK).toBeUndefined()
@@ -6495,9 +6478,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
     await user.click(screen.getByTestId("composer-role-play-setup"))
-    await user.click(
-      await screen.findByRole("button", { name: "Apply Character setup" })
-    )
+    await user.click(await findApplyCharacterSetup())
     await waitFor(() =>
       expect(
         change === "option during preparation"
@@ -6547,9 +6528,7 @@ describe("PlaygroundForm role-play starter", () => {
       await user.click(
         screen.getByTestId("composer-role-play-setup")
       )
-      await user.click(
-        await screen.findByRole("button", { name: "Apply Character setup" })
-      )
+      await user.click(await findApplyCharacterSetup())
       await waitFor(() =>
         expect(selectedAssistantMock.setSelectedAssistant).toHaveBeenCalledOnce()
       )
@@ -7788,7 +7767,8 @@ describe("Character & scene through the real form", () => {
       await user.click(screen.getByTestId("composer-role-play-setup"))
       const sheet = await screen.findByTestId("role-play-setup-drawer")
       await user.click(await within(sheet).findByTestId("character-select"))
-      const ada = await screen.findByRole("button", { name: "Ada" })
+      const menu = await screen.findByTestId("assistant-select-menu")
+      const ada = within(menu).getByRole("button", { name: "Ada" })
       expect(ada).toHaveAccessibleDescription("Starts a new chat")
       await user.click(ada)
       // Opened from its row, the sheet stages the pick until Apply.
@@ -7835,7 +7815,8 @@ describe("Character & scene through the real form", () => {
         )
       )
       await screen.findByTestId("role-play-setup-drawer")
-      const ada = await screen.findByRole("button", { name: "Ada" })
+      const menu = await screen.findByTestId("assistant-select-menu")
+      const ada = within(menu).getByRole("button", { name: "Ada" })
       await user.click(ada)
       await waitFor(() => expect(route).toHaveBeenCalledOnce())
       expect((route.mock.calls[0][0] as CustomEvent<ChatRouteReplacementDetail>).detail).toMatchObject({

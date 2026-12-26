@@ -1084,3 +1084,17 @@ TASK13458/all ten remain In Progress. Next finite roots are13549 startup Retry/t
 
 
 TASK13568 bounded unit committed at 4bf36314c7410260b0d0cf20dd726d12661293c3. All four stages complete; only its own plan retires, archived at `/private/tmp/IMPLEMENTATION_PLAN_chat_recovery_ack_focus_13568_completed.md`. Native Help exits replay an already completed Basics guide; real-library tests qualify fresh completion semantics. TASK13458/all ten and the finite D7/settings/roleplay/journey gates remain In Progress.
+
+### Conversation setup and saved lore verification, 2026-12-19
+
+TASK-13456.2 and TASK-13456.3 use the existing owner selection and settings records under [ADR-049](../ADR/049-chat-history-selection-ownership.md) and [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md). No new ADR is required. This is the scope map for the shared drawer and startup preview.
+
+| Control | Scope and timing | What confirms the change |
+| --- | --- | --- |
+| Character or persona | Staged in the drawer. Apply may select a different conversation. A persona used as an assistant keeps that identity. | The selection producer acknowledges the destination under its original account and view. A character-library edit requires its own action. |
+| Scene | Apply writes to local storage for the selected conversation. Cancel discards unapplied edits. | A successful write returns the exact stored record. A separate activation updates the current view. When only activation fails, a retry reads and matches that record before publishing. A later edit requires review. |
+| Instructions and sampling | The Instructions editor handles the conversation prompt. The full Chat client uses the chat-level setting keys. The provider-model default editor retains its own scope. | The settings and model operations retain their own acknowledgements. A Scene receipt cannot prove a provider change or a saved prompt change. |
+| Saved setup | Save creates a named local preset. Preview stages a choice. Apply requires a current destination and runs each outstanding operation once. | The editor retains the accepted settings when the Scene write needs a retry. Cancel cannot undo an acknowledged write. |
+| Saved lore | Check saved lore is an explicit, read-only request from the expanded request preview in an owned, global saved character conversation. | The server must identify the saved-lore contract, conversation and history. A match applies to the stored history only. An unsent draft, independent pinned sources, and actual next-turn injection remain unconfirmed. |
+
+The client compares the `saved_native_lore_fences` returned from the same snapshot as the preview against its captured conversation, history and settings revisions. The `test_saved_lore_preview_http_boundary` cases cover both database engines. Warning text is informational. An earlier server without the revision fields cannot confirm a result. A generic preview, a stale view, or an unsupported response cannot establish a match. Only match status is rendered. The returned lore text stays out of the visible summary. The check does not modify the live character, the transcript or the next request.

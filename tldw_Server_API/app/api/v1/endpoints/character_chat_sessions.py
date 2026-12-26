@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache, partial
@@ -36,7 +36,7 @@ from fastapi import (
     Response,
     status,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
@@ -6351,7 +6351,8 @@ def _saved_native_lore_preview(
                 "selection_revision": 1,
                 "cursor": {"kind": "after_message", "message_id": tail} if tail else {"kind": "empty"},
             }
-            resolved = resolve_history_selection(snapshot_to_wire(snapshot), view, "send", "")
+            captured = snapshot_to_wire(snapshot)
+            resolved = resolve_history_selection(captured, view, "send", "")
             if resolved["status"] != "ready":
                 raise HistorySelectionError(resolved["code"])
             if len(resolved["rows"]) != len(snapshot.nodes) or len(snapshot.nodes) > body.limit:
@@ -6438,6 +6439,7 @@ def _saved_native_lore_preview(
         "budget_status": "caution" if bounded != text else "ok",
         "message_tokens_estimated": sum(_estimate_tokens(message["content"]) for message in messages),
         "message_count": len(messages),
+        "saved_native_lore_fences": captured["fences"],
         "warnings": ["Saved native lore only; other prompt sections are not included."],
         "conflicts": None,
         "examples": [],
@@ -6790,6 +6792,131 @@ def _roleplay_nonstream_text(result: Any) -> str | None:
     return result if isinstance(result, str) and result.strip() else None
 
 
+def _confirmed_roleplay_receipt(
+    receipt: Any, *, chat_id: str, generation: dict[str, Any], content: str
+) -> CharacterChatCompletionV2Response:
+    """Accept only the acknowledgement for this reply and the exact next history revision."""
+    expected = generation["expected"]
+    post_fence = {
+        **expected,
+        "history_version": expected["history_version"] + 1,
+        "tail": {"message_id": generation["assistant_message_id"], "message_version": 1},
+    }
+    result = CharacterChatCompletionV2Response.model_validate(receipt, strict=True)
+    detail = result.tldw_roleplay_resume_v1
+    if (
+        not result.saved
+        or result.chat_id != chat_id
+        or result.assistant_message_id != generation["assistant_message_id"]
+        or result.user_message_id != generation["input_message_id"]
+        or result.assistant_content != content
+        or detail is None
+        or detail.model_dump(mode="json") != {
+            **generation,
+            "assistant_message_version": 1,
+            "fence": post_fence,
+            "unsaved_reason": None,
+        }
+    ):
+        raise ValueError("Unconfirmed protected completion receipt")
+    return result
+
+
+def _roleplay_stream_response(
+    source: Any, *, owner: str, chat_id: str, generation: dict[str, Any],
+    authority: dict[str, str], runtime: ProviderCredentialRuntime, credentials: Any,
+    cleanup_claimed: threading.Event,
+) -> StreamingResponse:
+    """Forward only text from the provider. Only this server may emit a persistence proof."""
+    from tldw_Server_API.app.core.Character_Chat.roleplay_stream_grant import content_digest, issue_grant
+
+    resources: dict[str, Any] = {}
+    success = {"successful": False}
+    cleanup = _build_character_stream_cleanup(
+        runtime=runtime, credentials=credentials, source=source, resource_holder=resources,
+        success_state=success, cleanup_claimed=cleanup_claimed,
+    )
+
+    async def events() -> AsyncIterator[str]:
+        """Close the iterator and credential runtime even after a disconnect."""
+        try:
+            yield sse_data({"tldw_roleplay_resume_v1": generation})
+            pieces: list[str] = []
+            stopped = False
+            size = count = 0
+            async for chunk in _iterate_character_provider_stream(
+                source, resource_holder=resources, success_state=success,
+                on_abandoned=partial(cleanup, after_release=True), cleanup_claimed=cleanup_claimed,
+            ):
+                count += 1
+                if isinstance(chunk, (bytes, bytearray)):
+                    chunk = chunk.decode("utf-8")
+                raw = chunk if isinstance(chunk, str) else json.dumps(chunk)
+                size += len(raw.encode())
+                if count > _constants.MAX_STREAMING_CHUNKS or size > _constants.MAX_STREAMING_BYTES:
+                    raise ValueError("Stream limit exceeded")
+                frame = raw.strip()
+                if not frame or frame.startswith(":"):
+                    continue
+                data = frame.removeprefix("data:").strip()
+                if data == "[DONE]":
+                    # Adapters synthesize this delimiter even on early EOF.
+                    # Only the provider's successful finish authorizes a save.
+                    break
+                payload = json.loads(data) if isinstance(chunk, str) else chunk
+                if not isinstance(payload, dict) or normalize_provider_stream_error(payload) is not None:
+                    raise ValueError("Invalid provider frame")
+                if is_empty_choices_usage_chunk(payload):
+                    continue
+                choices = payload.get("choices")
+                if not isinstance(choices, list) or len(choices) != 1 or stopped:
+                    raise ValueError("Expected one assistant response")
+                choice = choices[0]
+                delta = choice.get("delta") or {}
+                if (
+                    choice.get("index", 0) != 0
+                    or choice.get("finish_reason") not in (None, "stop")
+                    or delta.get("tool_calls") or delta.get("function_call") or delta.get("refusal")
+                    or delta.get("role", "assistant") != "assistant"
+                ):
+                    raise ValueError("Incomplete assistant response")
+                stopped = choice.get("finish_reason") == "stop"
+                text = delta.get("content")
+                if text is not None and not isinstance(text, str):
+                    raise ValueError("Invalid assistant text")
+                if text:
+                    pieces.append(text)
+                    yield sse_data({"choices": [{"delta": {"content": text}}]})
+            completion = resolve_character_emote_completion("".join(pieces))
+            content = completion.clean_text
+            if not stopped or not content.strip() or len(content) > MAX_PERSIST_CONTENT_LENGTH:
+                raise ValueError("No complete assistant reply")
+            grant = issue_grant(
+                owner=owner, chat_id=chat_id, generation=generation, content=content,
+                authority=authority, events=[event.model_dump(mode="json") for event in completion.emote_events],
+            )
+            success["successful"] = True
+            yield sse_data({"persist": {
+                "user_message_id": generation["input_message_id"],
+                "assistant_message_id": generation["assistant_message_id"],
+                "assistant_content": content,
+                "tldw_roleplay_resume_v1": {
+                    "generation": generation, "content_sha256": content_digest(content), "grant": grant,
+                },
+            }})
+        except Exception as exc:  # noqa: BLE001 - never forward provider errors or authorize a partial reply
+            logger.warning("Protected Resume stream incomplete error_type={}", type(exc).__name__)
+            yield sse_data({"saved": False, "code": "stream_incomplete"})
+        finally:
+            await cleanup()
+        yield sse_done()
+
+    return StreamingResponse(
+        events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"},
+        background=BackgroundTask(cleanup),
+    )
+
+
 async def _complete_roleplay_resume(
     chat_id: str,
     body: CharacterChatCompletionV2Request,
@@ -6797,7 +6924,7 @@ async def _complete_roleplay_resume(
     current_user: User,
     http_request: Request | None,
     http_response: Response | None,
-) -> CharacterChatCompletionV2Response:
+) -> CharacterChatCompletionV2Response | StreamingResponse:
     """Dispatch saved behavior, then retain the reply even when its commit is refused."""
     from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
         RoleplayResumeConflictError,
@@ -6809,6 +6936,12 @@ async def _complete_roleplay_resume(
         ProviderCallPolicy,
     )
 
+    streaming = bool(body.stream)
+    if streaming:
+        from tldw_Server_API.app.core.Character_Chat.roleplay_stream_grant import signing_keys
+
+        if not signing_keys():
+            raise HTTPException(status_code=422, detail={"code": "stream_persist_unavailable"})
     contract = body.tldw_roleplay_resume_v1.model_dump(mode="json")
     try:
         prepared = await run_in_threadpool(
@@ -6843,7 +6976,7 @@ async def _complete_roleplay_resume(
                     prepared["context"]["guardrail_messages"],
                     world_book_text=prepared["context"]["world_book_text"],
                 ),
-                request_options={"max_tokens": None, "streaming": False},
+                request_options={"max_tokens": None, "streaming": streaming},
                 config=guardrail_config,
             )
             if decision.action == "block":
@@ -6894,14 +7027,14 @@ async def _complete_roleplay_resume(
                 **provider_arguments,
                 api_key=credentials.api_key,
                 call_policy=ProviderCallPolicy(
-                    allow_streaming=False,
+                    allow_streaming=streaming,
                     allow_tools=False,
                     allow_response_format=False,
                     allow_sampling_modifiers=False,
                     candidate_count=1,
                 ),
                 model=model,
-                streaming=False,
+                streaming=streaming,
                 user_identifier=str(current_user.id),
                 app_config=credentials.app_config,
                 credentials_resolved=credentials.credentials_resolved,
@@ -6912,6 +7045,16 @@ async def _complete_roleplay_resume(
             provider_credentials=credentials,
             credential_runtime_cleanup_claimed=cleanup_claimed,
         )
+        if streaming:
+            if not _is_character_lazy_stream(result):
+                raise HTTPException(status_code=502, detail={"code": "stream_unavailable"})
+            stream = _roleplay_stream_response(
+                result, owner=str(current_user.id), chat_id=chat_id, generation=contract,
+                authority=prepared["history_authority"], runtime=runtime, credentials=credentials,
+                cleanup_claimed=cleanup_claimed,
+            )
+            runtime = None  # The response now owns the iterator and credential runtime.
+            return stream
         if _is_character_lazy_stream(result):
             await _close_character_provider_stream(result, owned_cleanup=True)
         completion = resolve_character_emote_completion(_roleplay_nonstream_text(result) or "")
@@ -6948,6 +7091,9 @@ async def _complete_roleplay_resume(
                         emote_events=completion.emote_events,
                     )
                 )
+                confirmed = _confirmed_roleplay_receipt(
+                    receipt, chat_id=chat_id, generation=contract, content=content
+                )
             except RoleplayResumeConflictError as exc:
                 unsaved_reason = exc.code
             except HTTPException as exc:
@@ -6958,14 +7104,34 @@ async def _complete_roleplay_resume(
                 *_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS,
             ) as exc:
                 logger.warning(
-                    "Roleplay reply persistence failed error_type={}",
+                    "Roleplay reply acknowledgement unavailable error_type={}",
                     type(exc).__name__,
                 )
+                # A failed response does not prove a rollback. Read the original
+                # owner-bound receipt under the history lock without re-dispatch.
+                try:
+                    observed = await run_in_threadpool(
+                        db.conversation_resume_store.prepare_roleplay_resume_generation,
+                        chat_id,
+                        contract,
+                        owner_client_id=str(current_user.id),
+                    )
+                    if "completed" in observed:
+                        recovered = _confirmed_roleplay_receipt(
+                            observed["completed"], chat_id=chat_id, generation=contract, content=content
+                        )
+                        if http_response is not None:
+                            http_response.headers["Idempotency-Replayed"] = "true"
+                        return recovered
+                except (BackendDatabaseError, NotFoundError, *_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS) as read_error:
+                    raise HTTPException(
+                        status_code=503, detail={"saved": None, "code": "persistence_unknown"}
+                    ) from read_error
                 unsaved_reason = "persistence_unavailable"
             else:
                 if http_response is not None:
                     http_response.headers["Idempotency-Replayed"] = "true" if replayed else "false"
-                return CharacterChatCompletionV2Response.model_validate(receipt)
+                return confirmed
         context = prepared["context"]
         return CharacterChatCompletionV2Response.model_validate(
             {
@@ -9357,9 +9523,78 @@ async def export_chat_history(
 # ========================================================================
 
 
+async def _persist_roleplay_resume_stream(
+    chat_id: str, body: CharacterChatStreamPersistRequest, db: CharactersRAGDB,
+    current_user: User,
+) -> JSONResponse:
+    """Verify the exact reply first, then reuse the non-streaming owner lock and generation CAS."""
+    from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import RoleplayResumeConflictError
+    from tldw_Server_API.app.core.Character_Chat.roleplay_resume_prompt import prepare_roleplay_resume
+    from tldw_Server_API.app.core.Character_Chat.roleplay_stream_grant import GrantDenied, content_digest, verify_grant
+
+    proof = body.tldw_roleplay_resume_v1
+    if proof is None:
+        raise HTTPException(status_code=422, detail="Missing protected persist request")
+    owner = str(current_user.id)
+    generation = proof.generation.model_dump(mode="json")
+    content = body.assistant_content
+    try:
+        if proof.content_sha256 != content_digest(content):
+            raise GrantDenied
+        authority, events = verify_grant(
+            proof.grant, owner=owner, chat_id=chat_id, generation=generation, content=content,
+        )
+    except GrantDenied as exc:
+        raise HTTPException(status_code=403, detail={"saved": False, "code": "invalid_persist_grant"}) from exc
+
+    def validate_persist(count: int) -> None:
+        if _active_chat_sync_service(current_user, ConversationScopeParams()) is not None:
+            raise RoleplayResumeConflictError("resume_sync_unsupported")
+        get_character_rate_limiter().validate_message_limit(chat_id, count)
+
+    try:
+        prepared = await run_in_threadpool(prepare_roleplay_resume, db, chat_id, generation, owner_client_id=owner)
+        if "completed" in prepared:
+            receipt, replayed = prepared["completed"], True
+            if receipt["assistant_content"] != content:
+                raise RoleplayResumeConflictError("idempotency_conflict")
+        else:
+            if prepared["history_authority"] != authority:
+                raise RoleplayResumeConflictError("history_fence_changed")
+            receipt, replayed = await await_owned_worker(
+                run_in_threadpool(
+                    db.conversation_resume_store.commit_roleplay_resume_generation,
+                    chat_id, prepared, content, owner_client_id=owner, validate_message_count=validate_persist,
+                    emote_events=[CharacterEmoteEvent.model_validate(event) for event in events],
+                )
+            )
+        confirmed = _confirmed_roleplay_receipt(receipt, chat_id=chat_id, generation=generation, content=content)
+    except RoleplayResumeConflictError as exc:
+        code = exc.code
+        if code in {"history_fence_changed", "snapshot_changed", "settings_changed"}:
+            code = "generation_fence_changed"
+        raise HTTPException(status_code=409, detail={"saved": False, "code": code}) from exc
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        raise HTTPException(status_code=403, detail={"saved": False, "code": "message_limit_reached"}) from exc
+    except (BackendDatabaseError, NotFoundError, *_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS) as exc:
+        logger.warning("Protected Resume persistence unavailable error_type={}", type(exc).__name__)
+        raise HTTPException(status_code=503, detail={"saved": None, "code": "persistence_unknown"}) from exc
+    result = CharacterChatStreamPersistResponse(
+        chat_id=confirmed.chat_id, user_message_id=confirmed.user_message_id,
+        assistant_message_id=confirmed.assistant_message_id, saved=confirmed.saved,
+    )
+    return JSONResponse(
+        content=result.model_dump(mode="json"),
+        headers={"Idempotency-Replayed": "true" if replayed else "false", "Cache-Control": "no-store"},
+    )
+
+
 @router.post(
     "/{chat_id}/completions/persist",
     response_model=CharacterChatStreamPersistResponse,
+    response_model_exclude_unset=True,
     summary="Persist streamed assistant content",
     description=(
         "Persist an assistant message after a streamed completion. "
@@ -9374,6 +9609,9 @@ async def persist_streamed_assistant_message(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    if body.tldw_roleplay_resume_v1 is not None:
+        _reject_session_workspace_scope(request)
+        return await _persist_roleplay_resume_stream(chat_id, body, db, current_user)
     try:
         conversation = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(conversation, current_user.id, chat_id)
