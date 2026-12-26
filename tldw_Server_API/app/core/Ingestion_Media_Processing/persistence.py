@@ -3204,8 +3204,8 @@ async def add_media_orchestrate(
                     total_uploaded_bytes = 0
                     for pf in saved_files_info:
                         try:
-                            # Use filesystem Path (not FastAPI's Path) to compute size.
-                            total_uploaded_bytes += FilePath(str(pf["path"]).strip()).stat().st_size
+                            admitted = pf.get("original_path") or pf["path"]
+                            total_uploaded_bytes += FilePath(admitted).stat().st_size
                         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
                             pass
                     if total_uploaded_bytes > 0:
@@ -3522,8 +3522,7 @@ async def add_media_orchestrate(
                     else:
                         results.append(result)
 
-            # --- 6a. Store Original Files if Requested ---
-            # A retained upload is registered in the normal native file reader for every supported input type.
+            # Retain the original upload across media types, keyed by its unique staging path.
             if form_data.keep_original_file:
                 try:
                     from tldw_Server_API.app.core.Storage import get_storage_backend
@@ -3531,6 +3530,7 @@ async def add_media_orchestrate(
                     storage = get_storage_backend()
                     user_id_str = str(current_user.id) if hasattr(current_user, "id") else "anonymous"
 
+                    originals = {str(pf["path"]): pf["original_path"] for pf in saved_files_info if pf.get("original_path")}
                     for result in results:
                         if str(result.get("status")).lower() not in {"success", "warning"} or not result.get("db_id"):
                             continue
@@ -3552,11 +3552,8 @@ async def add_media_orchestrate(
                                 continue
                             source_path = candidates[0]
 
-                        # Check if the source file exists and is within temp_dir
-                        safe_source = resolve_safe_local_path(
-                            FilePath(source_path),
-                            temp_dir_path,
-                        )
+                        uploaded = originals.get(str(source_path), source_path)
+                        safe_source = resolve_safe_local_path(FilePath(uploaded), temp_dir_path)
                         if safe_source is None:
                             logger.warning(
                                 "Original file path rejected outside temp dir: {}",
@@ -3580,7 +3577,11 @@ async def add_media_orchestrate(
                                 item["original_filename"] for item in saved_files_info if str(item["path"]) == source_path
                             )
                             original_filename = FilePath(str(upload_name).replace("\\", "/")).name
-                            if form_data.media_type == "pdf":
+                            if source_path in originals:
+                                # The retained bytes predate HTML/XML sanitization.
+                                # Keep that original a binary download.
+                                mime_type = "application/octet-stream"
+                            elif form_data.media_type == "pdf":
                                 mime_type = "application/pdf"
                             else:
                                 mime_type = mimetypes.guess_type(original_filename)[0] or "application/octet-stream"
