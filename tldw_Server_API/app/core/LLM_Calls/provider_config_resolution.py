@@ -130,6 +130,7 @@ _KNOWN_API_KEY_PLACEHOLDERS = {
 _KNOWN_CONFIG_PLACEHOLDERS = {
     "CHANGE_ME",
     "CHANGEME",
+    "PLACEHOLDER",
     "REPLACE_ME",
     "REPLACEME",
     "YOUR_API_KEY",
@@ -267,6 +268,25 @@ def resolve_provider_endpoint_url(
     return provider_config_value(config_parser, section_name, endpoint_field)
 
 
+def valid_provider_model_value(value: str | None) -> str | None:
+    """Return a model config value only when at least one comma-delimited token is valid."""
+    trimmed = valid_provider_config_value(value)
+    if not trimmed:
+        return None
+    if not any(valid_provider_config_value(part) for part in trimmed.split(",")):
+        return None
+    return trimmed
+
+
+def _first_env_provider_model_value(env_keys: tuple[str, ...]) -> str | None:
+    """Return the first env model list containing at least one valid model token."""
+    for env_key in env_keys:
+        value = valid_provider_model_value(os.getenv(env_key))
+        if value:
+            return value
+    return None
+
+
 def resolve_provider_model_value(
     provider_name: str,
     config_parser: ConfigParser,
@@ -276,14 +296,16 @@ def resolve_provider_model_value(
     """Resolve the configured model list for a provider."""
     custom_number = custom_openai_provider_number(provider_name)
     if custom_number is not None:
-        env_model = first_env_provider_value(custom_openai_model_env_keys(custom_number))
+        env_model = _first_env_provider_model_value(custom_openai_model_env_keys(custom_number))
         if env_model:
             return env_model
     if provider_name == "mlx":
-        env_model = first_env_provider_value(("MLX_MODEL_PATH",))
+        env_model = _first_env_provider_model_value(("MLX_MODEL_PATH",))
         if env_model:
             return env_model
-    return provider_config_value(config_parser, section_name, model_field)
+    return valid_provider_model_value(
+        provider_config_value(config_parser, section_name, model_field)
+    )
 
 
 def resolve_provider_api_key_value(

@@ -249,6 +249,7 @@ class LlamaCppSupervisor:
                 except LlamaCppProfileNotFoundError:
                     await runner.stop()
                     self._runners.pop(profile_id, None)
+                    await self._cleanup_dead_snapshot_launches()
                     raise
                 except LlamaCppProfileConflictError:
                     logger.debug(
@@ -287,9 +288,6 @@ class LlamaCppSupervisor:
 
     async def resume_profile(self, profile_id: str) -> LlamaCppRuntime:
         async with self._lock_for(profile_id):
-            self._guard_snapshots(profile_id)
-            await self._store_update(profile_id, {"enabled": True})
-            self._paused.discard(profile_id)
             return await self._start_profile_unlocked(profile_id)
 
     def list_runtimes(self, profiles: list[LlamaCppProfile] | None = None) -> list[LlamaCppRuntime]:

@@ -803,7 +803,7 @@ async def openai_stream_to_anthropic(
                     return
                 # Complete inline counts are authoritative. Avoid exhausting the source
                 # before the caller has processed this terminal and marked credentials.
-                if usage is not None and "prompt_tokens" in usage and "completion_tokens" in usage:
+                if usage is not None and usage.get("prompt_tokens") is not None and usage.get("completion_tokens") is not None:
                     break
 
         if stop_reason is None or tool_events is None:

@@ -33,6 +33,7 @@ Remediate 17 live retroactive code-review Important findings across 8 Local LLM,
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (825ab645) fixed all 3 Important + 3 Minor items: anthropic_messages.py:806 nullable-usage break guard, provider_config_resolution.py + service_capabilities.py empty-comma-token and PLACEHOLDER parity, llamacpp_config_service.py NUL-byte ValueError + probe finally cleanup, llamacpp_supervisor_service.py snapshot cleanup + redundant update removal, strengthened regression tests (131/131 pytest passed).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -43,10 +44,10 @@ Remediated 17 Important retro findings across 8 Local LLM, MLX, LlamaCpp, and LL
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

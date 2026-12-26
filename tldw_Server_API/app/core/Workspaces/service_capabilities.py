@@ -473,6 +473,9 @@ def _callable_name(callable_obj: Any) -> str:
 
 def _detect_configured_llm_providers() -> list[str]:
     from tldw_Server_API.app.core.config import load_comprehensive_config
+    from tldw_Server_API.app.core.LLM_Calls.provider_config_resolution import (
+        resolve_provider_model_value,
+    )
 
     config_parser = load_comprehensive_config()
     configured: list[str] = []
@@ -496,9 +499,11 @@ def _detect_configured_llm_providers() -> list[str]:
         ):
             configured.append(provider_name)
             continue
-        if model_field and (
-            (provider_name == "mlx" and _valid_config_value(os.getenv("MLX_MODEL_PATH")))
-            or _valid_config_value(_config_option(config_parser, section_name, model_field))
+        if model_field and resolve_provider_model_value(
+            provider_name,
+            config_parser,
+            section_name,
+            model_field,
         ):
             configured.append(provider_name)
     return configured

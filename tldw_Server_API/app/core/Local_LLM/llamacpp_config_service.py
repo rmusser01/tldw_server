@@ -168,7 +168,7 @@ def validate_binary(
         exists = path.exists()
         executable = path.is_file() and os.access(path, os.X_OK)
         resolved = path.resolve() if exists else None
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return {
             "valid": False,
             "exists": False,
@@ -355,7 +355,16 @@ def _terminate_probe_process(proc: subprocess.Popen[bytes]) -> None:
         proc.kill()
 
 
+def _probe_still_running(proc: Any) -> bool:
+    poll = getattr(proc, "poll", None)
+    if callable(poll):
+        return poll() is None
+    return getattr(proc, "returncode", None) is None
+
+
 def _read_bounded_pipe(stream: Any, limit: int, chunks: list[bytes]) -> None:
+    if stream is None:
+        return
     remaining = limit
     try:
         while True:
@@ -406,22 +415,39 @@ def _probe_binary(path: Path, flag: str, deadline: float, warnings: list[str]) -
         args=(proc.stderr, _PROBE_MAX_CAPTURE_BYTES, stderr_chunks),
         daemon=True,
     )
-    t_out.start()
-    t_err.start()
+    timed_out = False
     try:
-        proc.wait(timeout=max(0.01, deadline - time.monotonic()))
-    except subprocess.TimeoutExpired:
-        _terminate_probe_process(proc)
+        t_out.start()
+        t_err.start()
         try:
-            proc.wait(timeout=1.0)
+            proc.wait(timeout=max(0.01, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            pass
-        t_out.join(timeout=0.5)
-        t_err.join(timeout=0.5)
-        warnings.append(f"Binary '{path.name}' timed out while probing {flag}.")
-        return None
-    t_out.join(timeout=1.0)
-    t_err.join(timeout=1.0)
+            timed_out = True
+            _terminate_probe_process(proc)
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+            t_out.join(timeout=0.5)
+            t_err.join(timeout=0.5)
+            warnings.append(f"Binary '{path.name}' timed out while probing {flag}.")
+            return None
+        for reader in (t_out, t_err):
+            reader.join(timeout=max(0.05, min(1.0, deadline - time.monotonic())))
+        if t_out.is_alive() or t_err.is_alive():
+            _terminate_probe_process(proc)
+            t_out.join(timeout=0.2)
+            t_err.join(timeout=0.2)
+    finally:
+        if not timed_out and _probe_still_running(proc):
+            _terminate_probe_process(proc)
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+            for reader in (t_out, t_err):
+                if reader.is_alive():
+                    reader.join(timeout=0.2)
 
     stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace").strip()
     stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
@@ -527,5 +553,5 @@ def _matches_saved_or_active_executable(path: Path, llm_manager: Any | None) -> 
 def _resolve_for_compare(path: Path) -> str | None:
     try:
         return str(path.expanduser().resolve())
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return None
