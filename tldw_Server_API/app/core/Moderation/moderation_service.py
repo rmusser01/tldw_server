@@ -81,6 +81,7 @@ _WARNED_UNKNOWN_SURFACES: set[str] = set()
 
 
 _FileStamp = tuple[int, int, int, int]
+_RLOCK_TYPE = type(threading.RLock())
 
 
 def _policy_file_lock(path: str) -> FileLock:
@@ -622,11 +623,15 @@ class ModerationService:
         self._write_json_atomic(path, self._runtime_overrides_payload(overrides))
         return True
 
-    def _persist_user_overrides(self, overrides: dict[str, dict[str, object]]) -> bool:
-        path = getattr(self, "_user_overrides_path", None)
-        if not path:
+    def _persist_user_overrides(
+        self,
+        overrides: dict[str, dict[str, object]],
+        path: str | None = None,
+    ) -> bool:
+        target = path if path is not None else getattr(self, "_user_overrides_path", None)
+        if not target:
             return False
-        self._write_json_atomic(path, overrides)
+        self._write_json_atomic(target, overrides)
         return True
 
     def _save_runtime_overrides_file(self) -> None:
@@ -1054,11 +1059,11 @@ class ModerationService:
 
     def _get_write_lock(self, attr: str) -> threading.RLock:
         lock = self.__dict__.get(attr)
-        if isinstance(lock, type(self._lock)):
+        if isinstance(lock, _RLOCK_TYPE):
             return lock
         with self._lock:
             lock = self.__dict__.get(attr)
-            if not isinstance(lock, type(self._lock)):
+            if not isinstance(lock, _RLOCK_TYPE):
                 lock = threading.RLock()
                 setattr(self, attr, lock)
             return lock
@@ -1066,21 +1071,21 @@ class ModerationService:
     def _edit_user_override(self, key: str, value: dict[str, object] | None) -> dict[str, object]:
         """Serialize read, merge and replacement on a stable sibling lock file."""
         with self._get_write_lock("_user_overrides_write_lock"):
-            with self._lock:
-                path = getattr(self, "_user_overrides_path", None)
-                if not path:
-                    updated = dict(self._user_overrides)
-                    if value is None:
-                        if key not in updated:
-                            return {"ok": False, "persisted": False, "error": "not found"}
-                        del updated[key]
-                    else:
-                        updated[key] = value
-                    self._user_overrides = updated
-                    self._users_source = None
-                    self._users_stamp = None
-                    return {"ok": True, "persisted": False}
             try:
+                with self._lock:
+                    path = getattr(self, "_user_overrides_path", None)
+                    if not path:
+                        updated = dict(self._user_overrides)
+                        if value is None:
+                            if key not in updated:
+                                return {"ok": False, "persisted": False, "error": "not found"}
+                            del updated[key]
+                        else:
+                            updated[key] = value
+                        self._user_overrides = updated
+                        self._users_source = None
+                        self._users_stamp = None
+                        return {"ok": True, "persisted": False}
                 with _policy_file_lock(path):
                     updated = self._read_user_overrides(path, for_edit=True)
                     if value is None:
@@ -1089,13 +1094,13 @@ class ModerationService:
                         del updated[key]
                     else:
                         updated[key] = value
-                    self._persist_user_overrides(updated)
+                    self._persist_user_overrides(updated, path=path)
                     stamp = _file_stamp(path)
-                with self._lock:
-                    if getattr(self, "_user_overrides_path", None) == path:
-                        self._user_overrides = updated
-                        self._users_source = path
-                        self._users_stamp = stamp
+                    with self._lock:
+                        if getattr(self, "_user_overrides_path", None) == path:
+                            self._user_overrides = updated
+                            self._users_source = path
+                            self._users_stamp = stamp
                 if value is not None:
                     return {"ok": True, "persisted": True, "override": dict(value)}
                 return {"ok": True, "persisted": True}

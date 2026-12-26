@@ -12,6 +12,7 @@ pytestmark = pytest.mark.unit
 @pytest.fixture
 def isolated_yaml(monkeypatch, tmp_path):
     """Keep unrelated environment and INI overrides out of preset checks."""
+    monkeypatch.setattr(simplified_config, "_config", None)
     monkeypatch.setattr(simplified_config, "get_config_section", lambda section: {})
     monkeypatch.setattr(simplified_config, "_config_sources", {})
     monkeypatch.setenv("TLDW_CONFIG_DIR", str(tmp_path))

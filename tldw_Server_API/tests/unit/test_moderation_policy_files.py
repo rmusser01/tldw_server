@@ -256,3 +256,36 @@ def test_file_lock_wait_and_debounce_do_not_stall_evaluation_limits_or_policy_re
             release_lock.set()
             writer.join(timeout=5.0)
         assert override_result and override_result[0]["persisted"] is True
+
+    # 3. Debounce sleep inside _publish_blocklist must also not stall self._lock readers.
+    service._write_debounce_ms = 500
+    in_sleep = threading.Event()
+    release_sleep = threading.Event()
+
+    def _gated_sleep(_seconds: float) -> None:
+        in_sleep.set()
+        assert release_sleep.wait(timeout=5)
+
+    with patch.object(moderation.time, "sleep", _gated_sleep):
+        debounce_result: list[bool] = []
+        writer = threading.Thread(target=lambda: debounce_result.append(service.set_blocklist_lines(["debounced"])))
+        writer.start()
+        try:
+            assert in_sleep.wait(timeout=2)
+            reader_done = threading.Event()
+
+            def _read_during_debounce() -> None:
+                limits = service._evaluation_limits()
+                assert limits.max_scan_chars > 0
+                pol = service.get_effective_policy("alice", surface=None)
+                assert pol.enabled is False
+                reader_done.set()
+
+            reader = threading.Thread(target=_read_during_debounce)
+            reader.start()
+            assert reader_done.wait(timeout=1.0), "self._lock was stalled during blocklist debounce sleep"
+            reader.join(timeout=1.0)
+        finally:
+            release_sleep.set()
+            writer.join(timeout=5.0)
+        assert debounce_result == [True]

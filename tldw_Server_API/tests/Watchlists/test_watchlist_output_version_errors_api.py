@@ -94,14 +94,19 @@ def test_create_output_returns_409_when_version_range_exhausted(tmp_path: Path) 
         reset_managed_sqlite_backends(backends=backends)
 
 
+@pytest.mark.parametrize(
+    "error_message",
+    ["rls policy denied insert", "connection pool exhausted"],
+)
 def test_create_output_returns_structured_500_on_version_allocation_db_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    error_message: str,
 ) -> None:
     app, _wl_db, col_db, run_id, backends = _build_client(tmp_path)
     try:
         def _boom(_run_id: int) -> int:
-            raise DatabaseError("rls policy denied insert")
+            raise DatabaseError(error_message)
 
         monkeypatch.setattr(col_db, "allocate_watchlist_output_version", _boom)
         with TestClient(app, raise_server_exceptions=False) as client:
