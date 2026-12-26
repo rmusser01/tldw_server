@@ -1001,7 +1001,7 @@ async def test_distribution_service_resolves_git_source_to_exact_commit_and_dige
 
 
 @pytest.mark.asyncio
-async def test_distribution_service_checkout_git_source_uses_thread_offload(
+async def test_distribution_service_checkout_git_source_awaits_detached_branch(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -1011,27 +1011,14 @@ async def test_distribution_service_checkout_git_source_uses_thread_offload(
     )
 
     service = McpHubGovernancePackDistributionService(trust_service=_FakeGitTrustService())
-    calls: list[str] = []
+    calls: list[list[str]] = []
 
-    async def _fake_to_thread(func: Any, /, *args: Any, **kwargs: Any) -> Any:
-        calls.append(getattr(func, "__name__", "<anonymous>"))
-        return func(*args, **kwargs)
+    async def _fake_run(command: list[str], **kwargs: Any) -> SimpleNamespace:
+        calls.append(command)
+        return SimpleNamespace(stdout="abc123")
 
-    def _fake_checkout_sync(
-        *,
-        repo_url: str,
-        ref: str | None,
-        ref_kind: str,
-        checkout_root: Path,
-    ) -> str:
-        assert repo_url == "https://example.com/researcher-pack.git"
-        assert ref == "main"
-        assert ref_kind == "branch"
-        assert checkout_root == tmp_path / "checkout"
-        return "abc123"
-
-    monkeypatch.setattr(distribution_module.asyncio, "to_thread", _fake_to_thread)
-    monkeypatch.setattr(service, "_checkout_git_source_sync", _fake_checkout_sync)
+    monkeypatch.setattr(distribution_module, "_git_executable", lambda: "git")
+    monkeypatch.setattr(distribution_module, "_run_git", _fake_run)
 
     commit = await service._checkout_git_source(
         repo_url="https://example.com/researcher-pack.git",
@@ -1041,15 +1028,19 @@ async def test_distribution_service_checkout_git_source_uses_thread_offload(
     )
 
     assert commit == "abc123"
-    assert calls == ["_fake_checkout_sync"]
+    root = str(tmp_path / "checkout")
+    assert calls == [
+        ["git", "clone", "https://example.com/researcher-pack.git", root],
+        ["git", "-C", root, "checkout", "--detach", "origin/main"],
+        ["git", "-C", root, "rev-parse", "HEAD"],
+    ]
 
 
 @pytest.mark.asyncio
-async def test_distribution_service_verify_git_revision_uses_thread_offload(
+async def test_distribution_service_verify_git_revision_awaits_signature(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from tldw_Server_API.app.services import mcp_hub_governance_pack_distribution_service as distribution_module
     from tldw_Server_API.app.services.mcp_hub_governance_pack_distribution_service import (
         McpHubGovernancePackDistributionService,
     )
@@ -1059,11 +1050,7 @@ async def test_distribution_service_verify_git_revision_uses_thread_offload(
     )
     calls: list[str] = []
 
-    async def _fake_to_thread(func: Any, /, *args: Any, **kwargs: Any) -> Any:
-        calls.append(getattr(func, "__name__", "<anonymous>"))
-        return func(*args, **kwargs)
-
-    def _fake_verify_sync(
+    async def _fake_verify(
         *,
         checkout_root: Path,
         repo_url: str,
@@ -1072,6 +1059,7 @@ async def test_distribution_service_verify_git_revision_uses_thread_offload(
         commit: str,
         trusted_git_key_fingerprints: list[str] | None = None,
     ) -> dict[str, Any]:
+        calls.append("signature")
         assert checkout_root == tmp_path / "checkout"
         assert repo_url == "https://example.com/researcher-pack.git"
         assert ref == "v1.0.0"
@@ -1088,8 +1076,7 @@ async def test_distribution_service_verify_git_revision_uses_thread_offload(
             "warning_code": None,
         }
 
-    monkeypatch.setattr(distribution_module.asyncio, "to_thread", _fake_to_thread)
-    monkeypatch.setattr(service, "_verify_git_revision_sync", _fake_verify_sync)
+    monkeypatch.setattr(service, "_verify_git_signature", _fake_verify)
 
     verified = await service._verify_git_revision(
         checkout_root=tmp_path / "checkout",
@@ -1102,7 +1089,7 @@ async def test_distribution_service_verify_git_revision_uses_thread_offload(
 
     assert verified["verified"] is True
     assert verified["result_code"] == "verified_and_trusted"
-    assert calls == ["_fake_verify_sync"]
+    assert calls == ["signature"]
 
 
 @pytest.mark.asyncio
@@ -1128,7 +1115,7 @@ async def test_distribution_service_verify_git_revision_awaits_async_signer_trus
 
     service = McpHubGovernancePackDistributionService(trust_service=_Trust())
 
-    def _fake_verify_sync(**kwargs: Any) -> dict[str, Any]:
+    async def _fake_verify(**kwargs: Any) -> dict[str, Any]:
         assert kwargs["trusted_git_key_fingerprints"] == ["ABCD1234"]
         return {
             "verified": True,
@@ -1140,7 +1127,7 @@ async def test_distribution_service_verify_git_revision_awaits_async_signer_trus
             "warning_code": None,
         }
 
-    monkeypatch.setattr(service, "_verify_git_revision_sync", _fake_verify_sync)
+    monkeypatch.setattr(service, "_verify_git_signature", _fake_verify)
 
     result = await service._verify_git_revision(
         checkout_root=tmp_path / "checkout",
@@ -1156,7 +1143,8 @@ async def test_distribution_service_verify_git_revision_awaits_async_signer_trus
     assert result["signer_fingerprint"] == "ABCD1234"
 
 
-def test_distribution_service_verify_git_revision_sync_returns_structured_result_for_signed_tag(
+@pytest.mark.asyncio
+async def test_distribution_service_verify_git_signature_returns_structured_result_for_signed_tag(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -1169,7 +1157,7 @@ def test_distribution_service_verify_git_revision_sync_returns_structured_result
         trust_service=_FakeGitTrustService(trusted_git_key_fingerprints=["ABCD1234"])
     )
 
-    def _fake_run(command: list[str], **kwargs: Any) -> SimpleNamespace:
+    async def _fake_run(command: list[str], **kwargs: Any) -> SimpleNamespace:
         assert command[-4:] == ["verify-tag", "--raw", "--", "v1.0.0"]
         return SimpleNamespace(
             returncode=0,
@@ -1178,9 +1166,9 @@ def test_distribution_service_verify_git_revision_sync_returns_structured_result
         )
 
     monkeypatch.setattr(distribution_module, "_git_executable", lambda: "git")
-    monkeypatch.setattr(distribution_module.subprocess, "run", _fake_run)
+    monkeypatch.setattr(distribution_module, "_run_git", _fake_run)
 
-    result = service._verify_git_revision_sync(
+    result = await service._verify_git_signature(
         checkout_root=tmp_path / "checkout",
         repo_url="https://github.com/example/researcher-pack.git",
         ref="v1.0.0",
@@ -1198,7 +1186,8 @@ def test_distribution_service_verify_git_revision_sync_returns_structured_result
     assert result["warning_code"] is None
 
 
-def test_distribution_service_verify_git_revision_sync_returns_signature_invalid(
+@pytest.mark.asyncio
+async def test_distribution_service_verify_git_signature_returns_signature_invalid(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -1209,14 +1198,14 @@ def test_distribution_service_verify_git_revision_sync_returns_signature_invalid
 
     service = McpHubGovernancePackDistributionService(trust_service=_FakeGitTrustService())
 
-    def _fake_run(command: list[str], **kwargs: Any) -> SimpleNamespace:
+    async def _fake_run(command: list[str], **kwargs: Any) -> SimpleNamespace:
         assert command[-4:] == ["verify-commit", "--raw", "--", "abc123"]
         return SimpleNamespace(returncode=1, stdout="", stderr="gpg: BAD signature")
 
     monkeypatch.setattr(distribution_module, "_git_executable", lambda: "git")
-    monkeypatch.setattr(distribution_module.subprocess, "run", _fake_run)
+    monkeypatch.setattr(distribution_module, "_run_git", _fake_run)
 
-    result = service._verify_git_revision_sync(
+    result = await service._verify_git_signature(
         checkout_root=tmp_path / "checkout",
         repo_url="https://github.com/example/researcher-pack.git",
         ref=None,
@@ -1231,7 +1220,8 @@ def test_distribution_service_verify_git_revision_sync_returns_signature_invalid
     assert result["warning_code"] is None
 
 
-def test_distribution_service_verify_git_revision_sync_returns_signer_unknown_without_validsig(
+@pytest.mark.asyncio
+async def test_distribution_service_verify_git_signature_returns_signer_unknown_without_validsig(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -1244,7 +1234,7 @@ def test_distribution_service_verify_git_revision_sync_returns_signer_unknown_wi
         trust_service=_FakeGitTrustService(trusted_git_key_fingerprints=["ABCD1234"])
     )
 
-    def _fake_run(command: list[str], **kwargs: Any) -> SimpleNamespace:
+    async def _fake_run(command: list[str], **kwargs: Any) -> SimpleNamespace:
         return SimpleNamespace(
             returncode=0,
             stdout="",
@@ -1252,9 +1242,9 @@ def test_distribution_service_verify_git_revision_sync_returns_signer_unknown_wi
         )
 
     monkeypatch.setattr(distribution_module, "_git_executable", lambda: "git")
-    monkeypatch.setattr(distribution_module.subprocess, "run", _fake_run)
+    monkeypatch.setattr(distribution_module, "_run_git", _fake_run)
 
-    result = service._verify_git_revision_sync(
+    result = await service._verify_git_signature(
         checkout_root=tmp_path / "checkout",
         repo_url="https://github.com/example/researcher-pack.git",
         ref="v1.0.0",
@@ -1268,7 +1258,8 @@ def test_distribution_service_verify_git_revision_sync_returns_signer_unknown_wi
     assert result["warning_code"] is None
 
 
-def test_distribution_service_verify_git_revision_sync_reports_unsupported_signature_backend(
+@pytest.mark.asyncio
+async def test_distribution_service_verify_git_signature_reports_unsupported_signature_backend(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -1281,7 +1272,7 @@ def test_distribution_service_verify_git_revision_sync_reports_unsupported_signa
         trust_service=_FakeGitTrustService(trusted_git_key_fingerprints=["ABCD1234"])
     )
 
-    def _fake_run(command: list[str], **kwargs: Any) -> SimpleNamespace:
+    async def _fake_run(command: list[str], **kwargs: Any) -> SimpleNamespace:
         return SimpleNamespace(
             returncode=0,
             stdout='Good "git" signature for abc123 with ED25519 key SHA256:deadbeef',
@@ -1289,9 +1280,9 @@ def test_distribution_service_verify_git_revision_sync_reports_unsupported_signa
         )
 
     monkeypatch.setattr(distribution_module, "_git_executable", lambda: "git")
-    monkeypatch.setattr(distribution_module.subprocess, "run", _fake_run)
+    monkeypatch.setattr(distribution_module, "_run_git", _fake_run)
 
-    result = service._verify_git_revision_sync(
+    result = await service._verify_git_signature(
         checkout_root=tmp_path / "checkout",
         repo_url="https://github.com/example/researcher-pack.git",
         ref=None,

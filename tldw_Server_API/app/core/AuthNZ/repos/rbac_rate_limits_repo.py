@@ -113,38 +113,25 @@ async def role_limits(conn: Any, *, is_postgres: bool, user_id: int) -> list[dic
 # --- Enforcement (pool) ----------------------------------------------------------------
 
 
-async def effective_limits(db_pool: Any, user_id: Any, resource: str) -> tuple[Any, Any]:
-    """(user row, strictest role row) for ``resource``; each a row of (limit_per_min, burst) or None."""
-    if db_pool.pool:  # PostgreSQL
-        user_limit = await db_pool.fetchone(
-            "SELECT limit_per_min, burst FROM rbac_user_rate_limits WHERE user_id = $1 AND resource = $2",
-            user_id,
-            resource,
-        )
-        role_ids = await db_pool.fetchall(
-            "SELECT role_id FROM user_roles WHERE user_id = $1 AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)",
-            user_id,
-        )
-        role_limit = None
-        if role_ids:
-            role_limit = await db_pool.fetchone(
-                "SELECT MIN(limit_per_min) as limit_per_min, MIN(burst) as burst"
-                " FROM rbac_role_rate_limits WHERE role_id = ANY($1) AND resource = $2",
-                [r["role_id"] for r in role_ids],
-                resource,
-            )
-        return user_limit, role_limit
-    async with db_pool.acquire() as conn:
-        c1 = await conn.execute(
-            "SELECT limit_per_min, burst FROM rbac_user_rate_limits WHERE user_id = ? AND resource = ?",
-            (user_id, resource),
-        )
-        user_limit = await c1.fetchone()
-        c2 = await conn.execute(
-            "SELECT MIN(rl.limit_per_min), MIN(rl.burst) FROM rbac_role_rate_limits rl"
-            " JOIN user_roles ur ON ur.role_id = rl.role_id"
-            " WHERE ur.user_id = ? AND (ur.expires_at IS NULL OR ur.expires_at > CURRENT_TIMESTAMP)"
-            " AND rl.resource = ?",
-            (user_id, resource),
-        )
-        return user_limit, await c2.fetchone()
+_Limit = tuple[int | None, int | None]
+
+
+async def effective_limits(db_pool: Any, user_id: int, resource: str) -> tuple[_Limit | None, _Limit | None]:
+    """Read user and active-role overrides in one snapshot, without caching decisions."""
+    rows = await db_pool.fetchall(
+        """
+        SELECT 'user' AS scope, limit_per_min, burst
+        FROM rbac_user_rate_limits
+        WHERE user_id = ? AND resource = ?
+        UNION ALL
+        SELECT 'role', MIN(rl.limit_per_min), MIN(rl.burst)
+        FROM rbac_role_rate_limits rl
+        JOIN user_roles ur ON ur.role_id = rl.role_id
+        WHERE ur.user_id = ? AND rl.resource = ?
+          AND (ur.expires_at IS NULL OR ur.expires_at > CURRENT_TIMESTAMP)
+        HAVING COUNT(*) > 0
+        """,
+        user_id, resource, user_id, resource,
+    )
+    limits = {row["scope"]: (row["limit_per_min"], row["burst"]) for row in rows}
+    return limits.get("user"), limits.get("role")
