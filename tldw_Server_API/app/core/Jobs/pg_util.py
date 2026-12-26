@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 from collections.abc import MutableMapping
 from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
@@ -30,7 +31,9 @@ def normalize_pg_dsn(
     if not dsn or not dsn.strip().lower().startswith("postgres"):
         return dsn
     p = urlparse(dsn.replace("#", "%23"))  # libpq has no fragments
-    q = dict(parse_qsl(p.query, keep_blank_values=True))
+    # A "+" is literal for libpq. "options" keeps "+" as a space, because existing URLs can depend on it here.
+    query = re.sub(r"(?:^|(?<=&))(?!options=)[^&]+", lambda pair: pair[0].replace("+", "%2B"), p.query)
+    q = dict(parse_qsl(query, keep_blank_values=True))
 
     if "connect_timeout" not in q:
         q["connect_timeout"] = str(int(max(1, connect_timeout_s)))

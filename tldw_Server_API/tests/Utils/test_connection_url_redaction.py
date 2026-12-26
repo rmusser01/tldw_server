@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import (
 )
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Infrastructure import redis_factory
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import LockAcquisitionError, acquire_migration_lock
 from tldw_Server_API.app.core.Jobs import pg_migrations, pg_util
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_tables_pg
@@ -360,6 +361,9 @@ MISREAD_PG_URLS = [
     # urlparse ends a URL at "#", libpq does not.
     "postgresql://app:FAKEone@FAKEtwo#x@127.0.0.1:1/app",
     "postgresql://app:123/FAKEtwo#x@127.0.0.1:1/app",
+    # A port, but no user: the password was cut at the "/".
+    "postgresql://app:123/FAKEtwo@127.0.0.1",
+    "postgresql://app:/FAKEtwo@127.0.0.1",
 ]
 VALID_PG_DSNS = [
     "postgresql://app:FAKEone@one.example,two.example/app",
@@ -373,6 +377,11 @@ VALID_PG_DSNS = [
     "postgresql://db.example/app?password=FAKEone@FAKEtwo:/",
     "postgresql://db.example?application_name=a/b@c:d",
     "postgresql://app:FAKEone@db.example/my@db",
+    "postgresql://app@db.example:5432/my@db",
+    "postgresql://db.example/my@db",
+    "postgresql://[::1]/my@db",
+    "postgresql:///my@db",
+    "postgresql://db.example:5432/my%40db",
     "postgresql://app:FAKEone@db.example/my%40db%2Fold",
     "postgresql://",
     "postgresql://app:FAKEone@@abstract/app",
@@ -412,6 +421,33 @@ def test_misread_database_url_is_refused(url):
 def test_valid_database_url_is_accepted(dsn):
     pytest.importorskip("psycopg")
     check_pg_conninfo(dsn)
+
+
+def test_separate_password_setting_with_a_space_needs_quotes():
+    conninfo = pytest.importorskip("psycopg.conninfo")
+    config = DatabaseConfig(backend_type=BackendType.POSTGRESQL, pg_password="FAKEone FAKEtwo")
+    with pytest.raises(DatabaseError, match="single quotes") as error:
+        PostgreSQLBackend(config).connect()
+    assert_traceback_hidden(error, "malformed")
+    # The advice works.
+    config.pg_password = "'FAKEone FAKEtwo'"
+    check_pg_conninfo(config.postgres_connection_string())
+    assert conninfo.conninfo_to_dict(config.postgres_connection_string())["password"] == "FAKEone FAKEtwo"
+
+
+@pytest.mark.parametrize(("dsn", "advice"), [("password=FAKEone FAKEtwo", "single quotes"), (URL, "percent-encode")])
+def test_refusal_gives_advice_that_fits_the_format(dsn, advice):
+    pytest.importorskip("psycopg")
+    with pytest.raises(ValueError, match=advice):
+        check_pg_conninfo(dsn)
+
+
+def test_database_config_error_hides_password(monkeypatch):
+    # urlparse quotes the whole password when it holds a full-width "?".
+    monkeypatch.setenv("DATABASE_URL", "postgresql://app:FAKEone\uff1fFAKEtwo@127.0.0.1:1/app")
+    with pytest.raises(ValueError) as error:
+        DatabaseConfig.from_env()
+    assert_traceback_hidden(error, "DATABASE_URL is malformed")
 
 
 @pytest.mark.parametrize("url", MISREAD_PG_URLS)
@@ -490,7 +526,8 @@ def track_pools(monkeypatch):
 def test_jobs_connect_error_hides_password_without_schema_init(url, monkeypatch):
     pytest.importorskip("psycopg")
     monkeypatch.setenv("JOBS_PG_SKIP_SCHEMA_INIT", "1")
-    with pytest.raises(Exception) as error:  # noqa: B017 - any driver error may quote the password
+    # Not a ValueError, which the admin endpoints answer with a 400.
+    with pytest.raises(RuntimeError) as error:
         JobManager(backend="postgres", db_url=url)._connect()
     assert_traceback_hidden(error, "malformed")
 
@@ -508,6 +545,14 @@ def test_jobs_url_keeps_a_password_with_a_hash():
     url = pg_util.normalize_pg_dsn("postgresql://app:FAKE#x@db.example/app?application_name=a#b")
     info = conninfo.conninfo_to_dict(url)
     assert (info["password"], info["host"], info["application_name"]) == ("FAKE#x", "db.example", "a#b")
+
+
+def test_jobs_url_keeps_a_plus_in_the_query():
+    conninfo = pytest.importorskip("psycopg.conninfo")
+    url = pg_util.normalize_pg_dsn("postgresql://db.example/app?password=FAKE+one&options=-c+search_path%3Da%2Bb")
+    info = conninfo.conninfo_to_dict(url)
+    # Jobs has always read a "+" in the options as a space.
+    assert (info["password"], info["options"]) == ("FAKE+one", "-c search_path=a+b")
 
 
 def test_jobs_connect_error_still_names_the_cause(monkeypatch):
@@ -559,7 +604,7 @@ async def redis_errors(url):
     """The error that each factory raises without a fallback."""
     with pytest.raises(Exception) as async_error:  # noqa: B017 - any driver error may quote the password
         await redis_factory.create_async_redis_client(preferred_url=url, fallback_to_fake=False)
-    with pytest.raises(Exception) as sync_error:  # noqa: B017
+    with pytest.raises(Exception) as sync_error:  # noqa: B017 - any driver error may quote the password
         redis_factory.create_sync_redis_client(preferred_url=url, fallback_to_fake=False)
     return async_error, sync_error
 
@@ -590,6 +635,21 @@ async def test_redis_error_still_names_the_cause_for_a_valid_url(url, expected):
     for error in await redis_errors(url):
         assert isinstance(error.value, redis_factory.redis.ConnectionError)
         assert_hidden(str(error.value), expected)
+
+
+@pytest.mark.parametrize("url", MISREAD_REDIS_URLS + ["redis://:FAKEone/FAKEtwo@127.0.0.1:1/0"])
+def test_migration_lock_error_hides_password_of_a_misread_url(url, tmp_path):
+    # The app logs this error with its traceback when a user database needs a migration.
+    with pytest.raises(LockAcquisitionError) as error, acquire_migration_lock(lock_dir=tmp_path, redis_url=url):
+        pass
+    assert_traceback_hidden(error, "Invalid Redis URL")
+
+
+def test_migration_lock_error_still_names_the_cause_for_a_valid_url(tmp_path):
+    url = "redis://:FAKEone@127.0.0.1:1/0"
+    with pytest.raises(LockAcquisitionError) as error, acquire_migration_lock(lock_dir=tmp_path, redis_url=url):
+        pass
+    assert_traceback_hidden(error, "127.0.0.1:1")
 
 
 @pytest.mark.asyncio

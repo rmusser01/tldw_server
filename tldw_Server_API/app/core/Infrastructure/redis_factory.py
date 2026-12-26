@@ -53,7 +53,7 @@ except ImportError:  # pragma: no cover - metrics optional during early startup
 
 DEFAULT_REDIS_URL = "redis://127.0.0.1:6379"
 # Replaces the text of a ValueError from the redis client, which can quote part of the password.
-_INVALID_URL = "Invalid Redis URL, or an unknown option in its query"
+INVALID_REDIS_URL = "Invalid Redis URL, or an unknown option in its query"
 
 
 def _settings_lookup(*keys: str) -> str | None:
@@ -94,7 +94,7 @@ def _redact_redis_url(url: str) -> str:
     return redact_connection_url(url)
 
 
-def _check_redis_url(url: str) -> None:
+def check_redis_url(url: str) -> None:
     """Raise a ConnectionError when an unescaped "/", "?" or "#" ends the password early.
 
     The client would take part of the password for the host, the port or the socket path, and quote it in its own
@@ -107,7 +107,7 @@ def _check_redis_url(url: str) -> None:
     else:
         misread = "@" in parts.path
     if misread or "@" in parts.fragment or any("@" in name for name in parse_qs(parts.query, keep_blank_values=True)):
-        raise redis.ConnectionError(_INVALID_URL)
+        raise redis.ConnectionError(INVALID_REDIS_URL)
 
 
 def _metrics_registry():
@@ -218,7 +218,7 @@ async def create_async_redis_client(
     client = None
     try:
         candidate = aioredis.from_url(url, **options)
-        _check_redis_url(url)  # from_url does not connect yet
+        check_redis_url(url)  # from_url does not connect yet
         if inspect.isawaitable(candidate):  # redis<5 compatibility
             candidate = await candidate
         client = candidate
@@ -248,7 +248,7 @@ async def create_async_redis_client(
             )
             # A TypeError names an unknown option, which can be the part of a password after a "?".
             if isinstance(exc, ValueError) or (isinstance(exc, TypeError) and "?" in url):
-                raise ValueError(_INVALID_URL) from None
+                raise ValueError(INVALID_REDIS_URL) from None
             raise
         logger.warning(
             "Redis unavailable at {url} for {context}; using in-memory stub. Error: {err}",
@@ -329,7 +329,7 @@ def create_sync_redis_client(
 
     try:
         client = redis.from_url(url, **options)
-        _check_redis_url(url)  # from_url does not connect yet
+        check_redis_url(url)  # from_url does not connect yet
         client.ping()
     except _REDIS_NONCRITICAL_EXCEPTIONS as exc:
         if client is not None:
@@ -345,7 +345,7 @@ def create_sync_redis_client(
             )
             # A TypeError names an unknown option, which can be the part of a password after a "?".
             if isinstance(exc, ValueError) or (isinstance(exc, TypeError) and "?" in url):
-                raise ValueError(_INVALID_URL) from None
+                raise ValueError(INVALID_REDIS_URL) from None
             raise
         logger.warning(
             "Redis unavailable at {url} for {context}; using in-memory stub. Error: {err}",

@@ -196,7 +196,13 @@ class DatabaseConfig:
 
         db_url = (database_url_env() or "").strip()
         if db_url:
-            parsed = _url.urlparse(db_url)
+            try:
+                parsed = _url.urlparse(db_url)
+            except ValueError:
+                # The text can quote the password.
+                raise ValueError(
+                    "DATABASE_URL is malformed; percent-encode special characters in the password"
+                ) from None
             scheme = (parsed.scheme or "").lower()
             base_scheme = scheme.split("+", 1)[0]
             # Normalize common aliases

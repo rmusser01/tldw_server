@@ -63,10 +63,11 @@ def check_pg_conninfo(dsn: str) -> None:
     can keep their text.
 
     Some URLs read the same either way:
-    - Without a port or a database name, "user:one@two/three@host" and "user:12/three@host" are accepted, because
-      a database can be named "three@host".
-    - A database name such as "a@b:c" or "a@b/c", an "@" in a socket directory and an abstract socket after a comma
-      are refused unless they are percent-encoded or given in the query.
+    - Without a port or a database name, "user:one@two/three@host" is accepted, because a database can be named
+      "three@host".
+    - A database name such as "a@b:c" or "a@b/c", an "@" in a database name after a port but no user, an "@" in a
+      socket directory and an abstract socket after a comma are refused unless they are percent-encoded or given in
+      the query.
     """
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
@@ -75,15 +76,21 @@ def check_pg_conninfo(dsn: str) -> None:
         info = conninfo_to_dict(dsn)
         # Split the raw text where libpq does. A decoded value could not be told from a misread one. In a
         # "key=value" DSN every value is already separate.
-        url = re.match(r"postgres(?:ql)?://(?:[^@/]*@)?([^/?]*)/?([^?]*)", dsn)
+        url = re.match(r"postgres(?:ql)?://([^@/]*@)?([^/?]*)/?([^?]*)", dsn)
         if url and (
-            "@" in url[1][1:]  # a leading "@" is an abstract socket
-            or re.search(r"@.*[:/]", url[2], re.DOTALL)  # "three@host:5432/app"
+            "@" in url[2][1:]  # a leading "@" is an abstract socket
+            or re.search(r"@.*[:/]", url[3], re.DOTALL)  # "three@host:5432/app"
+            # "user:12/three@host" has no user for libpq, only the host "user" and port 12. "[::1]" is no port.
+            or (not url[1] and "@" in url[3] and ":" in re.sub(r"\[.*?\]", "", url[2]))
             # libpq allows spaces and a sign. Several hosts without a port give a port of ",".
             or re.search(r"[^\d,\s+-]", str(info.get("port") or ""))
         ):
             raise ValueError
     except (psycopg.ProgrammingError, ValueError):
+        if not re.match(r"[\w+.-]+://", dsn):
+            raise ValueError(
+                "the database connection string is malformed; put values that contain spaces in single quotes"
+            ) from None
         raise ValueError(
             "the database URL is malformed or not supported; percent-encode special characters in the password"
         ) from None

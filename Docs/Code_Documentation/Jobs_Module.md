@@ -143,7 +143,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
 
 ## Configuration
 
-- `JOBS_DB_URL` (optional): PostgreSQL DSN (e.g., `postgresql://user:pass@host:5432/db`). If not set, SQLite is used at `Databases/jobs.db`.
+- `JOBS_DB_URL` (optional): PostgreSQL DSN (e.g., `postgresql://user:pass@host:5432/db`). If not set, SQLite is used at `Databases/jobs.db`. Percent-encode special characters in the password (`@` as `%40`, `/` as `%2F`); a URL that would be misread is refused.
 - `JOBS_LEASE_SECONDS` (default 60): Lease duration when acquiring.
 - `JOBS_LEASE_RENEW_SECONDS` (default 30): Worker renewal cadence.
 - `JOBS_LEASE_RENEW_JITTER_SECONDS` (default 5): Renewal jitter to avoid herds.

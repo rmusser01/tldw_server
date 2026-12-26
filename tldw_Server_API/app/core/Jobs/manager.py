@@ -790,7 +790,11 @@ class JobManager:
         if self.backend == "postgres":
             import psycopg
 
-            check_pg_conninfo(str(self.db_url))
+            try:
+                check_pg_conninfo(str(self.db_url))
+            except ValueError as exc:
+                # A ValueError would tell the callers that their own input is wrong.
+                raise RuntimeError(f"Cannot connect to the Jobs database: {exc}") from None
             conn = psycopg.connect(self.db_url)
             return conn
         conn = sqlite3.connect(self.db_path, check_same_thread=check_same_thread)

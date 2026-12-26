@@ -15,7 +15,7 @@ Follow-up to TASK-18040. When a database or Redis password holds an unescaped sp
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [x] #1 None of the listed places logs any part of a made-up password that contains an unescaped @, / or a bad percent escape
+- [x] #1 None of the listed places logs any part of a made-up password that contains an unescaped @, / or a bad percent escape, except where the URL can be read both ways (first accepted limit in the notes)
 - [x] #2 A refused connection or failed sign-in with a valid URL still logs its cause
 - [x] #3 Every valid URL shape that connected before still connects, including several hosts and socket directories
 - [x] #4 Tests with made-up passwords fail before the change and pass after it
@@ -34,9 +34,17 @@ An Opus review found that any percent escape after the misread part defeated the
 
 A second pass found that normalize_pg_dsn split a Jobs URL at "#", which libpq does not do. That hid a misread password from the check, and it also replaced a valid password that contains "#" with a wrong one. Both are fixed.
 
+A later review of the whole change found six more points, all handled:
+- The Redis lock for database migrations (Infrastructure/distributed_lock.py) built its own client and chained the driver error, which the app logs when a user database needs a migration. It now runs the same check. A refused connection still names its cause.
+- "user:12/three@host" is now refused: a URL with a port and an "@" in the database name, but no user, is a password cut at "/".
+- JobManager._connect raises a RuntimeError. The admin endpoints answered a ValueError with "400 Bad Request", although the request was fine.
+- normalize_pg_dsn keeps a "+" in the query, as libpq does. In "options" it still reads "+" as a space, because existing URLs can depend on that.
+- DatabaseConfig.from_env no longer repeats the urlparse error, which can quote the whole password.
+- For a "key=value" string the refusal now says to use single quotes; percent-encoding does not work there. Quoting the separate settings automatically was tried and dropped: it changes values that work today, such as a database name with a trailing space, and with them the check that keeps two datasets out of one backup.
+
 Accepted limits, where a URL reads the same either way:
-- "user:one@two/three@host" and "user:12/three@host", without a port or a database name, are accepted, because a database can be named "three@host".
-- An unescaped "@" in a socket directory in the host part, an abstract socket after a comma, and a database named "a@b:c" or "a@b/c" are now refused. They work when percent-encoded or given in the query. Jobs URLs with neither a user nor a host part ("postgresql:///app?host=/tmp") still fail in schema setup; that is the separate Unix-socket task.
+- "user:one@two/three@host", without a port or a database name, is accepted, because a database can be named "three@host".
+- An unescaped "@" in a socket directory in the host part, an abstract socket after a comma, a database named "a@b:c" or "a@b/c", and an "@" in the database name after a port without a user are now refused. They work when percent-encoded or given in the query. Jobs URLs with neither a user nor a host part ("postgresql:///app?host=/tmp") still fail in schema setup; that is the separate Unix-socket task.
 - For Redis, unix://:password@/dir@/redis.sock is refused; so is a directory that ends in "@localhost". Both work with "%40".
 - Jobs schema setup still refuses an unescaped "?" in a password, which libpq allows. It never worked there, because normalize_pg_dsn splits the URL at the "?". The error says to percent-encode it.
 
