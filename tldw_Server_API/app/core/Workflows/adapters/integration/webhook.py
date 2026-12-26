@@ -270,14 +270,42 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
         try:
             secrets = context.get("secrets") if isinstance(context, dict) else None
             if isinstance(secrets, dict) and ref in secrets:
-                return str(secrets.get(ref))
-        except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-            pass
-        try:
-            val = os.getenv(ref, "")
-            return val if val else None
+                val = str(secrets.get(ref) or "")
+                return val if val else None
         except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
             return None
+        return None
+
+    def _canonical_origin(raw_url: str) -> tuple[str, str, int] | None:
+        try:
+            parsed = urlparse(raw_url.strip())
+            scheme = (parsed.scheme or "").lower()
+            host = (parsed.hostname or "").lower().rstrip(".")
+            if scheme not in {"http", "https"} or not host:
+                return None
+            port = parsed.port
+            if port is None:
+                port = 443 if scheme == "https" else 80
+            return (scheme, host, port)
+        except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+            return None
+
+    def _default_auth_origin_allowed(target_url: str) -> bool:
+        target_origin = _canonical_origin(target_url)
+        if target_origin is None:
+            return False
+        allowed_raw: list[str] = []
+        raw_origins = os.getenv("WORKFLOWS_DEFAULT_AUTH_ALLOWED_ORIGINS", "")
+        if raw_origins:
+            allowed_raw.extend(part.strip() for part in raw_origins.split(",") if part.strip())
+        internal_base = os.getenv("WORKFLOWS_INTERNAL_BASE_URL", "").strip()
+        if internal_base:
+            allowed_raw.append(internal_base)
+        for entry in allowed_raw:
+            origin = _canonical_origin(entry)
+            if origin is not None and origin == target_origin:
+                return True
+        return False
 
     def _policy_allows(url_val: str) -> tuple[bool, str | None]:
         policy_cfg = config.get("egress_policy") or config.get("egress") or {}
@@ -374,11 +402,11 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
             if not _global_allows(url_t) or not step_allowed:
                 _record_blocked(url_t)
                 return {"dispatched": False, "error": "blocked_egress", "reason": reason}
-            # Default auth fallbacks for scheduled runs (optional)
+            # Default auth fallbacks for scheduled runs (only for explicitly allowlisted origins)
             try:
                 _had_auth = any(k.lower() == "authorization" for k in headers_r) or any(k.lower() == "x-api-key" for k in headers_r)
                 used_fallback = False
-                if not _had_auth:
+                if not _had_auth and _default_auth_origin_allowed(url_t):
                     _bear = os.getenv("WORKFLOWS_DEFAULT_BEARER_TOKEN", "").strip()
                     _key = os.getenv("WORKFLOWS_DEFAULT_API_KEY", "").strip()
                     if _bear:

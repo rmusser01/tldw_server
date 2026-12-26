@@ -874,6 +874,8 @@ async def import_test_cases(
             }
         )
 
+    except HTTPException:
+        raise
     except (DatabaseError, InputError, ConflictError) as e:
         logger.error("Error importing test cases")
         raise map_db_error_to_http(
@@ -938,11 +940,33 @@ async def import_test_cases_csv_upload(
     try:
         await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
 
+        # Read file content with bounded chunked cap before initializing managers
+        import os
+
+        try:
+            max_import_bytes = int(os.getenv("PROMPT_STUDIO_IMPORT_MAX_BYTES", str(10 * 1024 * 1024)))
+            if max_import_bytes <= 0:
+                max_import_bytes = 10 * 1024 * 1024
+        except ValueError:
+            max_import_bytes = 10 * 1024 * 1024
+        chunks: list[bytes] = []
+        total_bytes = 0
+        chunk_size = 65_536
+        while True:
+            chunk = await file.read(chunk_size)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > max_import_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="CSV upload exceeds maximum allowed size",
+                )
+            chunks.append(chunk)
+        content_bytes = b"".join(chunks)
+
         manager = _test_case_manager.TestCaseManager(db)
         io_manager = _test_case_io.TestCaseIO(manager)
-
-        # Read file content
-        content_bytes = await file.read()
         try:
             csv_text = content_bytes.decode("utf-8")
         except UnicodeDecodeError:
@@ -966,6 +990,8 @@ async def import_test_cases_csv_upload(
                 "total_test_cases": current_total
             }
         )
+    except HTTPException:
+        raise
     except (DatabaseError, InputError, ConflictError) as e:
         logger.error("Error importing test cases via upload")
         raise map_db_error_to_http(
@@ -1017,6 +1043,8 @@ async def get_csv_import_template(
             media_type="text/csv",
             headers={"Content-Disposition": "attachment; filename=prompt_studio_test_cases_template.csv"}
         )
+    except HTTPException:
+        raise
     except (DatabaseError, InputError, ConflictError) as e:
         logger.error("Failed to generate CSV template")
         raise map_db_error_to_http(
@@ -1258,6 +1286,8 @@ async def export_test_cases(
             }
         )
 
+    except HTTPException:
+        raise
     except (DatabaseError, InputError, ConflictError) as e:
         logger.error("Error exporting test cases")
         raise map_db_error_to_http(
@@ -1400,6 +1430,8 @@ async def generate_test_cases(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid test case generation request"
         ) from e
+    except HTTPException:
+        raise
     except (DatabaseError, InputError, ConflictError) as e:
         logger.error("Error generating test cases")
         raise map_db_error_to_http(

@@ -302,7 +302,11 @@ async def run_policy_check_adapter(config: dict[str, Any], context: dict[str, An
         try:
             from tldw_Server_API.app.core.Audit.unified_audit_service import PIIDetector
             out["preview"] = PIIDetector().redact(text)
-        except Exception:
-            out["preview"] = text[:500]
+        except Exception as redact_error:  # noqa: BLE001 -- fail closed when preview PII redaction fails
+            logger.error(
+                "Moderation preview PII redaction failed; failing closed ({})",
+                type(redact_error).__name__,
+            )
+            out["preview"] = "[REDACTION_FAILED]"
 
     return out

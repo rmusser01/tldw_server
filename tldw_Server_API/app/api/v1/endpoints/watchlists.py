@@ -2451,7 +2451,24 @@ async def import_sources_opml(
     db=Depends(get_watchlists_db_for_user),
     response: Response = None,  # type: ignore[assignment]
 ):
-    content = await file.read()
+    try:
+        max_opml_bytes = int(os.getenv("WATCHLISTS_OPML_MAX_BYTES", str(5 * 1024 * 1024)))
+        if max_opml_bytes <= 0:
+            max_opml_bytes = 5 * 1024 * 1024
+    except ValueError:
+        max_opml_bytes = 5 * 1024 * 1024
+    chunks: list[bytes] = []
+    total_read = 0
+    chunk_size = 65_536
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        total_read += len(chunk)
+        if total_read > max_opml_bytes:
+            raise HTTPException(status_code=413, detail="OPML upload exceeds maximum allowed size")
+        chunks.append(chunk)
+    content = b"".join(chunks)
     entries = parse_opml(content)
     if group_id is not None:
         _validate_group_ids(db, [group_id])

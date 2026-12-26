@@ -118,7 +118,9 @@ PRIVATE_RANGES = [
     ipaddress.ip_network("0.0.0.0/8"),  # "this" network
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("100.64.0.0/10"),  # carrier-grade NAT
+    ipaddress.ip_network("100.100.100.200/32"),  # Alibaba Cloud metadata
     ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("168.63.129.16/32"),  # Azure WireServer / IMDS
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.0.0.0/29"),
@@ -130,12 +132,15 @@ PRIVATE_RANGES = [
     ipaddress.ip_network("224.0.0.0/4"),  # multicast
     ipaddress.ip_network("240.0.0.0/4"),  # reserved
     ipaddress.ip_network("255.255.255.255/32"),
+    ipaddress.ip_network("::/96"),  # deprecated IPv4-compatible IPv6 (includes ::/128 and ::1/128)
     ipaddress.ip_network("::/128"),  # unspecified
     ipaddress.ip_network("::1/128"),
     ipaddress.ip_network("::ffff:0:0/96"),  # IPv4-mapped IPv6
     ipaddress.ip_network("64:ff9b::/96"),  # IPv4/IPv6 translation
+    ipaddress.ip_network("2002::/16"),  # 6to4
     ipaddress.ip_network("fc00::/7"),
     ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("fec0::/10"),  # deprecated IPv6 site-local
     ipaddress.ip_network("ff00::/8"),
 ]
 
@@ -174,6 +179,7 @@ _SCOPED_FORBIDDEN_SPECIAL_NETWORKS = (
     ipaddress.ip_network("224.0.0.0/4"),
     ipaddress.ip_network("240.0.0.0/4"),
     ipaddress.ip_network("255.255.255.255/32"),
+    ipaddress.ip_network("::/96"),
     ipaddress.ip_network("::/128"),
     ipaddress.ip_network("::ffff:0:0/96"),
     ipaddress.ip_network("64:ff9b::/96"),
@@ -186,6 +192,7 @@ _SCOPED_FORBIDDEN_SPECIAL_NETWORKS = (
     ipaddress.ip_network("3fff::/20"),
     ipaddress.ip_network("5f00::/16"),
     ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("fec0::/10"),
     ipaddress.ip_network("ff00::/8"),
 )
 
@@ -575,6 +582,11 @@ def _resolve_host_ips(
 def _is_private_ip(ip: str) -> bool:
     try:
         addr = ipaddress.ip_address(ip)
+        if addr in _METADATA_ADDRESSES:
+            return True
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            if addr.ipv4_mapped in _METADATA_ADDRESSES or any(addr.ipv4_mapped in net for net in PRIVATE_RANGES):
+                return True
         return any(addr in net for net in PRIVATE_RANGES)
     except ValueError:
         # Treat parsing failures as private for safety

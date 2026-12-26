@@ -305,7 +305,7 @@ def install_parakeet_mlx() -> bool:
             "git+https://github.com/senstella/parakeet-mlx.git"
         ]
 
-        result = subprocess.run(cmd, capture_output=True, text=True)  # nosec B603
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)  # nosec B603 -- fixed pip install argv with timeout
 
         if result.returncode == 0:
             logger.info("Successfully installed parakeet-mlx")

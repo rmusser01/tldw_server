@@ -50,6 +50,18 @@ ACP_SESSION_UPDATE_QUEUE_MAXLEN = max(1, _int_env("ACP_SESSION_UPDATE_QUEUE_MAXL
 ACP_SESSION_UPDATE_MAX_BYTES = max(1024, _int_env("ACP_SESSION_UPDATE_MAX_BYTES", 262_144))
 ACP_STREAM_BUFFER_MAX_BYTES = max(1024, _int_env("ACP_STREAM_BUFFER_MAX_BYTES", 1_048_576))
 ACP_MCP_DNS_CACHE_TTL_SECONDS = max(0.0, _float_env("ACP_MCP_DNS_CACHE_TTL_SECONDS", 60.0))
+ACP_MCP_DNS_CACHE_MAX_ENTRIES = max(1, _int_env("ACP_MCP_DNS_CACHE_MAX_ENTRIES", 2048))
+
+_BLOCKED_SPECIAL_NETWORKS = (
+    ipaddress.ip_network("100.64.0.0/10"),  # carrier-grade NAT
+    ipaddress.ip_network("100.100.100.200/32"),  # Alibaba Cloud metadata
+    ipaddress.ip_network("168.63.129.16/32"),  # Azure WireServer / IMDS
+    ipaddress.ip_network("::/96"),  # deprecated IPv4-compatible IPv6
+    ipaddress.ip_network("64:ff9b::/96"),  # NAT64
+    ipaddress.ip_network("2002::/16"),  # 6to4
+    ipaddress.ip_network("fec0::/10"),  # deprecated site-local
+    ipaddress.ip_network("fd00:ec2::254/128"),  # AWS IPv6 IMDS
+)
 
 _PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
@@ -134,6 +146,11 @@ def _normalized_origin(parsed: ParseResult) -> tuple[str, str, int | None]:
 
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True when an IP is unsafe for default MCP HTTP access."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        if _is_blocked_ip(ip.ipv4_mapped):
+            return True
+    if any(ip in network for network in _BLOCKED_SPECIAL_NETWORKS):
+        return True
     return any(
         (
             ip.is_loopback,
@@ -146,12 +163,35 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
+def _evict_dns_cache_if_needed(now: float) -> None:
+    """Evict expired entries and enforce ACP_MCP_DNS_CACHE_MAX_ENTRIES."""
+    if len(_DNS_RESOLUTION_CACHE) < ACP_MCP_DNS_CACHE_MAX_ENTRIES:
+        return
+    expired_keys = [
+        key
+        for key, (ts, _addrs) in _DNS_RESOLUTION_CACHE.items()
+        if now - ts > ACP_MCP_DNS_CACHE_TTL_SECONDS
+    ]
+    for key in expired_keys:
+        _DNS_RESOLUTION_CACHE.pop(key, None)
+    if len(_DNS_RESOLUTION_CACHE) >= ACP_MCP_DNS_CACHE_MAX_ENTRIES:
+        overflow = len(_DNS_RESOLUTION_CACHE) - ACP_MCP_DNS_CACHE_MAX_ENTRIES + 1
+        oldest_keys = sorted(
+            _DNS_RESOLUTION_CACHE.items(),
+            key=lambda item: item[1][0],
+        )[:overflow]
+        for key, _ in oldest_keys:
+            _DNS_RESOLUTION_CACHE.pop(key, None)
+
+
 def _resolved_hostname_addresses(host: str) -> tuple[str, ...]:
-    """Resolve a hostname to IP address strings using a short process cache."""
+    """Resolve a hostname to IP address strings using a short bounded process cache."""
     now = time.monotonic()
     cached = _DNS_RESOLUTION_CACHE.get(host)
-    if cached is not None and now - cached[0] <= ACP_MCP_DNS_CACHE_TTL_SECONDS:
-        return cached[1]
+    if cached is not None:
+        if now - cached[0] <= ACP_MCP_DNS_CACHE_TTL_SECONDS:
+            return cached[1]
+        _DNS_RESOLUTION_CACHE.pop(host, None)
 
     try:
         addr_infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
@@ -160,6 +200,8 @@ def _resolved_hostname_addresses(host: str) -> tuple[str, ...]:
 
     addresses = tuple(sorted({str(info[4][0]) for info in addr_infos if info and info[4]}))
     if ACP_MCP_DNS_CACHE_TTL_SECONDS > 0.0 and addresses:
+        if host not in _DNS_RESOLUTION_CACHE:
+            _evict_dns_cache_if_needed(now)
         _DNS_RESOLUTION_CACHE[host] = (now, addresses)
     return addresses
 

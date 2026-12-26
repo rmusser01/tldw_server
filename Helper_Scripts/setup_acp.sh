@@ -20,19 +20,22 @@ GITHUB_REPO="tldw-agent"
 # ---------------------------------------------------------------------------
 VERSION="${TLDW_AGENT_VERSION:-latest}"
 INSTALL_DIR="${TLDW_AGENT_INSTALL:-./bin}"
+ALLOW_UNVERIFIED="false"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version) VERSION="$2"; shift 2 ;;
         --install-dir) INSTALL_DIR="$2"; shift 2 ;;
+        --allow-unverified) ALLOW_UNVERIFIED="true"; shift ;;
         -h|--help)
-            echo "Usage: $0 [--version VERSION] [--install-dir DIR]"
+            echo "Usage: $0 [--version VERSION] [--install-dir DIR] [--allow-unverified]"
             echo ""
             echo "Downloads the tldw-agent-acp binary for the current platform."
             echo ""
             echo "Options:"
             echo "  --version VERSION   Release tag (default: latest)"
             echo "  --install-dir DIR   Installation directory (default: ./bin)"
+            echo "  --allow-unverified  Allow installation when checksum verification cannot run (unsafe)"
             echo ""
             echo "Environment variables:"
             echo "  TLDW_AGENT_VERSION  Same as --version"
@@ -132,31 +135,61 @@ if [[ ! -f "${TARGET}.tmp" ]] || [[ "${HTTP_CODE:-0}" != "200" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Verify checksum (if available)
+# Verify checksum (fail closed unless --allow-unverified is explicitly set)
 # ---------------------------------------------------------------------------
 echo "==> Verifying checksum..."
-EXPECTED_SUM=$(curl -fsSL -H "$(auth_header)" "$CHECKSUM_URL" 2>/dev/null | awk '{print $1}' || true)
-
-if [[ -n "$EXPECTED_SUM" ]]; then
-    if command -v sha256sum &>/dev/null; then
-        ACTUAL_SUM=$(sha256sum "${TARGET}.tmp" | awk '{print $1}')
-    elif command -v shasum &>/dev/null; then
-        ACTUAL_SUM=$(shasum -a 256 "${TARGET}.tmp" | awk '{print $1}')
+CHECKSUM_RAW=""
+if ! CHECKSUM_RAW=$(curl -fsSL -H "$(auth_header)" "$CHECKSUM_URL"); then
+    if [[ "$ALLOW_UNVERIFIED" == "true" ]]; then
+        echo "WARN: Failed to download checksum file — proceeding due to --allow-unverified"
     else
-        echo "WARN: No sha256sum or shasum found — skipping checksum verification"
-        ACTUAL_SUM="$EXPECTED_SUM"
-    fi
-
-    if [[ "$ACTUAL_SUM" != "$EXPECTED_SUM" ]]; then
         rm -f "${TARGET}.tmp"
-        echo "ERROR: Checksum mismatch!"
-        echo "  Expected: ${EXPECTED_SUM}"
-        echo "  Got:      ${ACTUAL_SUM}"
+        echo "ERROR: Failed to download checksum file from ${CHECKSUM_URL}." >&2
+        echo "Refusing to install an unverified binary (pass --allow-unverified to override)." >&2
         exit 1
     fi
-    echo "==> Checksum verified"
-else
-    echo "WARN: No checksum file available — skipping verification"
+fi
+
+EXPECTED_SUM=$(printf '%s\n' "$CHECKSUM_RAW" | awk '{print tolower($1)}' | head -n 1)
+
+if [[ -n "$EXPECTED_SUM" ]]; then
+    if [[ ! "$EXPECTED_SUM" =~ ^[0-9a-f]{64}$ ]]; then
+        rm -f "${TARGET}.tmp"
+        echo "ERROR: Invalid SHA-256 checksum format: '${EXPECTED_SUM}'." >&2
+        exit 1
+    fi
+
+    if command -v sha256sum &>/dev/null; then
+        ACTUAL_SUM=$(sha256sum "${TARGET}.tmp" | awk '{print tolower($1)}')
+    elif command -v shasum &>/dev/null; then
+        ACTUAL_SUM=$(shasum -a 256 "${TARGET}.tmp" | awk '{print tolower($1)}')
+    else
+        if [[ "$ALLOW_UNVERIFIED" == "true" ]]; then
+            echo "WARN: No sha256sum or shasum found — skipping checksum verification due to --allow-unverified"
+            ACTUAL_SUM=""
+        else
+            rm -f "${TARGET}.tmp"
+            echo "ERROR: Neither sha256sum nor shasum is installed; cannot verify binary integrity." >&2
+            echo "Refusing to install an unverified binary (pass --allow-unverified to override)." >&2
+            exit 1
+        fi
+    fi
+
+    if [[ -n "$ACTUAL_SUM" ]]; then
+        if [[ "$ACTUAL_SUM" != "$EXPECTED_SUM" ]]; then
+            rm -f "${TARGET}.tmp"
+            echo "ERROR: Checksum mismatch!" >&2
+            echo "  Expected: ${EXPECTED_SUM}" >&2
+            echo "  Got:      ${ACTUAL_SUM}" >&2
+            exit 1
+        fi
+        echo "==> Checksum verified"
+    fi
+elif [[ "$ALLOW_UNVERIFIED" != "true" ]]; then
+    rm -f "${TARGET}.tmp"
+    echo "ERROR: Checksum file was empty." >&2
+    echo "Refusing to install an unverified binary (pass --allow-unverified to override)." >&2
+    exit 1
 fi
 
 # ---------------------------------------------------------------------------

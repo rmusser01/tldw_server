@@ -73,7 +73,7 @@ def cuda_check():
         # Run nvidia-smi to capture its output
         # TASK-9941 Bandit B603 rationale: nvidia_smi comes from shutil.which("nvidia-smi"),
         # is executed as a fixed argv list, and shell=True is not used.
-        nvidia_smi_output = subprocess.check_output([nvidia_smi], text=True)  # nosec B603
+        nvidia_smi_output = subprocess.check_output([nvidia_smi], text=True, timeout=15)  # nosec B603 -- fixed argv from shutil.which with timeout
 
         # Look for CUDA version in the output
         if "CUDA Version" in nvidia_smi_output:
@@ -88,7 +88,7 @@ def cuda_check():
             processing_choice = "cpu"
             return False
 
-    except (subprocess.CalledProcessError, OSError) as e:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         logging.error(f"Failed to run 'nvidia-smi': {str(e)}")
         processing_choice = "cpu"
         return False

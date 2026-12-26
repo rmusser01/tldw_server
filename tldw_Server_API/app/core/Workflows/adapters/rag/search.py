@@ -18,7 +18,6 @@ from defusedxml.common import DefusedXmlException
 from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.core.http_client import create_client as _wf_create_client
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
@@ -710,11 +709,32 @@ async def run_rss_fetch_adapter(config: dict[str, Any], context: dict[str, Any])
                     continue
                 urlparse(u).hostname or ""
                 timeout = float(os.getenv("WORKFLOWS_RSS_TIMEOUT", "8"))
-                with _wf_create_client(timeout=timeout) as client:
-                    resp = client.get(u)
-                    if resp.status_code // 100 != 2:
+                try:
+                    max_bytes = int(os.getenv("WORKFLOWS_RSS_MAX_BYTES", str(5 * 1024 * 1024)))
+                    if max_bytes <= 0:
+                        max_bytes = 5 * 1024 * 1024
+                except ValueError:
+                    max_bytes = 5 * 1024 * 1024
+                from tldw_Server_API.app.core import http_client as _http_client
+                resp = await _http_client.afetch(
+                    method="GET",
+                    url=u,
+                    timeout=timeout,
+                    allow_redirects=True,
+                    max_response_bytes=max_bytes,
+                )
+                try:
+                    if getattr(resp, "status_code", 0) // 100 != 2:
                         continue
                     text = resp.text
+                finally:
+                    aclose = getattr(resp, "aclose", None)
+                    if callable(aclose):
+                        await aclose()
+                    else:
+                        close = getattr(resp, "close", None)
+                        if callable(close):
+                            close()
                 # Parse as XML (RSS or Atom)
                 try:
                     root = DET.fromstring(text)

@@ -1514,6 +1514,65 @@ class EnhancedWebScraper:
         else:
             context = await self._browser.new_context(user_agent=effective_user_agent)
 
+        from tldw_Server_API.app.core.Security import egress as _egress_mod
+
+        async def _guard_playwright_route(route: Any) -> None:
+            req_url = str(getattr(getattr(route, "request", None), "url", "") or "").strip()
+            if req_url == "about:blank":
+                await route.continue_()
+                return
+            try:
+                decision = await asyncio.to_thread(_egress_mod.evaluate_url_policy, req_url)
+            except Exception as exc:  # noqa: BLE001 -- fail closed on egress policy evaluation failure
+                logger.warning(
+                    "Playwright egress guard failed closed for route ({})",
+                    exception_type_for_log(exc),
+                )
+                await route.abort("blockedbyclient")
+                return
+            if not getattr(decision, "allowed", False):
+                logger.warning(
+                    "Playwright egress guard blocked request (reason={})",
+                    getattr(decision, "reason", "blocked"),
+                )
+                await route.abort("blockedbyclient")
+                return
+            await route.continue_()
+
+        if hasattr(context, "route"):
+            await context.route("**/*", _guard_playwright_route)
+
+        if hasattr(context, "route_web_socket"):
+            async def _guard_playwright_ws(ws_route: Any) -> None:
+                ws_url = str(getattr(ws_route, "url", "") or "").strip()
+                mapped_url = ""
+                lower_ws = ws_url.lower()
+                if lower_ws.startswith("ws://"):
+                    mapped_url = "http://" + ws_url[5:]
+                elif lower_ws.startswith("wss://"):
+                    mapped_url = "https://" + ws_url[6:]
+                allowed_ws = False
+                if mapped_url:
+                    try:
+                        decision = await asyncio.to_thread(_egress_mod.evaluate_url_policy, mapped_url)
+                        allowed_ws = bool(getattr(decision, "allowed", False))
+                    except Exception as exc:  # noqa: BLE001 -- fail closed on websocket policy evaluation failure
+                        logger.warning(
+                            "Playwright websocket egress guard failed closed ({})",
+                            exception_type_for_log(exc),
+                        )
+                        allowed_ws = False
+                if not allowed_ws:
+                    close_fn = getattr(ws_route, "close", None)
+                    if callable(close_fn):
+                        await close_fn(code=1008, reason="Blocked by egress policy")
+                    return
+                connect_fn = getattr(ws_route, "connect_to_server", None)
+                if callable(connect_fn):
+                    connect_fn()
+
+            await context.route_web_socket("**/*", _guard_playwright_ws)
+
         if headers_copy:
             await context.set_extra_http_headers(headers_copy)
 

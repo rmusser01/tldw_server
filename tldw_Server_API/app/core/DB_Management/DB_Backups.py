@@ -703,12 +703,21 @@ class PostgresToolTimeout(TimeoutError):
         self.process = process
 
 
+_DEFAULT_POSTGRES_TOOL_TIMEOUT_SECONDS = 3600.0
+
+
 def _run_postgres_tool(
     command: list[str], *, env: dict[str, str], timeout_seconds: float | None, allow_legacy_auth: bool = False
 ) -> subprocess.CompletedProcess:
     """Run the client, retaining ownership through shutdown when given a deadline."""
     if timeout_seconds is None:
-        return subprocess.run(command, env=env, capture_output=True, text=True)  # nosec B603 -- trusted tool, no shell.
+        return subprocess.run(
+            command,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=_DEFAULT_POSTGRES_TOOL_TIMEOUT_SECONDS,
+        )  # nosec B603 -- trusted tool, no shell, bounded default timeout.
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("positive_finite_tool_timeout_required")
     deadline = time.monotonic() + timeout_seconds

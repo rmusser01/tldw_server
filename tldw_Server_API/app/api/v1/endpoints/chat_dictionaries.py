@@ -221,9 +221,33 @@ def _parse_regex_pattern(raw_pattern: str) -> tuple[str, int]:
     return pattern_body, flags
 
 
-def _compile_entry_regex(entry_data: dict[str, Any]) -> re.Pattern[str] | None:
+_CHAT_DICT_REGEX_LIMITS = None
+
+
+def _safe_search_entry_regex(entry_data: dict[str, Any], text: str) -> tuple[bool, bool]:
+    """Safely search ``text`` with an entry's regex under bounded safe_regex limits.
+
+    Returns ``(matched, full_match)``; times out or rejects invalid/oversized patterns as ``(False, False)``.
+    """
+    from tldw_Server_API.app.core.Web_Scraping.safe_regex import SafeRegexLimits, search_untrusted
+
     pattern_body, flags = _parse_regex_pattern(_entry_pattern(entry_data))
     if not pattern_body:
+        return False, False
+    limits = SafeRegexLimits(max_pattern_chars=4_096, max_input_chars=8_192, timeout_s=0.050)
+    res = search_untrusted(pattern_body, text, flags=flags, limits=limits)
+    if res.code is not None or not res.matched or res.match is None:
+        return False, False
+    start, end = res.match.span()
+    if start == 0 and end == len(text):
+        return True, True
+    full_res = search_untrusted(f"\\A(?:{pattern_body})\\Z", text, flags=flags, limits=limits)
+    return True, bool(full_res.code is None and full_res.matched)
+
+
+def _compile_entry_regex(entry_data: dict[str, Any]) -> re.Pattern[str] | None:
+    pattern_body, flags = _parse_regex_pattern(_entry_pattern(entry_data))
+    if not pattern_body or len(pattern_body) > 4_096:
         return None
     try:
         return re.compile(pattern_body, flags)
@@ -322,25 +346,19 @@ def _detect_pair_conflict(entry_a: dict[str, Any], entry_b: dict[str, Any]) -> d
         literal_entry = entry_a if type_a == "literal" else entry_b
         regex_entry = entry_a if type_a == "regex" else entry_b
         literal_pattern = _entry_pattern(literal_entry)
-        compiled_regex = _compile_entry_regex(regex_entry)
-        if not compiled_regex:
-            return None
-        try:
-            if compiled_regex.search(literal_pattern):
-                full_match = compiled_regex.fullmatch(literal_pattern) is not None
-                return _build_conflict(
-                    entry_a,
-                    entry_b,
-                    conflict_type="literal-regex",
-                    severity="high" if full_match else "medium",
-                    reason=(
-                        "Regex pattern fully matches a literal pattern."
-                        if full_match
-                        else "Regex pattern overlaps with a literal pattern and may trigger on the same input."
-                    ),
-                )
-        except re.error:
-            return None
+        matched, full_match = _safe_search_entry_regex(regex_entry, literal_pattern)
+        if matched:
+            return _build_conflict(
+                entry_a,
+                entry_b,
+                conflict_type="literal-regex",
+                severity="high" if full_match else "medium",
+                reason=(
+                    "Regex pattern fully matches a literal pattern."
+                    if full_match
+                    else "Regex pattern overlaps with a literal pattern and may trigger on the same input."
+                ),
+            )
         return None
 
     # regex-regex overlap
@@ -373,23 +391,22 @@ def _detect_pair_conflict(entry_a: dict[str, Any], entry_b: dict[str, Any]) -> d
                     reason="Regex entries share a literal prefix and may overlap on similar text.",
                 )
 
-        regex_a = _compile_entry_regex(entry_a)
-        regex_b = _compile_entry_regex(entry_b)
-        if not regex_a or not regex_b:
+        if not _compile_entry_regex(entry_a) or not _compile_entry_regex(entry_b):
             return None
         samples = _regex_seed_samples(pattern_a) + _regex_seed_samples(pattern_b)
         for sample in samples[:16]:
-            try:
-                if regex_a.search(sample) and regex_b.search(sample):
-                    return _build_conflict(
-                        entry_a,
-                        entry_b,
-                        conflict_type="regex-regex",
-                        severity="low",
-                        reason=f"Both regex entries match representative sample '{sample}'.",
-                    )
-            except re.error:
-                return None
+            matched_a, _ = _safe_search_entry_regex(entry_a, sample)
+            if not matched_a:
+                continue
+            matched_b, _ = _safe_search_entry_regex(entry_b, sample)
+            if matched_b:
+                return _build_conflict(
+                    entry_a,
+                    entry_b,
+                    conflict_type="regex-regex",
+                    severity="low",
+                    reason=f"Both regex entries match representative sample '{sample}'.",
+                )
         return None
 
     return None
