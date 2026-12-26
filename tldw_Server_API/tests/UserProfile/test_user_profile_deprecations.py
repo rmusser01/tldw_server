@@ -51,7 +51,7 @@ def test_legacy_me_endpoints_disabled(auth_headers, monkeypatch) -> None:
 def test_users_me_rejects_missing_user_in_multi_user_mode(auth_headers, monkeypatch) -> None:
     from tldw_Server_API.app.api.v1.endpoints import users as users_endpoints
 
-    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False):
+    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False, write_conn=None):
         assert allow_missing is False
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -68,7 +68,7 @@ def test_users_me_rejects_missing_user_in_multi_user_mode(auth_headers, monkeypa
 def test_users_me_allows_missing_user_fallback_for_single_user(auth_headers, monkeypatch) -> None:
     from tldw_Server_API.app.api.v1.endpoints import users as users_endpoints
 
-    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False):
+    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False, write_conn=None):
         assert allow_missing is True
         return {
             "id": 1,

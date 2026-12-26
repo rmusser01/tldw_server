@@ -13,15 +13,15 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_db_transaction,
 )
-from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
-    UserProfileUpdateRequest,
-)
 from tldw_Server_API.app.api.v1.endpoints.users import (
     _USERS_AUDIT_EXCEPTIONS,
     _emit_user_profile_audit_event,
     _notify_email_change,
     _requested_email,
     _require_principal_active_verified,
+)
+from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
+    UserProfileUpdateRequest,
 )
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -58,7 +58,7 @@ async def update_current_user_profile_v2(
     db: Any = Depends(get_db_transaction),
     command_service: ProfileCommandService = Depends(get_profile_command_service),
 ) -> UserProfileV2UpdateResponse | JSONResponse:
-    user_context = await _require_principal_active_verified(principal)
+    user_context = await _require_principal_active_verified(principal, write_conn=db)
     user_id = int(user_context["id"])
 
     command = ProfileUpdateCommand(
