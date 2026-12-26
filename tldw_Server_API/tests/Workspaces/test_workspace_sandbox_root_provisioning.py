@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.Sandbox.models import WorkspaceVolumeState
 from tldw_Server_API.app.core.Sandbox.store import IdempotencyConflict, InMemoryStore
 from tldw_Server_API.app.core.Sandbox.workspace_volumes import SandboxWorkspaceVolumeService
 from tldw_Server_API.app.core.Workspaces.sandbox_root_provisioning import (
@@ -164,3 +165,94 @@ def test_provision_and_attach_sandbox_root_parses_string_false_replace_existing(
             },
             idempotency_key="replacement-key",
         )
+
+
+def _provision(db, volume_service):
+    return provision_and_attach_sandbox_root(
+        db=db,
+        sandbox_volume_service=volume_service,
+        workspace_id="ws-project",
+        user_id="user-1",
+        request={},
+        idempotency_key="root-key",
+    )
+
+
+@pytest.mark.parametrize("state,expected", [("ready", "succeeded"), ("failed", "failed")])
+def test_replay_advances_operation_without_reprovision_or_rebind(db, volume_service, monkeypatch, state, expected):
+    first = _provision(db, volume_service)
+    volume_id = first.primary_root["sandbox_volume_id"]
+
+    def unexpected_call(**kwargs):
+        pytest.fail("Replay cannot provision or rebind a volume")
+
+    monkeypatch.setattr(volume_service, "provision_workspace_volume", unexpected_call)
+    monkeypatch.setattr(volume_service, "bind_workspace_volume_root", unexpected_call)
+    unchanged = _provision(db, volume_service)
+    assert unchanged.operation == first.operation
+    assert unchanged.primary_root == first.primary_root
+
+    volume_service.store.update_workspace_volume_state(
+        volume_id, state=WorkspaceVolumeState(state), mount_path="/workspace/project", diagnostics={}
+    )
+    replay = _provision(db, volume_service)
+    assert replay.http_status_code == 200
+    assert replay.operation["operation_id"] == first.operation["operation_id"]
+    assert replay.operation["status"] == expected
+    assert replay.primary_root["sandbox_volume_id"] == volume_id
+    assert replay.primary_root["sandbox_mount_state"] == state
+    assert db.workspace_store.list_active_workspace_operations("ws-project") == []
+
+
+def test_replay_rejects_volume_rebound_to_a_different_root(db, volume_service):
+    first = _provision(db, volume_service)
+    volume_id = first.primary_root["sandbox_volume_id"]
+    volume_service.store.bind_workspace_volume_root(volume_id, root_id="different")
+    volume_service.store.update_workspace_volume_state(volume_id, state=WorkspaceVolumeState.ready)
+    result = _provision(db, volume_service)
+    assert result.operation["status"] == "conflicted"
+    assert result.primary_root is None
+    assert db.workspace_store.get_workspace_primary_root("ws-project") == first.primary_root
+    assert volume_service.store.get_workspace_volume(volume_id).root_id == "different"
+
+
+def test_initial_volume_failure_is_terminal(db, volume_service, monkeypatch):
+    provision = volume_service.provision_workspace_volume
+
+    def failed_volume(**kwargs):
+        volume = provision(**kwargs)
+        return volume_service.store.update_workspace_volume_state(volume.id, state=WorkspaceVolumeState.failed)
+
+    monkeypatch.setattr(volume_service, "provision_workspace_volume", failed_volume)
+    result = _provision(db, volume_service)
+    assert result.operation["status"] == "failed"
+    assert result.operation["retryable"] is False
+    assert db.workspace_store.list_active_workspace_operations("ws-project") == []
+
+
+def test_replay_recovers_running_receipt_with_existing_failed_diagnostics(db, volume_service):
+    first = _provision(db, volume_service)
+    volume_service.store.update_workspace_volume_state(
+        first.primary_root["sandbox_volume_id"], state=WorkspaceVolumeState.failed,
+    )
+    # Older receipts could persist a failed volume as a running operation.
+    db.workspace_store.update_workspace_operation(
+        "ws-project", first.operation["operation_id"],
+        status="running", diagnostics={"sandbox_volume_state": "failed", "retryable": True},
+    )
+    assert _provision(db, volume_service).operation["status"] == "failed"
+
+
+def test_replay_rolls_back_mount_state_if_operation_update_fails(db, volume_service, monkeypatch):
+    first = _provision(db, volume_service)
+    volume_service.store.update_workspace_volume_state(
+        first.primary_root["sandbox_volume_id"], state=WorkspaceVolumeState.ready,
+    )
+
+    def reject_transition(*args, **kwargs):
+        raise ConflictError("Concurrent update", entity="workspace_operations", entity_id="receipt")
+
+    monkeypatch.setattr(db.workspace_store, "update_workspace_operation", reject_transition)
+    with pytest.raises(ConflictError, match="Concurrent update"):
+        _provision(db, volume_service)
+    assert db.workspace_store.get_workspace_primary_root("ws-project") == first.primary_root

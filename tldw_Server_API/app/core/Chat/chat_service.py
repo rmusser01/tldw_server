@@ -170,6 +170,9 @@ from tldw_Server_API.app.core.LLM_Calls.gateway import (  # noqa: F401 - re-expo
 from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    configured_provider_model_from_snapshot,
+)
 
 # isort: split
 from tldw_Server_API.app.core.Chat import call_state as _call_state
@@ -217,7 +220,7 @@ from tldw_Server_API.app.core.Usage.pricing_catalog import (
     list_provider_models,
 )
 
-_CHAT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
+_CHAT_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     ChatAPIError,
     ChatBadRequestError,
     ChatConfigurationError,
@@ -1663,7 +1666,7 @@ def build_call_params_from_request(
     Mirrors the transformation previously in the endpoint: renames OpenAI-style
     params to the generic names expected by chat_api_call and attaches
     provider/model/messages/system/stream flags. Structured `response_format`
-    requests are negotiated here so every caller gets the downgraded outbound
+    requests are negotiated here so every caller gets the selected outbound
     payload before the provider call is wrapped.
     """
     call_params = request_data.model_dump(
@@ -1738,12 +1741,20 @@ def build_call_params_from_request(
     response_format = call_params.get("response_format")
     if isinstance(response_format, dict):
         requested_type = str(response_format.get("type") or "").strip().lower()
-        if requested_type == "json_schema":
-            decision = negotiate_structured_response_mode(
-                provider=target_api_provider,
-                requested=response_format,
-            )
-            call_params["_structured_requested_response_format"] = dict(response_format)
+        if requested_type in {"json_schema", "json_object"}:
+            try:
+                decision = negotiate_structured_response_mode(
+                    provider=target_api_provider,
+                    model=call_params.get("model")
+                    or configured_provider_model_from_snapshot(
+                        canonical_provider_name(target_api_provider), app_config
+                    ),
+                    requested=response_format,
+                )
+            except _structured_generation.StructuredGenerationCapabilityError as exc:
+                raise_detached_error(build_structured_http_exception(exc))
+            if requested_type == "json_schema":
+                call_params["_structured_requested_response_format"] = dict(response_format)
             call_params["response_format"] = decision.response_format
 
     chat_tools = call_params.get("tools")
@@ -2359,6 +2370,7 @@ def prepare_structured_response_request(
     *,
     provider: str,
     response_format: Any,
+    model: str | None = None,
     requested_response_format: Any | None = None,
 ) -> StructuredResponseRequestContext | None:
     """Resolve structured-output negotiation for the original request payload."""
@@ -2375,6 +2387,7 @@ def prepare_structured_response_request(
 
     decision = negotiate_structured_response_mode(
         provider=provider,
+        model=model,
         requested=candidate_response_format,
     )
     return StructuredResponseRequestContext(
@@ -2677,7 +2690,7 @@ def _find_history_tail_overlap(
     if n_hist == 0 or n_req == 0:
         return None, 0
     pattern = hist_sigs[::-1]
-    text = req_sigs[::-1]
+    text = reversed(req_sigs)
     # KMP failure function for the reversed history.
     fail = [0] * n_hist
     state = 0
@@ -2687,7 +2700,7 @@ def _find_history_tail_overlap(
         if pattern[idx] == pattern[state]:
             state += 1
         fail[idx] = state
-    # Single scan over the reversed request. The KMP state after each item is
+    # Iterate backward without copying the request. The KMP state after each item is
     # the longest prefix of `pattern` matching a suffix of the scanned text,
     # so the largest state seen is the longest overlap length. The last
     # position reaching that maximum is the latest start in reversed
@@ -2890,6 +2903,17 @@ def _moderation_unavailable_http_error() -> HTTPException:
     )
 
 
+def _first_user_text_for_guardian(request_data: Any) -> str | None:
+    """Select the first nonblank user string for the guardian notification check."""
+    if request_data and request_data.messages:
+        for message in request_data.messages:
+            if getattr(message, "role", None) == "user":
+                content = getattr(message, "content", None)
+                if isinstance(content, str) and content.strip():
+                    return content
+    return None
+
+
 async def moderate_input_messages(
     request_data: Any,
     request: Any,
@@ -2945,14 +2969,7 @@ async def moderate_input_messages(
             from tldw_Server_API.app.core.Moderation.supervised_policy import (
                 dispatch_guardian_notification,
             )
-            _first_text = None
-            if request_data and request_data.messages:
-                for _m in request_data.messages:
-                    if getattr(_m, "role", None) == "user":
-                        _mt = getattr(_m, "content", None)
-                        if isinstance(_mt, str) and _mt.strip():
-                            _first_text = _mt
-                            break
+            _first_text = _first_user_text_for_guardian(request_data)
             if _first_text:
                 _sup_result = await supervised_policy_engine.check_text_async(
                     _first_text,
@@ -3233,75 +3250,56 @@ async def _resolve_tldw_continuation_history(
     history_limit: int,
     history_order: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Resolve continuation anchor/chain and return history records + metadata."""
-    anchor_record = await asyncio.to_thread(chat_db.get_message_by_id, from_message_id)
-    if not anchor_record:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Continuation anchor message was not found.",
-        )
-    if str(anchor_record.get("conversation_id") or "") != str(conversation_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Continuation anchor does not belong to the requested conversation.",
-        )
+    """Resolve the requested branch on one worker, including tip validation."""
 
-    if mode == "append":
-        latest_message = await asyncio.to_thread(chat_db.get_latest_message_for_conversation,
-            conversation_id,
-        )
-        latest_id = str((latest_message or {}).get("id") or "")
-        if latest_id != from_message_id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    "Append continuation requires the anchor to be the latest "
-                    "message in the conversation."
-                ),
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+    from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+
+    def load_chain() -> list[dict[str, Any]]:
+        store = getattr(chat_db, "message_store", None)
+        if store is not None and hasattr(store, "get_continuation_window"):
+            records: list[dict[str, Any]] = store.get_continuation_window(
+                conversation_id, from_message_id, history_limit, require_tip=mode == "append"
             )
+            return records
 
-    chain_reversed: list[dict[str, Any]] = []
-    visited_ids: set[str] = set()
-    current_record = anchor_record
-    # Parent links are chronological, so the final slice keeps the most recent
-    # `history_limit` records; walking further would only fetch records the
-    # slice discards. Bound the walk to that many fetches.
-    max_chain_records = history_limit if history_limit > 0 else 0
-    while current_record:
-        message_id = str(current_record.get("id") or "")
-        if not message_id:
-            break
-        if message_id in visited_ids:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Detected a cycle while resolving continuation ancestry.",
-            )
-        visited_ids.add(message_id)
-        chain_reversed.append(current_record)
-        if len(chain_reversed) >= max_chain_records:
-            break
+        # Legacy adapters expose only whole-message lookups. Keep their read
+        # budget bounded by the selected window, with one required anchor check.
+        chain: list[dict[str, Any]] = []
+        visited: set[str] = set()
+        current_id = from_message_id
+        while current_id and len(chain) < max(1, history_limit):
+            if current_id in visited:
+                raise ConflictError("Detected a cycle while resolving continuation ancestry.")
+            visited.add(current_id)
+            record = chat_db.get_message_by_id(current_id)
+            if not record:
+                if not chain:
+                    raise NotFoundError("Continuation anchor message was not found.")
+                break
+            if str(record.get("conversation_id") or "") != str(conversation_id):
+                if not chain:
+                    raise NotFoundError("Continuation anchor does not belong to the requested conversation.")
+                raise ConflictError("Continuation parent chain crossed conversation boundary.")
+            if not chain and mode == "append":
+                latest = chat_db.get_latest_message_for_conversation(conversation_id)
+                if str((latest or {}).get("id") or "") != from_message_id:
+                    raise ConflictError(
+                        "Append continuation requires the anchor to be the latest message in the conversation."
+                    )
+            chain.append(record)
+            parent = record.get("parent_message_id")
+            current_id = parent.strip() if isinstance(parent, str) else ""
+        return chain if history_limit > 0 else []
 
-        parent_id_raw = current_record.get("parent_message_id")
-        parent_id = parent_id_raw.strip() if isinstance(parent_id_raw, str) else ""
-        if not parent_id:
-            break
-        parent_record = await asyncio.to_thread(chat_db.get_message_by_id, parent_id)
-        if not parent_record:
-            break
-        if str(parent_record.get("conversation_id") or "") != str(conversation_id):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Continuation parent chain crossed conversation boundary.",
-            )
-        current_record = parent_record
-
-    ordered_chain = list(reversed(chain_reversed))
-    if history_limit > 0:
-        ordered_chain = ordered_chain[-history_limit:]
-    else:
-        ordered_chain = []
-    if history_order == "desc":
-        ordered_chain = list(reversed(ordered_chain))
+    try:
+        ordered_chain = await asyncio.to_thread(load_chain)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if history_order != "desc":
+        ordered_chain.reverse()
 
     metadata = {
         "applied": True,
@@ -3833,7 +3831,8 @@ def _evaluate_chat_prompt_cost_guardrails(
                 {"role": "system", "content": system_message},
                 *envelope_messages,
             ]
-        envelope = build_prompt_cost_envelope(envelope_messages)
+        tools = cleaned_args.get("tools")
+        envelope = build_prompt_cost_envelope(envelope_messages, tools=tools if isinstance(tools, list) else None)
         from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import apply_commercial_output_default
 
         request_options = dict(cleaned_args, model=model, messages=templated_llm_payload, stream=streaming)
@@ -3905,6 +3904,7 @@ def _prepare_chat_request(
         if cst.structured_request_context is None:
             cst.structured_request_context = prepare_structured_response_request(
                 provider=cst.selected_provider,
+                model=cst.cleaned_args.get("model") or cst.model,
                 response_format=cst.cleaned_args.get("response_format"),
                 requested_response_format=cst.cleaned_args.get("_structured_requested_response_format"),
             )
@@ -3942,6 +3942,7 @@ def _prepare_chat_fallback_request(
     try:
         cst.structured_request_context = prepare_structured_response_request(
             provider=provider,
+            model=args.get("model"),
             response_format=args.get("response_format"),
             requested_response_format=(
                 cst.structured_request_context.requested_response_format
@@ -4096,6 +4097,6 @@ async def execute_non_stream_call(**kwargs: Any) -> dict[str, Any]:
 
 
 # This export follows the helper definitions used to build history.
-from tldw_Server_API.app.core.Chat.history_context import (  # noqa: E402
+from tldw_Server_API.app.core.Chat.history_context import (
     build_context_and_messages as build_context_and_messages,
 )

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from collections.abc import Iterable
 from pathlib import Path
 
 from loguru import logger
@@ -243,6 +245,38 @@ DEFAULT_PRICING: dict[str, dict[str, dict[str, float]]] = {
 }
 
 
+def _contains_model(alias: str, key: str) -> bool:
+    """Match a whole catalog ID in a deployment name, keeping decimal versions intact."""
+    return key in alias and re.search(rf"(?:^|[-_/:@.]){re.escape(key)}(?=$|[-_/:@]|\.(?!\d))", alias) is not None
+
+
+def _base_rates(entry: dict, *, partial: bool = False) -> tuple[float, float, bool] | None:
+    """Compare only the prices and estimate flag a provider-independent lookup returns."""
+    if entry.get("placeholder"):
+        return None
+    return float(entry["prompt"]), float(entry["completion"]), partial or bool(entry.get("estimated"))
+
+
+def _family_rates(model: str, providers: Iterable[dict[str, dict]]) -> dict | None:
+    """Select the most specific nested family, rejecting unrelated IDs and conflicting prices."""
+    matches = [
+        (key, rates)
+        for models in providers
+        for key, rates in models.items()
+        if key and key != "default" and _contains_model(model, key)
+    ]
+    if not matches:
+        return None
+    family, rates = max(matches, key=lambda entry: len(entry[0]))
+    for key, candidate in matches:
+        if key == family:
+            if candidate is not rates and _base_rates(candidate, partial=True) != _base_rates(rates, partial=True):
+                return None
+        elif not _contains_model(family, key):
+            return None
+    return rates
+
+
 class PricingCatalog:
     """Pricing lookup with optional overrides."""
 
@@ -355,21 +389,15 @@ class PricingCatalog:
             # No current Anthropic API ID has a dot; the router and config defaults still say claude-sonnet-4.5.
             mdl = canonical_anthropic_model_id(mdl)
 
-        if mdl in prov_map:
+        if mdl != "default" and mdl in prov_map:
             return self._entry_rate_details(
                 prov_map[mdl], estimated=False, prompt_tokens=prompt_tokens, service_tier=service_tier
             )
 
-        best_match: tuple[str, dict] | None = None
-        for mk, rates in prov_map.items():
-            if mk == "default":
-                continue
-            if mdl and mk and (mk in mdl or mdl in mk):
-                if best_match is None or len(mk) > len(best_match[0]):
-                    best_match = (mk, rates)
-        if best_match is not None:
+        family = _family_rates(mdl, (prov_map,))
+        if family is not None:
             return self._entry_rate_details(
-                best_match[1], estimated=True, prompt_tokens=prompt_tokens, service_tier=service_tier
+                family, estimated=True, prompt_tokens=prompt_tokens, service_tier=service_tier
             )
 
         if "default" in prov_map:
@@ -470,41 +498,20 @@ def compute_token_cost(
 
 def find_model_token_rates(model: str | None, *, exact_only: bool = False) -> tuple[float, float, bool] | None:
     """Find catalog rates per thousand tokens, returning None for an unpriced model."""
-    if not model:
+    if not model or model.lower() == "default":
         return None
-    catalog = get_pricing_catalog()
-    mdl = canonical_anthropic_model_id(model).lower()
-
-    # First pass: exact match across all providers
-    for prov_name, prov_map in catalog._catalog.items():
-        if mdl in prov_map:
-            r = prov_map[mdl]
-            if isinstance(r, dict) and r.get("placeholder"):
-                return None
-            return (
-                float(r.get("prompt", 0.0)),
-                float(r.get("completion", 0.0)),
-                bool(r.get("estimated", False)),
-            )
+    providers = get_pricing_catalog()._catalog.values()
+    # Honor an explicit dotted override before trying the canonical Anthropic spelling.
+    canonical = canonical_anthropic_model_id(model).lower()
+    for name in dict.fromkeys((model.lower(), canonical)):
+        exact = {_base_rates(models[name]) for models in providers if name in models}
+        if exact:
+            return exact.pop() if len(exact) == 1 else None
 
     if exact_only:
         return None
-
-    # Second pass: partial match across all providers, preferring the most
-    # specific catalog key.
-    best_match: dict | None = None
-    best_key_length = -1
-    for prov_name, prov_map in catalog._catalog.items():
-        for mk, r in prov_map.items():
-            if mdl and mk and (mk in mdl or mdl in mk) and len(mk) > best_key_length:
-                best_match = r
-                best_key_length = len(mk)
-    if best_match is not None:
-        if isinstance(best_match, dict) and best_match.get("placeholder"):
-            return None
-        return float(best_match.get("prompt", 0.0)), float(best_match.get("completion", 0.0)), True
-
-    return None
+    family = _family_rates(canonical, providers)
+    return _base_rates(family, partial=True) if family is not None else None
 
 
 def list_provider_models(provider: str) -> list[str]:

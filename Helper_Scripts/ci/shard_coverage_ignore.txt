@@ -1,7 +1,7 @@
-# Shard-coverage IGNORE list — test files intentionally NOT run by the ci.yml
-# full-suite shards because another workflow runs them (e2e, jobs-suite, ...) or
-# they are quarantined. Permanent exclusions (distinct from the time-bounded
-# baseline backlog in shard_coverage_baseline.txt).
+# Shard-coverage IGNORE list — test files intentionally NOT run by the full-suite
+# shards (tldw_Server_API/tests/full_suite_shards.yml) because another workflow
+# runs them (e2e, jobs-suite, ...) or they are quarantined. Permanent exclusions
+# (distinct from the time-bounded baseline backlog in shard_coverage_baseline.txt).
 #
 # Used by Helper_Scripts/ci/check_shard_coverage.py. One pattern per line.
 # Shell-glob matching: a '*' does not cross '/'; a bare directory matches all

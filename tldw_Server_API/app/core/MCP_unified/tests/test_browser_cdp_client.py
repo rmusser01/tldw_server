@@ -181,7 +181,7 @@ class _WebSocketFakeClient(CDPBrowserClient):
         super().__init__(config or CDPClientConfig(debugger_url="http://127.0.0.1:9222"))
         self.websocket = websocket
 
-    def _connect_websocket(self, websocket_url: str) -> _FakeWebSocket:
+    def _connect_websocket(self, websocket_url: str, *, max_size: int = 1 << 20) -> _FakeWebSocket:
         assert websocket_url == "ws://127.0.0.1:9222/devtools/page/1"  # nosec B101
         return self.websocket
 

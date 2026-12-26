@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
+import shlex
 import shutil
 
 # This contract test runs a locally resolved docker binary with fixed argv and no shell.
 import subprocess  # nosec B404
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import yaml
@@ -33,8 +36,23 @@ EXPECTED_CREDENTIAL_VOLUME = {
 }
 
 
+class _ComposeSafeLoader(yaml.SafeLoader):
+    """SafeLoader subclass that supports Docker Compose `!reset` override tags."""
+
+
+def _construct_compose_reset(loader: yaml.SafeLoader, node: yaml.Node) -> object:
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return loader.construct_scalar(node)
+
+
+_ComposeSafeLoader.add_constructor("!reset", _construct_compose_reset)
+
+
 def _yaml(path: Path) -> dict:
-    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    loaded = yaml.load(path.read_text(encoding="utf-8"), Loader=_ComposeSafeLoader)  # nosec B506
     assert isinstance(loaded, dict)
     return loaded
 
@@ -59,9 +77,35 @@ def test_every_docker_application_probe_uses_loopback_internal_readiness() -> No
         Path("Dockerfiles/docker-compose.single-user.yml"),
     }
 
+
+@pytest.mark.parametrize(
+    ("port", "status", "expected_exit"),
+    [(None, 200, 0), ("8012", 200, 0), ("8012", 503, 1)],
+)
+def test_production_image_probes_listener_port(
+    port: str | None, status: int, expected_exit: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run the image's actual probe with a controlled readiness response."""
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-    assert "http://localhost:8000/internal/ready" in dockerfile
-    assert "http://localhost:8000/ready" not in dockerfile
+    assert "ARG PORT=8000" in dockerfile
+    healthcheck = next(line for line in dockerfile.splitlines() if line.startswith("HEALTHCHECK "))
+    command = shlex.split(healthcheck.partition(" CMD ")[2])
+    assert command[:2] == ["python", "-c"]
+    probe = tmp_path / "probe.py"
+    probe.write_text(command[2], encoding="utf-8")
+
+    if port is None:
+        monkeypatch.delenv("PORT", raising=False)
+    else:
+        monkeypatch.setenv("PORT", port)
+    urlopen = Mock()
+    urlopen.return_value.status = status
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(probe))
+    urlopen.assert_called_once_with(f"http://localhost:{port or '8000'}/internal/ready", timeout=3)
+    assert result.value.code == expected_exit
 
 
 def test_kubernetes_readiness_is_container_local_and_liveness_stays_public() -> None:

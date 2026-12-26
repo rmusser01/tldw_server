@@ -5,6 +5,7 @@ import pytest
 
 class _FakeRepo:
     def __init__(self) -> None:
+        self.mapping_reads = []
         self.profiles = {
             1: {
                 "id": 1,
@@ -98,24 +99,15 @@ class _FakeRepo:
         self.capability_mappings: dict[tuple[str, int | None, str], dict] = {}
         self.governance_packs: dict[tuple[str, str, str, int | None], dict] = {}
 
-    async def list_policy_assignments(
-        self,
-        *,
-        owner_scope_type: str | None = None,
-        owner_scope_id: int | None = None,
-        target_type: str | None = None,
-        target_id: str | None = None,
+    async def list_applicable_policy_assignments(
+        self, *, owner_scopes: list[tuple[str, int | None]], targets: list[tuple[str, str | None]]
     ) -> list[dict]:
-        rows = list(self.assignments)
-        if owner_scope_type is not None:
-            rows = [row for row in rows if row["owner_scope_type"] == owner_scope_type]
-        if owner_scope_id is not None:
-            rows = [row for row in rows if row["owner_scope_id"] == owner_scope_id]
-        if target_type is not None:
-            rows = [row for row in rows if row["target_type"] == target_type]
-        if target_id is not None:
-            rows = [row for row in rows if row["target_id"] == target_id]
-        return rows
+        return [
+            row
+            for row in self.assignments
+            if (row["owner_scope_type"], row["owner_scope_id"]) in owner_scopes
+            and (row["target_type"], row["target_id"]) in targets
+        ]
 
     async def get_permission_profile(self, profile_id: int) -> dict | None:
         return self.profiles.get(profile_id)
@@ -135,14 +127,18 @@ class _FakeRepo:
             for workspace_id in self.assignment_workspaces.get(assignment_id, [])
         ]
 
-    async def find_active_capability_mapping(
-        self,
-        *,
-        owner_scope_type: str,
-        owner_scope_id: int | None,
-        capability_name: str,
-    ) -> dict | None:
-        return self.capability_mappings.get((owner_scope_type, owner_scope_id, capability_name))
+    async def find_active_capability_mappings(
+        self, *, capability_names: list[str], scopes: list[tuple[str, int | None]]
+    ) -> dict[str, dict]:
+        self.mapping_reads.append((capability_names, scopes))
+        result = {}
+        for name in capability_names:
+            for kind, owner in scopes:
+                row = self.capability_mappings.get((kind, owner, name))
+                if row is not None:
+                    result[name] = row
+                    break
+        return result
 
     async def get_governance_pack_by_identity(
         self,
@@ -541,6 +537,54 @@ async def test_policy_resolver_keeps_unresolved_capabilities_visible_without_gra
         and entry["effect"] == "blocked"
         for entry in policy["provenance"]
     )
+
+
+@pytest.mark.asyncio
+async def test_resolution_shares_allow_and_deny_reads_preserving_warning_order() -> None:
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import McpHubPolicyResolver
+
+    repo = _FakeRepo()
+    repo.assignments = [repo.assignments[0]]
+    repo.profiles[1]["policy_document"] = {
+        "capabilities": ["missing-b", "common", "missing-a", "common"],
+        "denied_capabilities": ["common", "missing-a", "missing-c"],
+    }
+    repo.capability_mappings = {
+        ("team", 8, "common"): {
+            "mapping_id": "shared",
+            "owner_scope_type": "team",
+            "owner_scope_id": 8,
+            "capability_name": "common",
+            "resolved_policy_document": {"allowed_tools": ["notes.read"]},
+            "supported_environment_requirements": ["workspace_bounded_read"],
+            "is_active": True,
+        }
+    }
+    policy = await McpHubPolicyResolver(repo=repo).resolve_for_context(
+        user_id=7,
+        metadata={
+            "mcp_policy_context_enabled": True,
+            "team_id": 8,
+            "team_ids": [3, 8, "3"],
+            "org_id": 7,
+            "org_ids": [4, 7],
+        },
+    )
+    assert policy["capability_warnings"] == [
+        "No active capability adapter mapping found for 'missing-b'",
+        "No active capability adapter mapping found for 'missing-a'",
+        "No active capability adapter mapping found for denied capability 'missing-a'",
+        "No active capability adapter mapping found for denied capability 'missing-c'",
+    ]
+    assert policy["allowed_tools"] == ["notes.read"]
+    assert policy["denied_tools"] == ["notes.read"]
+    assert [entry["resolution_intent"] for entry in policy["capability_mapping_summary"]] == ["allow", "deny"]
+    assert repo.mapping_reads == [
+        (
+            ["missing-b", "common", "missing-a", "missing-c"],
+            [("team", 8), ("team", 3), ("org", 7), ("org", 4), ("global", None)],
+        )
+    ]
 
 
 @pytest.mark.asyncio

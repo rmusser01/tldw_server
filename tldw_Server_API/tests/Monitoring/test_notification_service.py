@@ -1,6 +1,8 @@
-import os
-import json
 import builtins
+import json
+import os
+import ssl
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -8,8 +10,13 @@ import pytest
 from tenacity import Future, RetryError
 
 import tldw_Server_API.app.core.Monitoring.notification_service as notification_service
-from tldw_Server_API.app.core.Monitoring.notification_service import NotificationService
 from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicAlert
+from tldw_Server_API.app.core.Monitoring.notification_service import NotificationService
+
+
+@pytest.fixture(autouse=True)
+def _digest_database(tmp_path, monkeypatch):
+    monkeypatch.setenv("MONITORING_ALERTS_DB", str(tmp_path / "alerts.db"))
 
 
 def _retry_error(message: str) -> RetryError:
@@ -81,114 +88,114 @@ def test_notification_handles_invalid_smtp_port(monkeypatch):
     assert svc.smtp_port == 587
 
 
-def test_notification_splits_email_recipients(monkeypatch):
+class _RecordingSMTP:
+    """Capture the order of operations without contacting a mail server."""
+
+    def __init__(self) -> None:
+        self.commands: list[str] = []
+        self.connections: list[tuple[str, int, int]] = []
+        self.failure: type[Exception] | None = None
+        self.context: ssl.SSLContext | None = None
+        self.sender = ""
+        self.recipients: list[str] = []
+
+    def connect(self, host: str, port: int, timeout: int) -> nullcontext["_RecordingSMTP"]:
+        self.connections.append((host, port, timeout))
+        return nullcontext(self)
+
+    def starttls(self, *, context: ssl.SSLContext | None = None) -> None:
+        self.commands.append("STARTTLS")
+        self.context = context
+        if self.failure:
+            raise self.failure("private SMTP diagnostic")
+
+    def login(self, user: str, password: str) -> None:
+        self.commands.append("AUTH")
+
+    def sendmail(self, from_addr: str, to_addrs: list[str], msg: str) -> None:
+        self.commands.append("SEND")
+        self.sender = from_addr
+        self.recipients = list(to_addrs)
 
 
+@pytest.fixture
+def smtp_relay(monkeypatch: pytest.MonkeyPatch) -> _RecordingSMTP:
+    """Exercise normal service configuration and retries with a local fake."""
+    relay = _RecordingSMTP()
+    monkeypatch.setattr(notification_service.smtplib, "SMTP", relay.connect)
+    monkeypatch.setattr(NotificationService._send_email.retry, "sleep", lambda _: None)
     monkeypatch.setenv("MONITORING_NOTIFY_SMTP_HOST", "smtp.example.com")
     monkeypatch.setenv("MONITORING_NOTIFY_SMTP_PORT", "2525")
+    monkeypatch.setenv("MONITORING_NOTIFY_SMTP_USER", "sender")
+    monkeypatch.setenv("MONITORING_NOTIFY_SMTP_PASSWORD", "smtp-test-password")
     monkeypatch.setenv("MONITORING_NOTIFY_EMAIL_TO", "a@example.com, b@example.com")
     monkeypatch.setenv("MONITORING_NOTIFY_EMAIL_FROM", "sender@example.com")
+    return relay
 
-    sent: dict[str, object] = {}
 
-    class _FakeSMTP:
-        def __init__(self, host, port, timeout=None):
-            sent["host"] = host
-            sent["port"] = port
-            sent["timeout"] = timeout
-
-        def __enter__(self):
-
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-
-            return False
-
-        def starttls(self):
-
-            sent["starttls"] = True
-
-        def login(self, user, password):
-
-            sent["login"] = (user, password)
-
-        def sendmail(self, from_addr, to_addrs, msg):
-
-            sent["from"] = from_addr
-            sent["to"] = list(to_addrs)
-            sent["msg"] = msg
-
-    monkeypatch.setattr(notification_service.smtplib, "SMTP", _FakeSMTP)
-
-    svc = NotificationService()
-    alert = TopicAlert(
+@pytest.fixture
+def email_alert() -> TopicAlert:
+    return TopicAlert(
         user_id="u",
         scope_type="user",
         scope_id="u",
         source="chat.input",
         watchlist_id="w",
-        rule_category="adult",
+        rule_category="system",
         rule_severity="critical",
-        pattern="nsfw",
-        text_snippet="...nsfw...",
+        pattern="cpu high",
+        text_snippet="private alert snippet",
     )
-    svc._send_email(alert)
-
-    assert sent["to"] == ["a@example.com", "b@example.com"]
-    assert sent["from"] == "sender@example.com"
 
 
-def test_notification_send_email_fails_closed_when_starttls_fails(monkeypatch):
-    monkeypatch.setenv("MONITORING_NOTIFY_SMTP_HOST", "smtp.example.com")
-    monkeypatch.setenv("MONITORING_NOTIFY_EMAIL_TO", "a@example.com")
-    monkeypatch.setenv("MONITORING_NOTIFY_EMAIL_FROM", "sender@example.com")
+@pytest.mark.parametrize("setting", [None, "true", "typo", "false"])
+def test_notification_splits_email_recipients(
+    monkeypatch: pytest.MonkeyPatch, setting: str | None, smtp_relay: _RecordingSMTP, email_alert: TopicAlert
+) -> None:
+    """Only an explicit opt-out permits login and delivery without verified TLS."""
+    if setting is None:
+        monkeypatch.delenv("MONITORING_NOTIFY_SMTP_STARTTLS", raising=False)
+    else:
+        monkeypatch.setenv("MONITORING_NOTIFY_SMTP_STARTTLS", setting)
+
+    NotificationService()._send_email(email_alert)
+
+    if setting == "false":
+        assert smtp_relay.commands == ["AUTH", "SEND"]
+    else:
+        assert smtp_relay.commands == ["STARTTLS", "AUTH", "SEND"]
+        assert smtp_relay.context is not None
+        assert smtp_relay.context.verify_mode == ssl.CERT_REQUIRED
+        assert smtp_relay.context.check_hostname
+    assert smtp_relay.connections == [("smtp.example.com", 2525, 10)]
+    assert smtp_relay.recipients == ["a@example.com", "b@example.com"]
+    assert smtp_relay.sender == "sender@example.com"
+
+
+@pytest.mark.parametrize("failure", [notification_service.smtplib.SMTPNotSupportedError, ssl.SSLCertVerificationError])
+def test_notification_send_email_fails_closed_when_starttls_fails(
+    monkeypatch: pytest.MonkeyPatch, failure: type[Exception], smtp_relay: _RecordingSMTP, email_alert: TopicAlert
+) -> None:
+    """Retry rejected upgrades without authentication, delivery or sensitive diagnostics."""
     monkeypatch.setenv("MONITORING_NOTIFY_SMTP_STARTTLS", "true")
-
-    sent: dict[str, object] = {}
-
-    class _FakeSMTP:
-        def __init__(self, host, port, timeout=None):
-            sent["host"] = host
-            sent["port"] = port
-            sent["timeout"] = timeout
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def starttls(self):
-            sent["starttls"] = True
-            raise notification_service.smtplib.SMTPException("tls unavailable")
-
-        def login(self, user, password):
-            sent["login"] = (user, password)
-
-        def sendmail(self, from_addr, to_addrs, msg):
-            sent["sendmail"] = True
-
-    monkeypatch.setattr(notification_service.smtplib, "SMTP", _FakeSMTP)
-
+    smtp_relay.failure = failure
     svc = NotificationService()
-    alert = TopicAlert(
-        user_id="u",
-        scope_type="user",
-        scope_id="u",
-        source="chat.input",
-        watchlist_id="w",
-        rule_category="adult",
-        rule_severity="critical",
-        pattern="nsfw",
-        text_snippet="...nsfw...",
-    )
-
     with pytest.raises(RuntimeError, match="SMTP STARTTLS failed"):
-        svc._send_email(alert)
+        svc._send_email(email_alert)
 
-    assert sent["starttls"] is True
-    assert "sendmail" not in sent
+    assert smtp_relay.commands == ["STARTTLS"] * 3
+    smtp_relay.commands.clear()
+    messages, sink_id = _capture_notification_logs("INFO")
+    try:
+        svc._send_email_safe(email_alert)
+    finally:
+        notification_service.logger.remove(sink_id)
+
+    assert smtp_relay.commands == ["STARTTLS"] * 3
+    assert "Email notify failed (RuntimeError)" in messages
+    logged = "\n".join(messages)
+    assert "private SMTP diagnostic" not in logged
+    assert "smtp-test-password" not in logged and email_alert.text_snippet not in logged
 
 
 def test_notification_update_settings_normalizes_relative_file(tmp_path, monkeypatch):

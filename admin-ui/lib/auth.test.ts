@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+/* @vitest-environment-options {"url":"https://admin.test/"} */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 describe('auth API key storage', () => {
@@ -188,12 +189,12 @@ describe('auth API key storage', () => {
     const upstream = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
     vi.stubGlobal('fetch', upstream);
     const auth = await import('./auth');
-    document.cookie = 'admin_mfa_csrf=challenge; path=/';
+    document.cookie = 'admin_mfa_csrf=challenge; Path=/; Secure; SameSite=Strict';
     try {
       await auth.completeMfaLogin('fixture', '000000');
       expect(new Headers(upstream.mock.calls[0][1].headers).get('X-CSRF-Token')).toBe('challenge');
     } finally {
-      document.cookie = 'admin_mfa_csrf=; Max-Age=0; path=/';
+      document.cookie = 'admin_mfa_csrf=; Max-Age=0; Path=/; Secure; SameSite=Strict';
     }
     await auth.completeMfaLogin('fixture', '000000');
     expect(new Headers(upstream.mock.calls[1][1].headers).has('X-CSRF-Token')).toBe(false);

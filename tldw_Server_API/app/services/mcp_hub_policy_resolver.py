@@ -516,15 +516,13 @@ class McpHubPolicyResolver:
             return self._disabled_policy()
 
         authored_policy_document = deepcopy(merged_policy_document)
-        allow_capability_resolution = await self.capability_resolution_service.resolve_capabilities(
-            capability_names=_as_str_list(authored_policy_document.get("capabilities")),
+        (
+            allow_capability_resolution,
+            deny_capability_resolution,
+        ) = await self.capability_resolution_service.resolve_policy_capabilities(
+            allow=_as_str_list(authored_policy_document.get("capabilities")),
+            deny=_as_str_list(authored_policy_document.get("denied_capabilities")),
             metadata=metadata_map,
-            resolution_intent="allow",
-        )
-        deny_capability_resolution = await self.capability_resolution_service.resolve_capabilities(
-            capability_names=_as_str_list(authored_policy_document.get("denied_capabilities")),
-            metadata=metadata_map,
-            resolution_intent="deny",
         )
         resolved_policy_document = _merge_resolved_policy_documents(
             authored_policy_document,
@@ -612,17 +610,10 @@ class McpHubPolicyResolver:
         user_id: int | None,
         metadata: dict[str, Any],
     ) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        for scope_type, scope_id in _candidate_scope_filters(user_id, metadata):
-            for target_type, target_id in _extract_targets(metadata):
-                rows.extend(
-                    await self.repo.list_policy_assignments(
-                        owner_scope_type=scope_type,
-                        owner_scope_id=scope_id,
-                        target_type=target_type,
-                        target_id=target_id,
-                    )
-                )
+        rows = await self.repo.list_applicable_policy_assignments(
+            owner_scopes=_candidate_scope_filters(user_id, metadata),
+            targets=_extract_targets(metadata),
+        )
 
         filtered = [
             row
