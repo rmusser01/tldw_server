@@ -108,17 +108,11 @@ def get_lists(
     Lists are returned ordered by position (ascending).
     """
     try:
-        lists = db.list_lists(
+        lists = db.list_lists_with_counts(
             board_id=board_id,
             include_archived=include_archived,
-            include_deleted=include_deleted
+            include_deleted=include_deleted,
         )
-        # Add card count to each list (one grouped COUNT query)
-        card_counts = db.get_card_counts_for_list_ids(
-            [int(lst["id"]) for lst in lists], board_id=board_id, include_archived=include_archived
-        ) if lists else {}
-        for lst in lists:
-            lst["card_count"] = card_counts.get(int(lst["id"]), 0)
         return ListsListResponse(lists=[ListResponse(**lst) for lst in lists])
     except (NotFoundError, KanbanDBError) as e:
         raise map_db_error_to_http(e, default_detail="Failed to fetch lists") from e

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import inspect
 import json
 import os
@@ -2270,7 +2271,13 @@ async def _tool_events_report_for_cli(
 def _write_export(output: Path, content: str) -> None:
     """Finish a private, same-filesystem copy before replacing the requested file."""
     # Direct writes followed symlinks. Keep the link and replace its target.
-    target = output.resolve() if output.is_symlink() else output
+    if output.is_symlink():
+        try:
+            target = output.resolve()
+        except RuntimeError as exc:
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(output)) from exc
+    else:
+        target = output
     try:
         existing = target.stat()
     except FileNotFoundError:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
@@ -91,7 +92,8 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
     @staticmethod
     def _batch_size(request: dict[str, Any]) -> int:
         """A direct caller may lower the limit, including one for single-only models."""
-        limit = request.get("max_batch_size", GOOGLE_EMBEDDING_BATCH_LIMIT)
+        raw_limit = request.get("max_batch_size")
+        limit = GOOGLE_EMBEDDING_BATCH_LIMIT if raw_limit is None else raw_limit
         if type(limit) is not int or limit < 1:
             raise ValueError("max_batch_size must be a positive integer")
         if limit == 1 and isinstance(request["input"], list) and len(request["input"]) > GOOGLE_EMBEDDING_BATCH_LIMIT:
@@ -104,9 +106,10 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
     ) -> Iterator[tuple[str, dict[str, Any], int]]:
         """Build one bounded payload at a time, without replay on provider errors."""
         use_single = single or size == 1
-        for start in range(0, len(texts), size):
+        step = 1 if use_single else size
+        for start in range(0, len(texts), step):
             requests = []
-            for text in texts[start : start + size]:
+            for text in texts[start : start + step]:
                 item: dict[str, Any] = {"content": {"parts": [{"text": text}]}}
                 if not use_single:
                     item["model"] = model_resource
@@ -167,6 +170,8 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
         allow_query_key_fallback = not credentials_resolved and self._allow_query_key_fallback(base, api_key)
         texts = inputs if isinstance(inputs, list) else [inputs]
         size = self._batch_size(request)
+        total_timeout = float(timeout or 60.0)
+        deadline = time.monotonic() + total_timeout
         rows: list[dict[str, Any]] = []
         try:
             for method, payload, expected in self._requests(
@@ -176,13 +181,16 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
                 size=size,
                 single=not isinstance(inputs, list) or (len(texts) == 1 and not credentials_resolved),
             ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Google embeddings request deadline exceeded")
                 resp = self._post_embedding(
                     url=f"{base}/models/{model_path}:{method}",
                     headers=headers,
                     payload=payload,
                     api_key=api_key,
                     allow_query_key_fallback=allow_query_key_fallback,
-                    timeout=timeout or 60.0,
+                    timeout=remaining,
                 )
                 if getattr(resp, "status_code", None) in EMBEDDING_REDIRECT_STATUS_CODES:
                     raise RuntimeError("Embedding provider redirected the request")
@@ -203,7 +211,9 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
         raise provider_error
 
     async def aembed(self, request: dict[str, Any]) -> dict[str, Any]:
-        inputs = request["input"]
+        inputs = request.get("input")
+        if inputs is None:
+            raise EmbeddingsUpstreamError(400, "Embeddings: 'input' is required")
         texts = inputs if isinstance(inputs, list) else [inputs]
         api_key = request.get("api_key") or _config.settings.get("GOOGLE_API_KEY")
         if not api_key:
@@ -218,6 +228,15 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
         except ValueError as exc:
             raise EmbeddingsUpstreamError(400, str(exc)) from None
         base = str(request.get("base_url") or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+        raw_timeout = request.get("timeout")
+        deadline: float | None = None
+        if raw_timeout is not None:
+            try:
+                parsed_timeout = float(raw_timeout)
+            except (TypeError, ValueError):
+                parsed_timeout = 60.0
+            if parsed_timeout > 0:
+                deadline = time.monotonic() + parsed_timeout
         rows: list[dict[str, Any]] = []
         for method, payload, expected in self._requests(
             texts,
@@ -225,8 +244,14 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
             size=size,
             single=not isinstance(inputs, list),
         ):
+            chunk_request = request
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise EmbeddingsUpstreamError(504, "Google embeddings request deadline exceeded")
+                chunk_request = {**request, "timeout": remaining}
             data = await post_embeddings_json(
-                request,
+                chunk_request,
                 url=f"{base}/models/{encoded_model}:{method}",
                 headers={"Content-Type": "application/json", "x-goog-api-key": str(api_key)},
                 payload=payload,

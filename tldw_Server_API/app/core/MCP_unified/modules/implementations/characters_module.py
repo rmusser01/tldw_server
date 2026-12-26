@@ -10,13 +10,14 @@ from typing import Any
 
 from loguru import logger
 
-from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from ...persona_scope import assert_identifier_in_scope
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
 from ..health_probe import check_ephemeral_database
 
 _CHARACTERS_HEALTHCHECK_EXCEPTIONS = (
+    CharactersRAGDBError,
     OSError,
     RuntimeError,
     SQLiteError,

@@ -18,7 +18,7 @@ import sqlite3
 import threading
 import time
 from collections import defaultdict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -1466,22 +1466,28 @@ def _build_recipient_source_preview(
             try_get_job_manager(), owner_user_id=context.owner_user_id
         )
         with managed_media_db_for_owner(context.owner_user_id) as media_db:
-            status_payload = build_source_status_projection(
-                workspace_id=context.workspace_id,
-                sources=[source],
-                media_db=media_db,
-                jobs=jobs,
+            worker_scope = (
+                media_db.worker_connection_scope()
+                if callable(getattr(media_db, "worker_connection_scope", None))
+                else nullcontext()
             )
-            source_status = (status_payload.get("sources") or [{}])[0]
-            preview = build_workspace_source_preview(
-                workspace_id=context.workspace_id,
-                source=source,
-                source_status=source_status,
-                media_db=media_db,
-                max_chars=max_chars,
-                chunk_limit=chunk_limit,
-                focus_chunk_index=chunk_index,
-            )
+            with worker_scope:
+                status_payload = build_source_status_projection(
+                    workspace_id=context.workspace_id,
+                    sources=[source],
+                    media_db=media_db,
+                    jobs=jobs,
+                )
+                source_status = (status_payload.get("sources") or [{}])[0]
+                preview = build_workspace_source_preview(
+                    workspace_id=context.workspace_id,
+                    source=source,
+                    source_status=source_status,
+                    media_db=media_db,
+                    max_chars=max_chars,
+                    chunk_limit=chunk_limit,
+                    focus_chunk_index=chunk_index,
+                )
     except Exception as exc:
         raise _recipient_http_error(503, "shared_workspace_unavailable") from exc
 
@@ -1798,6 +1804,13 @@ async def shared_with_me(
             workspace_ids_by_owner: dict[int, set[str]] = {}
             for item in items:
                 workspace_ids_by_owner.setdefault(item.owner_user_id, set()).add(item.workspace_id)
+            from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+
+            def _read_owner_batch(fn: Any, *args: Any) -> list[dict[str, Any]]:
+                with chacha_operation(independent=True):
+                    result: list[dict[str, Any]] = list(fn(*args))
+                    return result
+
             for oid, db in owner_dbs.items():
                 ids = sorted(workspace_ids_by_owner.get(oid, ()))
                 if not ids:
@@ -1810,7 +1823,7 @@ async def shared_with_me(
                     if not callable(batch_reader):
                         batch_reader = getattr(store, "get_workspaces_by_ids", None)
                     if callable(batch_reader):
-                        rows = await run_in_threadpool(batch_reader, ids)
+                        rows = await run_in_threadpool(_read_owner_batch, batch_reader, ids)
                     else:
                         single_reader = getattr(store, "get_workspace", None)
                         if not callable(single_reader):
@@ -1826,7 +1839,9 @@ async def shared_with_me(
                                     loaded.append(row)
                             return loaded
 
-                        rows = await run_in_threadpool(_read_workspaces_single, single_reader, ids)
+                        rows = await run_in_threadpool(
+                            _read_owner_batch, _read_workspaces_single, single_reader, ids
+                        )
                     workspaces_by_owner[oid] = {str(row.get("id")): row for row in rows}
                 except Exception:
                     logger.debug("Failed to resolve shared workspace name")

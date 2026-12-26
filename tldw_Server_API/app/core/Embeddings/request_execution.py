@@ -342,8 +342,9 @@ async def _create_owned_provider_batches(
             await await_owned_worker(result)
 
     all_vectors: list[list[float]] = []
-    for batch_start in range(0, len(texts), _runtime.MAX_BATCH_SIZE):
-        batch_texts = texts[batch_start:batch_start + _runtime.MAX_BATCH_SIZE]
+    batch_size = _runtime.effective_provider_batch_size(provider, _runtime.MAX_BATCH_SIZE)
+    for batch_start in range(0, len(texts), batch_size):
+        batch_texts = texts[batch_start:batch_start + batch_size]
         batch_vectors = await _await_explicit_sync_embeddings(
             _runtime.create_embeddings_batch_async(
                 texts=batch_texts,
@@ -643,8 +644,9 @@ class _EndpointEmbeddingExecutor:
             credentials
         )
         all_vectors: list[list[float]] = []
-        for batch_start in range(0, len(texts), _runtime.MAX_BATCH_SIZE):
-            batch_texts = texts[batch_start:batch_start + _runtime.MAX_BATCH_SIZE]
+        batch_size = _runtime.effective_provider_batch_size(provider, _runtime.MAX_BATCH_SIZE)
+        for batch_start in range(0, len(texts), batch_size):
+            batch_texts = texts[batch_start:batch_start + batch_size]
             batch_vectors = await _await_explicit_sync_embeddings(
                 _runtime.create_embeddings_with_circuit_breaker(
                     batch_texts,
