@@ -22,7 +22,7 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 - `TLDW_CONFIG_DIR`: Explicit directory containing `config.txt` and related config assets. Checked after `TLDW_CONFIG_PATH`.
 - `ENABLE_SECURITY_HEADERS`: Enable security headers middleware (defaults to true in production).
 - `UVICORN_WORKERS`: Uvicorn worker count (default 4 in Docker).
-- `LOG_LEVEL`: Application log level (`DEBUG|INFO|WARNING|ERROR`).
+- `LOG_LEVEL` sets the minimum level for server logs including the optional JSON sink. The process environment takes precedence over the selected dotenv file, then `[Logging] log_level` in `config.txt`. Supported levels are `TRACE`, `DEBUG`, `INFO`, `SUCCESS`, `WARNING`, `ERROR` and `CRITICAL`. Unrecognized or missing levels default to `INFO`. Restart the server after changes. Individual logger settings can further limit output.
 - `MAGIC_FILE_PATH`: Path to `magic.mgc` for `python-magic` if needed.
 
 ## ACP webhook delivery
@@ -884,7 +884,9 @@ Dashboards/Alerts/Annotations
   - `MONITORING_NOTIFY_MIN_SEVERITY`: Minimum severity to notify (`info|warning|critical`, default `critical`).
   - `MONITORING_NOTIFY_FILE`: JSONL file sink for notifications (default `Databases/monitoring_notifications.log`).
   - `MONITORING_NOTIFY_WEBHOOK_URL`: Optional HTTP webhook URL (best-effort, async, retries).
-  - `MONITORING_NOTIFY_EMAIL_TO`: Optional email recipient (comma not supported; one address).
+  - `MONITORING_NOTIFY_MAX_WORKERS`: Concurrent webhook and SMTP sends per process (default `1`, clamped to `1`–`32`).
+  - `MONITORING_NOTIFY_MAX_QUEUE`: Pending channel deliveries per process (default `1000`, minimum `1`). A full queue drops the newest channel delivery and logs the first and every hundredth drop. Local records are unaffected.
+  - `MONITORING_NOTIFY_EMAIL_TO`: Optional comma-separated email recipients for topic alerts.
   - `MONITORING_NOTIFY_EMAIL_FROM`: Sender email address (defaults to SMTP user if unset).
   - `MONITORING_NOTIFY_SMTP_HOST`: SMTP server host (required for email).
   - `MONITORING_NOTIFY_SMTP_PORT`: SMTP port (default `587`).

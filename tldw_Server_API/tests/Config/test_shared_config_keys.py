@@ -10,7 +10,6 @@ from __future__ import annotations
 import configparser
 import contextlib
 from pathlib import Path
-
 from types import SimpleNamespace
 
 import pydantic
@@ -25,13 +24,15 @@ from tldw_Server_API.app.core.AuthNZ import settings as authnz_settings
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
 from tldw_Server_API.app.core.Chat import command_router
 from tldw_Server_API.app.core.config_sections import auth as auth_section
+from tldw_Server_API.app.core.config_sections import rag as rag_section
 from tldw_Server_API.app.core.config_sections import redis as redis_section
 from tldw_Server_API.app.core.config_sections.auth import (
+    api_key_env,
     auth_mode_env,
+    jwt_secret_key_env,
     load_auth_config,
     resolve_access_token_expire_minutes,
     resolve_auth_mode,
-    jwt_secret_key_env,
     resolve_database_url,
     resolve_jwt_secret_key,
     resolve_redis_url,
@@ -39,10 +40,8 @@ from tldw_Server_API.app.core.config_sections.auth import (
     resolve_single_user_fixed_id,
     single_user_api_key_env,
     single_user_fixed_id_env,
-    api_key_env,
 )
 from tldw_Server_API.app.core.config_sections.database import database_url_env
-from tldw_Server_API.app.core.config_sections import rag as rag_section
 from tldw_Server_API.app.core.config_sections.precedence import Resolved
 from tldw_Server_API.app.core.DB_Management import db_path_utils
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
@@ -52,8 +51,8 @@ from tldw_Server_API.app.core.Evaluations.config_validator import (
 from tldw_Server_API.app.core.External_Sources import connectors_service
 from tldw_Server_API.app.core.Setup import setup_manager
 from tldw_Server_API.app.core.Sync.v2 import security as sync_security
-from tldw_Server_API.app.core.Web_Scraping import browser_transport
 from tldw_Server_API.app.core.Watchlists import websub
+from tldw_Server_API.app.core.Web_Scraping import browser_transport
 from tldw_Server_API.app.services import (
     claims_review_metrics_scheduler as claims_scheduler,
 )
@@ -105,6 +104,8 @@ def apply_case(monkeypatch, tmp_path):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(config, "_load_env_files_early", lambda: None)
         full = _parser(cfg_mode, full=True)
+        # The validator's missing-key assertion must not depend on the host config.
+        full.remove_option("AuthNZ", "single_user_api_key")
         monkeypatch.setattr(config, "load_comprehensive_config", lambda: full)
         monkeypatch.setattr(browser_transport, "load_comprehensive_config", lambda: full)
         minimal = _parser(cfg_mode)

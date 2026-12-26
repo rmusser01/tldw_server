@@ -57,6 +57,15 @@ def linked(
     return _link(canonical, sync)
 
 
+def _use_postgres_store(sync: SyncV2Service, backend: Any) -> None:
+    """Keep the deletion guard on the same transaction backend as the store."""
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_home import NotesDeletionHome
+    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+
+    sync.store = SyncV2Store(SyncDatabase(backend=backend))
+    sync.notes_deletion_home = NotesDeletionHome(sync.store.db)
+
+
 def _link(canonical: PersonalContextService, sync: SyncV2Service) -> LinkedRuntime:
     """Exercise link."""
     canonical.create_profile()
@@ -323,11 +332,10 @@ def test_stale_purge_after_failed_ingress_requires_refresh_and_reconfirmation(
     canonical, sync = production_factories
     if storage_backend == "postgres":
         from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-        from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
         request.addfinalizer(backend.get_pool().close_all)
-        sync.store = SyncV2Store(SyncDatabase(backend=backend))
+        _use_postgres_store(sync, backend)
     relay_type = type(sync.personal_context_relay)
     original_relay = relay_type.relay_profile
 
@@ -1260,12 +1268,10 @@ def test_postgres_candidate_attachment_replay_and_retention(
 ) -> None:
     """Verify postgres candidate attachment replay and retention."""
     from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
-    from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
 
     canonical, sync = production_factories
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
-    sync.store = SyncV2Store(SyncDatabase(backend=backend))
+    _use_postgres_store(sync, backend)
     relay_type = type(sync.personal_context_relay)
     original_relay = relay_type.relay_profile
 

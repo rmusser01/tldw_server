@@ -40,8 +40,8 @@ async def seed(conn, modern):
         " bytes_total INTEGER, latency_avg_ms REAL)",
         "INSERT INTO usage_daily VALUES ('2026-03-01',1,5,1,20,10), ('2026-03-01',2,1,0,10,5),"
         " ('2026-03-01',3,40,6,80,9)",
-        "CREATE TEMP TABLE api_keys (id INTEGER, name TEXT)",
-        "INSERT INTO api_keys VALUES (8,'key eight')",
+        "CREATE TEMP TABLE api_keys (id INTEGER, name TEXT, user_id INTEGER)",
+        "INSERT INTO api_keys VALUES (8,'key eight',1), (9,'key nine',3)",
         "CREATE TEMP TABLE llm_usage_log (id INTEGER, ts TIMESTAMP, user_id INTEGER, key_id INTEGER,"
         " provider TEXT, model TEXT, endpoint TEXT, operation TEXT, status INTEGER, latency_ms INTEGER,"
         " prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER, total_cost_usd REAL,"
@@ -129,7 +129,7 @@ async def assert_legacy_router(conn):
     quota = await router.get_router_analytics_quota(**args)
     assert quota.items[0].requests == 1
     meta = await router.get_router_analytics_meta(db=conn, principal=PRINCIPAL)
-    assert meta.tokens[0].key_id == 8
+    assert [token.key_id for token in meta.tokens] == [8]
 
 
 @pytest.mark.asyncio

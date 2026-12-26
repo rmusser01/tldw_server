@@ -16,7 +16,7 @@ import weakref
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Optional, Union
 
 from loguru import logger as _loguru_logger
@@ -60,10 +60,11 @@ def _classify_sqlite_path(db_path: str) -> tuple[bool, bool]:
     return False, use_uri
 
 
-def _sqlite_file_path_from_uri(db_uri: str) -> Optional[Path]:
+def _sqlite_file_path_from_uri(db_uri: str, *, parsed: _url.ParseResult | None = None) -> Optional[Path]:
     """Extract a filesystem path from a file: URI, if present."""
     try:
-        parsed = _url.urlparse(db_uri)
+        if parsed is None:
+            parsed = _url.urlparse(db_uri)
     except (TypeError, ValueError):
         return None
     if parsed.scheme != "file":
@@ -72,6 +73,9 @@ def _sqlite_file_path_from_uri(db_uri: str) -> Optional[Path]:
     if not path or path in {":memory:", "/:memory:"}:
         return None
     candidate = Path(path).expanduser()
+    # file:///C:/... has a URI separator before the drive, not a current-drive root.
+    if isinstance(candidate, PureWindowsPath) and re.match(r"^/[A-Za-z]:/", path):
+        candidate = Path(path[1:])
     try:
         if not candidate.is_absolute():
             return (Path.cwd() / candidate).resolve()

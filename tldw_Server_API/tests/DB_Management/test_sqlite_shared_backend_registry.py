@@ -2,13 +2,34 @@ from __future__ import annotations
 
 import os
 import threading
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends import factory as factory_mod
+from tldw_Server_API.app.core.DB_Management.backends import sqlite_backend
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
+
+
+def test_windows_drive_uri_preserves_database_identity(monkeypatch):
+    class WindowsPath(PureWindowsPath):
+        def expanduser(self):
+            return self
+
+        def resolve(self):
+            return self
+
+        @classmethod
+        def cwd(cls):
+            return cls("D:/checkout")
+
+    monkeypatch.setattr(sqlite_backend, "Path", WindowsPath)
+    monkeypatch.setattr(factory_mod, "Path", WindowsPath)
+    expected = WindowsPath("C:/User Data/notes%3F#1.db")
+    uri = expected.as_uri() + "?mode=rw"
+    assert sqlite_backend._sqlite_file_path_from_uri(uri) == expected
+    assert factory_mod._normalize_sqlite_target(uri) == f"{expected}?mode=rw"
 
 
 class _FakePool:
