@@ -1277,8 +1277,7 @@ def _finish_message_batch(
         logger.debug("Auto-tagging trigger skipped for conversation {}: {}", conversation_id, exc)
 
 
-def post_message_to_conversation(
-    db: CharactersRAGDB,
+def _character_message_payload(
     conversation_id: str,
     character_name: str,
     message_content: str,
@@ -1289,13 +1288,8 @@ def post_message_to_conversation(
     image_data: Optional[bytes] = None,
     image_mime_type: Optional[str] = None,
     sender_override: Optional[str] = None,
-    owner_user_id: int | str | None = None,
-    *,
-    metadata_extra: dict[str, Any] | None = None,
-    defer_conversation_update: bool = False,
-) -> Optional[str]:
-    """Post a message. Batch importers may defer the final update to _finish_message_batch."""
-
+) -> dict[str, Any]:
+    """Validate text and attachments consistently for single posts and saved completions."""
     if not conversation_id:
         logger.error("Cannot post message: conversation_id is required.")
         raise InputError("conversation_id is required for posting a message.")
@@ -1324,9 +1318,7 @@ def post_message_to_conversation(
         if max_content_len:
             effective_len = _content_length_for_guardrails(message_content)
             if effective_len > max_content_len:
-                raise InputError(
-                    f"Message content exceeds maximum length of {max_content_len} characters"
-                )
+                raise InputError(f"Message content exceeds maximum length of {max_content_len} characters")
 
     # Optional preflight image size guard (mirrors DB constraints for clearer API errors)
     if image_data is not None:
@@ -1338,7 +1330,7 @@ def post_message_to_conversation(
         if isinstance(raw, (bytes, bytearray)) and len(raw) > max_bytes:
             raise InputError(f"Image attachment exceeds maximum size of {max_bytes} bytes")
 
-    msg_payload = {
+    return {
         "id": message_id,
         "conversation_id": conversation_id,
         "sender": sender_name,
@@ -1348,6 +1340,88 @@ def post_message_to_conversation(
         "image_data": image_data,
         "image_mime_type": image_mime_type,
     }
+
+
+def post_character_completion(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    *,
+    character_name: str,
+    user_message: str | None,
+    assistant_message: str,
+    tool_calls: list | None,
+    metadata_extra: dict[str, Any],
+    owner_user_id: int | str,
+) -> tuple[str | None, str]:
+    """Commit an optional user message, the reply, and its required metadata together."""
+    user = (
+        _character_message_payload(conversation_id, character_name, user_message, True, sender_override="user")
+        if user_message
+        else None
+    )
+    # The caller validates tool-only answers. Their action lives entirely in metadata.
+    assistant = _character_message_payload(conversation_id, character_name, assistant_message or " ", False)
+    store = db.message_store
+    user_id = None
+    # Match the quota-before-transaction lock order of standalone user posts.
+    try:
+        with _get_message_limit_lock(conversation_id), db.transaction() as conn:
+            count = store.count_messages_for_conversation(conversation_id)
+            check_message_limit(conversation_id, count + (2 if user else 1))
+            if user:
+                user_id = store.add_message(user, conn=conn)
+                if not user_id:
+                    raise CharacterTurnWriteError("user")
+                assistant["parent_message_id"] = user_id
+            assistant_id = store.add_message(assistant, conn=conn)
+            if not assistant_id:
+                raise CharacterTurnWriteError("assistant")
+            if not store.add_message_metadata(
+                assistant_id,
+                tool_calls=tool_calls,
+                extra=metadata_extra,
+                conn=conn,
+            ):
+                raise CharactersRAGDBError("Failed to save character completion metadata")
+    except (sqlite3.Error, BackendDatabaseError) as exc:
+        raise CharactersRAGDBError("Failed to save character completion") from exc
+
+    _finish_message_batch(db, conversation_id, owner_user_id)
+    return user_id, assistant_id
+
+
+def post_message_to_conversation(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    character_name: str,
+    message_content: str,
+    is_user_message: bool,
+    message_id: Optional[str] = None,
+    parent_message_id: Optional[str] = None,
+    ranking: Optional[int] = None,
+    image_data: Optional[bytes] = None,
+    image_mime_type: Optional[str] = None,
+    sender_override: Optional[str] = None,
+    owner_user_id: int | str | None = None,
+    *,
+    metadata_extra: dict[str, Any] | None = None,
+    defer_conversation_update: bool = False,
+) -> Optional[str]:
+    """Post a message. Batch importers may defer the final update to _finish_message_batch."""
+
+    msg_payload = _character_message_payload(
+        conversation_id,
+        character_name,
+        message_content,
+        is_user_message,
+        message_id=message_id,
+        parent_message_id=parent_message_id,
+        ranking=ranking,
+        image_data=image_data,
+        image_mime_type=image_mime_type,
+        sender_override=sender_override,
+    )
+    sender_name = msg_payload["sender"]
 
     limit_context = _get_message_limit_lock(conversation_id) if is_user_message else nullcontext()
     try:
