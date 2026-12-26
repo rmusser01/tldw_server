@@ -1,7 +1,7 @@
 ---
 id: TASK-18264
 title: Keep malformed database URLs out of driver error text in the log
-status: In Progress
+status: Done
 labels:
 - security
 - logging
@@ -15,10 +15,10 @@ Follow-up to TASK-18040. When a database or Redis password holds an unescaped sp
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 None of the listed places logs any part of a made-up password that contains an unescaped @, / or a bad percent escape
-- [ ] #2 A refused connection or failed sign-in with a valid URL still logs its cause
-- [ ] #3 Every valid URL shape that connected before still connects, including several hosts and socket directories
-- [ ] #4 Tests with made-up passwords fail before the change and pass after it
+- [x] #1 None of the listed places logs any part of a made-up password that contains an unescaped @, / or a bad percent escape
+- [x] #2 A refused connection or failed sign-in with a valid URL still logs its cause
+- [x] #3 Every valid URL shape that connected before still connects, including several hosts and socket directories
+- [x] #4 Tests with made-up passwords fail before the change and pass after it
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -39,19 +39,22 @@ Accepted limits, where a URL reads the same either way:
 - An unescaped "@" in a socket directory in the host part, an abstract socket after a comma, and a database named "a@b:c" or "a@b/c" are now refused. They work when percent-encoded or given in the query. Jobs URLs with neither a user nor a host part ("postgresql:///app?host=/tmp") still fail in schema setup; that is the separate Unix-socket task.
 - For Redis, unix://:password@/dir@/redis.sock is refused; so is a directory that ends in "@localhost". Both work with "%40".
 - Jobs schema setup still refuses an unescaped "?" in a password, which libpq allows. It never worked there, because normalize_pg_dsn splits the URL at the "?". The error says to percent-encode it.
+
+Verification: 246 redaction tests pass; 97 of them fail against 6b38ef85953 with a do-nothing stub for the new function. On a private PostgreSQL 18, 23 combinations of connection path and valid URL connect (two hosts, "@" in a socket directory, raw and escaped passwords, key=value strings), and a wrong password still logs "password authentication failed". Jobs, sandbox and database tests on PostgreSQL: 135 and 16 passed. The sandbox tests that need SANDBOX_TEST_PG_DSN and the outbox tests that need RUN_PG_JOBS_TESTS: 8 passed, 1 failed; that one (test_postgres_idempotency_filters_with_iso_and_z) fails the same way on 6b38ef85953. Related unit tests pass, one of them only when rerun on its own (Hypothesis found input generation too slow under load). Static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Three Opus review passes; every finding is fixed or listed as a limit above.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A PostgreSQL or Redis URL whose password the driver would misread is now refused before connecting, so no part of it reaches a host lookup or the driver's error text. This covers the content database pool and direct connection, the pgvector adapter, Jobs, the sandbox store that the ACP rollback uses, and the Redis factory. Errors about valid URLs keep their cause. Jobs passwords that contain "#" now work.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
