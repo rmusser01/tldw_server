@@ -29,6 +29,7 @@ import tldw_Server_API.app.core.Chat.chat_exceptions as _chat_exceptions
 import tldw_Server_API.app.core.Chat.generation_metadata as _generation_metadata
 import tldw_Server_API.app.core.Chat.knowledge_save as _knowledge_save
 import tldw_Server_API.app.core.Chat.persistence_service as _persistence_service
+import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
 import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
 import tldw_Server_API.app.core.Chat.sync_outbox_arming as _sync_outbox_arming
@@ -439,7 +440,7 @@ async def save_callback(
             latency = _time.time() - cst.llm_start_time
             cst.metrics.track_llm_call(cst.selected_provider, cst.model, latency, success=True)
             if cst.provider_manager:
-                cst.provider_manager.record_success(cst.selected_provider, latency)
+                cst.provider_attempt.record_success(cst.selected_provider, latency)
             cst.stream_metrics_recorded = True
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             pass
@@ -699,7 +700,7 @@ async def tracked_streaming_generator(cst: StreamCall):
                         cst.provider_manager and error and not cancelled
                         and not isinstance(cst.stream_mod_state.get("pending_stop_error"), ModerationExecutionError)
                     ):
-                        cst.provider_manager.record_failure(cst.selected_provider, RuntimeError(error_type))
+                        cst.provider_attempt.record_failure(cst.selected_provider, RuntimeError(error_type))
                     cst.stream_failure_recorded = True
                 except _CHAT_NONCRITICAL_EXCEPTIONS:
                     pass
@@ -804,6 +805,63 @@ def _refresh_params_sync(cst: StreamCall, target_provider: str) -> tuple[dict[st
     return refreshed
 
 
+class _ProbeStream:
+    """Own a half-open slot across the factory-to-consumer handoff."""
+
+    def __init__(self, stream: Any, reservation: contextlib.ExitStack, upstream: _ProbeStream | None = None) -> None:
+        self._upstream = upstream
+        self._stream = stream
+        self._reservation = reservation
+        self._closed = False
+        self._iterator: AsyncIterator[Any] | None = None
+
+    def bind_body(self, body: AsyncIterator[str]) -> _ProbeStream:
+        """Allow a response closed before its first read to return the same slot."""
+        return _ProbeStream(body, self._reservation, upstream=self)
+
+    def __aiter__(self) -> _ProbeStream:
+        return self
+
+    async def __anext__(self) -> Any:
+        try:
+            if self._iterator is None:
+                self._iterator = (
+                    self._stream.__aiter__()
+                    if hasattr(self._stream, "__aiter__")
+                    else _streaming.wrap_sync_stream(self._stream)
+                )
+            return await self._iterator.__anext__()
+        except BaseException:
+            self._reservation.close()
+            raise
+
+    async def aclose(self) -> None:
+        """Release even when a late factory result is closed before its first read."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            source = self._iterator if self._iterator is not None else self._stream
+            close = getattr(source, "aclose", None) or getattr(source, "close", None)
+            if callable(close):
+                await _streaming_utils.invoke_stream_close_bounded(close)
+        finally:
+            self._reservation.close()
+            if self._upstream is not None:
+                await self._upstream.aclose()
+
+
+def _dispatch_stream(attempt: _provider_manager.ProviderAttempt, provider: str, factory: Callable[[], Any]) -> Any:
+    """Reserve in the worker, including for a queued or fallback stream."""
+    with attempt.reserve(provider) as reservation:
+        stream = factory()
+        if reservation is None:
+            return stream
+        if not hasattr(stream, "__aiter__") and not hasattr(stream, "__iter__"):
+            return stream
+        return _ProbeStream(stream, reservation.pop_all())
+
+
 def _queued_processor(cst: StreamCall):
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
@@ -820,7 +878,7 @@ def _queued_processor(cst: StreamCall):
     local_start = _time.time()
     try:
         result = _call_stream_factory_from_isolated_worker(
-            cst.llm_call_func,
+            functools.partial(_dispatch_stream, cst.provider_attempt, cst.selected_provider, cst.llm_call_func),
             functools.partial(_remaining_provider_factory_timeout, cst),
         )
         if not hasattr(result, "__aiter__") and hasattr(result, "__iter__"):
@@ -847,10 +905,11 @@ def _queued_processor(cst: StreamCall):
         )
         cst.stream_failure_recorded = True
         if cst.provider_manager:
-            cst.provider_manager.record_failure(
-                cst.selected_provider,
-                _streaming_utils.sanitized_provider_stream_exception(proc_error),
-            )
+            if not isinstance(proc_error, _provider_manager.ProviderBusyError):
+                cst.provider_attempt.record_failure(
+                    cst.selected_provider,
+                    _streaming_utils.sanitized_provider_stream_exception(proc_error),
+                )
             fallback_provider = _select_chat_fallback_provider(cst, proc_error)
             if fallback_provider:
                 _loguru.logger.warning(
@@ -888,13 +947,14 @@ def _queued_processor(cst: StreamCall):
                     return _gateway.perform_chat_api_call(**refreshed_args, llm_surface="chat.completions")
                 try:
                     result = _call_stream_factory_from_isolated_worker(
-                        llm_call_func_fb,
+                        functools.partial(_dispatch_stream, cst.provider_attempt, fallback_provider, llm_call_func_fb),
                         functools.partial(_remaining_provider_factory_timeout, cst),
                     )
                     if not hasattr(result, "__aiter__") and hasattr(result, "__iter__"):
                         result = _streaming.wrap_sync_stream(result)
                     cst.cleaned_args = refreshed_args
                     cst.selected_provider = fallback_provider
+                    cst.stream_failure_recorded = False
                     cst.usage_credential_source = _llm_call_context.call_credential_source(refreshed_args)
                     # Update run-first metric context to reflect fallback provider/model
                     if cst.run_first_metric_context is not None:
@@ -912,10 +972,11 @@ def _queued_processor(cst: StreamCall):
                 except (_exceptions.LLMQuotaExceededError, _exceptions.LLMPolicyRefusal):
                     raise  # the user's refusal, not the fallback provider's health (TASK-13955)
                 except _CHAT_NONCRITICAL_EXCEPTIONS as fallback_error:
-                    cst.provider_manager.record_failure(
-                        fallback_provider,
-                        _streaming_utils.sanitized_provider_stream_exception(fallback_error),
-                    )
+                    if not isinstance(fallback_error, _provider_manager.ProviderBusyError):
+                        cst.provider_attempt.record_failure(
+                            fallback_provider,
+                            _streaming_utils.sanitized_provider_stream_exception(fallback_error),
+                        )
                     _exceptions.raise_detached_error(
                         _bound_provider_invocation_exception(fallback_error)
                     )
@@ -1171,6 +1232,7 @@ async def run_streaming_call(cst: StreamCall) -> _responses.StreamingResponse:
         model=cst.model,
         streaming=True,
     )
+    cst.provider_attempt = _provider_manager.ProviderAttempt(cst.provider_manager)
     cst.stream_metrics_recorded = False
     cst.stream_failure_recorded = False
     cst.stream_usage_recorded = False  # one usage row per stream, however it ends (TASK-13953)
@@ -1200,7 +1262,7 @@ async def run_streaming_call(cst: StreamCall) -> _responses.StreamingResponse:
             # Execute provided LLM call function in a worker to avoid blocking the loop.
             # llm_call_func is a sync callable (partial of perform_chat_api_call or a mock).
             cst.raw_stream_iter = await _call_stream_factory_bounded(
-                cst.llm_call_func,
+                functools.partial(_dispatch_stream, cst.provider_attempt, cst.selected_provider, cst.llm_call_func),
                 timeout=_remaining_provider_factory_timeout(cst),
             )
             if cst.selected_provider != cst.provider:
@@ -1238,10 +1300,11 @@ async def run_streaming_call(cst: StreamCall) -> _responses.StreamingResponse:
         )
         cst._fallback_stream_ok = False
         if cst.provider_manager and not queue_enabled:
-            cst.provider_manager.record_failure(
-                cst.selected_provider,
-                _streaming_utils.sanitized_provider_stream_exception(e),
-            )
+            if not isinstance(e, _provider_manager.ProviderBusyError):
+                cst.provider_attempt.record_failure(
+                    cst.selected_provider,
+                    _streaming_utils.sanitized_provider_stream_exception(e),
+                )
             # Only fallback on upstream/server errors; skip fallback for client/config errors
             cst.fallback_provider = _select_chat_fallback_provider(cst, e)
             if cst.fallback_provider:
@@ -1295,11 +1358,12 @@ async def run_streaming_call(cst: StreamCall) -> _responses.StreamingResponse:
                     return _gateway.perform_chat_api_call(**cst.cleaned_args, llm_surface="chat.completions")
                 try:
                     cst.raw_stream_iter = await _call_stream_factory_bounded(
-                        llm_call_func_fb,
+                        functools.partial(
+                            _dispatch_stream, cst.provider_attempt, cst.fallback_provider, llm_call_func_fb
+                        ),
                         timeout=_remaining_provider_factory_timeout(cst),
                     )
                     fallback_latency = _time.time() - fallback_start_time
-                    cst.provider_manager.record_success(cst.fallback_provider, fallback_latency)
                     cst.metrics.track_llm_call(cst.fallback_provider, cst.model, fallback_latency, success=True)
                     cst.selected_provider = cst.fallback_provider
                     cst.run_first_metric_context = _emit_chat_run_first_rollout_metrics(
@@ -1322,10 +1386,11 @@ async def run_streaming_call(cst: StreamCall) -> _responses.StreamingResponse:
                 except (_exceptions.LLMQuotaExceededError, _exceptions.LLMPolicyRefusal):
                     raise  # the user's refusal, not the fallback provider's health (TASK-13955)
                 except _CHAT_NONCRITICAL_EXCEPTIONS as fallback_error:
-                    cst.provider_manager.record_failure(
-                        cst.fallback_provider,
-                        _streaming_utils.sanitized_provider_stream_exception(fallback_error),
-                    )
+                    if not isinstance(fallback_error, _provider_manager.ProviderBusyError):
+                        cst.provider_attempt.record_failure(
+                            cst.fallback_provider,
+                            _streaming_utils.sanitized_provider_stream_exception(fallback_error),
+                        )
                     if isinstance(fallback_error, _fastapi.HTTPException):
                         bounded_error = _bound_provider_http_exception(fallback_error)
                         if bounded_error is not fallback_error:
@@ -1404,8 +1469,9 @@ async def run_streaming_call(cst: StreamCall) -> _responses.StreamingResponse:
         )
         cst.done_seen = False
 
+        body = _gen(cst)
         return _responses.StreamingResponse(
-            _gen(cst),
+            cst.raw_stream_iter.bind_body(body) if isinstance(cst.raw_stream_iter, _ProbeStream) else body,
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache, no-transform",
@@ -1413,9 +1479,9 @@ async def run_streaming_call(cst: StreamCall) -> _responses.StreamingResponse:
             },
         )
 
-    # Legacy path: return the tracked generator directly
+    body = cst.streaming_generator
     return _responses.StreamingResponse(
-        cst.streaming_generator,
+        cst.raw_stream_iter.bind_body(body) if isinstance(cst.raw_stream_iter, _ProbeStream) else body,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

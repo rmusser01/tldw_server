@@ -95,6 +95,7 @@ LOCALS: tuple[str, ...] = (
     "llm_response",
     "llm_start_time",
     "metrics_recorded",
+    "provider_attempt",
     "normalized_continuation_metadata",
     "pending_assistant_payload",
     "pending_tool_messages",
@@ -154,6 +155,7 @@ class NonStreamCall:
     PARAMS = PARAMS
     LOCALS = LOCALS
     __slots__ = (*PARAMS, *LOCALS, "__weakref__")
+    provider_attempt: Any
 
     @classmethod
     def from_call_locals(cls, values: Mapping[str, Any], /) -> NonStreamCall:
@@ -247,6 +249,7 @@ STREAM_LOCALS: tuple[str, ...] = (
     "stream_buffer_limit",
     "stream_channel",
     "stream_failure_recorded",
+    "provider_attempt",
     "stream_holdback",
     "stream_id",
     "stream_metrics_recorded",
@@ -311,6 +314,7 @@ class StreamCall:
     PARAMS = STREAM_PARAMS
     LOCALS = STREAM_LOCALS
     __slots__ = (*STREAM_PARAMS, *STREAM_LOCALS, "__weakref__")
+    provider_attempt: Any
 
     @classmethod
     def from_call_locals(cls, values: Mapping[str, Any], /) -> StreamCall:

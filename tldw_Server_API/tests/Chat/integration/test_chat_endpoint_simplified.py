@@ -2164,6 +2164,11 @@ async def test_normal_chat_router_marks_each_semantic_provider_success(
 ) -> None:
     """Credential use follows provider success, independent of route extraction."""
 
+    from tldw_Server_API.app.core.Chat.provider_manager import ProviderManager
+
+    # These cases intentionally fail enough calls to open a shared breaker.
+    manager = ProviderManager(["openai"])
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", lambda: manager)
     sentinel = "normal-router-secret-/srv/provider"
     marked: list[str] = []
     handle = await issue_provider_call_credentials_async(
@@ -2288,6 +2293,7 @@ async def test_normal_chat_router_marks_each_semantic_provider_success(
         credential_runtime=runtime,
     )
 
+    assert manager.health_status["openai"].failure_count == 1 - expected_marks
     assert marked == ["openai"] * expected_marks
     if expected_route:
         assert result[0] == {"provider": "openai", "model": "routed"}

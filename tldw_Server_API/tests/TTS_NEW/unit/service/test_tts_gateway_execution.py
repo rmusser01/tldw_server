@@ -792,3 +792,25 @@ async def test_adapter_preflight_unavailability_releases_circuit_once() -> None:
     assert breaker.releases == 1
     assert breaker.successes == 0
     assert breaker.failures == []
+
+
+@pytest.mark.asyncio
+async def test_recovery_gateway_releases_probe_when_stream_is_closed():
+    from tldw_Server_API.app.core.TTS.circuit_breaker import CircuitBreakerManager
+    from tldw_Server_API.app.core.TTS.tts_exceptions import TTSCircuitOpenError
+
+    circuit = CircuitBreakerManager({"circuit_half_open_calls": 1})
+    breaker = await circuit.get_breaker("gateway:primary")
+    breaker._cb.force_half_open()
+    registry = FakeRegistry({"gateway:primary": [(MP3,), (MP3,)]})
+    service = executor(registry, specs(), circuit=circuit)
+    first = await service.execute(request(allow_fallback=False), user_id=7)
+    try:
+        assert await first.audio_stream.__anext__() == MP3
+        second = await service.execute(request(allow_fallback=False), user_id=7)
+        with pytest.raises(TTSCircuitOpenError):
+            await collect(second)
+    finally:
+        await first.audio_stream.aclose()
+    assert breaker._cb.half_open_calls == 0
+    assert breaker.get_status()["stats"]["total_requests"] == 0

@@ -8046,3 +8046,218 @@ async def test_stream_refresh_error_stays_detached_after_a_throw_resumed_refresh
     assert (chain["type"], chain["cause"]) == ("HTTPException", None)
     assert chain["context"] is None
     assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True], ids=["direct", "queued"])
+async def test_recovery_limits_chat_dispatch_and_routes_overflow(monkeypatch, queued):
+    from tldw_Server_API.app.core.Chat.provider_manager import ProviderManager
+
+    manager = ProviderManager(["anthropic", "openai"])
+    breaker = manager.circuit_breakers["anthropic"]._cb
+    breaker.force_half_open()
+    for _ in range(5):
+        assert manager.get_available_provider() == "anthropic"
+    assert breaker.half_open_calls == 0
+
+    entered = [threading.Event() for _ in range(4)]
+    release = threading.Event()
+    fallback = AsyncMock(return_value=_successful_nonstream_response("alternate"))
+    monkeypatch.setattr(_gateway, "perform_chat_api_call_async", fallback)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock())
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: _ProcessorQueue())
+
+    async def invoke(index: int):
+        def upstream():
+            entered[index].set()
+            if index < 3 and not release.wait(5):
+                raise TimeoutError("test did not release provider")
+            return _successful_nonstream_response("primary")
+
+        return await execute_non_stream_call(
+            **_nonstream_call_kwargs(
+                llm_call_func=upstream,
+                provider_manager=manager,
+                metrics=_DummyMetrics(),
+                refresh_provider_params=_stream_fallback_refresh,
+                queue_execution_enabled=queued,
+            )
+        )
+
+    tasks = [asyncio.create_task(invoke(index)) for index in range(3)]
+    try:
+        await asyncio.gather(*(_wait_for_thread_event(event, timeout=3) for event in entered[:3]))
+        await asyncio.wait_for(invoke(3), 3)
+        assert not entered[3].is_set()
+        fallback.assert_awaited_once()
+        assert breaker.half_open_calls == 3
+        assert manager.health_status["anthropic"].failure_count == 0
+    finally:
+        release.set()
+        await asyncio.gather(*tasks)
+    assert breaker.half_open_calls == 0
+    assert breaker.is_closed
+    assert manager.health_status["anthropic"].success_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True], ids=["direct", "queued"])
+async def test_recovery_chat_stream_holds_probe_until_cancel_or_eof(monkeypatch, queued):
+    from tldw_Server_API.app.core.Chat.provider_manager import ProviderManager
+
+    manager = ProviderManager(["openai"])
+    breaker = manager.circuit_breakers["openai"]._cb
+    breaker.force_half_open()
+    queue = RequestQueue(max_concurrent=4)
+    if queued:
+        await queue.start(num_workers=4)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock())
+    entered = [asyncio.Event() for _ in range(4)]
+    release = asyncio.Event()
+
+    async def invoke(index: int):
+        async def upstream():
+            entered[index].set()
+            if index < 3:
+                await release.wait()
+            yield 'data: {"choices":[{"delta":{"content":"answer"}}]}\n\n'
+            yield "data: [DONE]\n\n"
+
+        kwargs = _streaming_call_kwargs(
+            llm_call_func=upstream,
+            provider_manager=manager,
+            metrics=_DummyMetrics(),
+            conversation_id=f"recovery-{index}",
+            save_message_fn=_noop_save_message,
+            audit_service=None,
+        )
+        kwargs.update(queue_execution_enabled=queued, queue_request_id=f"recovery-{index}", should_persist=False)
+        response = await execute_streaming_call(**kwargs)
+        return "".join([str(line) async for line in response.body_iterator])
+
+    tasks = [asyncio.create_task(invoke(index)) for index in range(3)]
+    try:
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered[:3])), 3)
+        assert "provider_unavailable" in await asyncio.wait_for(invoke(3), 3)
+        assert not entered[3].is_set()
+        assert breaker.half_open_calls == 3
+        tasks[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[0]
+        release.set()
+        assert all("answer" in wire for wire in await asyncio.gather(*tasks[1:]))
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if queued:
+            await queue.stop()
+    assert breaker.half_open_calls == 0
+    assert breaker.success_count == 2
+    assert manager.health_status["openai"].failure_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("primed", [True, False])
+async def test_recovery_close_before_first_upstream_read_releases_probe(primed):
+    from tldw_Server_API.app.core.Chat.provider_manager import ProviderManager
+
+    manager = ProviderManager(["openai"])
+    breaker = manager.circuit_breakers["openai"]._cb
+    breaker.force_half_open()
+    response = await execute_streaming_call(
+        **_streaming_call_kwargs(
+            llm_call_func=lambda: iter(["text"]),
+            provider_manager=manager,
+            metrics=_DummyMetrics(),
+            conversation_id="early-close",
+            save_message_fn=_noop_save_message,
+            audit_service=None,
+        )
+    )
+    assert breaker.half_open_calls == 1
+    if primed:
+        await response.body_iterator.__anext__()
+    await response.body_iterator.aclose()
+    assert breaker.half_open_calls == 0
+    assert breaker.success_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True])
+async def test_recovery_failed_chat_probe_reopens_breaker_once(monkeypatch, queued):
+    from tldw_Server_API.app.core.Chat.provider_manager import ProviderManager
+
+    manager = ProviderManager(["anthropic"])
+    breaker = manager.circuit_breakers["anthropic"]._cb
+    breaker.force_half_open()
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: _ProcessorQueue())
+
+    def fail():
+        assert breaker.half_open_calls == 1
+        raise ChatProviderError()
+
+    with pytest.raises(SanitizedProviderStreamError):
+        await execute_non_stream_call(
+            **_nonstream_call_kwargs(
+                llm_call_func=fail,
+                provider_manager=manager,
+                metrics=_DummyMetrics(),
+                refresh_provider_params=None,
+                queue_execution_enabled=queued,
+                enable_provider_fallback=False,
+            )
+        )
+    assert breaker.is_open
+    assert breaker.half_open_calls == 0
+    assert manager.health_status["anthropic"].failure_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True])
+async def test_recovery_late_chat_eof_cannot_count_toward_next_round(monkeypatch, queued):
+    """An older stream is still usable but cannot certify the next recovery."""
+    from tldw_Server_API.app.core.Chat.provider_manager import ProviderManager
+
+    manager = ProviderManager(["openai"])
+    breaker = manager.circuit_breakers["openai"]._cb
+    breaker.force_half_open()
+    queue = RequestQueue(max_concurrent=2)
+    if queued:
+        await queue.start(num_workers=2)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock())
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def upstream():
+        entered.set()
+        await release.wait()
+        yield 'data: {"choices":[{"delta":{"content":"answer"}}]}\n\n'
+        yield "data: [DONE]\n\n"
+
+    async def consume():
+        kwargs = _streaming_call_kwargs(
+            llm_call_func=upstream,
+            provider_manager=manager,
+            metrics=_DummyMetrics(),
+            conversation_id="late-recovery",
+            save_message_fn=_noop_save_message,
+            audit_service=None,
+        )
+        kwargs.update(queue_execution_enabled=queued, queue_request_id="late-recovery", should_persist=False)
+        response = await execute_streaming_call(**kwargs)
+        return "".join([str(line) async for line in response.body_iterator])
+
+    task = asyncio.create_task(consume())
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        breaker.record_failure()
+        breaker.force_half_open()
+        release.set()
+        assert "answer" in await asyncio.wait_for(task, 3)
+        assert breaker.success_count == 0
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        if queued:
+            await queue.stop()

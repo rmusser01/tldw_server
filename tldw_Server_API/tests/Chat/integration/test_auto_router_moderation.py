@@ -153,3 +153,24 @@ async def test_runtime_reraises_a_policy_refusal():
 
     with pytest.raises(LLMPolicyRefusal):
         await _select(refused)
+
+
+def test_recovery_busy_router_uses_rules_without_counting_a_failure(
+    persona_chat_client, execution_scoped_provider_credentials, make_service, stub_llm_registry, monkeypatch
+):
+    from tldw_Server_API.app.core.Chat.provider_manager import ProviderManager
+
+    client, headers, _ = persona_chat_client
+    make_service(enabled=False)
+    monkeypatch.setenv("MODEL_ROUTING_ROUTER_PROVIDER", "openai")
+    monkeypatch.setenv("MODEL_ROUTING_ROUTER_MODEL", "gpt-4.1-mini")
+    manager = ProviderManager(["openai"])
+    breaker = manager.circuit_breakers["openai"]._cb
+    breaker.force_half_open()
+    with breaker.reserve(), breaker.reserve(), breaker.reserve():
+        response, dispatched = _post(client, headers, "my question", manager)
+        assert response.status_code == 200, response.text
+        assert dispatched
+        assert stub_llm_registry.requests == []
+        assert breaker.half_open_calls == 3
+        assert manager.health_status["openai"].failure_count == 0
