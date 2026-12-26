@@ -8,7 +8,6 @@ from contextlib import nullcontext
 from enum import Enum
 from typing import Any, Optional
 
-import numpy as np
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
@@ -22,6 +21,7 @@ from ..optimization_model_config import (
     normalize_durable_optimization_config,
     optimization_execution_strategy,
     reconcile_optimization_strategy,
+    reject_unsupported_budget,
     strip_sensitive_optimization_config,
 )
 from . import mcts_optimizer as mcts_optimizer_module
@@ -98,6 +98,9 @@ class MIPROOptimizer:
                        provider_credentials: ProviderCallCredentials | None = None,
                        on_provider_success: Callable[[], Awaitable[None]] | None = None,
                        is_cancelled: Callable[[], bool] | None = None,
+                       early_stopping: bool = True,
+                       early_stopping_patience: int = 5,
+                       target_value: float | None = None,
                        ) -> dict[str, Any]:
         """
         Optimize a prompt using MIPRO strategy.
@@ -109,6 +112,9 @@ class MIPROOptimizer:
             max_iterations: Maximum optimization iterations
             target_metric: Metric to optimize
             min_improvement: Minimum improvement to continue
+            early_stopping: Stop after consecutive stalled iterations.
+            early_stopping_patience: Number of stalled iterations to tolerate.
+            target_value: End once the baseline or a candidate reaches this score.
 
         Returns:
             Optimization results
@@ -135,6 +141,8 @@ class MIPROOptimizer:
 
         for iteration in range(max_iterations):
             if is_cancelled and is_cancelled():
+                break
+            if target_value is not None and best_score >= target_value:
                 break
             logger.info("MIPRO iteration {}/{}", iteration + 1, max_iterations)
 
@@ -174,6 +182,8 @@ class MIPROOptimizer:
                 if is_cancelled and is_cancelled():
                     break
                 candidate_scores.append((new_prompt_id, score, candidate))
+                if target_value is not None and score >= target_value:
+                    break
 
             # Select best candidate
             if candidate_scores:
@@ -191,7 +201,8 @@ class MIPROOptimizer:
                 iteration_history.append(iteration_data)
 
                 # Check for improvement
-                if new_score > best_score + min_improvement:
+                reached_target = target_value is not None and new_score >= target_value
+                if reached_target or new_score > best_score + min_improvement:
                     logger.info(f"Improvement found: {best_score:.3f} -> {new_score:.3f}")
                     best_score = new_score
                     best_prompt_id = new_prompt_id
@@ -199,15 +210,11 @@ class MIPROOptimizer:
                     no_improvement_count = 0
                 else:
                     no_improvement_count += 1
+            else:
+                no_improvement_count += 1
 
-                    # Early stopping
-                    if no_improvement_count >= 3:
-                        logger.info("Early stopping: No improvement for 3 iterations")
-                        break
-
-            # Check convergence
-            if await self._check_convergence(iteration_history):
-                logger.info("Convergence detected")
+            if early_stopping and no_improvement_count >= early_stopping_patience:
+                logger.info("MIPRO stopped after {} stalled iterations", no_improvement_count)
                 break
 
         # Return optimization results
@@ -483,17 +490,6 @@ Follow these examples for consistency."""
                 parent_version_id=base_prompt_id,
             )
         return candidate["id"]
-
-    async def _check_convergence(self, history: list[dict[str, Any]]) -> bool:
-        """Check if optimization has converged."""
-        if len(history) < 5:
-            return False
-
-        # Check if last 5 scores are very similar
-        recent_scores = [h["score"] for h in history[-5:]]
-        std_dev = np.std(recent_scores)
-
-        return std_dev < 0.001
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         """Get prompt from database."""
@@ -848,15 +844,18 @@ class OptimizationEngine:
             optimization.get("optimization_config") or optimization.get("optimizer_config"),
             {},
         )
+        if isinstance(raw_config, dict):
+            reject_unsupported_budget(raw_config)
         try:
             config = normalize_durable_optimization_config(
                 raw_config,
                 reject_sensitive=False,
             )
-        except ValueError:
+        except ValueError as exc:
             scrubbed = strip_sensitive_optimization_config(raw_config)
-            scrubbed.pop("model_config", None)
-            scrubbed.pop("model_configuration", None)
+            if "Optimization controls" not in str(exc):
+                scrubbed.pop("model_config", None)
+                scrubbed.pop("model_configuration", None)
             self.db.update_optimization(
                 optimization_id,
                 {"optimization_config": scrubbed},
@@ -895,6 +894,9 @@ class OptimizationEngine:
         )
         if not isinstance(test_case_ids, list):
             test_case_ids = []
+
+        # Legacy queued records may predate submission validation.
+        reject_unsupported_budget(config)
 
         model_config = runtime_model_config or config["model_config"]
 
@@ -960,6 +962,9 @@ class OptimizationEngine:
                     test_case_ids=test_case_ids,
                     model_config=model_config,
                     max_iterations=optimization["max_iterations"],
+                    early_stopping=config.get("early_stopping", True),
+                    early_stopping_patience=config.get("early_stopping_patience", 5),
+                    target_value=config.get("target_value"),
                     target_metric=MetricType(config.get("target_metric", "accuracy")),
                     provider_credentials=provider_credentials,
                     on_provider_success=on_provider_success,
@@ -1028,6 +1033,7 @@ class OptimizationEngine:
                     test_case_ids=test_case_ids,
                     model_config=model_config,
                     max_iterations=optimization["max_iterations"],
+                    early_stopping=config.get("early_stopping", True),
                     optimization_id=optimization_id,
                     provider_credentials=provider_credentials,
                     on_provider_success=on_provider_success,

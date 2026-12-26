@@ -217,11 +217,7 @@ Notes
 - TestCaseCreate, TestCaseUpdate, TestCaseResponse, TestCaseBulkCreate, TestCaseImportRequest, TestCaseExportRequest, TestCaseGenerateRequest
 - EvaluationCreate, EvaluationResponse, EvaluationMetrics
 - OptimizationCreate, OptimizationResponse, OptimizationConfig
-  - Note: `OptimizationConfig.strategy_params` allows optional strategy-specific knobs (e.g., `beam_width`, `cooling_rate`, `mutation_rate`). These parameters are validated when provided for supported strategies.
-  - Additional optional knobs currently validated when present:
-    - `beam_search`: `beam_width>=2`, `prune_threshold` in [0,1], `max_candidates>=beam_width`
-    - `anneal`: `cooling_rate` in (0,1], `initial_temp>0`, `min_temp>=0` and `<=initial_temp` (if both set), `schedule` one of `exponential|linear|cosine`
-    - `genetic`: `population_size>=2`, `mutation_rate` in [0,1], `crossover_rate` in [0,1], `elitism>=0`, `selection` one of `tournament|roulette|rank`
+  - The optimization configuration accepts MIPRO, iterative refinement, bootstrap and MCTS. See [optimization controls](#optimization-controls).
 
 ### Metrics (Prometheus)
 - The status endpoint updates the following Prometheus gauges with label `backend=sqlite|POSTGRESQL`:
@@ -416,6 +412,23 @@ When a measured candidate uses a signature, Studio saves a separate copy of the 
 A running checkpoint can contain all the scores. Studio recommends a candidate only after successful completion. Cancellation or lost access keeps the original recommendation even if the last pair was already scored.
 
 Read `final_metrics.held_out` on the authorized optimization detail. Each pair identifies its representative case and each side's outcome, score, reason and run ID. Only fully graded pairs count toward coverage. A zero is a valid grade. A tie, missing pair or lack of usable training examples retains the source version. Use the graded-pair count and both means to interpret the result on this particular held-out set.
+
+### Optimization controls
+
+All optimization submissions require write access to the live prompt's project and test cases from that project. If you send a project ID that does not match the prompt, the server returns HTTP 404. The base POST and both comparison routes may omit the project ID. Comparisons accept two to four distinct supported strategies and check the entire list before dispatch. A bootstrap comparison with incomplete training provenance returns HTTP 422 before any strategy starts. The same `optimize` rate limit applies to all submission routes.
+
+For `POST /api/v1/prompt-studio/optimizations/create`, put controls in `optimization_config`. For the compatibility POST at `/api/v1/prompt-studio/optimizations`, use `config`. The comparison routes `/compare` and `/compare-strategies` accept model settings only and use each strategy's default stopping behavior.
+
+| Strategy | Stopping behavior |
+| --- | --- |
+| MIPRO | `target_value` stops the run when the baseline or a candidate reaches the requested score. `early_stopping` defaults to true. `early_stopping_patience` defaults to five consecutive stalled iterations. Turning early stopping off disables the stall check and excludes patience. An explicit score target still applies. |
+| Iterative | Set `early_stopping` to false to continue refining while one or two errors remain. The run still ends when there are no errors or no refinement is possible. Target and patience settings are unsupported. |
+| MCTS | Enable the feature before submission. Use `early_stopping_patience` or its equivalent `strategy_params.early_stop_no_improve` for 1–50 stalled simulations. If both are supplied they must agree. Disabling this check and setting a score target are unsupported. |
+| Bootstrap | The held-out evaluation determines completion. Omit early stopping, patience and score targets. |
+
+No strategy supports a per-run USD cap. Sending `budget_limit`, including zero, returns a 4xx response before dispatch. MCTS's separate `strategy_params.token_budget` limits tokens. Account quotas continue to apply independently.
+
+Set the MCTS token budget only in `strategy_params.token_budget` (1 to 1,000,000 tokens). A budget or stopping control on the outer request, in `bootstrap_config`, or in the model settings returns a 4xx response. Use a JSON boolean for `early_stopping`, a positive integer for patience, and a number for `target_value`. MIPRO and MCTS validate `target_metric` before creating a job. Supported metrics are `accuracy`, `f1_score`, `precision`, `recall`, `exact_match`, and `similarity`.
 
 ### Compare a saved rewrite with and without examples
 
