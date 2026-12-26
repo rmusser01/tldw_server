@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+import asyncpg
 from dotenv import dotenv_values, load_dotenv
 from loguru import logger
 
@@ -543,7 +544,6 @@ async def setup_database():
                 ensure_authnz_token_blacklist_pg,
                 ensure_backup_schedules_tables_pg,
                 ensure_billing_tables_pg,
-                ensure_data_subject_requests_table_pg,
                 ensure_generated_files_table_pg,
                 ensure_identity_federation_tables_pg,
                 ensure_maintenance_rotation_runs_table_pg,
@@ -582,7 +582,6 @@ async def setup_database():
                 ("secret backend tables", ensure_secret_backend_tables_pg),
                 ("backup schedules", ensure_backup_schedules_tables_pg),
                 ("maintenance rotation runs", ensure_maintenance_rotation_runs_table_pg),
-                ("data subject requests", ensure_data_subject_requests_table_pg),
             ):
                 if not await ensure(pool):
                     raise RuntimeError(f"Failed to ensure Postgres {label}")
@@ -667,7 +666,7 @@ async def setup_database():
                 "✅ Basic schema ensured for Postgres (users, api keys, sessions, "
                 "registration_codes, RBAC, orgs/teams, sharing, usage tables)"
             )
-        except (*_AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS, AuthNZDatabaseError) as e:
+        except (*_AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS, AuthNZDatabaseError, asyncpg.PostgresError) as e:
             print(f"❌ Failed to bootstrap Postgres schema: {e}")
             logger.exception("Postgres schema bootstrap error")
             return False
