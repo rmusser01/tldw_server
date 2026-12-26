@@ -6,6 +6,7 @@ import {
 import { canShareVisualStates, captureVisualStreamPermission, subscribeVisualStatePermission } from "@/services/visual-state-permission"
 import { isSnapshotAddress, settleCharacterVisualTurn } from "./character-visual-settlement"
 import { createCharacterEmoteStream } from "./character-emote-stream"
+import { wasChatTurnStoppedByUser } from "./abort-turn-cleanup"
 import { isSavedRoleplayConversation, requireSettledRoleplay, shouldResumeRoleplay } from "./roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate } from "@/types/chat-modes"
 import type { GreetingSeed } from "@/utils/character-greetings"
@@ -69,7 +70,11 @@ import { NativeHistoryBranchChoice, NativeHistoryBranchRefusal, NativeHistoryCon
 import { extractStreamTransportInterruption } from "@/utils/extract-token-from-chunk"
 import { isSavedReplyActionRefusal, rememberSavedReplyRefusal } from "./saved-reply-actions"
 import { consumeStreamingChunk } from "@/utils/streaming-chunks"
-import { existingInputCurrentMessages, PlainSavedQuestionRefusal, type SavedQuestionInstructions } from "@/utils/saved-question-retry"
+import { existingInputCurrentMessages, PlainSavedQuestionRefusal, savedQuestionChatKindOf, type SavedQuestionInstructions } from "@/utils/saved-question-retry"
+import { validatePlainActionConfiguration } from "./native-character-preflight"
+import { loadHistoryRecoveryRetryContext } from "@/services/history-turn-retry"
+import { pageAssistModel } from "@/models"
+import { HumanMessage } from "@/types/messages"
 import { systemPromptFormatter } from "@/utils/system-message"
 
 import type { ChatSettingsRecord } from "@/types/chat-session-settings"
@@ -100,6 +105,9 @@ export type NativeHistoryCharacterSendParams = {
   currentModel?: string | null
   toolChoice?: ToolChoice
   settings: ChatModelSettings
+  plainReply?: boolean
+  selectedSystemPrompt?: string | null
+  systemPromptAppendix?: string | null
   message: string
   image: string
   /** Explicit assistant-only startup; never submitted as a user turn. */
@@ -192,6 +200,11 @@ export const sendNativeHistoryCharacter = async (
   // Use only that conversation's binding, which the server checks at admission.
   const savedCharacterId = regenerate && source.serverChatId === regenerate.conversation_id &&
     source.serverChatAssistantKind === "character" ? source.serverChatCharacterId : null
+  const plainAction = existing?.instructions !== undefined || (!!regenerate && params.plainReply === true)
+  const actionChat = regenerate?.conversation_id ?? params.serverChatId
+  const plainOwnerIsCurrent = () => !plainAction || (!!actionChat && params.characterId == null &&
+    savedQuestionChatKindOf(useStoreMessageOption.getState(), actionChat) === "plain")
+  if (!plainOwnerIsCurrent()) throw new Error("stale_selection")
   const sourceDraft = sourceAddress ? structuredClone(sourceAddress) : null
   const creationScope = params.scope ? structuredClone(params.scope) : (privateHandle || greetingSeed) && sourceDraft?.kind === "fresh" ? structuredClone(sourceDraft.scope) : undefined
   if (privateHandle && params.scope && chatDraftAddressKey({ ...privateHandle.address, scope: params.scope } as ChatDraftHandle["address"]) !== chatDraftAddressKey(privateHandle.address))
@@ -281,20 +294,21 @@ export const sendNativeHistoryCharacter = async (
   if (!actorSceneSend.isCurrent()) throw new Error("actor_settings_scope_changed")
   const configuration = {
     ...params,
+    unsupportedContext: params.unsupportedContext || (!plainAction && !!params.selectedSystemPrompt),
     image: regenerate ? "" : params.image,
     settings: capturedSettings,
     temporary: params.temporary || params.historyId === "temp",
     clientToolCount: toolsState.tools.length,
     actorEnabled: actorSceneSend.scene.settings.isEnabled
   }
-  let resolved: ReturnType<typeof validateNativeCharacterConfiguration>
+  let resolved: ReturnType<typeof validateNativeCharacterConfiguration | typeof validatePlainActionConfiguration>
   try {
-    resolved = validateNativeCharacterConfiguration(configuration)
+    resolved = plainAction ? validatePlainActionConfiguration(configuration) : validateNativeCharacterConfiguration(configuration)
   } catch (error) {
     // A plain Retry refused by these settings checks gets plain-chat copy, not character copy.
     const refuse = (cause: unknown) => existing?.instructions && cause instanceof Error
       ? new PlainSavedQuestionRefusal(cause.message, { cause }) : cause
-    if (!(error instanceof Error) || error.message !== "native_history_explicit_model_provider_required") throw refuse(error)
+    if (plainAction || !(error instanceof Error) || error.message !== "native_history_explicit_model_provider_required") throw refuse(error)
     const model = parseProviderQualifiedModelSelection(params.model).modelId.replace(/^tldw:/, "").trim()
     if (!model || isAutoModelId(model)) throw refuse(error)
     const catalog = await tldwModels.getModels(true, { requireFresh: true })
@@ -333,7 +347,7 @@ export const sendNativeHistoryCharacter = async (
       : new Error("actor_settings_scope_changed")
   }
   const leaseValid = () =>
-    draftIsCurrent() && acceptDraftBind?.isCurrent() !== false && privateCurrent() &&
+    draftIsCurrent() && plainOwnerIsCurrent() && acceptDraftBind?.isCurrent() !== false && privateCurrent() &&
     (!privateHandle || params.originIsCurrent()) &&
     authValid() &&
     (!existing || existing.isCurrent()) &&
@@ -342,6 +356,7 @@ export const sendNativeHistoryCharacter = async (
     useStoreChatModelSettings.getState() === settingsState &&
     useMcpToolsStore.getState() === toolsState
   let greetingResult: { content: string; matchesPreview: boolean } | undefined
+  let releaseCreation: (() => void) | undefined
   try {
     if (!params.originIsCurrent() || !greetingCurrent() || !leaseValid())
       throw new Error("stale_selection")
@@ -360,6 +375,7 @@ export const sendNativeHistoryCharacter = async (
         if (!sourceDraft || sourceDraft.kind !== "fresh") throw new Error("chat_creation_source_invalid")
         creationHandle = privateHandle ?? { address: sourceDraft, ownerHash: chatDraftOwnerKey(snapshot.requestScope) }
         const created = await createChatWithRecovery({
+          retainUntilBinding: release => { releaseCreation = release },
           snapshot,
           handle: creationHandle,
           scope: creationScope,
@@ -500,6 +516,7 @@ export const sendNativeHistoryCharacter = async (
         throw new Error("owner_conversation_mismatch")
       selectionCurrent = controller.fence()
       if (creationHandle && chatId) await markChatCreationBound(creationHandle, chatId)
+      releaseCreation?.()
       if (!leaseValid() || !selectionCurrent() || controller.getCurrent().owner !== receipt.owner || controller.getCurrent().view !== receipt.view) throw new Error("stale_selection")
       if ((acceptDraftBind || privateHandle) && actorSceneSend.scene.target.address?.kind === "fresh") {
         const acceptedReceipt = receipt
@@ -691,12 +708,30 @@ export const sendNativeHistoryCharacter = async (
     }
     // The review compares and shows the instructions as written; like an ordinary
     // send, they go out with their placeholders ({model}, {current_year}, ...) filled.
-    const existingInputMessages = existing
-      ? await Promise.all(existingInputCurrentMessages(capture, existing).map(async ({ role, content }) =>
-          ({ role, content: String((await systemPromptFormatter({ content })).content) })))
-      : []
+    const instructions = existing
+      ? existingInputCurrentMessages(capture, existing).map(row => row.content)
+      : plainAction ? (await loadHistoryRecoveryRetryContext({
+          model: params.model, selectedSystemPrompt: params.selectedSystemPrompt ?? null,
+          systemPrompt: settings.systemPrompt, systemPromptAppendix: params.systemPromptAppendix
+        }, preparingIsCurrent)).systemPrompts : []
+    const prompts = await Promise.all(instructions.map(content => systemPromptFormatter({ content })))
     if (!preparingIsCurrent()) throw new Error("stale_selection")
-    const request = prepareChatCompletionRequest(
+    const savedReply = {
+      regenerateFromMessageId: regenerate?.action === "continue" ? undefined : regenerate?.message_id,
+      continueFromMessageId: regenerate?.action === "continue" ? regenerate.message_id : undefined
+    }
+    let request: ChatCompletionRequest
+    if (plainAction) {
+      const client = await pageAssistModel({
+        model: params.model, apiProvider: provider, toolChoice: params.toolChoice,
+        signal: snapshot.scopeSignal, requestScope: snapshot.requestScope,
+        scope: owner.scope, saveToDb: true, conversationId: owner.conversation_id
+      })
+      if (!preparingIsCurrent()) throw new Error("stale_selection")
+      request = client.prepareNativeHistoryRequest([...prompts, new HumanMessage(userMessage.content)], savedReply)
+      if (usesSavedSampler("temperature")) delete request.temperature
+      if (usesSavedSampler("top_p")) delete request.top_p
+    } else request = prepareChatCompletionRequest(
       [
         ...(settings.systemPrompt?.trim()
           ? [{ role: "system" as const, content: settings.systemPrompt }]
@@ -708,8 +743,7 @@ export const sendNativeHistoryCharacter = async (
         apiProvider: provider,
         saveToDb: true,
         conversationId: owner.conversation_id,
-        regenerateFromMessageId: regenerate?.action === "continue" ? undefined : regenerate?.message_id,
-        continueFromMessageId: regenerate?.action === "continue" ? regenerate.message_id : undefined,
+        ...savedReply,
         temperature: usesSavedSampler("temperature") ? undefined : settings.temperature,
         maxTokens: settings.numPredict,
         topP: usesSavedSampler("top_p") ? undefined : settings.topP,
@@ -729,7 +763,7 @@ export const sendNativeHistoryCharacter = async (
         slashCommandInjectionMode: settings.slashCommandInjectionMode
       }
     )
-    if (existing) request.messages = existingInputMessages
+    if (existing) request.messages = prompts.map(prompt => ({ role: "system", content: String(prompt.content) }))
     const characterId = String(params.characterId ?? savedCharacterId ?? "")
     // A fork's local address identifies the attached host. The server resolves
     // its frozen character from owned history, without a live card override.
@@ -935,8 +969,8 @@ export const sendNativeHistoryCharacter = async (
         streamIdleTimeoutMs: 60_000
       })) {
         streamStarted = true
-        if (!authValid() || signal.aborted)
-          throw new Error("native_history_consumption_interrupted")
+        if (!authValid()) throw new Error("native_history_consumption_interrupted")
+        signal.throwIfAborted()
         if (extractStreamTransportInterruption(chunk))
           throw new Error("native_history_stream_interrupted")
         if (chunk?.error)
@@ -983,6 +1017,7 @@ export const sendNativeHistoryCharacter = async (
         content = tail.fullText
         if (tail.visibleText || tail.emoteEvents.length) publish()
       }
+      if (existing && !resultId) signal.throwIfAborted()
       if ((!admission && !existing) || !resultId)
         throw new Error("native_history_persistence_unacknowledged")
       await finishSettled()
@@ -1060,6 +1095,10 @@ export const sendNativeHistoryCharacter = async (
       }
 
       if (dispatched) {
+        // Stop before any visible reply leaves the already saved input reviewable.
+        const stoppedRetry = existing && !content.trim() && authValid() && signal.aborted && wasChatTurnStoppedByUser(signal) &&
+          (error === signal.reason || (error as Error | null)?.name === "AbortError")
+        if (stoppedRetry) content = ""
         await saveHistoryTurnRecovery(
           scope,
           view,
@@ -1073,7 +1112,8 @@ export const sendNativeHistoryCharacter = async (
         )
         if (sameView()) {
           // This error is display-only; the retained receipt owns any uncertain outcome.
-          if (!explicitAction)
+          if (stoppedRetry) params.setMessages(base.messages)
+          else if (!explicitAction)
             params.setMessages([
               ...base.messages,
               {
@@ -1091,10 +1131,12 @@ export const sendNativeHistoryCharacter = async (
             ])
           await controller.refreshRecovery()
         }
+        if (stoppedRetry) return
       } else await dismissHistoryTurnRecovery(scope, view, operationId)
       throw error
     }
   } finally {
+    releaseCreation?.()
     snapshot.release()
     params.releaseActivity()
   }

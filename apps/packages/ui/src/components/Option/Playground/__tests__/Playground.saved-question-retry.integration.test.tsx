@@ -156,6 +156,35 @@ describe("Playground saved-question Retry in a plain server chat (8B)", { timeou
     }
   })
 
+  it.each(["stop", "failure"])("saved-question Retry before the first token: %s", async (outcome) => {
+    const server = createFakeTldwServer({ nativeCompletion: true })
+    const view = await openChat(server, false)
+    const release = await stopBeforeFirstToken(view, "Keep this question")
+    const held = deferred()
+    try {
+      server.planCompletion(outcome === "stop"
+        ? { chunks: ["never sent"], pauseAfterChunks: 0, resume: held.promise }
+        : { status: 502 })
+      await retrySavedQuestion(view)
+      await waitFor(() => expect(server.completionRequests()).toHaveLength(2), HARNESS_WAIT)
+      if (outcome === "stop")
+        await view.user.click(screen.getByRole("button", { name: "Stop Streaming" }))
+      await waitForChatIdle()
+      const chatId = String(useStoreMessageOption.getState().serverChatId)
+      expect(serverRows(server, chatId)).toMatchObject([{ role: "user", content: "Keep this question" }])
+      if (outcome === "failure") {
+        expect(await screen.findByText(/Could not retry/, {}, HARNESS_WAIT)).toBeVisible()
+      } else {
+        expect(transcript()).toEqual([{ role: "user", text: "Keep this question" }])
+        expect(screen.queryByText(/Could not retry|Aborted/i)).toBeNull()
+        expect(screen.getByRole("button", { name: "Review saved question" })).toBeEnabled()
+      }
+    } finally {
+      held.resolve()
+      release()
+    }
+  })
+
   it("a chat whose turns the client settles keeps only the card's Review retry after a Stop", async () => {
     const server = createFakeTldwServer()
     const view = await openChat(server, false)

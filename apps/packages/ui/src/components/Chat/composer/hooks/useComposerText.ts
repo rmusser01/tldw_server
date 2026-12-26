@@ -637,7 +637,7 @@ export function useComposerText(
     const refresh = async () => {
       const token = ++generation
       try {
-        const active = await readChatCreationRecovery(handle)
+        const active = await readChatCreationRecovery(handle, { forDisplay: true })
         if (current() && token === generation) setCreationStatus({ owner: ownerKey, address: draftAddress, revision: source.chatDraftRevision, active, unavailable: false })
       } catch {
         if (current() && token === generation) setCreationStatus({ owner: ownerKey, address: draftAddress, revision: source.chatDraftRevision, active: null, unavailable: true })

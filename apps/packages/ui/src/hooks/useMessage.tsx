@@ -3263,7 +3263,7 @@ export const useMessage = () => {
             model, currentModel: selectedModel, toolChoice: resolvedToolChoice, settings: currentChatModelSettings,
             message, image, historyRegenerate, existingInput: historyServerExistingInput,
             setServerChatId: setTurnServerChatId, setMessages,
-            unsupportedContext: Boolean(resolvedWebSearch || (!plainSavedQuestion && resolvedSelectedSystemPrompt) || replyActive ||
+            plainReply: contextSendMode === "plain", selectedSystemPrompt: resolvedSelectedSystemPrompt, unsupportedContext: Boolean(resolvedWebSearch || replyActive ||
               conversationContextOverrides.historyForModel || conversationContextOverrides.messageForModel ||
               (effectiveAssistantState.mode === "overlay" && effectiveSelectedAssistant)),
             releaseActivity: () => {
