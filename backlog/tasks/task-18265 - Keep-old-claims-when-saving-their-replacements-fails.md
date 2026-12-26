@@ -1,7 +1,7 @@
 ---
 id: TASK-18265
 title: Keep old claims when saving their replacements fails
-status: To Do
+status: In Progress
 labels:
 - claims
 - database
@@ -26,6 +26,7 @@ Reprocessing a media item soft-deletes its claims and saves the new ones in sepa
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR check: ADR required: no. This restores the intended behaviour of one save; it sets no new persistence rule. The delete and save share a transaction inside store_claims(replace=True), not around the call: store_claims also records and dispatches review notifications, and on PostgreSQL a caller-side transaction dispatched them before the commit and lost the new claims when a notification write failed (both reproduced with the new tests).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

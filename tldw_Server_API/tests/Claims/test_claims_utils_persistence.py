@@ -348,17 +348,23 @@ async def test_a_failed_delete_stops_the_save(reprocessing, monkeypatch, error, 
 @pytest.mark.asyncio
 async def test_a_failed_commit_keeps_the_old_claims(reprocessing, monkeypatch):
     await reprocessing.save("Old")
-    transaction = MediaDatabase.transaction
+    transaction, upsert_claims = MediaDatabase.transaction, MediaDatabase.upsert_claims
+    inserted = []
+
+    def insert(self, claims):
+        inserted.append(True)
+        return upsert_claims(self, claims)
 
     @contextlib.contextmanager
     def fail_at_commit(self, **kwargs):
         outermost = self._get_txn_conn() is None
         with transaction(self, **kwargs) as conn:
             yield conn
-            if outermost:
+            if outermost and inserted:
                 raise sqlite3.OperationalError("commit failed")
 
     with monkeypatch.context() as outage:
+        outage.setattr(MediaDatabase, "upsert_claims", insert)
         outage.setattr(MediaDatabase, "transaction", fail_at_commit)
         result = await reprocessing.save("New")
     _assert_save_reported_as_failed(result)
@@ -398,3 +404,42 @@ async def test_a_failed_notification_write_keeps_the_new_claims(reprocessing, mo
     result = await reprocessing.save("New")
     assert result["claims_details"]["stored_in_db"] == 1
     assert reprocessing.active() == ["New"]
+
+
+def _replace(reprocessing, text):
+    return ingestion_claims.store_claims(
+        reprocessing.db,
+        media_id=reprocessing.media_id,
+        chunk_texts_by_index={},
+        claims=[{"claim_text": text, "chunk_index": 0}],
+        replace=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_replacement_also_rolls_back_a_callers_transaction(reprocessing, monkeypatch):
+    await reprocessing.save("Old")
+    monkeypatch.setattr(MediaDatabase, "upsert_claims", _raise(sqlite3.OperationalError))
+    with pytest.raises(sqlite3.OperationalError), reprocessing.db.transaction():
+        _replace(reprocessing, "New")
+    assert reprocessing.active() == ["Old"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+@pytest.mark.postgres
+@pytest.mark.parametrize("reprocessing", ["postgres"], indirect=True)
+async def test_overlapping_replacements_leave_only_the_last_claims(reprocessing):
+    """SQLite allows one writer at a time; PostgreSQL has to make the second replacement wait."""
+    await reprocessing.save("Old")
+    with reprocessing.db.transaction():
+        _replace(reprocessing, "First")
+        second = asyncio.create_task(reprocessing.save("Second"))
+        for _ in range(600):
+            await asyncio.sleep(0.05)
+            if reprocessing.db.execute_query("SELECT 1 FROM pg_locks WHERE NOT granted").fetchone():
+                break
+        else:
+            pytest.fail("the second replacement never waited for the first")
+    assert (await second)["claims_details"]["stored_in_db"] == 1
+    assert reprocessing.active() == ["Second"]
