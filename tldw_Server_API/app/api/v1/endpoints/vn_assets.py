@@ -720,7 +720,9 @@ def _validated_export_archive_path(owner_user_id: int, archive_path: str | None)
     return path
 
 
-async def _save_import_preview_archive(archive: UploadFile, archive_path: Path) -> int:
+async def _save_import_preview_archive(archive: UploadFile, archive_path: Path) -> tuple[int, str]:
+    """Stage the upload and compute its multipart identity in the same pass."""
+    digest = hashlib.sha256()
     total_bytes = 0
     try:
         # lgtm[py/path-injection] archive_path is generated under the user's import-preview staging root.
@@ -738,6 +740,7 @@ async def _save_import_preview_archive(archive: UploadFile, archive_path: Path) 
                         detail="import_archive_too_large",
                     )
                 await output.write(chunk)
+                digest.update(chunk)
     except Exception:
         await _remove_file_if_exists(archive_path)
         raise
@@ -745,19 +748,7 @@ async def _save_import_preview_archive(archive: UploadFile, archive_path: Path) 
     if total_bytes <= 0:
         await _remove_file_if_exists(archive_path)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="import_archive_empty")
-    return total_bytes
-
-
-async def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    # lgtm[py/path-injection] path is generated under the user's import-preview staging root.
-    async with aiofiles.open(path, "rb") as input_file:
-        while True:
-            chunk = await input_file.read(UPLOAD_CHUNK_SIZE_BYTES)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
+    return total_bytes, digest.hexdigest()
 
 
 async def _read_upload_file_with_limit(
@@ -1397,8 +1388,7 @@ async def start_pack_import_preview(
         )
 
     try:
-        uploaded_bytes = await _save_import_preview_archive(archive, archive_path)
-        archive_sha256 = await _file_sha256(archive_path)
+        uploaded_bytes, archive_sha256 = await _save_import_preview_archive(archive, archive_path)
         payload_hash = canonical_multipart_payload_hash(
             {},
             file_sha256=archive_sha256,

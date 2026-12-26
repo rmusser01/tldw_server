@@ -63,6 +63,10 @@ Cleanup keeps its original selection and tracks confirmed effects separately fro
 - For a new asset slot or readiness rule, update `models.py`, `state.py`, `manifest.py`, schemas, and state-machine tests.
 - For generation behavior, inspect `jobs.py`, `worker.py`, `prompts.py`, and generation-job tests.
 - For storage cleanup changes, update `storage.py`, `cleanup_blockers.py`, and `tests/VN_Assets/test_storage_cleanup.py`.
+- Preview and commit each verify the current archive independently. Within each pass,
+  the checksum table and item records share digests keyed by canonical ZIP member name.
+  Commit uses the validated metadata and reads the asset again only to supply storage.
+  The upload digest belongs to multipart idempotency and cannot replace worker validation.
 - For archive compatibility, update the relevant `portability/` helpers and portability tests together.
 
 ## Testing

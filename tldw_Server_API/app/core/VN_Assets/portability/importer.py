@@ -17,33 +17,19 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.vn_asset_constants import DEFAULT_VN_ASSET_PACK_ITEM_LIMIT
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
+from tldw_Server_API.app.core.VN_Assets.portability.conflicts import build_update_existing_plan
 from tldw_Server_API.app.core.VN_Assets.portability.constants import (
     ASSET_BYTES_STATUS_MISSING,
     ASSET_BYTES_STATUS_PRESENT,
-    CHECKSUMS_PATH,
-    MANIFEST_PATH,
     TRUST_MODE_TRUSTED_RESTORE,
     TRUST_MODE_UNTRUSTED_IMPORT,
 )
-from tldw_Server_API.app.core.VN_Assets.portability.conflicts import build_update_existing_plan
-from tldw_Server_API.app.core.VN_Assets.portability.fingerprints import sha256_file
-from tldw_Server_API.app.core.VN_Assets.portability.preview import (
-    VNPackImportPreviewer,
-    _archive_members_by_normalized_name,
-    _read_optional_json,
-    _read_required_json,
-    _section_list,
-    _section_record,
-)
+from tldw_Server_API.app.core.VN_Assets.portability.preview import VNPackImportPreviewer
 from tldw_Server_API.app.core.VN_Assets.portability.recovery import (
     discard_import_checkpoint,
     legacy_import_may_have_written,
 )
-from tldw_Server_API.app.core.VN_Assets.portability.relationships import (
-    local_item_parents,
-    ordered_slots,
-    validate_item_parents,
-)
+from tldw_Server_API.app.core.VN_Assets.portability.relationships import local_item_parents
 from tldw_Server_API.app.core.VN_Assets.storage import generated_file_matches_vn_asset, image_format_from_mime_type
 
 QuotaPreflight = Callable[..., tuple[bool, dict[str, Any]] | Awaitable[tuple[bool, dict[str, Any]]]]
@@ -140,7 +126,7 @@ class VNPackImporter:
         canonical_payload_fingerprint = str(preview.get("canonical_payload_fingerprint") or "")
         self._validate_preview_ready(preview=preview, archive_path=archive_path, admitted_at=admitted_at)
         self._progress(progress, "revalidating_preview", {"preview_id": int(preview_id)})
-        await self._revalidate_archive(
+        archive_data = self._revalidate_archive(
             archive_path=archive_path,
             expected_archive_sha256=archive_sha256,
             expected_fingerprint=canonical_payload_fingerprint,
@@ -158,7 +144,6 @@ class VNPackImporter:
         )
         import_id = int(journal["id"])
         try:
-            archive_data = _load_archive_payloads(archive_path)
             pack_id, id_maps, created_records = await self._prepare_import(
                 journal=journal,
                 preview=preview,
@@ -171,6 +156,7 @@ class VNPackImporter:
             await self._store_prepared_assets(
                 import_id=import_id,
                 archive_path=archive_path,
+                members=archive_data["members"],
                 pack_id=pack_id,
                 items=archive_data["items"],
                 id_maps=id_maps,
@@ -373,24 +359,23 @@ class VNPackImporter:
             and (admitted_at is None or admitted_at >= expires_at)
         ):
             raise ValueError("import_preview_expired")
-        if sha256_file(archive_path) != str(preview.get("archive_sha256") or ""):
-            raise ValueError("import_archive_checksum_changed")
 
-    async def _revalidate_archive(
+    def _revalidate_archive(
         self,
         *,
         archive_path: Path,
         expected_archive_sha256: str,
         expected_fingerprint: str,
-    ) -> None:
-        result = await VNPackImportPreviewer(repo=self.repo).create_preview(
+    ) -> dict[str, Any]:
+        """Recheck the current container before using its canonicalized item records."""
+        result, archive_data = VNPackImportPreviewer(repo=self.repo).validate_archive(
             archive_path=archive_path,
+            expected_archive_sha256=expected_archive_sha256,
             owner_user_id=self.owner_user_id,
         )
-        if result["archive_sha256"] != expected_archive_sha256:
-            raise ValueError("import_archive_checksum_changed")
         if result["canonical_payload_fingerprint"] != expected_fingerprint:
             raise ValueError("import_payload_fingerprint_changed")
+        return archive_data
 
     def _ensure_journal(
         self,
@@ -613,12 +598,12 @@ class VNPackImporter:
                 item_id = int(created_item["id"])
                 created_records["asset_formats"][str(item_id)] = _image_format(item)
 
-
     async def _store_prepared_assets(
         self,
         *,
         import_id: int,
         archive_path: Path,
+        members: Mapping[str, zipfile.ZipInfo],
         pack_id: int,
         items: list[dict[str, Any]],
         id_maps: dict[str, Any],
@@ -628,7 +613,6 @@ class VNPackImporter:
         owned_item_ids = set(created_records["item_ids"])
         saved_assets = 0
         with zipfile.ZipFile(archive_path, "r") as archive:
-            members = _archive_members_by_normalized_name(archive)
             for item in sorted(items, key=lambda row: int(row.get("variant_index") or 0)):
                 source_item_id = int(item["source_item_id"])
                 item_id = id_maps["items"].get(str(source_item_id))
@@ -898,33 +882,6 @@ class VNPackImporter:
                 raise_on_exceed=True,
             )
         )
-
-
-def _load_archive_payloads(archive_path: Path) -> dict[str, Any]:
-    with zipfile.ZipFile(archive_path, "r") as archive:
-        members = _archive_members_by_normalized_name(archive)
-        # Ensure checksum metadata is present before commit parsing. Preview already validates it.
-        _read_required_json(archive, members, CHECKSUMS_PATH)
-        manifest = _read_required_json(archive, members, MANIFEST_PATH)
-        pack_payload = _read_required_json(archive, members, "metadata/pack.json")
-        slots_payload = _read_required_json(archive, members, "metadata/slots.json")
-        items_payload = _read_required_json(archive, members, "metadata/items.json")
-        character_payload = _read_optional_json(archive, members, "metadata/character.json")
-    pack = _section_record(pack_payload, key="pack", path="metadata/pack.json")
-    slots = ordered_slots(_section_list(slots_payload, key="slots", path="metadata/slots.json"))
-    items = _section_list(items_payload, key="items", path="metadata/items.json")
-    validate_item_parents(slots, items, source_pack_id=pack.get("source_pack_id"))
-    return {
-        "manifest": manifest,
-        "pack": pack,
-        "slots": slots,
-        "items": items,
-        "character": (
-            _section_record(character_payload, key="character", path="metadata/character.json")
-            if character_payload is not None
-            else None
-        ),
-    }
 
 
 def _preview_update_existing_plan(preview: Mapping[str, Any]) -> Mapping[str, Any]:
