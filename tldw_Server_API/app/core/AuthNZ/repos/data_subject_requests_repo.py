@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json
 from tldw_Server_API.app.core.exceptions import TransactionPassthroughError
 
 _SCOPE_FIELD = "_intake_scope_v1"
+_INITIAL_NOTES_FIELD = "_intake_notes_v1"
 
 
 class DataSubjectRequestConflict(TransactionPassthroughError):
@@ -58,6 +59,7 @@ class AuthnzDataSubjectRequestsRepo:
         record["coverage_metadata"] = load_json(record.get("coverage_metadata"), dict)
 
         record["coverage_metadata"].pop(_SCOPE_FIELD, None)
+        record["coverage_metadata"].pop(_INITIAL_NOTES_FIELD, None)
         if "requested_at" in record and record["requested_at"] is not None:
             with contextlib.suppress(Exception):
                 if hasattr(record["requested_at"], "isoformat"):
@@ -86,15 +88,23 @@ class AuthnzDataSubjectRequestsRepo:
         preview_summary_json = json.dumps(preview_summary or [])
         coverage = dict(coverage_metadata or {})
         coverage.pop(_SCOPE_FIELD, None)
+        coverage.pop(_INITIAL_NOTES_FIELD, None)
         if intake_scope:
             coverage[_SCOPE_FIELD] = intake_scope
+        coverage[_INITIAL_NOTES_FIELD] = notes
         coverage_metadata_json = json.dumps(coverage)
 
         def replay(row: Any) -> dict[str, Any]:
             if row is None:
                 raise RuntimeError("Failed to fetch persisted data subject request")
             record = self._normalize_record(row)
-            stored_scope = load_json(row["coverage_metadata"], dict).get(_SCOPE_FIELD)
+            raw_coverage = load_json(row["coverage_metadata"], dict)
+            stored_scope = raw_coverage.get(_SCOPE_FIELD)
+            stored_notes = (
+                raw_coverage[_INITIAL_NOTES_FIELD]
+                if _INITIAL_NOTES_FIELD in raw_coverage
+                else record.get("notes")
+            )
             categories = record["selected_categories"]
             if (
                 resolved_user_id is None
@@ -103,7 +113,7 @@ class AuthnzDataSubjectRequestsRepo:
                 or (requested_by_user_id is None and not intake_scope)
                 or stored_scope != intake_scope
                 or record.get("request_type") != request_type
-                or record.get("notes") != notes
+                or stored_notes != notes
                 or not all(isinstance(key, str) for key in categories)
                 or set(categories) != set(selected_categories)
             ):

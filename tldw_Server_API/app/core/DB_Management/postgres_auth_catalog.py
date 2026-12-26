@@ -264,6 +264,7 @@ _STARTUP_COLUMNS = {
         "created_at",
     },
     "retention_policy_overrides": {"policy_key", "days", "updated_at"},
+    "admin_settings": {"setting_key", "value_json", "updated_at"},
     "password_history": {"id", "user_id", "password_hash", "created_at"},
     "password_reset_tokens": {"id", "user_id", "token_hash", "expires_at", "used_at", "ip_address", "created_at"},
     "registration_codes": _RBAC_COLUMNS["registration_codes"]
@@ -325,6 +326,7 @@ _STARTUP_NOT_NULL = {
     "password_reset_tokens": {"user_id", "expires_at"},
     "org_invites": {"code", "org_id", "expires_at"},
     "org_invite_redemptions": {"invite_id", "user_id"},
+    "admin_settings": {"value_json", "updated_at"},
 }
 _STARTUP_DEFAULTS = {
     "sessions": {
@@ -410,6 +412,7 @@ _PRIMARY_KEYS = {
     "native_chat_quota_reservations": ("user_id", "candidate_key"),
     "org_stt_settings": ("org_id",),
     "retention_policy_overrides": ("policy_key",),
+    "admin_settings": ("setting_key",),
     "rbac_role_rate_limits": ("role_id", "resource"),
     "rbac_user_rate_limits": ("user_id", "resource"),
     "role_permissions": ("role_id", "permission_id"),
@@ -560,8 +563,10 @@ def _check_matches(actual: str | None, expected: tuple[str, ...]) -> bool:
         return False
 
 
-def _column_type_allowed(column: str, data_type: str) -> bool:
+def _column_type_allowed(column: str, data_type: str, table: str = "") -> bool:
     """Accept declared legacy families while refusing incompatible serving values."""
+    if table == "admin_settings" and column == "updated_at":
+        return data_type in {"text", "varchar"}
     if column in {
         "is_active",
         "is_verified",
@@ -663,7 +668,7 @@ def _validate_required_metadata(
     if any(
         row["table_name"] in required
         and row["column_name"] in required[row["table_name"]]
-        and not _column_type_allowed(str(row["column_name"]), str(row["data_type"]))
+        and not _column_type_allowed(str(row["column_name"]), str(row["data_type"]), str(row["table_name"]))
         for row in columns
     ):
         raise SchemaReadinessError("PostgreSQL AuthNZ runtime column type requires owner migration")

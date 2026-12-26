@@ -134,9 +134,7 @@ async def test_email_outcomes_remain_responsive_and_replay_once(mounted_admin, m
         ]
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
-@pytest.mark.integration
-async def test_registered_incident_reaches_signed_receiver_and_public_history(
+async def _assert_registered_incident_reaches_signed_receiver_and_public_history(
     backend, tmp_path, test_db_pool, mounted_admin, monkeypatch
 ):
     ring = key_ring()
@@ -240,3 +238,22 @@ async def test_registered_incident_reaches_signed_receiver_and_public_history(
             assert evidence.items[0].attempts[0].status_code == 204
         finally:
             await reopened.close()
+
+
+@pytest.mark.integration
+async def test_registered_incident_reaches_signed_receiver_and_public_history_sqlite(
+    tmp_path, mounted_admin, monkeypatch
+):
+    await _assert_registered_incident_reaches_signed_receiver_and_public_history(
+        "sqlite", tmp_path, None, mounted_admin, monkeypatch
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+async def test_registered_incident_reaches_signed_receiver_and_public_history_postgres(
+    tmp_path, test_db_pool, mounted_admin, monkeypatch
+):
+    await _assert_registered_incident_reaches_signed_receiver_and_public_history(
+        "postgres", tmp_path, test_db_pool, mounted_admin, monkeypatch
+    )

@@ -62,9 +62,10 @@ async def test_sqlite_router_range_search_and_work(tmp_path, options, filtered):
     with closing(sqlite3.connect(path)) as conn:
         expected = {"idx_llm_usage_log_router_time", "idx_llm_usage_log_router_key_time"}
         assert expected <= {row[1] for row in conn.execute("PRAGMA index_list(llm_usage_log)")}
-        # Represent a pre-upgrade database with mixed timestamp encodings.
+        # Represent a pre-upgrade database (before Migration 115) with mixed timestamp encodings.
         conn.execute("DROP INDEX IF EXISTS idx_llm_usage_log_router_time")
         conn.execute("DROP INDEX IF EXISTS idx_llm_usage_log_router_key_time")
+        conn.execute("DELETE FROM schema_migrations WHERE version = 115")
         conn.execute("INSERT INTO org_members (org_id, user_id) VALUES (4, 5)")
         conn.executemany(
             "INSERT INTO llm_usage_log (ts, user_id, key_id, provider, model, status) VALUES (?,5,6,'Groq','Chat',200)",
