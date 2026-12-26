@@ -853,7 +853,8 @@ async def test_create_acp_schedule_passes_concurrency_controls(monkeypatch):
             self.create_kwargs = kwargs
             return "acp-concurrency"
 
-        def get(self, _schedule_id: str):
+        def get(self, _schedule_id: str, *, user_id: int):
+            assert user_id == 1
             return WorkflowSchedule(
                 id="acp-concurrency",
                 tenant_id="default",
@@ -919,7 +920,8 @@ async def test_create_acp_schedule_preserves_zero_misfire_grace_sec(monkeypatch)
             self.create_kwargs = kwargs
             return "acp-zero-misfire"
 
-        def get(self, _schedule_id: str):
+        def get(self, _schedule_id: str, *, user_id: int):
+            assert user_id == 1
             return WorkflowSchedule(
                 id="acp-zero-misfire",
                 tenant_id="default",

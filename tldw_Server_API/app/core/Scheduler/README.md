@@ -39,6 +39,10 @@ Related Services/DB
 
 Run `python -m tldw_Server_API.app.core.Scheduler.migrations.migrate status` with `SCHEDULER_DATABASE_URL` or `--database-url`. Status reports a missing database or tasks table, or prints the current task count including zero. It leaves schema initialization to `up`. A failed status query exits with code 1. This includes a SQLite WAL file with a missing shared memory index, which would require creating a file during inspection.
 
+## Schedule lookup by ID
+
+Workflow and ACP requests open the signed-in user's schedule store. Only workflow administrators can search across existing stores by ID. A row owned by another user in a shared store returns HTTP 403. An ID absent from the selected store returns HTTP 404, except workflow deletion returns `{"ok": false}`. ACP edits and deletion always require the owner. Reading digest routes return HTTP 404 for both missing and foreign schedules.
+
 ## Architecture Notes
 
 ### Core Flow

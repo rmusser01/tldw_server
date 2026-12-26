@@ -89,6 +89,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     ContentItemNoteLinkRow,
     ContentItemRow,
+    ReadingDigestScheduleRow,
     SavedSearchRow,
 )
 from tldw_Server_API.app.core.feature_flags import (
@@ -119,7 +120,10 @@ from tldw_Server_API.app.core.TTS.tts_validation import TTSInputValidator
 from tldw_Server_API.app.services.outputs_service import (
     _sanitize_title_for_filename,
 )
-from tldw_Server_API.app.services.reading_digest_scheduler import get_reading_digest_scheduler
+from tldw_Server_API.app.services.reading_digest_scheduler import (
+    _ReadingDigestScheduler,
+    get_reading_digest_scheduler,
+)
 
 READING_ARCHIVE_MAX_BYTES = int(os.getenv("READING_ARCHIVE_MAX_BYTES", str(5 * 1024 * 1024)))
 READING_ARCHIVE_RETENTION_DAYS = int(os.getenv("READING_ARCHIVE_RETENTION_DAYS", "30") or "30")
@@ -1566,6 +1570,16 @@ async def export_reading_items(
 # -------------------------
 # Reading Digest Schedules
 # -------------------------
+async def _owned_digest_schedule(
+    svc: _ReadingDigestScheduler, schedule_id: str, current_user: User
+) -> ReadingDigestScheduleRow:
+    """Read only the request owner's store and conceal foreign schedules."""
+    schedule = await asyncio.to_thread(svc.get, schedule_id, user_id=int(current_user.id))
+    if not schedule or str(schedule.user_id) != str(current_user.id):
+        raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
+    return schedule
+
+
 def _digest_schedule_response(row) -> ReadingDigestScheduleResponse:
     return ReadingDigestScheduleResponse(
         id=str(row.id),
@@ -1644,9 +1658,7 @@ async def get_reading_digest_schedule(
     current_user: User = Depends(get_request_user),
 ) -> ReadingDigestScheduleResponse:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id, user_id=int(current_user.id))
-    if not schedule or str(schedule.user_id) != str(current_user.id):
-        raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
+    schedule = await _owned_digest_schedule(svc, schedule_id, current_user)
     return _digest_schedule_response(schedule)
 
 
@@ -1659,12 +1671,9 @@ async def update_reading_digest_schedule(
     schedule_id: str,
     body: ReadingDigestScheduleUpdateRequest,
     current_user: User = Depends(get_request_user),
-    collections_db=Depends(get_collections_db_for_user),
 ) -> ReadingDigestScheduleResponse:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id, user_id=int(current_user.id))
-    if not schedule or str(schedule.user_id) != str(current_user.id):
-        raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
+    schedule = await _owned_digest_schedule(svc, schedule_id, current_user)
     if body.cron:
         _validate_cron_or_422(body.cron, body.timezone or schedule.timezone)
     patch = body.model_dump(exclude_none=True)
@@ -1675,8 +1684,7 @@ async def update_reading_digest_schedule(
         patch["filters"] = filters_payload
     if not patch:
         return _digest_schedule_response(schedule)
-    svc.update(schedule_id, patch, user_id=int(current_user.id))
-    updated = collections_db.get_reading_digest_schedule(schedule_id)
+    updated = svc.update_existing(schedule, patch)
     return _digest_schedule_response(updated)
 
 
@@ -1690,10 +1698,8 @@ async def delete_reading_digest_schedule(
     current_user: User = Depends(get_request_user),
 ) -> dict[str, bool]:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id, user_id=int(current_user.id))
-    if not schedule or str(schedule.user_id) != str(current_user.id):
-        raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
-    ok = svc.delete(schedule_id, user_id=int(current_user.id))
+    schedule = await _owned_digest_schedule(svc, schedule_id, current_user)
+    ok = svc.delete_existing(schedule)
     return {"ok": bool(ok)}
 
 
