@@ -727,3 +727,84 @@ def test_rls_denies_everything_when_no_context_was_established(monkeypatch):
     # A blank owner must not widen either; empty NULLIFs to NULL like unset.
     JobManager.set_rls_context(is_admin=False, domain_allowlist=None, owner_user_id="")
     assert jm.list_jobs() == []
+
+
+@pytest.mark.parametrize("setting", ["app.is_admin", "app.domain_allowlist", "app.owner_user_id"])
+def test_rls_setup_error_stops_list_before_jobs_select(
+    jobs_pg_dsn: str, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """Each request setting must be applied before a Jobs read can execute."""
+    manager = JobManager(backend="postgres", db_url=jobs_pg_dsn)
+    execute = psycopg.Cursor.execute
+    denied = psycopg.errors.InsufficientPrivilege("setting denied")
+
+    def reject_setting(cursor: Any, query: Any, *args: Any, **kwargs: Any) -> Any:
+        statement = query if isinstance(query, str) else query.as_string(cursor)
+        if setting in statement:
+            raise denied
+        if "FROM jobs" in statement:
+            pytest.fail("Jobs read ran after request scope setup failed")
+        return execute(cursor, query, *args, **kwargs)
+
+    monkeypatch.setattr(psycopg.Cursor, "execute", reject_setting)
+    with (
+        manager.scoped_rls_context(is_admin=False, domain_allowlist="web", owner_user_id="u1"),
+        pytest.raises(psycopg.errors.InsufficientPrivilege) as error,
+    ):
+        manager.list_jobs()
+    assert error.value is denied
+
+
+@pytest.mark.parametrize("role", ["missing_jobs_role", "missing-jobs-role"])
+def test_rls_missing_role_preserves_existing_transaction(
+    jobs_pg_dsn: str, monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    """A caller catching setup failure still owns the preceding write."""
+    manager = JobManager(backend="postgres", db_url=jobs_pg_dsn)
+    monkeypatch.setenv("JOBS_PG_RLS_ROLE", role)
+    with (
+        manager.scoped_rls_context(is_admin=False, domain_allowlist="web", owner_user_id="u1"),
+        manager._connect() as conn,
+    ):
+        conn.execute("CREATE TEMP TABLE setup_history (id int)")
+        conn.execute("INSERT INTO setup_history VALUES (1)")
+        with pytest.raises(psycopg.Error):
+            manager._pg_cursor(conn)
+        assert conn.execute("SELECT id FROM setup_history").fetchall() == [(1,)]
+
+
+def test_rls_repeated_cursors_scope_jobs_and_release_role_at_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A privileged fixture connection assumes the restricted role only locally."""
+    admin_dsn, _ = _dsn_or_skip(monkeypatch)
+    ensure_jobs_rls_policies_pg(admin_dsn)
+    _seed(admin_dsn)
+    manager = JobManager(backend="postgres", db_url=admin_dsn)
+    with manager._connect() as conn:
+        original_user = conn.execute("SELECT current_user").fetchone()
+        for admin, domain, owner, expected in (
+            (False, "chatbooks", "u1", [("chatbooks", "u1")]),
+            (True, None, None, [("chatbooks", "u1"), ("chatbooks", "u2"), ("web", "u1"), ("web", "u2")]),
+            (False, "web", "u2", [("web", "u2")]),
+        ):
+            with (
+                manager.scoped_rls_context(is_admin=admin, domain_allowlist=domain, owner_user_id=owner),
+                manager._pg_cursor(conn) as cur,
+            ):
+                cur.execute("SELECT domain, owner_user_id FROM jobs ORDER BY domain, owner_user_id")
+                assert [(row["domain"], row["owner_user_id"]) for row in cur.fetchall()] == expected
+        conn.commit()
+        assert conn.execute("SELECT current_user").fetchone() == original_user
+
+
+def test_rls_setup_needs_transaction_when_autocommit_enabled(jobs_pg_dsn: str) -> None:
+    """SET LOCAL cannot protect a subsequent standalone autocommit statement."""
+    manager = JobManager(backend="postgres", db_url=jobs_pg_dsn)
+    with (
+        manager.scoped_rls_context(is_admin=False, domain_allowlist="web", owner_user_id="u1"),
+        psycopg.connect(jobs_pg_dsn, autocommit=True) as conn,
+    ):
+        with pytest.raises(psycopg.ProgrammingError):
+            manager._pg_cursor(conn)
+        with conn.transaction(), manager._pg_cursor(conn) as cur:
+            cur.execute("SELECT current_setting('app.is_admin') AS admin")
+            assert cur.fetchone()["admin"] == "false"
