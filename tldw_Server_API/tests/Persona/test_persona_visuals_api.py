@@ -1165,6 +1165,62 @@ def test_visual_asset_content_enforces_owner_and_nested_path_boundaries(
     assert wrong_owner.status_code == 404
 
 
+def test_candidate_and_activation_beyond_first_asset_page(persona_db: CharactersRAGDB) -> None:
+    """A late frame is visible through preview, acceptance, review and activation."""
+    with _client_for_user(1, persona_db) as client:
+        persona_id = _create_persona(client, name="Large pack")
+        pack = _create_visual_pack(client, persona_id)
+        scope = {"persona_id": persona_id, "pack_id": pack["id"], "user_id": "1"}
+        with persona_db.transaction():
+            for index in range(500):
+                persona_db.create_persona_visual_asset(
+                    **scope,
+                    asset_id=f"extra-{index}",
+                    asset_role="frame",
+                    storage_key=f"extra-{index}.png",
+                    original_filename=None,
+                    mime_type="image/png",
+                    byte_size=1,
+                    checksum_sha256="a" * 64,
+                )
+        frame = _upload_png(client, persona_id, pack["id"])
+        candidate = persona_db.create_persona_visual_candidate(
+            **scope,
+            job_id="late",
+            proposed_manifest_patch=_valid_manifest(frame["id"]),
+            generated_asset_ids=[frame["id"]],
+        )
+        path = f"/api/v1/persona/profiles/{persona_id}/visual-packs/{pack['id']}"
+        accepted = client.post(f"{path}/candidates/{candidate['id']}/review", json={"status": "accepted"})
+        assert accepted.status_code == 200, accepted.text  # nosec B101
+        assert [row["id"] for row in accepted.json()["generated_assets"]] == [frame["id"]]  # nosec B101
+        detail = client.get(path).json()
+        assert len(detail["assets"]) == 501  # nosec B101
+        activated = _review_and_activate(client, persona_id, detail)
+        assert activated.status_code == 200, activated.text  # nosec B101
+        assert frame["id"] in {row["id"] for row in activated.json()["assets"]}  # nosec B101
+
+
+def test_candidate_and_activation_reject_absent_asset(persona_db: CharactersRAGDB) -> None:
+    """A well-formed manifest cannot refer to a nonexistent pack asset."""
+    with _client_for_user(1, persona_db) as client:
+        persona_id = _create_persona(client, name="Missing frame")
+        pack = _create_visual_pack(client, persona_id)
+        path = f"/api/v1/persona/profiles/{persona_id}/visual-packs/{pack['id']}"
+        scope = {"persona_id": persona_id, "pack_id": pack["id"], "user_id": "1"}
+        manifest = _valid_manifest("absent")
+        candidate = persona_db.create_persona_visual_candidate(
+            **scope, job_id="missing", proposed_manifest_patch=manifest, generated_asset_ids=["absent"]
+        )
+        accepted = client.post(f"{path}/candidates/{candidate['id']}/review", json={"status": "accepted"})
+        assert accepted.status_code == 400 and accepted.json()["detail"]["code"] == "invalid_manifest"  # nosec B101
+        draft = persona_db.update_persona_visual_pack_manifest(**scope, manifest=manifest)
+        activated = client.post(
+            f"{path}/activate", json={"expected_version": draft["version"], "reviewed_fingerprint": "a" * 64}
+        )
+        assert activated.status_code == 400 and activated.json()["detail"]["code"] == "invalid_manifest"  # nosec B101
+
+
 def test_accept_and_reject_generated_candidates(persona_db: CharactersRAGDB) -> None:
     with _client_for_user(1, persona_db) as client:
         persona_id = _create_persona(client, name="Candidate Persona")

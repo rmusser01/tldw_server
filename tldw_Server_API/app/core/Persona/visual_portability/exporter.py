@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.Persona.visual_asset_constraints import (
     MAX_VISUAL_IMAGE_DIMENSION,
     VISUAL_MIME_EXTENSIONS,
 )
+from tldw_Server_API.app.core.Persona.visual_manifest_assets import collect_visual_manifest_asset_ids
 from tldw_Server_API.app.core.Persona.visual_service import (
     MAX_VISUAL_UPLOAD_BYTES,
     VISUAL_STORAGE_PREFIX,
@@ -90,10 +91,11 @@ class PersonaVisualPackExporter:
             raise ValueError("pack_not_found")
 
         self._progress(progress, "collecting_metadata", {"pack_id": pack_id})
-        assets = self.db.list_persona_visual_assets(
+        assets = self.db.persona_state_store.read_persona_visual_assets(
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=self.user_id,
+            asset_ids=collect_visual_manifest_asset_ids(pack["manifest"]) if options.chatbook_fallback else None,
         )
         projection = project_chatbook_fallback_pack(pack, assets) if options.chatbook_fallback else None
         source_pack_fingerprint = None

@@ -112,7 +112,6 @@ def test_postgres_pack_by_user_lookup_allows_review_to_reach_validation(
         backend.get_pool().close_all()
 
 
-
 @pytest.mark.integration
 def test_postgres_capability_page_counts_live_assets(pg_database_config: DatabaseConfig) -> None:
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
@@ -137,6 +136,43 @@ def test_postgres_capability_page_counts_live_assets(pg_database_config: Databas
         ]
         assert [has_more for _, has_more in pages] == [True, False, False]
         assert pages[-1][0] == []
+    finally:
+        db.close_all_connections()
+        backend.get_pool().close_all()
+
+
+@pytest.mark.integration
+def test_postgres_visual_inventory_and_scoped_ids(pg_database_config: DatabaseConfig) -> None:
+    """Whole and filtered reads must preserve pack ownership and creation order across batches."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(":memory:", "visual-inventory", backend=backend)
+    try:
+        persona = db.create_persona_profile({"user_id": "1", "name": "Inventory"})
+        pack = db.create_persona_visual_pack(persona_id=persona, user_id="1", title="Inventory")
+        other = db.create_persona_visual_pack(persona_id=persona, user_id="1", title="Other")
+        scope = {"persona_id": persona, "user_id": "1", "pack_id": pack["id"]}
+        with db.transaction():
+            for index in range(502):
+                db.create_persona_visual_asset(
+                    persona_id=persona,
+                    user_id="1",
+                    pack_id=pack["id"] if index else other["id"],
+                    asset_id=f"asset-{501-index:03d}",
+                    asset_role="frame",
+                    storage_key=f"{index}.png",
+                    original_filename=None,
+                    mime_type="image/png",
+                    byte_size=1,
+                    checksum_sha256="b" * 64,
+                )
+        expected = db.list_persona_visual_assets(**scope, limit=502)
+        assert len(expected) == 501  # nosec B101
+        read = db.persona_state_store.read_persona_visual_assets
+        assert read(**scope) == expected  # nosec B101
+        requested = {row["id"] for row in expected} | {"asset-501", "absent"}
+        assert read(**scope, asset_ids=requested) == expected  # nosec B101
+        assert read(**scope, asset_ids=set()) == []  # nosec B101
+        assert read(**{**scope, "user_id": "2"}, asset_ids=requested) == []  # nosec B101
     finally:
         db.close_all_connections()
         backend.get_pool().close_all()
