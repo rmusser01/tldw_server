@@ -337,7 +337,7 @@ def test_missing_secure_flag_rejects_source_before_descriptor_io(
     source = _source_type()(note_db, owner_user_id=OWNER_ID, user_root=user_root)
     module, calls = _trap_source_io(monkeypatch, missing_flags=(missing_flag,))
     snapshot = payload.stat()
-    source_key = "notes_attachments/note-capabilities/payload.txt"
+    source_key = payload.relative_to(user_root).as_posix()
     candidate = module.LegacyAttachmentCandidate(
         note_id=note_id,
         file_name="payload.txt",
@@ -420,3 +420,36 @@ def test_candidate_cursor_guard_runs_without_secure_descriptors(
 
     assert raised.value.error_code == error_code
     assert calls == []
+
+
+@pytest.mark.unit
+@_requires_secure_descriptors
+def test_attachment_directories_block_ambiguous_legacy_import(tmp_path, note_db):
+    from tldw_Server_API.app.core.exceptions import LegacyAttachmentSourceError
+
+    historical = tmp_path / "notes_attachments" / "field_note"
+    historical.mkdir(parents=True)
+    original = historical / "report.txt"
+    original.write_bytes(b"unattributed")
+    source = _source_type()(note_db, owner_user_id=OWNER_ID, user_root=tmp_path)
+    for note_id in ("field_note", "field note"):
+        note_db.note_store.add_note("owned", "body", note_id=note_id)
+        with pytest.raises(LegacyAttachmentSourceError) as exc:
+            source.list_candidates(note_id)
+        assert exc.value.error_code == "notes_attachment_source_ambiguous"
+    assert original.read_bytes() == b"unattributed"
+
+
+@pytest.mark.unit
+@_requires_secure_descriptors
+def test_attachment_directories_bootstrap_mixed_uuid_spellings(tmp_path, note_db):
+    canonical = "cdef0123-1234-4567-890a-123456789abc"
+    source = _source_type()(note_db, owner_user_id=OWNER_ID, user_root=tmp_path)
+    for note_id in (canonical, canonical.upper()):
+        note_db.note_store.add_note("owned", "body", note_id=note_id)
+        directory = source.note_directory(note_id)
+        directory.mkdir(parents=True)
+        (directory / "report.txt").write_text(note_id)
+    for note_id in (canonical, canonical.upper()):
+        candidate, = source.list_candidates(note_id)
+        assert b"".join(source.iter_candidate_chunks(candidate, chunk_size=64)) == note_id.encode()

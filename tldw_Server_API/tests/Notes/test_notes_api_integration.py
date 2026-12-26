@@ -551,6 +551,53 @@ def attachment_root(tmp_path):
         lookup.return_value = previous
 
 
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("field note", "field_note"),
+        ("a" * 96 + "1", "a" * 96 + "2"),
+        ("Field", "field"),
+        ("café", "cafe\u0301"),
+        ("cdef0123-1234-4567-890a-123456789abc", "CDEF0123-1234-4567-890A-123456789ABC"),
+    ],
+)
+def test_attachment_directories_isolate_exact_note_ids(client, attachment_root, left, right):
+    mock_chacha_db_instance.get_note_by_id.side_effect = lambda note_id: {"id": note_id}
+    first, second = (f"/api/v1/notes/{note}/attachments" for note in (left, right))
+    name = "/report.txt"
+    saved = client.post(first, files={"file": ("report.txt", b"first", "text/plain")})
+    assert saved.status_code == 201, saved.text
+    assert client.get(second).json()["attachments"] == []
+    assert client.get(second + name).status_code == 404
+    assert client.delete(second + name).status_code == 404
+    saved = client.post(second, files={"file": ("report.txt", b"second", "text/plain")})
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["file_name"] == "report.txt"
+    assert client.get(second + name).content == b"second"
+    assert client.get(first + name).content == b"first"
+    assert client.delete(first + name).is_success
+    assert client.get(second + name).content == b"second"
+
+
+def test_attachment_directories_keep_uuid_and_leave_ambiguous_files_untouched(client, attachment_root):
+    base = attachment_root / "notes_attachments"
+    note_id = "cdef0123-1234-4567-890a-123456789abc"
+    for directory in (base / note_id, base / "field_note"):
+        directory.mkdir(parents=True)
+        (directory / "report.txt").write_bytes(b"historical")
+    mock_chacha_db_instance.get_note_by_id.side_effect = lambda note_id: {"id": note_id}
+    route = f"/api/v1/notes/{note_id}/attachments"
+    assert client.get(route + "/report.txt").content == b"historical"
+    for custom_id in ("field_note", "field note"):
+        route = f"/api/v1/notes/{custom_id}/attachments"
+        assert client.get(route).json()["attachments"] == []
+        assert client.delete(route + "/report.txt").status_code == 404
+        saved = client.post(route, files={"file": ("report.txt", b"new", "text/plain")})
+        assert saved.status_code == 201, saved.text
+        assert client.get(route + "/report.txt").content == b"new"
+    assert (base / "field_note" / "report.txt").read_bytes() == b"historical"
+
+
 def test_legacy_attachment_workers_publish_distinct_complete_pairs(client, attachment_root):
     db = CharactersRAGDB(attachment_root / "notes.db", client_id="attachment-owner")
     try:
@@ -633,7 +680,7 @@ def test_legacy_attachment_readers_only_see_complete_publication(client, attachm
         if fail:
             assert result.status_code == 500  # nosec B101
             assert client.get(route).json()["count"] == 0  # nosec B101
-            assert not list((attachment_root / "notes_attachments" / note_id).iterdir())  # nosec B101
+            assert not list(notes_router_module._get_note_attachments_dir(1, note_id).iterdir())  # nosec B101
             result = client.post(route, files={"file": ("draft.txt", b"complete", "text/plain")})
         assert result.status_code == 201  # nosec B101
         assert client.get(f"{route}/draft.txt").content == b"complete"  # nosec B101
@@ -673,7 +720,7 @@ def test_legacy_attachment_partial_data_write_releases_name(client, attachment_r
 
 def test_legacy_attachment_failed_final_link_releases_only_its_sidecar(client, attachment_root):
     route = "/api/v1/notes/sample/attachments"
-    target = attachment_root / "notes_attachments" / "sample" / "report.txt"
+    target = notes_router_module._get_note_attachments_dir(1, "sample") / "report.txt"
     link = os.link
     pending = threading.Event()
     finish = threading.Event()
@@ -737,7 +784,7 @@ def test_legacy_attachment_preserves_existing_files_and_metadata(client, attachm
 @pytest.mark.parametrize("interruption", ["eof", "oversize", "cancel", "read-error"])
 async def test_legacy_attachment_short_reads_and_interruption(attachment_root, interruption):
     route = "/api/v1/notes/sample/attachments"
-    note_dir = attachment_root / "notes_attachments" / "sample"
+    note_dir = notes_router_module._get_note_attachments_dir(1, "sample")
     file = UploadFile(io.BytesIO(b""), filename="draft.txt")
     chunks = iter([b"a", b"bc", b"def" if interruption == "oversize" else b"d", b""])
     reads = []
@@ -836,7 +883,7 @@ async def test_legacy_attachment_cancel_scope_closes_disk_backed_input(attachmen
                 None,
             )
         assert raw.closed  # nosec B101
-        assert not list((attachment_root / "notes_attachments" / "sample").iterdir())  # nosec B101
+        assert not list(notes_router_module._get_note_attachments_dir(1, "sample").iterdir())  # nosec B101
 
 
 @pytest.mark.parametrize(("payload", "code"), [(b"", 400), (b"12345", 413), (b"1234", 409)])

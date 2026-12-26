@@ -26,9 +26,11 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
     LEGACY_ATTACHMENT_META_SUFFIX,
+    legacy_attachment_base_directory,
     legacy_attachment_has_ambiguous_sidecar,
     legacy_attachment_is_payload_name,
     legacy_attachment_metadata_path,
+    legacy_attachment_note_directory,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError as MediaConflictError,
@@ -75,7 +77,6 @@ from tldw_Server_API.app.core.WebClipper.schemas import (
     validate_capture_metadata_json_size,
 )
 
-_NOTES_ATTACHMENTS_DIRNAME = "notes_attachments"
 _MAX_VISIBLE_BODY_INLINE = 12_000
 _INVALID_BASE64_CHARACTER = re.compile(r"[^A-Za-z0-9+/]")
 _ALLOWED_ATTACHMENT_MEDIA_TYPES: frozenset[str] = frozenset(
@@ -1218,30 +1219,19 @@ class WebClipperService:
 
     def _get_note_attachments_dir(self, note_id: str) -> Path:
         user_base_dir = DatabasePaths.get_user_base_directory(self.user_id)
-        base_dir = (user_base_dir / _NOTES_ATTACHMENTS_DIRNAME).resolve()
+        base_dir = legacy_attachment_base_directory(self.user_id, user_root=user_base_dir).resolve()
         user_base_resolved = user_base_dir.resolve()
         try:
             base_dir.relative_to(user_base_resolved)
         except ValueError as exc:
             raise CharactersRAGDBError("Invalid attachment storage path.") from exc  # noqa: TRY003
 
-        note_dir_name = self._safe_note_attachment_dirname(note_id)
-        note_dir = (base_dir / note_dir_name).resolve()
+        note_dir = legacy_attachment_note_directory(self.user_id, note_id, user_root=user_base_dir).resolve()
         try:
             note_dir.relative_to(base_dir)
         except ValueError as exc:
             raise CharactersRAGDBError("Invalid note attachment path.") from exc  # noqa: TRY003
         return note_dir
-
-    def _safe_note_attachment_dirname(self, note_id: str) -> str:
-        text = str(note_id or "").strip()
-        if not text:
-            return "note"
-        safe = sanitize_filename(text, max_total_length=96).replace(" ", "_").strip("._")
-        if safe and safe not in {".", ".."}:
-            return safe
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-        return f"note_{digest}"
 
     def _deterministic_attachment_file_name(self, *, slot: str, file_name: str | None) -> str:
         raw_name = str(file_name or slot or "").strip()
