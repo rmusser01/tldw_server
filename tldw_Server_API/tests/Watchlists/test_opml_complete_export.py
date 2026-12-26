@@ -128,6 +128,7 @@ async def test_large_export_bounds_memory_and_releases_spool_on_disconnect(store
             tag=None,
             group=None,
             type=None,
+            watchlist_id=None,
             target_user_id=None,
             current_user=User(id=7, username="reader"),
             db=db,
@@ -220,7 +221,7 @@ async def test_spool_write_failure_closes_cursor_and_tempfile_before_response(st
     closed = []
     output = tempfile.SpooledTemporaryFile(mode="w+b")
 
-    def selected(*args):
+    def selected(*args, watchlist_id=None):
         try:
             yield {"name": "Feed", "url": "https://example.com/feed"}
         finally:
@@ -241,6 +242,7 @@ async def test_spool_write_failure_closes_cursor_and_tempfile_before_response(st
             tag=None,
             group=None,
             type=None,
+            watchlist_id=None,
             target_user_id=None,
             current_user=User(id=7, username="reader"),
             db=db,

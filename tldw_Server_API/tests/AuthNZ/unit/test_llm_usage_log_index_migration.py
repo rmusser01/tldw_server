@@ -7,7 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from tldw_Server_API.app.core.AuthNZ.migrations import apply_authnz_migrations, migration_077_create_sharing_tables
+from tldw_Server_API.app.core.AuthNZ.migrations import (
+    apply_authnz_migrations,
+    migration_056_create_mcp_hub_policy_tables,
+    migration_061_add_mcp_path_scope_objects_and_assignment_workspaces,
+    migration_077_create_sharing_tables,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -28,6 +33,8 @@ def test_fresh_sqlite_db_has_the_user_ts_index(tmp_path: Path) -> None:
 def _create_legacy_llm_usage_log_database(db_path: Path) -> None:
     """A version-98 database: llm_usage_log exists with only the pre-migration-99 indexes."""
     with sqlite3.connect(db_path) as conn:
+        migration_056_create_mcp_hub_policy_tables(conn)
+        migration_061_add_mcp_path_scope_objects_and_assignment_workspaces(conn)
         migration_077_create_sharing_tables(conn)
         conn.execute("""
             CREATE TABLE llm_usage_log (

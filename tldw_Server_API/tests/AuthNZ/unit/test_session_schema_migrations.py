@@ -14,6 +14,8 @@ import pytest
 from tldw_Server_API.app.core.AuthNZ.migrations import (
     apply_authnz_migrations,
     migration_015_create_llm_usage_tables,
+    migration_056_create_mcp_hub_policy_tables,
+    migration_061_add_mcp_path_scope_objects_and_assignment_workspaces,
     migration_077_create_sharing_tables,
 )
 from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
@@ -102,8 +104,10 @@ def _create_legacy_database(
             "INSERT INTO schema_migrations (version, name, applied_at) "
             "VALUES (97, 'legacy current', CURRENT_TIMESTAMP)"
         )
-        # Include the published usage and sharing schemas before claiming migration 97.
+        # Include the published usage, MCP Hub and sharing schemas before claiming migration 97.
         migration_015_create_llm_usage_tables(conn)
+        migration_056_create_mcp_hub_policy_tables(conn)
+        migration_061_add_mcp_path_scope_objects_and_assignment_workspaces(conn)
         migration_077_create_sharing_tables(conn)
 
 
