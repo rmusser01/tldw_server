@@ -297,9 +297,10 @@ def _find_visible_entry(
     if not _profile_visible(profile):
         return None
 
+    rules = ToolRuleIndex(profile)
     for tool in _backend_tool_sequence(backend_tools):
         if isinstance(tool, dict) and _tool_name(tool) == tool_id:
-            entry = _installed_entry(profile, tool)
+            entry = _installed_entry(profile, tool, rules)
             if entry is not None:
                 return entry
 
