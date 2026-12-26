@@ -22,7 +22,7 @@ import { useTranslation } from "react-i18next"
 import { useKnowledgeQA } from "../KnowledgeQAProvider"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { cn } from "@/libs/utils"
-import type { RagSettings, RagTextChunkMethod } from "@/services/rag/unified-rag"
+import { DEFAULT_RAG_SETTINGS, type RagSettings, type RagTextChunkMethod } from "@/services/rag/unified-rag"
 import { getRagSourceOptions } from "@/services/rag/sourceMetadata"
 
 // Section configuration
@@ -161,10 +161,10 @@ const SETTING_ENUM_OPTIONS: Partial<Record<RagKey, string[]>> = {
 
 const AUTO_OPTION_EXCLUDED_KEYS = new Set<RagKey>(["query"])
 
-const AUTO_OPTION_KEYS = (settings: RagSettings): RagKey[] =>
-  (Object.keys(settings) as RagKey[])
-    .filter((key) => !AUTO_OPTION_EXCLUDED_KEYS.has(key))
-    .sort((a, b) => a.localeCompare(b))
+// From the defaults, not the saved settings, which can still hold removed options.
+const AUTO_OPTION_KEYS = (Object.keys(DEFAULT_RAG_SETTINGS) as RagKey[])
+  .filter((key) => !AUTO_OPTION_EXCLUDED_KEYS.has(key))
+  .sort((a, b) => a.localeCompare(b))
 
 export function ExpertSettings() {
   const { t } = useTranslation(["sidepanel"])
@@ -705,20 +705,19 @@ function AllOptionsSection({ settings, updateSetting }: SectionSettingsProps) {
     []
   )
   const normalizedFilter = keyFilter.trim().toLowerCase()
-  const allKeys = useMemo(() => AUTO_OPTION_KEYS(settings), [settings])
   const filteredKeys = useMemo(
     () =>
       normalizedFilter
-        ? allKeys.filter((key) => key.toLowerCase().includes(normalizedFilter))
-        : allKeys,
-    [allKeys, normalizedFilter]
+        ? AUTO_OPTION_KEYS.filter((key) => key.toLowerCase().includes(normalizedFilter))
+        : AUTO_OPTION_KEYS,
+    [normalizedFilter]
   )
 
   return (
     <div className="space-y-3">
       <div className="space-y-1">
         <label htmlFor="all-options-filter" className="text-xs font-medium text-text-muted">
-          Filter option keys ({filteredKeys.length}/{allKeys.length})
+          Filter option keys ({filteredKeys.length}/{AUTO_OPTION_KEYS.length})
         </label>
         <input
           id="all-options-filter"

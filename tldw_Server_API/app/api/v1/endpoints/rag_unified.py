@@ -1216,7 +1216,7 @@ async def get_capabilities(request: Request):
         },
         "user_context": {
             "supported": True,
-            "fields": ["user_id", "session_id"]
+            "fields": ["session_id"]
         },
         "webui": {
             "supported": True,
@@ -2060,7 +2060,9 @@ async def resume_batch_endpoint(
             principal,
         )
         if _batch_searches_notes(checkpoint.config.get("sources"), checkpoint.config.get("include_note_ids")):
-            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(credential_scope[0]))
+            # An older checkpoint without an owner runs as the administrator who resumes it.
+            notes_owner = current_user.id if credential_scope[0] is None else credential_scope[0]
+            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(notes_owner))
             if deletion_epoch != (checkpoint.metadata or {}).get("notes_deletion_epoch"):
                 raise HTTPException(status_code=409, detail="Restart Notes retrieval after permanent deletion.")
 

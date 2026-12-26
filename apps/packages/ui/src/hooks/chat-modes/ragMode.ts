@@ -55,7 +55,6 @@ const RAG_NULLABLE_STRING_KEYS = new Set([
   "generation_model",
   "generation_provider",
   "generation_prompt",
-  "user_id",
   "session_id",
   "grading_model",
   "grading_provider",
