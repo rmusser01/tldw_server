@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
 
@@ -12,12 +11,6 @@ from tldw_Server_API.app.core.http_client import (
     create_client as _hc_create_client,
 )
 from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
-from tldw_Server_API.app.core.LLM_Calls.error_utils import (
-    get_http_error_text,
-    get_http_status_from_exception,
-    is_http_status_error,
-    log_http_400_body,
-)
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import merge_extra_body, merge_extra_headers
 from tldw_Server_API.app.core.LLM_Calls.streaming import (
     iter_sse_lines_raising,
@@ -35,7 +28,6 @@ def http_client_factory(*args, **kwargs):  # pragma: no cover - behavior verifie
 
 
 _DEEPSEEK_CONFIG_EXCEPTIONS = (AttributeError, KeyError, TypeError, ValueError)
-_DEEPSEEK_REDACTION_EXCEPTIONS = (re.error, TypeError, ValueError)
 
 
 def _build_deepseek_client_exceptions() -> tuple[type[BaseException], ...]:
@@ -323,57 +315,6 @@ class DeepSeekAdapter(ChatProvider):
             return
         except _DEEPSEEK_CLIENT_EXCEPTIONS as e:
             self._raise_sanitized_provider_failure(e, phase="stream")
-
-    def normalize_error(self, exc: Exception):  # type: ignore[override]
-        """Delegate to the shared bounded error policy."""
-        return super().normalize_error(exc)
-
-        def _redact_secrets(text: str) -> str:
-            try:
-                # Redact Authorization bearer tokens
-                text = re.sub(r"(?i)(Authorization\s*:\s*Bearer)\s+[^\s,;]+", r"\1 [REDACTED]", text)
-                text = re.sub(r"(?i)(Bearer)\s+[^\s,;]+", r"\1 [REDACTED]", text)
-                # Redact phrases like "api key: XYZ" or "api_key=XYZ"
-                text = re.sub(r"(?i)(api[ _-]?key\s*[:=]\s*)([^\s,;]+)", r"\1[REDACTED]", text)
-            except _DEEPSEEK_REDACTION_EXCEPTIONS:
-                pass
-            return text
-        if is_http_status_error(exc):
-            from tldw_Server_API.app.core.exceptions import (
-                ChatAPIError,
-                ChatAuthenticationError,
-                ChatBadRequestError,
-                ChatProviderError,
-                ChatRateLimitError,
-            )
-            resp = getattr(exc, "response", None)
-            status = get_http_status_from_exception(exc)
-            body = None
-            if resp is not None:
-                try:
-                    body = resp.json()
-                except (AttributeError, TypeError, ValueError):
-                    body = None
-            log_http_400_body(self.name, exc, body)
-            detail = None
-            if isinstance(body, dict) and isinstance(body.get("error"), dict):
-                eobj = body["error"]
-                msg = (eobj.get("message") or "").strip()
-                typ = (eobj.get("type") or "").strip()
-                composed = (f"{typ} {msg}" if typ else msg) or str(exc)
-                detail = _redact_secrets(composed)
-            else:
-                detail = _redact_secrets(get_http_error_text(exc))
-            if status in (400, 404, 422):
-                return ChatBadRequestError(provider=self.name, message=str(detail))
-            if status in (401, 403):
-                return ChatAuthenticationError(provider=self.name, message=str(detail))
-            if status == 429:
-                return ChatRateLimitError(provider=self.name, message=str(detail))
-            if status and 500 <= status < 600:
-                return ChatProviderError(provider=self.name, message=str(detail), status_code=status)
-            return ChatAPIError(provider=self.name, message=str(detail), status_code=status or 500)
-        return super().normalize_error(exc)
 
     async def achat(self, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
         return await asyncio.to_thread(self.chat, request, timeout=timeout)
