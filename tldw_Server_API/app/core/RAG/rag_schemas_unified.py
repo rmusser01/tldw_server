@@ -2012,6 +2012,15 @@ class UnifiedBatchRequest(BaseModel):
 
     # Filtering
     keyword_filter: Optional[list[str]] = Field(default=None)
+    include_media_ids: Optional[list[int]] = Field(
+        default=None, description="Restrict every query to these Media DB item IDs"
+    )
+    collection_id: Optional[int] = Field(
+        default=None, ge=1, description="Restrict every query to ready media items in this durable media collection"
+    )
+    include_note_ids: Optional[list[str]] = Field(
+        default=None, description="Restrict every query to these Note IDs (ChaChaNotes UUIDs)"
+    )
 
     # Security & Privacy
     enable_security_filter: bool = Field(default=False)

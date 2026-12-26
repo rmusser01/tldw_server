@@ -11,7 +11,7 @@ import os
 import time
 from collections.abc import Mapping
 from contextlib import ExitStack
-from typing import Any, Optional
+from typing import Any, Optional, TypeVar
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
@@ -260,10 +260,13 @@ def _resolved_rag_settings(request: Any, current_user: Any, allowed_fields: set[
     ).payload
 
 
+_RAGRequestT = TypeVar("_RAGRequestT", UnifiedRAGRequest, UnifiedBatchRequest)
+
+
 def _copy_rag_request_with_updates(
-    request: UnifiedRAGRequest,
+    request: _RAGRequestT,
     updates: dict[str, Any],
-) -> UnifiedRAGRequest:
+) -> _RAGRequestT:
     """Return a copy of a RAG request using the active Pydantic compatibility API."""
     model_copy = getattr(request, "model_copy", None)
     if callable(model_copy):
@@ -319,9 +322,9 @@ def _ready_media_ids_from_collection(collection: Any) -> list[int]:
 
 
 def _apply_media_collection_scope(
-    request: UnifiedRAGRequest,
+    request: _RAGRequestT,
     collections_db: CollectionsDatabase,
-) -> UnifiedRAGRequest:
+) -> _RAGRequestT:
     """Resolve request.collection_id to backend-owned ready media IDs for RAG retrieval."""
     collection_id = getattr(request, "collection_id", None)
     if collection_id is None:
@@ -481,6 +484,11 @@ def _build_resume_batch_request(
     request_payload["max_concurrent"] = max_concurrent
     request_payload["enable_checkpoint"] = False
     return UnifiedBatchRequest(**request_payload)
+
+
+def _batch_searches_notes(sources: Any, include_note_ids: Any) -> bool:
+    """Whether a batch reads Notes; naming a note searches Notes even when ``sources`` leaves it out."""
+    return bool(include_note_ids) or any(source in {"notes", "sql"} for source in (sources or ()))
 
 
 _CHECKPOINT_UNSUPPORTED = object()
@@ -1732,6 +1740,7 @@ async def unified_batch_endpoint(
     media_db: Any = Depends(get_media_db_for_user),
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     prompts_db: PromptsDatabase = Depends(get_prompts_db_for_user),
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
 ):
     """
     Batch processing endpoint for multiple queries.
@@ -1771,6 +1780,8 @@ async def unified_batch_endpoint(
             org_id=org_query_id,
         )
         await enforce_rag_query_quota(getattr(current_user, "id", None), requested_units)
+        # A checkpoint stores the resolved media IDs, so a resumed batch keeps this scope.
+        request = _apply_media_collection_scope(request, collections_db)
         if request.enable_generation:
             # Usage quotas (LLM usage accounting spec §4a): one flag turns generation on for every query. The
             # providers come from the resolved request, which carries the server's search defaults (TASK-13956).
@@ -1812,7 +1823,7 @@ async def unified_batch_endpoint(
             checkpoint_config["queries"] = list(request.queries)
             checkpoint_config["max_concurrent"] = request.max_concurrent
             checkpoint_metadata = _checkpoint_creation_metadata(credential_scope)
-            if any(source in {"notes", "sql"} for source in (request.sources or ())):
+            if _batch_searches_notes(request.sources, request.include_note_ids):
                 deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(current_user.id))
                 if deletion_epoch is not None:
                     checkpoint_metadata["notes_deletion_epoch"] = deletion_epoch
@@ -2076,7 +2087,7 @@ async def resume_batch_endpoint(
             checkpoint,
             principal,
         )
-        if any(source in {"notes", "sql"} for source in (checkpoint.config.get("sources") or ())):
+        if _batch_searches_notes(checkpoint.config.get("sources"), checkpoint.config.get("include_note_ids")):
             deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(credential_scope[0]))
             if deletion_epoch != (checkpoint.metadata or {}).get("notes_deletion_epoch"):
                 raise HTTPException(status_code=409, detail="Restart Notes retrieval after permanent deletion.")
