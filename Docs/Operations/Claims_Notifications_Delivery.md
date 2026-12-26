@@ -102,11 +102,11 @@ Review assignments and review status updates emit `claims_notifications` records
 - **Email recipients**: `email_recipients` from `/api/v1/claims/monitoring/config`.
 - **Webhooks/Slack**: `webhook_url` and `slack_webhook_url` from the same config.
 
-A review notification completes when every configured Slack URL, webhook URL and distinct email address has accepted it. A scheduled alert digest completes each event when every email recipient configured for that event has accepted it. Alert webhooks have their own delivery records and run independently of the email digest.
+A review notification completes when every configured Slack URL, webhook URL and distinct email address has accepted it. A scheduled alert digest completes each event when every email recipient configured for that event has accepted it. Alert webhooks have their own delivery records and run independently of the email digest. An accepted alert webhook is not sent again when its delivery record cannot be saved. That record is then missing, and the server log has a warning with the alert and event IDs.
 
 The Media database records each successful destination per event. Retries use the current configuration and send only the pending events for each destination. A changed URL or address counts as a new destination for pending events. Existing completed events retain their delivery timestamp on upgrade. Existing pending events start with empty receipts because their previous individual outcomes are unknown.
 
-Concurrent workers reserve a destination for up to 15 minutes. A failed send releases the reservation immediately. If the process stops after provider acceptance and before it saves the receipt, a later attempt can send that message again.
+Concurrent workers reserve a destination for up to 15 minutes. A failed send releases the reservation immediately. A job that finds a destination reserved waits until the reservation has expired before it tries again. The wait is at least 15 minutes, and usually 30 to 40 minutes after a lost receipt, because the Jobs retry delay doubles with each attempt. If the process stops, or loses the database, after provider acceptance and before it saves the receipt, a later attempt can send that message again.
 
 Ingestion records review assignments together before submitting notification IDs to Jobs or the background dispatcher. A failed notification batch rolls back in full. The ingested claims remain available.
 

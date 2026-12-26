@@ -447,12 +447,14 @@ def deliver_claim_review_notifications_now(
 
         pending_ids = sorted(notifications)
         complete = set(pending_ids)
+        reserved_elsewhere = False
         for channel, address in destinations:
             with claim_destination(
                 db, source="review", owner=str(owner_user_id), ids=pending_ids,
                 channel=channel, address=address,
             ) as attempt:
                 items = [notifications[i] for i in pending_ids if i in attempt.pending]
+                reserved_elsewhere |= not notifications.keys() <= attempt.pending | attempt.delivered
                 if items:
                     if channel == "email":
                         html_body, text_body = _build_review_email_bodies(items)
@@ -470,7 +472,8 @@ def deliver_claim_review_notifications_now(
             complete.intersection_update(attempt.delivered)
         marked = db.mark_claim_notifications_delivered(sorted(complete)) if complete else 0
         if len(complete) < len(pending_ids):
-            return {"outcome": "failed", "reason": "delivery_failed", "notification_ids": normalized_ids}
+            reason = "delivery_reserved" if reserved_elsewhere else "delivery_failed"
+            return {"outcome": "failed", "reason": reason, "notification_ids": normalized_ids}
         return {"outcome": "ok", "notification_ids": normalized_ids, "delivered": int(marked)}
 
 

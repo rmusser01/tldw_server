@@ -1,12 +1,20 @@
 """Exercise assignment order and transaction boundaries through both Media backends."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from types import SimpleNamespace
 
 import pytest
 
+from tldw_Server_API.app.core.Claims_Extraction import claims_job_handlers, claims_notifications
+from tldw_Server_API.app.core.Claims_Extraction.claims_job_contracts import (
+    CLAIMS_DELIVER_REVIEW_NOTIFICATION_JOB_TYPE,
+    ClaimsJobError,
+)
 from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import record_review_assignment_notifications
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.media_db.errors import MediaConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.runtime import claims_notification_ops
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 
 
@@ -102,10 +110,6 @@ def test_later_assignment_batch_failure_rolls_back_earlier_rows(assignment_db, m
 
 
 def test_destination_lease_fences_overlapping_attempts_and_owner(assignment_db, monkeypatch):
-    from types import SimpleNamespace
-
-    from tldw_Server_API.app.core.DB_Management.media_db.runtime import claims_notification_ops
-
     db, _ = assignment_db
     row = db.insert_claim_notification(user_id="1", kind="review_update", payload_json="{}")
     ids = [row["id"]]
@@ -130,6 +134,47 @@ def test_destination_lease_fences_overlapping_attempts_and_owner(assignment_db, 
     assert update("original", accepted=True) == (set(), set())
     assert update("replacement", accepted=True) == (set(), set(ids))
     assert update("replay") == (set(), set(ids))
+
+
+async def test_a_notification_whose_receipt_was_lost_is_retried_after_its_reservation(assignment_db, monkeypatch):
+    """The reservation blocks earlier retries, which would only use up the job's attempts."""
+    db, _ = assignment_db
+    db.upsert_claims_monitoring_settings(
+        user_id="1", threshold_ratio=None, baseline_ratio=None, slack_webhook_url=None,
+        webhook_url="https://example.com/hook", email_recipients=None, enabled=True,
+    )
+    row = db.insert_claim_notification(user_id="1", kind="review_update", payload_json="{}")
+    job = {
+        "id": 1, "job_type": CLAIMS_DELIVER_REVIEW_NOTIFICATION_JOB_TYPE, "owner_user_id": "1",
+        "payload": {"version": 1, "owner_user_id": "1", "notification_ids": [row["id"]]},
+    }
+    now = 1000.0
+    sends = []
+    monkeypatch.setattr(claims_notification_ops, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(claims_job_handlers, "_db_path", lambda _owner: "unused.db")
+    monkeypatch.setattr(claims_notifications, "managed_media_database", lambda **_kwargs: nullcontext(db))
+    monkeypatch.setattr(claims_notifications, "_deliver_review_webhook", lambda **kw: sends.append(kw["url"]) or True)
+    update = MediaDatabase.update_claims_delivery_receipts
+
+    def lose_receipt(self, *, accepted, **kwargs):
+        if accepted is not None:
+            raise MediaConnectionUnavailableError("PostgreSQL checkout unavailable")
+        return update(self, accepted=accepted, **kwargs)
+
+    with monkeypatch.context() as outage:
+        outage.setattr(MediaDatabase, "update_claims_delivery_receipts", lose_receipt)
+        with pytest.raises(MediaConnectionUnavailableError):
+            await claims_job_handlers.process_claims_job(job)
+    now += 10
+    with pytest.raises(ClaimsJobError) as reserved:
+        await claims_job_handlers.process_claims_job(job)
+    assert reserved.value.retryable is True
+    assert reserved.value.failure_code == "claims_review_notification_reserved"
+    assert len(sends) == 1
+
+    now += reserved.value.backoff_seconds
+    assert (await claims_job_handlers.process_claims_job(job))["outcome"] == "ok"
+    assert db.get_claim_notification(row["id"])["delivered_at"]
 
 
 def test_existing_sqlite_notifications_gain_empty_destination_receipts(tmp_path):

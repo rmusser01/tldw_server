@@ -33,6 +33,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError as MediaDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import defaults as media_db_runtime_defaults
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_notification_ops import (
+    CLAIMS_DELIVERY_RESERVATION_SECONDS,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import MEDIA_NONCRITICAL_EXCEPTIONS
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Jobs.resource_contracts import (
@@ -673,6 +676,14 @@ async def process_claims_job(job: dict[str, Any]) -> dict[str, Any]:
             notification_ids=payload["notification_ids"],
         )
         if result.get("outcome") == "failed":
+            if result.get("reason") == "delivery_reserved":
+                # Another attempt is sending, or could not save its receipt. Nothing can be sent before it expires.
+                raise ClaimsJobError(
+                    "claims review notification delivery is reserved by another attempt",
+                    retryable=True,
+                    failure_code="claims_review_notification_reserved",
+                    backoff_seconds=CLAIMS_DELIVERY_RESERVATION_SECONDS,
+                )
             raise ClaimsJobError(
                 str(result.get("reason") or "claims review notification delivery failed"),
                 retryable=True,
