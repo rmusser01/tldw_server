@@ -106,9 +106,18 @@ def test_upsert_rejects_wrong_dimension(client, good_dim, bad_dim):
     assert r.status_code in (400, 422)
 
 
-def test_upsert_infers_dim_on_empty_collection(client):
-    # Create with default dim but first vector provides 7 -> should adapt
+def test_explicit_1536_is_not_a_placeholder(client):
     unique = uuid.uuid4().hex[:6]
     store_id = make_store(client, f"Infer_{unique}", 1536)
     r = client.post(f"/api/v1/vector_stores/{store_id}/vectors", json={'records': [{'id':'a','values':[0.0]*7, 'content':'x', 'metadata': {'k':1}}]})
+    assert r.status_code == 400
+    assert "expected 1536" in r.json()["detail"]
+
+
+def test_upsert_infers_dim_on_legacy_empty_collection(client):
+    # No create call, registry entry or persisted dimension for this legacy collection.
+    store_id = f"legacy_{uuid.uuid4().hex[:6]}"
+    payload = {"records": [{"id": "a", "values": [0.0] * 7, "content": "x"}]}
+    r = client.post(f"/api/v1/vector_stores/{store_id}/vectors", json=payload)
     assert r.status_code == 200, r.text
+    assert r.json() == {"upserted": 1, "ids": ["a"]}
