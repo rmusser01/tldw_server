@@ -119,8 +119,7 @@ class TestNotesExportBatched:
     def test_50_ids_one_note_query(self, db: CharactersRAGDB) -> None:
         ids = _seed_notes(db, 50)
 
-        conn = db.get_connection()
-        with count_statements(conn) as counter:
+        with _trace_new_sqlite_connections() as statements:
             response = asyncio.run(
                 notes_endpoints.export_notes_post(
                     NotesExportRequest(note_ids=ids),
@@ -132,17 +131,14 @@ class TestNotesExportBatched:
             )
 
         assert response["count"] == 50
-        # One batched notes fetch (IN). TASK-13950's knowledge-provenance
-        # enrichment attaches per note (`FROM notes WHERE id = ?` parent reads
-        # plus sidecar reads); batching that attach is a recorded follow-up.
-        note_selects = [s for s in counter.statements if "FROM notes WHERE id IN" in s]
+        # Selected exports read content and retained sidecars on a worker connection.
+        note_selects = [s for s in statements if "FROM notes WHERE id IN" in s]
         assert len(note_selects) == 1, note_selects[:3]
 
     def test_with_keywords_still_one_note_query(self, db: CharactersRAGDB) -> None:
         ids = _seed_notes(db, 20)
 
-        conn = db.get_connection()
-        with count_statements(conn) as counter:
+        with _trace_new_sqlite_connections() as statements:
             response = asyncio.run(
                 notes_endpoints.export_notes_post(
                     NotesExportRequest(note_ids=ids, include_keywords=True),
@@ -154,7 +150,7 @@ class TestNotesExportBatched:
             )
 
         assert response["count"] == 20
-        note_selects = [s for s in counter.statements if "FROM notes WHERE id IN" in s]
+        note_selects = [s for s in statements if "FROM notes WHERE id IN" in s]
         assert len(note_selects) == 1, note_selects[:3]
 
     def test_matches_per_note_fetch_in_request_order(self, db: CharactersRAGDB) -> None:
@@ -199,8 +195,7 @@ class TestNotesExportBatched:
     def test_csv_export_one_note_query(self, db: CharactersRAGDB) -> None:
         ids = _seed_notes(db, 30)
 
-        conn = db.get_connection()
-        with count_statements(conn) as counter:
+        with _trace_new_sqlite_connections() as statements:
             asyncio.run(
                 notes_endpoints.export_notes_post_csv(
                     NotesExportRequest(note_ids=ids),
@@ -211,7 +206,7 @@ class TestNotesExportBatched:
                 )
             )
 
-        note_selects = [s for s in counter.statements if "FROM notes WHERE id IN" in s]
+        note_selects = [s for s in statements if "FROM notes WHERE id IN" in s]
         assert len(note_selects) == 1, note_selects[:3]
 
 

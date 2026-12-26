@@ -256,7 +256,7 @@ from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation imp
     GuardedProductMutation,
     ResearchNoteMembershipConflict,
 )
-from tldw_Server_API.app.core.Sync.v2.models import NOTE_CREATE_ONLY_ROUTING_KEY, SyncDomain, SyncEnvelope
+from tldw_Server_API.app.core.Sync.v2.models import NOTE_CREATE_ONLY_ROUTING_KEY, SyncDataset, SyncDomain, SyncEnvelope
 from tldw_Server_API.app.core.Sync.v2.notes_attachment_coordinator import (
     NotesAttachmentCoordinator,
     NotesAttachmentMutationPlan,
@@ -1533,9 +1533,8 @@ class _SyncNoteCreate:
             raise
 
 
-def _attach_note_provenance(db: CharactersRAGDB, note: dict[str, Any], *, portable: bool = False) -> dict[str, Any]:
-    """Read canonical evidence; preserve acknowledged pair snapshots on retries."""
-    # Gate even already-acknowledged snapshots and editable historical markers.
+def _provenance_read_context(db: CharactersRAGDB) -> tuple[SyncV2Service | None, SyncDataset | None]:
+    """Check the active read policy before accessing canonical evidence."""
     service = _server_origin.get_active_server_origin_sync_service_for_user(str(db.owner_user_id))
     try:
         dataset = (
@@ -1543,10 +1542,28 @@ def _attach_note_provenance(db: CharactersRAGDB, note: dict[str, Any], *, portab
         )
     except SyncStoreError as exc:
         raise _note_sync_http_error(exc) from exc
+    return service, dataset
+
+
+def _attach_note_provenance(db: CharactersRAGDB, note: dict[str, Any], *, portable: bool = False) -> dict[str, Any]:
+    """Read canonical evidence; preserve acknowledged pair snapshots on retries."""
+    # Gate even already-acknowledged snapshots and editable historical markers.
+    service, dataset = _provenance_read_context(db)
     if "knowledge_provenance_state" in note and not portable:
         return note
     store = getattr(db, "note_provenance_store", None)
     record = store.get(str(note["id"]), include_deleted=True) if store is not None else None
+    _check_provenance_heads(note, record, service, dataset)
+    return provenance_response(note, record, supported=store is not None, portable=portable)
+
+
+def _check_provenance_heads(
+    note: dict[str, Any],
+    record: dict[str, Any] | None,
+    service: SyncV2Service | None,
+    dataset: SyncDataset | None,
+) -> None:
+    """Refuse mixed product and Sync snapshots for either read path."""
     if service is not None:
         head = (
             service.store.get_current_head(dataset.dataset_id, "notes.provenance", str(note["id"])) if dataset else None
@@ -1567,7 +1584,6 @@ def _attach_note_provenance(db: CharactersRAGDB, note: dict[str, Any], *, portab
                 or record["deleted"] != (head.operation == "tombstone")
             ):
                 raise _note_sync_http_error(SyncStoreError("notes_provenance_projection_incomplete"))
-    return provenance_response(note, record, supported=store is not None, portable=portable)
 
 
 def _replay_local_provenance(
@@ -4265,6 +4281,28 @@ async def export_notes_csv(
         handle_db_errors(e, "notes export (csv)")
 
 
+def _selected_export_rows(db: CharactersRAGDB, note_ids: list[str], include_keywords: bool) -> list[dict[str, Any]]:
+    """Read each active note once, then restore the requested order and duplicates."""
+    if not note_ids:
+        return []
+    notes = db.get_notes_by_ids(list(dict.fromkeys(note_ids)))
+    if not notes:
+        return []
+    by_id = {str(note["id"]): note for note in notes}
+    ids = list(by_id)
+    service, dataset = _provenance_read_context(db)
+    store = getattr(db, "note_provenance_store", None)
+    records = store.get_retained_for_notes(ids) if store is not None else {}
+    keywords = db.get_keywords_for_notes(ids) if include_keywords else {}
+    for note_id, note in by_id.items():
+        record = records.get(note_id)
+        _check_provenance_heads(note, record, service, dataset)
+        provenance_response(note, record, supported=store is not None, portable=True)
+        if include_keywords:
+            note["keywords"] = keywords.get(note_id, [])
+    return [dict(by_id[nid]) for nid in note_ids if nid in by_id]
+
+
 @router.post(
     "/export",
     response_model=NotesExportResponse,
@@ -4295,26 +4333,7 @@ async def export_notes_post(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="CSV export is available at /api/v1/notes/export.csv")
 
-        results: list[dict[str, Any]] = []
-        try:
-            fetched = db.get_notes_by_ids(note_ids) if note_ids else []
-        except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
-            logger.debug(f"Batch note fetch failed during export: {fetch_err}")
-            fetched = []
-        fetched_by_id = {str(nd.get("id")): nd for nd in fetched}
-        for nid in note_ids:
-            nd = fetched_by_id.get(str(nid))
-            if not nd:
-                continue
-            item = dict(nd)
-            if include_keywords:
-                item["keywords"] = []
-            results.append(item)
-
-        if include_keywords and results:
-            _attach_keywords_bulk(db, results)
-
-        _attach_provenance_bulk(db, results, portable=True)
+        results = await _run_db_call(_selected_export_rows, db, note_ids, include_keywords)
         return {
             "notes": results,
             "data": results,
@@ -4361,26 +4380,7 @@ async def export_notes_post_csv(
         note_ids = payload.note_ids
         include_keywords = bool(payload.include_keywords)
 
-        results: list[dict[str, Any]] = []
-        try:
-            fetched = db.get_notes_by_ids(note_ids) if note_ids else []
-        except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
-            logger.debug(f"Batch note fetch failed during CSV export: {fetch_err}")
-            fetched = []
-        fetched_by_id = {str(nd.get("id")): nd for nd in fetched}
-        for nid in note_ids:
-            nd = fetched_by_id.get(str(nid))
-            if not nd:
-                continue
-            item = dict(nd)
-            if include_keywords:
-                item["keywords"] = []
-            results.append(item)
-
-        if include_keywords and results:
-            _attach_keywords_bulk(db, results)
-
-        _attach_provenance_bulk(db, results, portable=True)
+        results = await _run_db_call(_selected_export_rows, db, note_ids, include_keywords)
         return _notes_csv_response(results, include_keywords)
     except HTTPException:
         raise
