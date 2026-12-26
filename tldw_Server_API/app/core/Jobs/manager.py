@@ -242,6 +242,19 @@ class OwnerScopeAdmissionPolicy:
             raise ValueError("owner scope admission policy is invalid")
 
 
+@dataclass(frozen=True, slots=True)
+class JobAdmissionExemptions:
+    """Limits skipped for a next stage queued by a job that is still running and about to complete.
+
+    ``fair_share`` skips the per-user fair-share limit, because the new job replaces the running one;
+    the priority adjustment still applies. ``submit_quotas`` skips JOBS_QUOTA_MAX_QUEUED* and
+    JOBS_QUOTA_SUBMITS_PER_MIN*, because the new job continues one the owner already submitted.
+    """
+
+    fair_share: bool = False
+    submit_quotas: bool = False
+
+
 _SLIDES_GENERATION_DOMAIN = "slides"
 _SLIDES_GENERATION_QUEUE = "default"
 _SLIDES_GENERATION_JOB_TYPE = "presentation.generate"
@@ -4029,8 +4042,7 @@ class JobManager:
         submits_per_day_quota: int = 0,
         expired_lease_policy: ExpiredLeasePolicy = ExpiredLeasePolicy.CONSUME_RETRY,
         quarantine_threshold: int | None = None,
-        fair_share_exempt: bool = False,
-        quota_exempt: bool = False,
+        exemptions: JobAdmissionExemptions = JobAdmissionExemptions(),
         job_uuid: _uuid.UUID | None = None,
     ) -> AdmissionResult:
         """Run the complete admission pipeline and return its typed outcome.
@@ -4052,11 +4064,7 @@ class JobManager:
             submits_per_day_quota: Positive per-owner/domain creation limit for the UTC day (zero disables).
             expired_lease_policy: Behavior when a processing lease expires.
             quarantine_threshold: Optional consecutive-failure quarantine limit.
-            fair_share_exempt: Skip the per-user fair-share limit (not the priority adjustment,
-                which still applies), for a next stage queued by a job that is still running and
-                is about to complete (it replaces that job).
-            quota_exempt: Skip the submit quotas (JOBS_QUOTA_MAX_QUEUED*, JOBS_QUOTA_SUBMITS_PER_MIN*), for
-                the same next stage: it continues a job the owner already submitted.
+            exemptions: Limits to skip for the next stage of a job that is about to complete.
 
         ``create_job`` delegates here and maps only the final typed outcome to
         its legacy dict/exception contract.
@@ -4140,13 +4148,12 @@ class JobManager:
                 expired_lease_policy=expired_lease_policy,
                 quarantine_threshold=quarantine_threshold,
             ),
-            fair_share_exempt=fair_share_exempt,
+            fair_share_exempt=exemptions.fair_share,
             canonical_delivery_id=canonical_delivery_id,
         )
         if isinstance(prepared, AdmissionResult):
             return prepared
         ready, replay_only_error = prepared
-        payload, priority = ready.payload, ready.priority
         conn = self._connect()
         try:
             try:
@@ -4175,32 +4182,22 @@ class JobManager:
             avail_param_sqlite = avail_param
             if avail_param_sqlite is not None and getattr(avail_param_sqlite, "tzinfo", None) is not None:
                 avail_param_sqlite = avail_param_sqlite.astimezone(_tz.utc).replace(tzinfo=None)
-            max_queued_quota = 0 if quota_exempt else self._quota_get("JOBS_QUOTA_MAX_QUEUED", domain, owner_user_id)
+            max_queued_quota = (
+                0 if exemptions.submit_quotas else self._quota_get("JOBS_QUOTA_MAX_QUEUED", domain, owner_user_id)
+            )
             submits_per_minute_quota = (
-                0 if quota_exempt else self._quota_get("JOBS_QUOTA_SUBMITS_PER_MIN", domain, owner_user_id)
+                0 if exemptions.submit_quotas else self._quota_get("JOBS_QUOTA_SUBMITS_PER_MIN", domain, owner_user_id)
+            )
+            command = replace(
+                ready,
+                available_at=avail_param if self.backend == "postgres" else avail_param_sqlite,
+                trace_id=trace_id,
             )
             if self.backend == "postgres":
                 if cancellable_upload:
                     from psycopg import IsolationLevel
 
                     conn.isolation_level = IsolationLevel.READ_COMMITTED
-                command = self._build_create_job_command(
-                    domain=domain,
-                    queue=queue,
-                    job_type=job_type,
-                    payload=payload,
-                    owner_user_id=owner_user_id,
-                    project_id=project_id,
-                    batch_group=batch_group,
-                    priority=priority,
-                    max_retries=max_retries,
-                    available_at=avail_param,
-                    idempotency_key=idempotency_key,
-                    request_id=request_id,
-                    trace_id=trace_id,
-                    expired_lease_policy=expired_lease_policy,
-                    quarantine_threshold=quarantine_threshold,
-                )
                 advisory_xact_lock_key = None
                 pre_admission_lookup: Callable[[Any], dict[str, Any] | None] | None = None
                 if cancellable_upload:
@@ -4284,23 +4281,6 @@ class JobManager:
                 self._emit_create_side_effects(result, backend="postgres", idempotency_key=idempotency_key)
                 return result
             else:
-                command = self._build_create_job_command(
-                    domain=domain,
-                    queue=queue,
-                    job_type=job_type,
-                    payload=payload,
-                    owner_user_id=owner_user_id,
-                    project_id=project_id,
-                    batch_group=batch_group,
-                    priority=priority,
-                    max_retries=max_retries,
-                    available_at=avail_param_sqlite,
-                    idempotency_key=idempotency_key,
-                    request_id=request_id,
-                    trace_id=trace_id,
-                    expired_lease_policy=expired_lease_policy,
-                    quarantine_threshold=quarantine_threshold,
-                )
                 pre_admission_lookup = None
                 if cancellable_upload:
                     def check_sqlite_upload(active_conn: Any) -> None:
@@ -4424,8 +4404,7 @@ class JobManager:
             submits_per_day_quota=submits_per_day_quota,
             expired_lease_policy=expired_lease_policy,
             quarantine_threshold=quarantine_threshold,
-            fair_share_exempt=fair_share_exempt,
-            quota_exempt=quota_exempt,
+            exemptions=JobAdmissionExemptions(fair_share=fair_share_exempt, submit_quotas=quota_exempt),
             job_uuid=job_uuid,
         )
         return self._map_admission_result(result)

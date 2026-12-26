@@ -958,6 +958,18 @@ def _load_claims_review_metrics_settings(parser: configparser.ConfigParser | Non
     return resolved
 
 
+def _safe_int(value: object, default: int) -> int:
+    try:
+        if value is None:
+            return default
+        s = str(value).strip()
+        if not s:
+            return default
+        return int(s)
+    except _CONFIG_NONCRITICAL_EXCEPTIONS:
+        return default
+
+
 def load_settings():
     """
     Assembles application configuration from environment variables and configuration files into a single mapping.
@@ -1011,17 +1023,6 @@ def load_settings():
         if value is None:
             return default
         return is_truthy(value)
-
-    def _safe_int(value: object, default: int) -> int:
-        try:
-            if value is None:
-                return default
-            s = str(value).strip()
-            if not s:
-                return default
-            return int(s)
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            return default
 
     def _env_or_cfg_bool(env_key: str, cfg_key: str, default: bool) -> bool:
         env_val = os.getenv(env_key)
