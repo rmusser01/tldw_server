@@ -10,6 +10,10 @@
     --primary-foreground: 210 40% 98%;
     --chart-1: 221.2 83.2% 53.3%;
     --chart-2: 160 84% 39%;
+    --chart-3: 25 90% 42%;
+    --chart-4: 271 70% 50%;
+    --chart-5: 0 74% 48%;
+    --chart-6: 340 75% 42%;
     --secondary: 210 40% 96.1%;
     --secondary-foreground: 222.2 47.4% 11.2%;
     --muted: 210 40% 96.1%;
@@ -18,6 +22,18 @@
     --accent-foreground: 222.2 47.4% 11.2%;
     --destructive: 0 84.2% 60.2%;
     --destructive-foreground: 210 40% 98%;
+    --success: 152 76% 26%;
+    --success-foreground: 0 0% 100%;
+    --success-surface: 152 60% 95%;
+    --success-border: 152 55% 38%;
+    --warning: 32 95% 30%;
+    --warning-foreground: 0 0% 100%;
+    --warning-surface: 45 93% 94%;
+    --warning-border: 35 85% 42%;
+    --uncertain: 215 25% 36%;
+    --uncertain-foreground: 0 0% 100%;
+    --uncertain-surface: 215 28% 94%;
+    --uncertain-border: 215 22% 50%;
     --border: 214.3 31.8% 91.4%;
     --input: 214.3 31.8% 91.4%;
     --ring: 221.2 83.2% 53.3%;
@@ -33,6 +49,10 @@
     --primary-foreground: 222.2 47.4% 11.2%;
     --chart-1: 217.2 91.2% 59.8%;
     --chart-2: 160 84% 45%;
+    --chart-3: 32 95% 58%;
+    --chart-4: 271 81% 72%;
+    --chart-5: 0 84% 66%;
+    --chart-6: 340 82% 67%;
     --secondary: 217.2 32.6% 17.5%;
     --secondary-foreground: 210 40% 98%;
     --muted: 217.2 32.6% 17.5%;
@@ -41,6 +61,18 @@
     --accent-foreground: 210 40% 98%;
     --destructive: 0 62.8% 30.6%;
     --destructive-foreground: 210 40% 98%;
+    --success: 152 69% 52%;
+    --success-foreground: 222.2 84% 4.9%;
+    --success-surface: 152 48% 13%;
+    --success-border: 152 55% 38%;
+    --warning: 38 92% 56%;
+    --warning-foreground: 222.2 84% 4.9%;
+    --warning-surface: 35 55% 14%;
+    --warning-border: 38 70% 42%;
+    --uncertain: 215 25% 68%;
+    --uncertain-foreground: 222.2 84% 4.9%;
+    --uncertain-surface: 217 30% 16%;
+    --uncertain-border: 215 25% 48%;
     --border: 217.2 32.6% 40%;
     --input: 217.2 32.6% 40%;
     --ring: 224.3 76.3% 48%;
@@ -55,4 +87,21 @@ body {
   background-color: hsl(var(--background));
   color: hsl(var(--foreground));
   transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-success: hsl(var(--success));
+  --color-success-foreground: hsl(var(--success-foreground));
+  --color-success-surface: hsl(var(--success-surface));
+  --color-success-border: hsl(var(--success-border));
+  --color-warning: hsl(var(--warning));
+  --color-warning-foreground: hsl(var(--warning-foreground));
+  --color-warning-surface: hsl(var(--warning-surface));
+  --color-warning-border: hsl(var(--warning-border));
+  --color-uncertain: hsl(var(--uncertain));
+  --color-uncertain-foreground: hsl(var(--uncertain-foreground));
+  --color-uncertain-surface: hsl(var(--uncertain-surface));
+  --color-uncertain-border: hsl(var(--uncertain-border));
 }

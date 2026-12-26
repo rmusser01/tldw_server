@@ -7,6 +7,7 @@ import type {
 
 export const useMonitoringAlertState = () => {
   const [alerts, setAlerts] = useState<SystemAlert[]>([]);
+  const [alertsReadError, setAlertsReadError] = useState<string | null>(null);
   const [assignableUsers, setAssignableUsers] = useState<AlertAssignableUser[]>([]);
   const [showSnoozedAlerts, setShowSnoozedAlerts] = useState(false);
   const [alertHistory, setAlertHistory] = useState<AlertHistoryEntry[]>([]);
@@ -24,6 +25,8 @@ export const useMonitoringAlertState = () => {
   return {
     alerts,
     setAlerts,
+    alertsReadError,
+    setAlertsReadError,
     alertsRef,
     assignableUsers,
     setAssignableUsers,

@@ -3,7 +3,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
-import { Bell, Check, CheckCircle, ChevronDown, X } from 'lucide-react';
+import { AlertTriangle, Bell, Check, CheckCircle, ChevronDown, X } from 'lucide-react';
 import {
   ALERT_SNOOZE_OPTIONS,
   formatAlertHistoryActionLabel,
@@ -20,13 +20,15 @@ import type {
 } from '../types';
 import { useCallback, useMemo, useState } from 'react';
 
-type AlertsPanelProps = {
+export type AlertsPanelProps = {
   alerts: SystemAlert[];
   history: AlertHistoryEntry[];
   showSnoozed: boolean;
   assignableUsers: AlertAssignableUser[];
   loading: boolean;
   localActionsEnabled: boolean;
+  lastCheckedAt?: string | null;
+  readError?: string | null;
   onToggleShowSnoozed: () => void;
   onAcknowledge: (alert: SystemAlert) => void;
   onDismiss: (alert: SystemAlert) => void;
@@ -42,7 +44,14 @@ const getSeverityBadge = (severity: string) => {
     case 'error':
       return <Badge variant="destructive">Error</Badge>;
     case 'warning':
-      return <Badge className="bg-yellow-500">Warning</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-warning-border bg-warning-surface text-warning"
+        >
+          Warning
+        </Badge>
+      );
     default:
       return <Badge variant="secondary">Info</Badge>;
   }
@@ -50,7 +59,9 @@ const getSeverityBadge = (severity: string) => {
 
 const formatTimestamp = (timestamp?: string) => {
   if (!timestamp) return '-';
-  return new Date(timestamp).toLocaleString();
+  const parsed = new Date(timestamp);
+  if (Number.isNaN(parsed.getTime())) return timestamp;
+  return parsed.toLocaleString();
 };
 
 const ALERTS_PAGE_SIZE = 10;
@@ -62,6 +73,8 @@ export default function AlertsPanel({
   assignableUsers,
   loading,
   localActionsEnabled,
+  lastCheckedAt,
+  readError,
   onToggleShowSnoozed,
   onAcknowledge,
   onDismiss,
@@ -133,9 +146,28 @@ export default function AlertsPanel({
         {loading ? (
           <div className="space-y-3"><CardSkeleton /><CardSkeleton /><CardSkeleton /></div>
         ) : visibleAlerts.length === 0 ? (
-          <div className="text-center text-muted-foreground py-8">
-            <CheckCircle className="h-12 w-12 mx-auto mb-2 text-green-500" />
-            <p>No alerts - system is healthy</p>
+          <div className="text-center text-muted-foreground py-8" role={readError ? 'alert' : undefined}>
+            {readError ? (
+              <>
+                <AlertTriangle
+                  className="h-12 w-12 mx-auto mb-2 text-amber-600 dark:text-amber-400"
+                  aria-hidden="true"
+                />
+                <p className="text-foreground">Alert status unavailable — refresh to retry.</p>
+              </>
+            ) : (
+              <>
+                <CheckCircle
+                  className="h-12 w-12 mx-auto mb-2 text-emerald-600 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
+                <p>
+                  {lastCheckedAt
+                    ? `No active alerts reported at ${formatTimestamp(lastCheckedAt)}`
+                    : 'No active alerts reported.'}
+                </p>
+              </>
+            )}
           </div>
         ) : (
           <div className="space-y-3">
@@ -164,7 +196,7 @@ export default function AlertsPanel({
                       </Badge>
                     )}
                   </div>
-                  <p className="text-sm font-medium truncate">{alert.message}</p>
+                  <p className="text-sm font-medium break-words">{alert.message}</p>
                   <p className="text-xs text-muted-foreground">
                     {alert.source && `${alert.source} • `}
                     {formatTimestamp(alert.timestamp)}
@@ -192,6 +224,7 @@ export default function AlertsPanel({
                 <div className="ml-2 flex flex-col gap-2">
                   <div className="flex items-center gap-1">
                     <Select
+                      aria-label="Snooze duration"
                       value={snoozeSelections[alert.id] ?? '15m'}
                       disabled={!localActionsEnabled}
                       onChange={(event) => {
@@ -222,34 +255,41 @@ export default function AlertsPanel({
                     <Button
                       variant="ghost"
                       size="sm"
-                      disabled={!localActionsEnabled}
+                      disabled={!localActionsEnabled || alert.severity === 'critical'}
                       onClick={() => onEscalate(alert)}
-                      title="Escalate"
-                      aria-label="Escalate"
+                      title={alert.severity === 'critical' ? 'Already at critical severity' : 'Escalate'}
+                      aria-label={alert.severity === 'critical' ? 'Already at critical severity' : 'Escalate'}
                     >
                       Escalate
                     </Button>
                   </div>
                   {!alert.acknowledged && (
-                    <div className="flex gap-1">
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
                       <Button
-                        variant="ghost"
+                        type="button"
+                        variant="outline"
                         size="sm"
                         onClick={() => onAcknowledge(alert)}
                         title="Acknowledge"
-                        aria-label="Acknowledge alert"
                       >
-                        <Check className="h-4 w-4 text-green-500" />
+                        <Check
+                          className="mr-1.5 h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
+                        Acknowledge
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => onDismiss(alert)}
-                        title="Dismiss"
-                        aria-label="Dismiss alert"
-                      >
-                        <X className="h-4 w-4 text-red-500" />
-                      </Button>
+                      <div className="border-l border-border pl-2">
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => onDismiss(alert)}
+                          title="Dismiss"
+                        >
+                          <X className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                          Dismiss
+                        </Button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -297,18 +337,6 @@ export default function AlertsPanel({
             )}
           </div>
         </details>
-        <div className="mt-4 text-center">
-          <Button
-            type="button"
-            variant="link"
-            size="sm"
-            className="text-xs text-muted-foreground"
-            disabled
-            title="Preset alert rules are not available yet"
-          >
-            Create Alert Rule for common patterns
-          </Button>
-        </div>
       </CardContent>
     </Card>
   );

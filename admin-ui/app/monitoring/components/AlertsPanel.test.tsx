@@ -122,7 +122,69 @@ describe('AlertsPanel', () => {
     expect(screen.getByRole('button', { name: 'Escalate' })).toBeDisabled();
   });
 
-  it('renders the common-patterns CTA in a disabled state until presets are wired', () => {
+  it('wraps long alert messages, labels the snooze duration select, and omits the dead common-patterns CTA', () => {
+    const longMessage =
+      'Worker queue saturated due to downstream embedding timeouts across multiple retries';
+
+    render(
+      <AlertsPanel
+        alerts={[{ ...baseAlert, message: longMessage }]}
+        history={[]}
+        showSnoozed={false}
+        assignableUsers={[]}
+        loading={false}
+        onToggleShowSnoozed={vi.fn()}
+        onAcknowledge={vi.fn()}
+        onDismiss={vi.fn()}
+        onAssign={vi.fn()}
+        onSnooze={vi.fn()}
+        onEscalate={vi.fn()}
+        localActionsEnabled
+      />
+    );
+
+    const messageEl = screen.getByText(longMessage);
+    expect(messageEl.className).not.toContain('truncate');
+    expect(messageEl.className).toContain('break-words');
+
+    expect(screen.getByLabelText('Snooze duration').getAttribute('data-testid')).toBe(
+      'alert-snooze-duration-alert-1'
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Create Alert Rule for common patterns' })
+    ).toBeNull();
+  });
+
+  it('never claims system is healthy and distinguishes unavailable vs timestamped empty states', () => {
+    const commonProps = {
+      alerts: [],
+      history: [],
+      showSnoozed: false,
+      assignableUsers: [],
+      loading: false,
+      onToggleShowSnoozed: vi.fn(),
+      onAcknowledge: vi.fn(),
+      onDismiss: vi.fn(),
+      onAssign: vi.fn(),
+      onSnooze: vi.fn(),
+      onEscalate: vi.fn(),
+      localActionsEnabled: true,
+    };
+
+    const { rerender } = render(<AlertsPanel {...commonProps} readError="503 Service Unavailable" />);
+    expect(screen.getByText('Alert status unavailable — refresh to retry.')).toBeInTheDocument();
+    expect(screen.queryByText(/system is healthy/i)).toBeNull();
+
+    rerender(<AlertsPanel {...commonProps} lastCheckedAt="2026-02-17T12:00:00.000Z" />);
+    expect(screen.getByText(/No active alerts reported at/i)).toBeInTheDocument();
+    expect(screen.queryByText(/system is healthy/i)).toBeNull();
+
+    rerender(<AlertsPanel {...commonProps} />);
+    expect(screen.getByText('No active alerts reported.')).toBeInTheDocument();
+    expect(screen.queryByText(/system is healthy/i)).toBeNull();
+  });
+
+  it('renders labeled Acknowledge and destructive Dismiss buttons visually separated', () => {
     render(
       <AlertsPanel
         alerts={[baseAlert]}
@@ -140,6 +202,61 @@ describe('AlertsPanel', () => {
       />
     );
 
-    expect(screen.getByRole('button', { name: 'Create Alert Rule for common patterns' })).toBeDisabled();
+    const ackButton = screen.getByRole('button', { name: 'Acknowledge' });
+    const dismissButton = screen.getByRole('button', { name: 'Dismiss' });
+
+    expect(ackButton.textContent).toContain('Acknowledge');
+    expect(dismissButton.textContent).toContain('Dismiss');
+    expect(dismissButton.className).toContain('bg-destructive');
+    expect(dismissButton.parentElement?.className).toContain('border-l');
+  });
+
+  it('renders WCAG AA high-contrast light and dark classes on warning severity badges', () => {
+    render(
+      <AlertsPanel
+        alerts={[baseAlert]}
+        history={[]}
+        showSnoozed={false}
+        assignableUsers={[]}
+        loading={false}
+        onToggleShowSnoozed={vi.fn()}
+        onAcknowledge={vi.fn()}
+        onDismiss={vi.fn()}
+        onAssign={vi.fn()}
+        onSnooze={vi.fn()}
+        onEscalate={vi.fn()}
+        localActionsEnabled
+      />
+    );
+
+    const warningBadge = screen.getByText('Warning');
+    expect(warningBadge.className).not.toContain('bg-yellow-500');
+    expect(warningBadge.className).toContain('bg-warning-surface');
+    expect(warningBadge.className).toContain('text-warning');
+    expect(warningBadge.className).toContain('border-warning-border');
+  });
+
+  it('disables Escalate with an explanatory label when alert severity is already critical', () => {
+    const onEscalate = vi.fn();
+    render(
+      <AlertsPanel
+        alerts={[{ ...baseAlert, id: 'alert-crit', severity: 'critical' }]}
+        history={[]}
+        showSnoozed={false}
+        assignableUsers={[]}
+        loading={false}
+        onToggleShowSnoozed={vi.fn()}
+        onAcknowledge={vi.fn()}
+        onDismiss={vi.fn()}
+        onAssign={vi.fn()}
+        onSnooze={vi.fn()}
+        onEscalate={onEscalate}
+        localActionsEnabled
+      />
+    );
+
+    const escalateBtn = screen.getByRole('button', { name: 'Already at critical severity' });
+    expect(escalateBtn).toBeDisabled();
+    expect(escalateBtn.getAttribute('title')).toBe('Already at critical severity');
   });
 });

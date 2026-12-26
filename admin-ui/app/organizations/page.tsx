@@ -189,6 +189,7 @@ function OrganizationsPageContent() {
     setCreatingOrganization(true);
     try {
       await api.createOrganization(data);
+      success('Organization created', `${data.name} has been created.`);
       setShowCreateForm(false);
       organizationForm.reset();
       setSlugTouched(false);
@@ -329,8 +330,8 @@ function OrganizationsPageContent() {
     }
   };
 
-  async function deleteOrganizations(targets: Organization[]) {
-    const result = await deletion.remove(targets);
+  async function deleteOrganizations(targets: Organization[], bulk = false) {
+    const result = await deletion.remove(targets, undefined, { bulk });
     if (!result) return;
     setDeleteFailures(result.failed.map(failure => failure.message));
     setSelectedOrgIds(previous => {
@@ -383,6 +384,7 @@ function OrganizationsPageContent() {
 
   const handleClearSelection = () => {
     setSelectedOrgIds(new Set());
+    setDeleteFailures([]);
   };
 
   const selectedOrgCount = selectedOrgIds.size;
@@ -475,9 +477,11 @@ function OrganizationsPageContent() {
             )}
 
             {deleteFailures.length > 0 && (
-              <div role="alert" className="mb-4 text-destructive">
-                {deleteFailures.map(message => <p key={message}>{message}</p>)}
-              </div>
+              <Alert variant="destructive" className="mb-4">
+                <AlertDescription>
+                  {deleteFailures.map(message => <p key={message}>{message}</p>)}
+                </AlertDescription>
+              </Alert>
             )}
             {loadError && (
               <Alert variant="destructive" className="mb-6">
@@ -507,6 +511,7 @@ function OrganizationsPageContent() {
                       value={activeViewId}
                       onChange={(event) => handleApplySavedView(event.target.value)}
                       className="min-w-[200px]"
+                      aria-label="Saved views"
                       disabled={savedViews.length === 0}
                     >
                       <option value="">Saved views</option>
@@ -594,12 +599,13 @@ function OrganizationsPageContent() {
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => deleteOrganizations(organizations.filter(org => selectedOrgIds.has(org.id)))}
-                        loading={deletion.busy}
+                        className="border-red-600/50 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-500/60 dark:text-red-300 dark:hover:bg-red-950/50 dark:hover:text-red-200"
+                        onClick={() => deleteOrganizations(organizations.filter(org => selectedOrgIds.has(org.id)), true)}
+                        loading={deletion.deletingBulk}
                         loadingText="Deleting..."
                         disabled={deletion.busy}
                       >
-                        <Trash2 className="mr-2 h-4 w-4 text-destructive" />
+                        <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />
                         Delete
                       </Button>
                       <Button
@@ -707,11 +713,13 @@ function OrganizationsPageContent() {
                                 <Button
                                   variant="outline"
                                   size="sm"
+                                  className="border-red-600/50 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-500/60 dark:text-red-300 dark:hover:bg-red-950/50 dark:hover:text-red-200"
                                   onClick={() => deleteOrganizations([org])}
+                                  loading={deletion.deletingIds.has(org.id)}
                                   disabled={deletion.busy}
                                   loadingText="Deleting..."
                                 >
-                                  <Trash2 className="mr-2 h-4 w-4" />
+                                  <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />
                                   Delete
                                 </Button>
                               </div>

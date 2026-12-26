@@ -9,6 +9,7 @@ import { api } from '@/lib/api-client';
 let currentOrgId = '1';
 
 const confirmMock = vi.hoisted(() => vi.fn());
+const privilegedActionMock = vi.hoisted(() => vi.fn());
 const pushMock = vi.hoisted(() => vi.fn());
 
 vi.mock('next/link', () => ({
@@ -43,6 +44,10 @@ vi.mock('@/components/ui/badge', () => ({
 
 vi.mock('@/components/ui/confirm-dialog', () => ({
   useConfirm: () => confirmMock,
+}));
+
+vi.mock('@/components/ui/privileged-action-dialog', () => ({
+  usePrivilegedActionDialog: () => privilegedActionMock,
 }));
 
 vi.mock('@/components/users/UserPicker', () => ({
@@ -106,6 +111,7 @@ const apiMock = api as unknown as ApiMock;
 beforeEach(() => {
   currentOrgId = '1';
   confirmMock.mockResolvedValue(true);
+  privilegedActionMock.mockResolvedValue({ reason: 'test audit reason', adminPassword: '' });
   pushMock.mockClear();
 
   apiMock.getOrganization.mockImplementation(async (orgId: string) => ({
@@ -377,11 +383,18 @@ describe('organization read ownership', () => {
 it('uses the same named owner confirmation and preserves a rejected organization', async () => {
   const user = userEvent.setup();
   apiMock.deleteOrganization.mockRejectedValueOnce(new Error('Requires owner'));
-  confirmMock.mockResolvedValueOnce(false);
+  privilegedActionMock.mockResolvedValueOnce(null);
   render(<OrganizationDetailPage />);
   const button = await screen.findByRole('button', { name: 'Delete Organization' });
   await user.click(button);
-  expect(confirmMock.mock.calls[0][0].message).toContain('Org 1 (#1)');
+  expect(privilegedActionMock.mock.calls[0][0]).toEqual(
+    expect.objectContaining({
+      message: expect.stringContaining('Org 1 (#1)'),
+      confirmVariant: 'destructive',
+      requirePassword: false,
+      requiredConfirmationText: 'org-1',
+    })
+  );
   expect(apiMock.deleteOrganization).not.toHaveBeenCalled();
   await user.click(button);
   expect(await screen.findByText(/Org 1 \(#1\).*Requires owner/)).toBeInTheDocument();

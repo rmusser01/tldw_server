@@ -57,11 +57,11 @@ type ActivitySectionProps = {
 const getHealthIcon = (status: DashboardHealthStatus) => {
   switch (status) {
     case 'healthy':
-      return <CheckCircle className="h-4 w-4 text-green-500" aria-hidden="true" />;
+      return <CheckCircle className="h-4 w-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />;
     case 'degraded':
-      return <AlertTriangle className="h-4 w-4 text-yellow-500" aria-hidden="true" />;
+      return <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400" aria-hidden="true" />;
     case 'down':
-      return <AlertTriangle className="h-4 w-4 text-red-500" aria-hidden="true" />;
+      return <AlertTriangle className="h-4 w-4 text-red-700 dark:text-red-400" aria-hidden="true" />;
     default:
       return <Clock className="h-4 w-4 text-muted-foreground" aria-hidden="true" />;
   }
@@ -70,13 +70,37 @@ const getHealthIcon = (status: DashboardHealthStatus) => {
 const getHealthBadge = (status: DashboardHealthStatus) => {
   switch (status) {
     case 'healthy':
-      return <Badge className="bg-green-500" role="status">Healthy</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-success-border bg-success-surface text-success"
+          role="status"
+        >
+          Healthy
+        </Badge>
+      );
     case 'degraded':
-      return <Badge className="bg-yellow-500" role="status">Degraded</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-warning-border bg-warning-surface text-warning"
+          role="status"
+        >
+          Degraded
+        </Badge>
+      );
     case 'down':
       return <Badge variant="destructive" role="status">Down</Badge>;
     default:
-      return <Badge variant="secondary" role="status">Unknown</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-uncertain-border bg-uncertain-surface text-uncertain"
+          role="status"
+        >
+          Unknown
+        </Badge>
+      );
   }
 };
 
@@ -200,7 +224,10 @@ export const ActivitySection = ({
             className="text-xs"
             title={hasCostData ? 'Toggle cost overlay' : 'Cost time-series not available'}
           >
-            <DollarSign className="h-3 w-3 mr-1.5 text-emerald-600" />
+            <DollarSign
+              className={showCost ? 'h-3 w-3 mr-1.5' : 'h-3 w-3 mr-1.5 text-emerald-700 dark:text-emerald-400'}
+              aria-hidden="true"
+            />
             Cost
           </Button>
         </div>
@@ -240,8 +267,8 @@ export const ActivitySection = ({
                   type="monotone"
                   dataKey="requests"
                   stackId="1"
-                  stroke="#3b82f6"
-                  fill="#3b82f6"
+                  stroke="hsl(var(--chart-1))"
+                  fill="hsl(var(--chart-1))"
                   fillOpacity={0.3}
                   name="Requests"
                   yAxisId="left"
@@ -250,8 +277,8 @@ export const ActivitySection = ({
                   type="monotone"
                   dataKey="users"
                   stackId="2"
-                  stroke="#10b981"
-                  fill="#10b981"
+                  stroke="hsl(var(--chart-2))"
+                  fill="hsl(var(--chart-2))"
                   fillOpacity={0.3}
                   name="Active Users"
                   yAxisId="left"
@@ -260,7 +287,7 @@ export const ActivitySection = ({
                   <Line
                     type="monotone"
                     dataKey="errorRate"
-                    stroke="#ef4444"
+                    stroke="hsl(var(--chart-5, 0 84.2% 60.2%))"
                     strokeWidth={2}
                     dot={false}
                     name="Error Rate (%)"
@@ -272,7 +299,7 @@ export const ActivitySection = ({
                   <Line
                     type="monotone"
                     dataKey="latencyP95"
-                    stroke="#f97316"
+                    stroke="hsl(var(--chart-3, 25 90% 42%))"
                     strokeWidth={2}
                     dot={false}
                     name="Latency p95 (ms)"
@@ -284,7 +311,7 @@ export const ActivitySection = ({
                   <Line
                     type="monotone"
                     dataKey="costUsd"
-                    stroke="#8b5cf6"
+                    stroke="hsl(var(--chart-4, 280 65% 60%))"
                     strokeWidth={2}
                     strokeDasharray="5 5"
                     dot={false}
@@ -356,8 +383,8 @@ export const ActivitySection = ({
           const showError = (subsystemHealth.status === 'degraded' || subsystemHealth.status === 'down')
             && subsystemHealth.errorMessage;
           return (
-            <div key={subsystem.key} className="flex items-center justify-between p-3 rounded-lg bg-muted/50">
-              <div className="min-w-0">
+            <div key={subsystem.key} className="flex items-start justify-between gap-3 p-3 rounded-lg bg-muted/50">
+              <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-3">
                   {getHealthIcon(subsystemHealth.status)}
                   <span className="font-medium">{subsystem.label}</span>
@@ -369,12 +396,14 @@ export const ActivitySection = ({
                   <p className="pl-7 text-xs text-muted-foreground">{cacheHitRateLabel}</p>
                 )}
                 {showError && (
-                  <p className="pl-7 text-xs text-destructive truncate max-w-[250px]" title={subsystemHealth.errorMessage!}>
+                  <p className="pl-7 text-xs text-destructive break-words whitespace-normal">
                     {subsystemHealth.errorMessage}
                   </p>
                 )}
               </div>
-              {getHealthBadge(subsystemHealth.status)}
+              <div className="shrink-0">
+                {getHealthBadge(subsystemHealth.status)}
+              </div>
             </div>
           );
         })}

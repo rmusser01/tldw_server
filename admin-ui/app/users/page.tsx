@@ -21,9 +21,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Checkbox } from '@/components/ui/checkbox';
 import { Form, FormCheckbox, FormInput, FormSelect } from '@/components/ui/form';
 import {
+  Check,
+  ChevronDown,
   Eye,
   Key,
   Mail,
+  Minus,
   RefreshCw,
   Search,
   Plus,
@@ -152,7 +155,7 @@ function UsersPageContent() {
   const router = useRouter();
   const confirm = useConfirm();
   const promptPrivilegedAction = usePrivilegedActionDialog();
-  const { success, error: showError } = useToast();
+  const { success, error: showError, warning } = useToast();
   const { selectedOrg } = useOrgContext();
   const { user: currentUser } = usePermissions();
   const requirePasswordReauth = !isSingleUserMode();
@@ -289,7 +292,7 @@ function UsersPageContent() {
       if (result.email_sent) {
         success('Invitation sent', `Invite email sent to ${inviteEmail.trim()}.`);
       } else {
-        success(
+        warning(
           'Invitation created',
           `Invitation created for ${inviteEmail.trim()}, but email could not be sent. ${result.email_error || 'Check email configuration.'}`,
         );
@@ -343,7 +346,7 @@ function UsersPageContent() {
       if (result.email_sent) {
         success('Invitation resent', `Invite email resent to ${inv.email}.`);
       } else {
-        success(
+        warning(
           'Invitation renewed',
           `Token renewed for ${inv.email}, but email could not be sent. ${result.email_error || 'Check email configuration.'}`,
         );
@@ -524,6 +527,15 @@ function UsersPageContent() {
     };
   }, [invitationRows]);
 
+  const pendingDirectInviteCount = useMemo(
+    () => directInvitations.filter((inv) => inv.status === 'pending').length,
+    [directInvitations],
+  );
+  const failedDirectInviteCount = useMemo(
+    () => directInvitations.filter((inv) => !inv.email_sent).length,
+    [directInvitations],
+  );
+
   const totalPages = Math.ceil(totalItems / pageSize);
   const selectableUsers = currentUserId
     ? users.filter((user) => user.id !== currentUserId)
@@ -613,7 +625,13 @@ function UsersPageContent() {
     bulkPending.current = true;
     setBulkAction(action);
     try {
-      const approval = await promptPrivilegedAction({ title, message, confirmText: label, requirePassword: requirePasswordReauth });
+      const approval = await promptPrivilegedAction({
+        title,
+        message,
+        confirmText: label,
+        ...(action === 'delete' || action === 'mfa-clear' ? { confirmVariant: 'destructive' as const } : {}),
+        requirePassword: requirePasswordReauth,
+      });
       if (!approval || !active.current) return;
       const audit = {
         reason: approval.reason,
@@ -763,6 +781,7 @@ function UsersPageContent() {
       title: 'Delete User',
       message: `Delete ${user.username || user.email}? This cannot be undone.`,
       confirmText: 'Delete',
+      confirmVariant: 'destructive',
       requirePassword: requirePasswordReauth,
     });
     if (!approval) return;
@@ -1093,190 +1112,6 @@ function UsersPageContent() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Pending Invitations</CardTitle>
-          <CardDescription>
-            Direct email invitations sent to prospective users.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {directInvitesError && (
-            <Alert variant="destructive">
-              <AlertDescription>{directInvitesError}</AlertDescription>
-            </Alert>
-          )}
-          {directInvitesLoading ? (
-            <div className="text-sm text-muted-foreground">Loading invitations...</div>
-          ) : directInvitations.length === 0 ? (
-            <EmptyState
-              icon={Mail}
-              title="No invitations"
-              description="Use the Invite User button to send email invitations."
-            />
-          ) : (
-            <div className="rounded-md border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Email</TableHead>
-                    <TableHead>Role</TableHead>
-                    <TableHead>Invited by</TableHead>
-                    <TableHead>Email Sent</TableHead>
-                    <TableHead>Created</TableHead>
-                    <TableHead>Expires</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {directInvitations.map((inv) => (
-                    <TableRow key={inv.id} data-testid={`direct-invitation-row-${inv.id}`}>
-                      <TableCell>
-                        <Badge variant={
-                          inv.status === 'accepted' ? 'default'
-                          : inv.status === 'revoked' || inv.status === 'expired' ? 'destructive'
-                          : 'secondary'
-                        }>
-                          {inv.status}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>{inv.email}</TableCell>
-                      <TableCell>{inv.role}</TableCell>
-                      <TableCell>{inv.invited_by || '\u2014'}</TableCell>
-                      <TableCell>
-                        {inv.email_sent ? (
-                          <Badge variant="default">Sent</Badge>
-                        ) : (
-                          <Badge variant="destructive" title={inv.email_error || 'Not sent'}>
-                            Not sent
-                          </Badge>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        {inv.created_at ? new Date(inv.created_at).toLocaleDateString() : '\u2014'}
-                      </TableCell>
-                      <TableCell>
-                        {inv.expires_at ? new Date(inv.expires_at).toLocaleDateString() : '\u2014'}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        {inv.status === 'pending' && (
-                          <span className="inline-flex gap-1">
-                            <AccessibleIconButton
-                              icon={RefreshCw}
-                              label="Resend invitation"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleResendInvitation(inv)}
-                              disabled={resendingInviteIds.has(inv.id) || (inv.resend_count ?? 0) >= 3}
-                              loading={resendingInviteIds.has(inv.id)}
-                              title={(inv.resend_count ?? 0) >= 3 ? 'Resend limit reached (3)' : `Resend (${inv.resend_count ?? 0}/3)`}
-                            />
-                            <AccessibleIconButton
-                              icon={XCircle}
-                              label="Revoke invitation"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleRevokeInvitation(inv.id)}
-                              disabled={revokingInviteIds.has(inv.id)}
-                              loading={revokingInviteIds.has(inv.id)}
-                              className="text-destructive hover:text-destructive"
-                            />
-                          </span>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Organization Invitations</CardTitle>
-          <CardDescription>
-            Onboarding invitation visibility across organizations.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {invitesError && (
-            <Alert variant="destructive">
-              <AlertDescription>{invitesError}</AlertDescription>
-            </Alert>
-          )}
-          <div className="grid gap-3 sm:grid-cols-4">
-            <div className="rounded-lg border p-3">
-              <p className="text-xs uppercase text-muted-foreground">Total Sent</p>
-              <p className="text-2xl font-semibold" data-testid="invitation-total-sent">
-                {invitationFunnel.totalSent}
-              </p>
-            </div>
-            <div className="rounded-lg border p-3">
-              <p className="text-xs uppercase text-muted-foreground">Accepted</p>
-              <p className="text-2xl font-semibold" data-testid="invitation-total-accepted">
-                {invitationFunnel.totalAccepted}
-              </p>
-            </div>
-            <div className="rounded-lg border p-3">
-              <p className="text-xs uppercase text-muted-foreground">Pending</p>
-              <p className="text-2xl font-semibold">{invitationFunnel.totalPending}</p>
-            </div>
-            <div className="rounded-lg border p-3">
-              <p className="text-xs uppercase text-muted-foreground">Conversion Rate</p>
-              <p className="text-2xl font-semibold" data-testid="invitation-conversion-rate">
-                {invitationFunnel.conversionRate.toFixed(1)}%
-              </p>
-            </div>
-          </div>
-
-          {invitesLoading ? (
-            <div className="text-sm text-muted-foreground">Loading invitations…</div>
-          ) : invitationRows.length === 0 ? (
-            <div className="text-sm text-muted-foreground">No invitations found.</div>
-          ) : (
-            <div className="rounded-md border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Email</TableHead>
-                    <TableHead>Invited by</TableHead>
-                    <TableHead>Role</TableHead>
-                    <TableHead>Org</TableHead>
-                    <TableHead>Sent</TableHead>
-                    <TableHead>Expires</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {invitationRows.map((invite) => (
-                    <TableRow key={invite.id} data-testid={`invitation-row-${invite.id}`}>
-                      <TableCell>
-                        <Badge variant={invitationStatusBadgeVariant(invite.status)}>
-                          {invite.status}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>{invite.email}</TableCell>
-                      <TableCell>{invite.invitedBy}</TableCell>
-                      <TableCell>{invite.role}</TableCell>
-                      <TableCell>{invite.org}</TableCell>
-                      <TableCell>
-                        {invite.sentAt ? new Date(invite.sentAt).toLocaleDateString() : '—'}
-                      </TableCell>
-                      <TableCell>
-                        {invite.expiresAt ? new Date(invite.expiresAt).toLocaleDateString() : '—'}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
           <CardTitle>Users List</CardTitle>
           <CardDescription>
             {totalItems} user{totalItems !== 1 ? 's' : ''} found
@@ -1405,16 +1240,22 @@ function UsersPageContent() {
                         </TableCell>
                         <TableCell>
                           {user.mfa_enabled ? (
-                            <span className="text-green-600" title="MFA enabled" aria-label="MFA enabled">&#10003;</span>
+                            <span className="inline-flex items-center gap-1.5 text-sm text-emerald-700 dark:text-emerald-400">
+                              <Check className="h-4 w-4" aria-hidden="true" />
+                              <span>Enabled</span>
+                            </span>
                           ) : (
-                            <span className="text-gray-400" title="MFA disabled" aria-label="MFA disabled">&#8212;</span>
+                            <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                              <Minus className="h-4 w-4" aria-hidden="true" />
+                              <span>Off</span>
+                            </span>
                           )}
                         </TableCell>
                         <TableCell>
                           <div className="space-y-1">
                             <div className="text-xs">{storage.text}</div>
                             <div
-                              className="w-20 bg-gray-200 rounded-full h-1.5"
+                              className="w-20 bg-muted rounded-full h-1.5"
                               role="progressbar"
                               aria-valuenow={Math.round(storage.percentage)}
                               aria-valuemin={0}
@@ -1444,7 +1285,7 @@ function UsersPageContent() {
                           <div className="flex items-center gap-1.5">
                             <span>{lastLoginLabel}</span>
                             {isDormant && (
-                              <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
+                              <Badge variant="secondary" className="text-xs px-1.5 py-0">
                                 Dormant
                               </Badge>
                             )}
@@ -1508,6 +1349,247 @@ function UsersPageContent() {
           )}
         </CardContent>
       </Card>
+
+      <details
+        className="mt-6 rounded-lg border bg-card text-card-foreground shadow-sm group"
+        data-testid="pending-invitations-panel"
+      >
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 p-6 [&::-webkit-details-marker]:hidden">
+          <span className="flex flex-col space-y-1.5">
+            <span className="text-2xl font-semibold leading-none tracking-tight">
+              Pending Invitations
+            </span>
+            <span className="text-sm text-muted-foreground">
+              Direct email invitations sent to prospective users.
+            </span>
+          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            {directInvitesError && (
+              <Badge variant="destructive" data-testid="pending-invitations-error-badge">
+                Error loading
+              </Badge>
+            )}
+            <Badge variant="secondary" data-testid="pending-invitations-count">
+              {pendingDirectInviteCount} pending
+            </Badge>
+            {failedDirectInviteCount > 0 && (
+              <Badge variant="destructive" data-testid="pending-invitations-failed-count">
+                {failedDirectInviteCount} failed
+              </Badge>
+            )}
+            <ChevronDown
+              className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180"
+              aria-hidden="true"
+            />
+          </div>
+        </summary>
+        <div className="space-y-4 px-6 pb-6">
+          {directInvitesError && (
+            <Alert variant="destructive">
+              <AlertDescription>{directInvitesError}</AlertDescription>
+            </Alert>
+          )}
+          {directInvitesLoading ? (
+            <div className="text-sm text-muted-foreground">Loading invitations...</div>
+          ) : directInvitations.length === 0 ? (
+            <EmptyState
+              icon={Mail}
+              title="No invitations"
+              description="Use the Invite User button to send email invitations."
+            />
+          ) : (
+            <div className="rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Email</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead>Invited by</TableHead>
+                    <TableHead>Email Sent</TableHead>
+                    <TableHead>Created</TableHead>
+                    <TableHead>Expires</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {directInvitations.map((inv) => (
+                    <TableRow key={inv.id} data-testid={`direct-invitation-row-${inv.id}`}>
+                      <TableCell>
+                        <Badge variant={
+                          inv.status === 'accepted' ? 'default'
+                          : inv.status === 'revoked' || inv.status === 'expired' ? 'destructive'
+                          : 'secondary'
+                        }>
+                          {inv.status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>{inv.email}</TableCell>
+                      <TableCell>{inv.role}</TableCell>
+                      <TableCell>{inv.invited_by || '\u2014'}</TableCell>
+                      <TableCell>
+                        {inv.email_sent ? (
+                          <Badge variant="default">Sent</Badge>
+                        ) : (
+                          <Badge variant="destructive" title={inv.email_error || 'Not sent'}>
+                            Not sent
+                          </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        {inv.created_at ? new Date(inv.created_at).toLocaleDateString() : '\u2014'}
+                      </TableCell>
+                      <TableCell>
+                        {inv.expires_at ? new Date(inv.expires_at).toLocaleDateString() : '\u2014'}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {inv.status === 'pending' && (
+                          <span className="inline-flex gap-1">
+                            <AccessibleIconButton
+                              icon={RefreshCw}
+                              label="Resend invitation"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleResendInvitation(inv)}
+                              disabled={resendingInviteIds.has(inv.id) || (inv.resend_count ?? 0) >= 3}
+                              loading={resendingInviteIds.has(inv.id)}
+                              title={(inv.resend_count ?? 0) >= 3 ? 'Resend limit reached (3)' : `Resend (${inv.resend_count ?? 0}/3)`}
+                            />
+                            <AccessibleIconButton
+                              icon={XCircle}
+                              label="Revoke invitation"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleRevokeInvitation(inv.id)}
+                              disabled={revokingInviteIds.has(inv.id)}
+                              loading={revokingInviteIds.has(inv.id)}
+                              className="text-destructive hover:text-destructive"
+                            />
+                          </span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </div>
+      </details>
+
+      <details
+        className="mt-6 rounded-lg border bg-card text-card-foreground shadow-sm group"
+        data-testid="org-invitations-panel"
+      >
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 p-6 [&::-webkit-details-marker]:hidden">
+          <span className="flex flex-col space-y-1.5">
+            <span className="text-2xl font-semibold leading-none tracking-tight">
+              Organization Invitations
+            </span>
+            <span className="text-sm text-muted-foreground">
+              Onboarding invitation visibility across organizations.
+            </span>
+          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            {invitesError && (
+              <Badge variant="destructive" data-testid="org-invitations-error-badge">
+                Error loading
+              </Badge>
+            )}
+            <Badge variant="secondary" data-testid="org-invitations-count">
+              {invitationFunnel.totalSent} total
+            </Badge>
+            {invitationFunnel.totalPending > 0 && (
+              <Badge variant="outline" data-testid="org-invitations-pending-count">
+                {invitationFunnel.totalPending} pending
+              </Badge>
+            )}
+            {invitationFunnel.totalExpired > 0 && (
+              <Badge variant="destructive" data-testid="org-invitations-expired-count">
+                {invitationFunnel.totalExpired} expired
+              </Badge>
+            )}
+            <ChevronDown
+              className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180"
+              aria-hidden="true"
+            />
+          </div>
+        </summary>
+        <div className="space-y-4 px-6 pb-6">
+          {invitesError && (
+            <Alert variant="destructive">
+              <AlertDescription>{invitesError}</AlertDescription>
+            </Alert>
+          )}
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div className="rounded-lg border p-3">
+              <p className="text-xs uppercase text-muted-foreground">Total Sent</p>
+              <p className="text-2xl font-semibold" data-testid="invitation-total-sent">
+                {invitationFunnel.totalSent}
+              </p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs uppercase text-muted-foreground">Accepted</p>
+              <p className="text-2xl font-semibold" data-testid="invitation-total-accepted">
+                {invitationFunnel.totalAccepted}
+              </p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs uppercase text-muted-foreground">Pending</p>
+              <p className="text-2xl font-semibold">{invitationFunnel.totalPending}</p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs uppercase text-muted-foreground">Conversion Rate</p>
+              <p className="text-2xl font-semibold" data-testid="invitation-conversion-rate">
+                {invitationFunnel.conversionRate.toFixed(1)}%
+              </p>
+            </div>
+          </div>
+
+          {invitesLoading ? (
+            <div className="text-sm text-muted-foreground">Loading invitations…</div>
+          ) : invitationRows.length === 0 ? (
+            <div className="text-sm text-muted-foreground">No invitations found.</div>
+          ) : (
+            <div className="rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Email</TableHead>
+                    <TableHead>Invited by</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead>Org</TableHead>
+                    <TableHead>Sent</TableHead>
+                    <TableHead>Expires</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {invitationRows.map((invite) => (
+                    <TableRow key={invite.id} data-testid={`invitation-row-${invite.id}`}>
+                      <TableCell>
+                        <Badge variant={invitationStatusBadgeVariant(invite.status)}>
+                          {invite.status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>{invite.email}</TableCell>
+                      <TableCell>{invite.invitedBy}</TableCell>
+                      <TableCell>{invite.role}</TableCell>
+                      <TableCell>{invite.org}</TableCell>
+                      <TableCell>
+                        {invite.sentAt ? new Date(invite.sentAt).toLocaleDateString() : '—'}
+                      </TableCell>
+                      <TableCell>
+                        {invite.expiresAt ? new Date(invite.expiresAt).toLocaleDateString() : '—'}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </div>
+      </details>
     </div>
   );
 }

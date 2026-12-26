@@ -82,4 +82,60 @@ describe('RecentActivityCard', () => {
     expect(screen.getByText('api keys')).toBeInTheDocument();
     expect(screen.getByText('User 42')).toBeInTheDocument();
   });
+
+  it('includes dark-mode and high-contrast classes on severity filter badges and icon containers', () => {
+    const logs: AuditLog[] = [
+      {
+        id: '1',
+        timestamp: '2026-02-17T10:00:00.000Z',
+        user_id: 1,
+        username: 'alice',
+        action: 'login_failed',
+        resource: 'auth:session',
+      },
+      {
+        id: '2',
+        timestamp: '2026-02-17T10:01:00.000Z',
+        user_id: 2,
+        username: 'bob',
+        action: 'key_revoked',
+        resource: 'api_keys:2',
+      },
+      {
+        id: '3',
+        timestamp: '2026-02-17T10:02:00.000Z',
+        user_id: 3,
+        username: 'carol',
+        action: 'key_created',
+        resource: 'api_keys:3',
+      },
+    ];
+
+    const { container } = render(
+      <RecentActivityCard
+        loading={false}
+        recentActivity={logs}
+        formatTimeAgo={formatTimeAgo}
+      />
+    );
+
+    const criticalBtn = screen.getByRole('button', { name: /Critical/i });
+    const warningBtn = screen.getByRole('button', { name: /Warning/i });
+    const infoBtn = screen.getByRole('button', { name: /Info/i });
+
+    expect(criticalBtn.innerHTML).toContain('dark:bg-red-950');
+    expect(criticalBtn.innerHTML).toContain('dark:text-red-200');
+    expect(warningBtn.innerHTML).toContain('bg-amber-100');
+    expect(warningBtn.innerHTML).toContain('text-amber-900');
+    expect(warningBtn.innerHTML).toContain('dark:bg-amber-950');
+    expect(warningBtn.innerHTML).toContain('dark:text-amber-200');
+    expect(infoBtn.innerHTML).toContain('dark:bg-blue-950');
+    expect(infoBtn.innerHTML).toContain('dark:text-blue-200');
+
+    const iconContainers = container.querySelectorAll('.rounded-full.p-2');
+    expect(iconContainers.length).toBe(3);
+    expect(iconContainers[0].className).toContain('dark:bg-red-950/70');
+    expect(iconContainers[1].className).toContain('dark:bg-amber-950/70');
+    expect(iconContainers[2].className).toContain('dark:bg-blue-950/70');
+  });
 });

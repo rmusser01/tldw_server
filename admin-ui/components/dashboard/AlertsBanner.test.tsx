@@ -107,6 +107,7 @@ describe('AlertsBanner', () => {
 
     const btn = screen.getByRole('button', { name: 'Acknowledge All' });
     expect(btn).toBeInTheDocument();
+    expect(btn.className).toContain('border');
     fireEvent.click(btn);
     expect(handleAck).toHaveBeenCalledTimes(1);
   });
@@ -117,5 +118,62 @@ describe('AlertsBanner', () => {
     );
 
     expect(screen.queryByRole('button', { name: 'Acknowledge All' })).toBeNull();
+  });
+
+  it('uses WCAG AA contrast and dark-mode classes on alert containers and severity badges', () => {
+    const { rerender } = render(
+      <AlertsBanner
+        alerts={[
+          { severity: 'critical' },
+          { severity: 'warning' },
+          { severity: 'info' },
+        ]}
+      />
+    );
+
+    const criticalBanner = screen.getByRole('alert');
+    expect(criticalBanner.className).toContain('bg-red-50');
+    expect(criticalBanner.className).toContain('dark:bg-red-950/60');
+    expect(criticalBanner.className).toContain('dark:border-red-800');
+
+    const warningBadge = screen.getByText('1 warning');
+    expect(warningBadge.className).not.toContain('bg-yellow-500');
+    expect(warningBadge.className).not.toContain('text-white');
+    expect(warningBadge.className).toContain('bg-warning-surface');
+    expect(warningBadge.className).toContain('text-warning');
+    expect(warningBadge.className).toContain('border-warning-border');
+
+    const infoBadge = screen.getByText('1 info');
+    expect(infoBadge.className).not.toContain('bg-blue-500');
+    expect(infoBadge.className).not.toContain('text-white');
+    expect(infoBadge.className).toContain('bg-blue-100');
+    expect(infoBadge.className).toContain('text-blue-900');
+    expect(infoBadge.className).toContain('dark:bg-blue-950');
+    expect(infoBadge.className).toContain('dark:text-blue-200');
+
+    rerender(<AlertsBanner alerts={[{ severity: 'warning' }]} />);
+    const warningBanner = screen.getByRole('alert');
+    expect(warningBanner.className).toContain('bg-warning-surface');
+    expect(warningBanner.className).toContain('border-warning-border');
+
+    rerender(<AlertsBanner alerts={[{ severity: 'info' }]} />);
+    const infoBanner = screen.getByRole('alert');
+    expect(infoBanner.className).toContain('dark:bg-blue-950/60');
+    expect(infoBanner.className).toContain('dark:border-blue-800');
+  });
+
+  it('shows Acknowledging... loading state on Acknowledge All button while acknowledging', () => {
+    render(
+      <AlertsBanner
+        alerts={[{ severity: 'warning', id: '1' }]}
+        acknowledging
+        onAcknowledgeAll={vi.fn()}
+      />
+    );
+
+    const btn = screen.getByTestId('acknowledge-alerts-btn');
+    expect(btn).toBeDisabled();
+    expect(btn.getAttribute('aria-busy')).toBe('true');
+    expect(btn.textContent).toContain('Acknowledging...');
   });
 });
