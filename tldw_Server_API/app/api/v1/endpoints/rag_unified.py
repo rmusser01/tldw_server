@@ -260,7 +260,7 @@ def _resolved_rag_settings(request: Any, current_user: Any, allowed_fields: set[
     ).payload
 
 
-_RAGRequestT = TypeVar("_RAGRequestT", UnifiedRAGRequest, UnifiedBatchRequest)
+_RAGRequestT = TypeVar("_RAGRequestT", bound=UnifiedRAGRequest | UnifiedBatchRequest)
 
 
 def _copy_rag_request_with_updates(
