@@ -1108,17 +1108,9 @@ async def create_optimization(
             )
             return StandardResponse(success=True, data=data)
 
-        prompt_row = db.get_prompt_with_project(
-            optimization_data.initial_prompt_id,
-            include_deleted=False,
+        prompt_row, project_id = authoritative_prompt_project(
+            db, optimization_data.initial_prompt_id, compatibility_project_id=optimization_data.project_id,
         )
-        if not prompt_row:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Prompt {optimization_data.initial_prompt_id} not found",
-            )
-
-        project_id = prompt_row["project_id"]
         await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
         project_owner_user_id = _require_project_owner_user_id(
             db,
@@ -1968,14 +1960,9 @@ async def compare_strategies(
         Comparison job details
     """
     try:
-        prompt_row = db.get_prompt_with_project(request.prompt_id, include_deleted=False)
-        if not prompt_row:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Prompt {request.prompt_id} not found",
-            )
-
-        project_id = prompt_row["project_id"]
+        prompt_row, project_id = authoritative_prompt_project(
+            db, request.prompt_id, compatibility_project_id=request.project_id,
+        )
         await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
         project_owner_user_id = _require_project_owner_user_id(
             db,
