@@ -115,8 +115,18 @@ async def handle_prototype_job(
         raise PrototypeJobPayloadError("missing prototype job_type")
 
     if job_type == PrototypeJobType.BRANCH_SESSION_BOOTSTRAP.value:
+        session_id = payload.get("prototype_session_id")
+        if "prototype_session_id" in payload:
+            if not isinstance(session_id, str) or not session_id.strip():
+                raise PrototypeJobPayloadError("invalid prototype_session_id")
+            # The repository's int() conversion can map booleans and fractions to a different identity.
+            for key in ("actor_user_id", "share_link_id"):
+                value = payload.get(key)
+                if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+                    raise PrototypeJobPayloadError(f"{key} must be an integer")
         result = await _run_service_operation(
             lambda: service.create_or_reuse_branch_session(
+                prototype_session_id=session_id,
                 prototype_workspace_id=str(payload.get("prototype_workspace_id") or ""),
                 base_snapshot_id=payload.get("base_snapshot_id"),
                 actor_type=str(payload.get("actor_type") or ""),

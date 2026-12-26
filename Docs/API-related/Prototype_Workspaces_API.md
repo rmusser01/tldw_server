@@ -119,6 +119,17 @@ Response highlights:
 - `shared_actor_id`
 - `actor_type = "external_collaborator"`
 
+### Branch session retries
+
+Concurrent requests from the same actor and share link reuse one active session for a
+given workspace and base snapshot. Retrying with the same request nonce and session
+also reuses the bootstrap job. A promotion between session creation and enqueue
+leaves the job bound to the session and base accepted by the route.
+
+A failed, closed, revoked or expired session can be replaced by a new request.
+A job bound to the old session stops without creating or switching to a replacement.
+Older jobs without a session ID still create or reuse a branch using their recorded base.
+
 ### Submit promotion request
 
 `POST /api/v1/prototype-promotions`

@@ -1431,3 +1431,48 @@ class TestPrototypeWorkspaceEndpoints:
         assert body["prototype_workspace_id"] == workspace["id"]
         assert body["candidate_snapshot_id"] == candidate_snapshot["snapshot_id"]
         assert body["canonical_snapshot_id"] == fresh_canonical["snapshot_id"]
+
+
+@pytest.mark.parametrize("external", [False, True], ids=["owner", "external"])
+def test_branch_job_survives_promotion_between_session_and_enqueue(client, test_services, monkeypatch, external):
+    """The bootstrap worker acts on the session accepted by the route, even after promotion."""
+    from tldw_Server_API.app.core.Prototype_Workspaces.jobs_worker import handle_prototype_job
+
+    workspace, seed = _seed_workspace(test_services)
+    workspace_id = workspace["id"]
+    route = f"/api/v1/prototype-workspaces/{workspace_id}/sessions"
+    body = {"request_nonce": "promote-between-calls"}
+    if external:
+        access = _seed_external_access(test_services, prototype_workspace_id=workspace_id)
+        body["session_token"] = access.session_token
+        route = "/api/v1/prototype-sessions"
+
+    jobs = test_services.jobs_service
+    enqueue = jobs.enqueue_branch_session_bootstrap
+    queued = []
+
+    async def advance_then_enqueue(**kwargs):
+        current = await test_services.repo.create_snapshot(
+            prototype_workspace_id=workspace_id, snapshot_id="later", created_by_user_id=1
+        )
+        await test_services.repo.update_workspace_state(
+            workspace_id,
+            canonical_snapshot_id=current["snapshot_id"],
+            last_known_good_snapshot_id=current["snapshot_id"],
+        )
+        job = await enqueue(**kwargs)
+        queued.append(job)
+        return job
+
+    monkeypatch.setattr(jobs, "enqueue_branch_session_bootstrap", advance_then_enqueue)
+    response = client.post(route, json=body)
+    assert response.status_code == 202
+    (job,) = queued
+    result = _run(handle_prototype_job(job, service=test_services.service))
+    returned_id = response.json()["prototype_session_id"]
+    assert result["session_id"] == returned_id
+    assert not result["created"]
+    assert job["payload"]["prototype_session_id"] == returned_id
+    assert job["payload"]["base_snapshot_id"] == seed["snapshot_id"]
+    sessions = _run(test_services.repo.list_sessions_for_workspace(workspace_id))
+    assert [session["id"] for session in sessions] == [returned_id]

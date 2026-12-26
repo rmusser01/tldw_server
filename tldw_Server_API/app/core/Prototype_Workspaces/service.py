@@ -114,63 +114,76 @@ class PrototypeWorkspaceService:
         share_link_id: int | None = None,
         expires_at: str | None = None,
         base_snapshot_id: str | None = None,
+        prototype_session_id: str | None = None,
     ) -> dict[str, Any]:
-        workspace = await self._repo.get_workspace(prototype_workspace_id)
-        if not workspace:
-            raise PrototypeTerminalRuntimeError("prototype workspace not found")
-        if workspace.get("is_archived"):
-            raise PrototypeTerminalRuntimeError("archived workspaces cannot create branch sessions")
+        """Claim one active branch, or verify an exact session for a queued bootstrap."""
+        if prototype_session_id is not None and (
+            not prototype_session_id.strip() or not str(base_snapshot_id or "").strip()
+        ):
+            raise PrototypeTerminalRuntimeError("pinned bootstrap requires a session and base snapshot")
 
-        resolved_base_snapshot_id = str(
-            base_snapshot_id
-            or workspace.get("canonical_snapshot_id")
-            or workspace.get("last_known_good_snapshot_id")
-            or ""
-        ).strip()
-        if not resolved_base_snapshot_id:
-            raise PrototypeTerminalRuntimeError("prototype workspace does not have a canonical snapshot")
-        await self._assert_branch_actor_active(
-            actor_type=actor_type,
-            actor_shared_actor_id=actor_shared_actor_id,
-        )
+        async with self._repo.branch_transaction(prototype_workspace_id) as writer:
+            workspace = await writer.get_workspace(prototype_workspace_id)
+            if not workspace:
+                raise PrototypeTerminalRuntimeError("prototype workspace not found")
+            if workspace.get("is_archived"):
+                raise PrototypeTerminalRuntimeError("archived workspaces cannot create branch sessions")
 
-        existing = await self._repo.find_active_session(
-            prototype_workspace_id=prototype_workspace_id,
-            base_snapshot_id=resolved_base_snapshot_id,
-            actor_type=actor_type,
-            actor_user_id=actor_user_id,
-            actor_shared_actor_id=actor_shared_actor_id,
-            share_link_id=share_link_id,
-        )
-        if existing:
+            resolved_base_snapshot_id = str(
+                base_snapshot_id
+                or workspace.get("canonical_snapshot_id")
+                or workspace.get("last_known_good_snapshot_id")
+                or ""
+            ).strip()
+            if not resolved_base_snapshot_id:
+                raise PrototypeTerminalRuntimeError("prototype workspace does not have a canonical snapshot")
+            await self._assert_branch_actor_active(
+                repo=writer,
+                actor_type=actor_type,
+                actor_shared_actor_id=actor_shared_actor_id,
+            )
+
+            existing = await writer.find_active_session(
+                prototype_session_id=prototype_session_id,
+                prototype_workspace_id=prototype_workspace_id,
+                base_snapshot_id=resolved_base_snapshot_id,
+                actor_type=actor_type,
+                actor_user_id=actor_user_id,
+                actor_shared_actor_id=actor_shared_actor_id,
+                share_link_id=share_link_id,
+            )
+            if existing:
+                return {
+                    "created": False,
+                    "request_nonce": request_nonce,
+                    "session": existing,
+                }
+
+            if prototype_session_id is not None:
+                raise PrototypeTerminalRuntimeError("pinned prototype session is missing, inactive or mismatched")
+
+            session = await writer.create_session(
+                prototype_workspace_id=prototype_workspace_id,
+                base_snapshot_id=resolved_base_snapshot_id,
+                actor_type=actor_type,
+                actor_user_id=actor_user_id,
+                actor_shared_actor_id=actor_shared_actor_id,
+                share_link_id=share_link_id,
+                expires_at=expires_at,
+            )
+            updated = await writer.update_session_state(
+                session["id"],
+                require_active=True,
+                runtime_status=PrototypeRuntimeStatus.QUEUED.value,
+                last_activity_at=_utc_now(),
+            )
+            if updated is None:
+                raise PrototypeTerminalRuntimeError("prototype session is missing or inactive")
             return {
-                "created": False,
+                "created": True,
                 "request_nonce": request_nonce,
-                "session": existing,
+                "session": updated,
             }
-
-        session = await self._repo.create_session(
-            prototype_workspace_id=prototype_workspace_id,
-            base_snapshot_id=resolved_base_snapshot_id,
-            actor_type=actor_type,
-            actor_user_id=actor_user_id,
-            actor_shared_actor_id=actor_shared_actor_id,
-            share_link_id=share_link_id,
-            expires_at=expires_at,
-        )
-        updated = await self._repo.update_session_state(
-            session["id"],
-            require_active=True,
-            runtime_status=PrototypeRuntimeStatus.QUEUED.value,
-            last_activity_at=_utc_now(),
-        )
-        if updated is None:
-            raise PrototypeTerminalRuntimeError("prototype session is missing or inactive")
-        return {
-            "created": True,
-            "request_nonce": request_nonce,
-            "session": updated,
-        }
 
     async def boot_preview(
         self,
@@ -520,15 +533,16 @@ class PrototypeWorkspaceService:
             return True
         return reviewer_user_id in _normalize_promoter_ids(workspace.get("designated_promoter_ids"))
 
+    @staticmethod
     async def _assert_branch_actor_active(
-        self,
         *,
+        repo: PrototypeWorkspacesRepo,
         actor_type: str,
         actor_shared_actor_id: str | None,
     ) -> None:
         if str(actor_type or "").strip().lower() != "external_collaborator":
             return
-        actor = await self._repo.get_shared_actor(str(actor_shared_actor_id or ""))
+        actor = await repo.get_shared_actor(str(actor_shared_actor_id or ""))
         if not actor or actor.get("is_revoked") or actor.get("revoked_at"):
             raise PrototypeTerminalRuntimeError("revoked shared actor cannot create or reuse branch sessions")
         expires_at = _normalize_datetime(actor.get("expires_at"))

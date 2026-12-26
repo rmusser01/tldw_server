@@ -414,6 +414,8 @@ async def create_owner_branch_session(
     session = created["session"]
 
     job = await jobs.enqueue_branch_session_bootstrap(
+        prototype_session_id=session["id"],
+        base_snapshot_id=session["base_snapshot_id"],
         prototype_workspace_id=prototype_workspace_id,
         actor_type="owner",
         actor_user_id=owner_user_id,
@@ -472,6 +474,8 @@ async def create_external_branch_session(
     session = created["session"]
 
     job = await jobs.enqueue_branch_session_bootstrap(
+        prototype_session_id=session["id"],
+        base_snapshot_id=session["base_snapshot_id"],
         prototype_workspace_id=prototype_workspace_id,
         actor_type="external_collaborator",
         actor_shared_actor_id=shared_actor_id,
