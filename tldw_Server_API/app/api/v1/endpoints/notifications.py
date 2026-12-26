@@ -40,7 +40,12 @@ from tldw_Server_API.app.core.AuthNZ.sign_in_alert import (
     new_sign_in_protected_http_exception,
     split_silenceable,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    AuthorizationDeniedError,
+    ConstraintViolationError,
+    DatabaseError,
+    NotSupportedError,
+)
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, UserNotificationRow
 from tldw_Server_API.app.core.Reminders.reminders_service import (
     NotificationSnoozeMatch,
@@ -409,6 +414,7 @@ async def stream_notifications(
     poll_interval_s = _stream_float_env("NOTIFICATIONS_STREAM_POLL_SEC", 1.0, min_value=0.01)
     send_timeout_s = _stream_float_env("NOTIFICATIONS_STREAM_SEND_TIMEOUT_SEC", 1.0, min_value=0.05)
     heartbeat_interval_s = _stream_float_env("NOTIFICATIONS_STREAM_HEARTBEAT_SEC", 10.0, min_value=0.05)
+    max_consecutive_errors = _stream_int_env("NOTIFICATIONS_STREAM_MAX_CONSECUTIVE_ERRORS", 3, min_value=1, max_value=100)
     max_duration_s = _stream_float_env("NOTIFICATIONS_STREAM_MAX_DURATION_SEC", 0.0, min_value=0.0)
     if max_duration_s <= 0:
         max_duration_s = None
@@ -418,20 +424,24 @@ async def stream_notifications(
         max_duration_s=max_duration_s,
         labels={"component": "notifications", "endpoint": "notifications_stream"},
     )
+    stream_interrupted = False
 
     async def _send_with_timeout(event: str, payload: dict, *, event_id: str | None = None) -> bool:
+        nonlocal stream_interrupted
         try:
             await asyncio.wait_for(stream.send_event(event, payload, event_id=event_id), timeout=send_timeout_s)
             return True
         except asyncio.TimeoutError:
+            stream_interrupted = True
             logger.warning("notifications stream send timeout")
             return False
 
     async def _poll() -> None:
-        nonlocal cursor
+        nonlocal cursor, stream_interrupted
         if not await _send_with_timeout("heartbeat", {}):
             return
         poll_count = 0
+        consecutive_errors = 0
         while True:
             try:
                 if getattr(stream, "_closed", False):
@@ -489,19 +499,33 @@ async def stream_notifications(
                                         return
                                     cursor = row.id
                         poll_count += 1
+                        consecutive_errors = 0
                         await asyncio.sleep(poll_interval_s)
+            except (AuthorizationDeniedError, NotSupportedError, ConstraintViolationError):
+                stream_interrupted = True
+                raise
             except (DatabaseError, *_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
+                consecutive_errors += 1
                 logger.warning("notifications stream loop error")
-                await asyncio.sleep(poll_interval_s)
+                if consecutive_errors >= max_consecutive_errors:
+                    stream_interrupted = True
+                    return
+                backoff_s = min(poll_interval_s * (2 ** (consecutive_errors - 1)), 30.0)
+                await asyncio.sleep(backoff_s)
 
     async def _producer() -> None:
+        nonlocal stream_interrupted
         try:
             await _poll()
         except Exception:  # noqa: BLE001 - end the response without exposing backend diagnostics
+            stream_interrupted = True
             logger.warning("notifications stream producer stopped")
         finally:
-            # Wake the iterator even when there is no heartbeat or lifetime deadline.
-            await stream.done(force=True)
+            # Flush any partially enqueued frame cleanly on timeout/error instead of fusing id: with [DONE].
+            if stream_interrupted:
+                await stream.error("stream_interrupted", "notification stream interrupted", close=True, force=True)
+            else:
+                await stream.done(force=True)
 
     async def _gen() -> AsyncGenerator[str, None]:
         producer_task = asyncio.create_task(_producer(), name="notifications_stream_producer")

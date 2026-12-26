@@ -3022,6 +3022,9 @@ class GuardianDB:
                 return False
             if self._invite_registration(conn, current["member_draft_id"]):
                 return False
+            member = self.get_household_member_draft(current["member_draft_id"])
+            if not member or member.get("invite_status") == "accepted":
+                return False
             latest = self.get_latest_household_member_invite_for_member(current["member_draft_id"])
             if not latest or latest["id"] != invite_id:
                 return False
@@ -3059,6 +3062,9 @@ class GuardianDB:
                 raise ValueError("Invite not found")
             if row["status"] not in ("ready", "sent", "expired", "failed"):
                 raise InviteConflict("Invite cannot be reissued in its current state")
+            member = self.get_household_member_draft(row["member_draft_id"])
+            if not member or member.get("invite_status") == "accepted":
+                raise InviteConflict("Member already accepted an invite")
             latest = self.get_latest_household_member_invite_for_member(row["member_draft_id"])
             if not latest or latest["id"] != invite_id:
                 raise InviteConflict("Invite already replaced")
