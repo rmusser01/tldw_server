@@ -888,6 +888,15 @@ class FlashcardStore:
         item.pop("placeholder_definitions_json", None)
         return item
 
+    @staticmethod
+    def _row_field(row: Any, key: str, index: int) -> Any:
+        if isinstance(row, tuple):
+            return row[index]
+        try:
+            return row[key]
+        except (TypeError, KeyError, IndexError):
+            return row[index]
+
     def add_flashcard_template(
         self,
         *,
@@ -923,24 +932,25 @@ class FlashcardStore:
         now = self._ctx.utc_now_iso()
         definitions_json = json.dumps(normalized_definitions)
         deleted_value = self._flashcard_template_deleted_value(True)
+        owner_clause, owner_params = self._flashcard_owner_filter()
         try:
             with self._ctx.transaction() as conn:
                 deleted_row = conn.execute(
-                    """
+                    f"""
                     SELECT id, version
                       FROM flashcard_templates
-                     WHERE name = ? AND deleted = ?
+                     WHERE name = ? AND deleted = ?{owner_clause}
                      ORDER BY id DESC
                      LIMIT 1
-                    """,
-                    (template_name, deleted_value),
+                    """,  # nosec B608 -- fixed owner predicate; values stay bound.
+                    (template_name, deleted_value, *owner_params),
                 ).fetchone()
                 if deleted_row:
-                    template_id = int(deleted_row[0])
-                    current_version = int(deleted_row[1])
+                    template_id = int(self._row_field(deleted_row, "id", 0))
+                    current_version = int(self._row_field(deleted_row, "version", 1))
                     next_version = current_version + 1
                     rc = conn.execute(
-                        """
+                        f"""
                         UPDATE flashcard_templates
                            SET deleted = ?,
                                name = ?,
@@ -953,8 +963,8 @@ class FlashcardStore:
                                last_modified = ?,
                                version = ?,
                                client_id = ?
-                         WHERE id = ? AND version = ?
-                        """,
+                         WHERE id = ? AND version = ?{owner_clause}
+                        """,  # nosec B608 -- fixed owner predicate; values stay bound.
                         (
                             self._flashcard_template_deleted_value(False),
                             template_name,
@@ -969,6 +979,7 @@ class FlashcardStore:
                             self._ctx.client_id,
                             template_id,
                             current_version,
+                            *owner_params,
                         ),
                     ).rowcount
                     if rc == 0:
@@ -1002,7 +1013,7 @@ class FlashcardStore:
                 if self._ctx.backend_type == BackendType.POSTGRESQL:
                     cursor = conn.execute(insert_sql + " RETURNING id", params)
                     row = cursor.fetchone()
-                    inserted_template_id = int(row["id"]) if row else None
+                    inserted_template_id = int(self._row_field(row, "id", 0)) if row else None
                 else:
                     cursor = conn.execute(insert_sql, params)
                     inserted_template_id = cursor.lastrowid
@@ -1030,34 +1041,37 @@ class FlashcardStore:
             raise CharactersRAGDBError(f"Failed to create flashcard template: {exc}") from exc
 
     def count_flashcard_templates(self) -> int:
+        owner_clause, owner_params = self._flashcard_owner_filter()
         cursor = self._ctx.execute_query(
-            "SELECT COUNT(*) AS cnt FROM flashcard_templates WHERE deleted = ?",
-            (self._flashcard_template_deleted_value(False),),
+            f"SELECT COUNT(*) AS cnt FROM flashcard_templates WHERE deleted = ?{owner_clause}",  # nosec B608 -- fixed owner predicate; values stay bound.
+            (self._flashcard_template_deleted_value(False), *owner_params),
             read_only=True,
         )
         row = cursor.fetchone()
-        return int(row["cnt"]) if row else 0
+        return int(self._row_field(row, "cnt", 0)) if row else 0
 
     def list_flashcard_templates(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        owner_clause, owner_params = self._flashcard_owner_filter()
         query = (
             "SELECT id, name, model_type, front_template, back_template, notes_template, extra_template, "
             "placeholder_definitions_json, created_at, last_modified, deleted, client_id, version "
-            "FROM flashcard_templates WHERE deleted = ? ORDER BY name ASC LIMIT ? OFFSET ?"
+            f"FROM flashcard_templates WHERE deleted = ?{owner_clause} ORDER BY name ASC LIMIT ? OFFSET ?"  # nosec B608 -- fixed owner predicate; values stay bound.
         )
         cursor = self._ctx.execute_query(
             query,
-            (self._flashcard_template_deleted_value(False), limit, offset),
+            (self._flashcard_template_deleted_value(False), *owner_params, limit, offset),
             read_only=True,
         )
         return [self._serialize_flashcard_template_row(dict(row)) for row in cursor.fetchall()]
 
     def get_flashcard_template(self, template_id: int, *, include_deleted: bool = False) -> dict[str, Any] | None:
+        owner_clause, owner_params = self._flashcard_owner_filter()
         query = (
             "SELECT id, name, model_type, front_template, back_template, notes_template, extra_template, "
             "placeholder_definitions_json, created_at, last_modified, deleted, client_id, version "
-            "FROM flashcard_templates WHERE id = ?"
+            f"FROM flashcard_templates WHERE id = ?{owner_clause}"  # nosec B608 -- fixed owner predicate; values stay bound.
         )
-        params: list[Any] = [template_id]
+        params: list[Any] = [template_id, *owner_params]
         if not include_deleted:
             query += " AND deleted = ?"
             params.append(self._flashcard_template_deleted_value(False))
@@ -1141,15 +1155,16 @@ class FlashcardStore:
             self._ctx.client_id,
         ]
         active_value = self._flashcard_template_deleted_value(False)
+        owner_clause, owner_params = self._flashcard_owner_filter()
         try:
             with self._ctx.transaction() as conn:
                 row = conn.execute(
-                    "SELECT version FROM flashcard_templates WHERE id = ? AND deleted = ?",
-                    (template_id, active_value),
+                    f"SELECT version FROM flashcard_templates WHERE id = ? AND deleted = ?{owner_clause}",  # nosec B608 -- fixed owner predicate; values stay bound.
+                    (template_id, active_value, *owner_params),
                 ).fetchone()
                 if not row:
                     return False
-                current_version = int(row[0])
+                current_version = int(self._row_field(row, "version", 0))
                 if expected_version is not None and current_version != expected_version:
                     raise ConflictError(
                         "Version mismatch updating flashcard template",
@@ -1158,11 +1173,11 @@ class FlashcardStore:
                     )
 
                 if expected_version is not None:
-                    params.extend([template_id, expected_version, active_value])
-                    query = f"UPDATE flashcard_templates SET {', '.join(set_parts)} WHERE id = ? AND version = ? AND deleted = ?"  # nosec B608
+                    params.extend([template_id, expected_version, active_value, *owner_params])
+                    query = f"UPDATE flashcard_templates SET {', '.join(set_parts)} WHERE id = ? AND version = ? AND deleted = ?{owner_clause}"  # nosec B608 -- fixed column list and owner predicate.
                 else:
-                    params.extend([template_id, active_value])
-                    query = f"UPDATE flashcard_templates SET {', '.join(set_parts)} WHERE id = ? AND deleted = ?"  # nosec B608
+                    params.extend([template_id, active_value, *owner_params])
+                    query = f"UPDATE flashcard_templates SET {', '.join(set_parts)} WHERE id = ? AND deleted = ?{owner_clause}"  # nosec B608 -- fixed column list and owner predicate.
                 rc = conn.execute(query, tuple(params)).rowcount
                 return int(rc) > 0
         except sqlite3.IntegrityError as exc:
@@ -1186,16 +1201,17 @@ class FlashcardStore:
 
     def soft_delete_flashcard_template(self, template_id: int, expected_version: int) -> bool:
         now = self._ctx.utc_now_iso()
+        owner_clause, owner_params = self._flashcard_owner_filter()
         try:
             with self._ctx.transaction() as conn:
                 row = conn.execute(
-                    "SELECT version, deleted FROM flashcard_templates WHERE id = ?",
-                    (template_id,),
+                    f"SELECT version, deleted FROM flashcard_templates WHERE id = ?{owner_clause}",  # nosec B608 -- fixed owner predicate; values stay bound.
+                    (template_id, *owner_params),
                 ).fetchone()
                 if not row:
                     return False
-                current_version = int(row[0])
-                deleted = bool(row[1])
+                current_version = int(self._row_field(row, "version", 0))
+                deleted = bool(self._row_field(row, "deleted", 1))
                 if deleted:
                     return False
                 if current_version != expected_version:
@@ -1205,14 +1221,14 @@ class FlashcardStore:
                         identifier=template_id,
                     )
                 rc = conn.execute(
-                    """
+                    f"""
                     UPDATE flashcard_templates
                        SET deleted = ?,
                            last_modified = ?,
                            version = ?,
                            client_id = ?
-                     WHERE id = ? AND version = ? AND deleted = ?
-                    """,
+                     WHERE id = ? AND version = ? AND deleted = ?{owner_clause}
+                    """,  # nosec B608 -- fixed owner predicate; values stay bound.
                     (
                         self._flashcard_template_deleted_value(True),
                         now,
@@ -1221,6 +1237,7 @@ class FlashcardStore:
                         template_id,
                         expected_version,
                         self._flashcard_template_deleted_value(False),
+                        *owner_params,
                     ),
                 ).rowcount
                 if rc == 0:

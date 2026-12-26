@@ -456,11 +456,23 @@ class FlashcardsModule(BaseModule):
         if not chacha_path:
             raise ValueError("ChaChaNotes DB path not available in context")
         owner = str(getattr(context, "user_id", "") or "").strip()
+        if not owner:
+            from tldw_Server_API.app.core.config import load_comprehensive_config
+            from tldw_Server_API.app.core.DB_Management.content_backend import load_content_db_settings
+
+            if load_content_db_settings(load_comprehensive_config()).backend_type == BackendType.POSTGRESQL:
+                raise ValueError("Flashcards require a user ID for shared storage")
         db = CharactersRAGDB(db_path=chacha_path, client_id=owner or f"mcp_flashcards_{self.config.name}")
-        if not owner and db.backend_type == BackendType.POSTGRESQL:
-            db.close_all_connections()
+        if not owner and getattr(db, "backend_type", None) == BackendType.POSTGRESQL:
+            self._close_db(db)
             raise ValueError("Flashcards require a user ID for shared storage")
         return db
+
+    def _close_db(self, db: CharactersRAGDB) -> None:
+        if getattr(db, "backend_type", None) == BackendType.POSTGRESQL:
+            db.close_connection()
+        else:
+            db.close_all_connections()
 
     def _workspace_id_from_context(self, context: Any | None) -> str | None:
         metadata = getattr(context, "metadata", None) or {}
@@ -512,7 +524,7 @@ class FlashcardsModule(BaseModule):
             }
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -531,7 +543,7 @@ class FlashcardsModule(BaseModule):
             return {"deck": deck}
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -551,7 +563,7 @@ class FlashcardsModule(BaseModule):
             return {"deck_id": deck_id, "success": True, "deck": deck}
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -596,7 +608,7 @@ class FlashcardsModule(BaseModule):
             }
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -615,7 +627,7 @@ class FlashcardsModule(BaseModule):
             return {"card": card}
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -658,7 +670,7 @@ class FlashcardsModule(BaseModule):
             return {"card_uuid": card_uuid, "success": True, "card": card}
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -678,7 +690,7 @@ class FlashcardsModule(BaseModule):
             }
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -722,7 +734,7 @@ class FlashcardsModule(BaseModule):
             raise ValueError(str(exc)) from exc
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -746,7 +758,7 @@ class FlashcardsModule(BaseModule):
             raise ValueError(str(exc)) from exc
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -773,7 +785,7 @@ class FlashcardsModule(BaseModule):
             return {"card_uuid": card_uuid, "review_result": result, "success": True}
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -798,7 +810,7 @@ class FlashcardsModule(BaseModule):
             return {"card_uuid": card_uuid, "tags": norm_tags, "success": True}
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -817,7 +829,7 @@ class FlashcardsModule(BaseModule):
             return {"card_uuid": card_uuid, "tags": tags}
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
@@ -880,6 +892,6 @@ class FlashcardsModule(BaseModule):
                 return result
         finally:
             try:
-                db.close_all_connections()
+                self._close_db(db)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
