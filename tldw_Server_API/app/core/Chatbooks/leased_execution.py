@@ -156,28 +156,18 @@ def _import_source(manager, record):
     source = (record.metadata or {}).get("jobs_source_uuid")
     if source:
         job = manager.get_job_or_archived_by_uuid(source, domain="chatbooks", owner_user_id=str(record.user_id))
-        if job and (job.get("payload") or {}).get("chatbooks_job_id") == record.job_id:
+        if (
+            job
+            and job.get("job_type") == "import"
+            and (job.get("payload") or {}).get("chatbooks_job_id") == record.job_id
+        ):
             return job
         return None
     if record.status == ImportStatus.IN_PROGRESS:
         return None  # Synchronous imports have no Jobs owner.
-    # Older submissions did not save their Jobs UUID. Resolve their admission through
-    # the owner-scoped, decrypted payload and the stable creation-time/id cursor.
-    before = before_id = None
-    while True:
-        jobs = manager.list_jobs(
-            domain="chatbooks",
-            owner_user_id=str(record.user_id),
-            created_before=before,
-            before_id=before_id,
-            limit=100,
-        )
-        for job in jobs:
-            if (job.get("payload") or {}).get("chatbooks_job_id") == record.job_id:
-                return job
-        if len(jobs) < 100:
-            return None
-        before, before_id = jobs[-1]["created_at"], jobs[-1]["id"]
+    # Older submissions did not save their queue UUID.
+    matches = manager.chatbook_jobs(owner=str(record.user_id), job_type="import", business_ids={record.job_id})
+    return matches[0] if matches else None
 
 
 def sweep_import(service, business_id, status):
@@ -200,6 +190,9 @@ def sweep_import(service, business_id, status):
             if source and source["status"] not in {"cancelled", "failed", "quarantined"}:
                 return 0
             if not source and record.status == ImportStatus.IN_PROGRESS:
+                return 0
+            # A terminal attempt does not rule out another queued reader.
+            if manager.chatbook_import_in_use(owner=str(record.user_id), business_id=business_id):
                 return 0
             guard = (
                 manager.lock_terminal_job(source["id"], source["uuid"], source["status"])
