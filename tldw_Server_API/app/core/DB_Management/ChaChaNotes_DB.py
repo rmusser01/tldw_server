@@ -9108,7 +9108,7 @@ class CharactersRAGDB:
                     if expected_version is not None and int(row["version"]) != expected_version:
                         raise ConflictError("Version mismatch updating question", entity="quiz_questions", identifier=question_id)  # noqa: TRY003
                 return True  # noqa: TRY300
-            except sqlite3.Error as e:
+            except (sqlite3.Error, BackendDatabaseError) as e:
                 raise CharactersRAGDBError(f"Failed to update question: {e}") from e  # noqa: TRY003
 
         now = self._get_current_utc_timestamp_iso()

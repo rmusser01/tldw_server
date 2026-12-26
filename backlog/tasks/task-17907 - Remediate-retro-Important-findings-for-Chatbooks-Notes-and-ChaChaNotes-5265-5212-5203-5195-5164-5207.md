@@ -30,6 +30,7 @@ Remediate 14 live retroactive code-review Important findings across 6 Chatbooks,
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (3f265ac9) fixed all 1 Critical + 3 Important + 3 Minor items: updated test_chatbook_inventory_validation.py alias test to symlink alias, added BackendDatabaseError catch in ChaChaNotes_DB.update_question no-op branch, fixed #5203 test integrity dict shape + unreadable_file coverage, stripped punctuation-only LLM titles in note_title._try_generate_title_llm, added finish_cleanup rollback assertion, cleaned log wording. 29/29 targeted + inventory + note_title + export_size tests passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

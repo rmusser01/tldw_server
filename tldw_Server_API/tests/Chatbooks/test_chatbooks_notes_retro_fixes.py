@@ -58,6 +58,8 @@ def test_chatbook_export_cleanup_uses_transaction_for_writes() -> None:
     chatbook_export_cleanup.finish_cleanup(db, "u1", "job-1", "/tmp/a.zip")
     with pytest.raises(BackendDatabaseError):
         chatbook_export_cleanup.expire_export(db, "u1", "2026-01-01", "boom", "/tmp/b.zip")
+    with pytest.raises(BackendDatabaseError):
+        chatbook_export_cleanup.finish_cleanup(db, "u1", "boom", "/tmp/b.zip")
 
     assert events == [
         "tx.enter",
@@ -66,6 +68,9 @@ def test_chatbook_export_cleanup_uses_transaction_for_writes() -> None:
         "tx.enter",
         "exec:UPDATE",
         "tx.commit",
+        "tx.enter",
+        "exec:UPDATE",
+        "tx.rollback",
         "tx.enter",
         "exec:UPDATE",
         "tx.rollback",
@@ -104,6 +109,7 @@ async def test_finish_export_archive_unlinks_zip_on_non_cancellation_error(
 
 
 def test_v1_1_validation_rejects_path_aliases_duplicate_invalid_integrity_and_sets_incompatible(
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     conv_rel = "content/conversations/conversation_1.json"
@@ -115,33 +121,59 @@ def test_v1_1_validation_rejects_path_aliases_duplicate_invalid_integrity_and_se
     conv_file.write_bytes(payload)
     good_digest = "sha256:" + hashlib.sha256(payload).hexdigest()
 
-    # 1. Duplicate invalid_integrity after a valid entry must remove file from verified_files,
-    #    and path alias (./...) or .. traversal must be rejected as unsafe_path,
-    #    and reject_import with unsupported feature must report compatibility.status == "incompatible".
+    # Same-tree symlink alias to conv_file: entry 1 verifies conv_rel, then alias fails invalid_integrity,
+    # proving invalid_resolved removes conv_file from verified_files AND skips json.loads on conv_rel.
+    alias_rel = "content/conversations/conversation_alias.json"
+    (tmp_path / alias_rel).symlink_to(conv_file)
+    long_rel = "a/" + ("b" * 4000)
+
     manifest = SimpleNamespace(
         version="1.1.0",
         features_used=["future_feature_x"],
         compatibility={"unsupported_feature_behavior": "reject_import"},
         file_inventory=[
-            {"path": conv_rel, "integrity": good_digest},
-            {"path": conv_rel, "integrity": "not-a-sha256"},
-            {"path": f"./{conv_rel}", "integrity": good_digest},
-            {"path": "content/../content/conversations/conversation_1.json", "integrity": good_digest},
-            {"path": "a/" + ("b" * 4000), "integrity": good_digest},
+            {"path": conv_rel, "integrity": {"value": good_digest}},
+            {"path": alias_rel, "integrity": {"value": "not-a-sha256"}},
+            {"path": f"./{conv_rel}", "integrity": {"value": good_digest}},
+            {"path": "content/../content/conversations/conversation_1.json", "integrity": {"value": good_digest}},
+            {"path": long_rel, "integrity": {"value": good_digest}},
         ],
         content_items=[{"id": "1", "type": "conversation", "file_path": conv_rel}],
     )
     report = build_preview_report(manifest, tmp_path)
     assert report["compatibility"]["status"] == "incompatible"
     assert report["integrity"]["verified_files"] == 0
-    reasons = {f["reason"] for f in report["integrity"]["failed_files"]}
-    assert "invalid_integrity" in reasons
-    assert "unsafe_path" in reasons
-    # Tampered/invalid conversation file must NOT be parsed into json.loads to emit media/img.png missing error.
+    failed_by_path = {f["path"]: f["reason"] for f in report["integrity"]["failed_files"]}
+    assert failed_by_path[alias_rel] == "invalid_integrity"
+    assert failed_by_path[f"./{conv_rel}"] == "unsafe_path"
+    assert failed_by_path["content/../content/conversations/conversation_1.json"] == "unsafe_path"
+    assert failed_by_path[long_rel] == "unsafe_path"
+    # Invalidated conversation file must NOT be parsed into json.loads to emit media/img.png missing error.
     assert not any("media/img.png" in err for err in report["errors"])
     ok, _warnings, errors = validate_v1_1_before_import(manifest, tmp_path)
     assert ok is False
     assert any("rejected before import" in err for err in errors)
+
+    # sha256_file raising OSError yields unreadable_file rather than unhandled 500.
+    from tldw_Server_API.app.core.Chatbooks import chatbook_format_v1_1
+
+    monkeypatch.setattr(
+        chatbook_format_v1_1,
+        "sha256_file",
+        lambda _p: (_ for _ in ()).throw(OSError("permission denied")),
+    )
+    unreadable_manifest = SimpleNamespace(
+        version="1.1.0",
+        features_used=[],
+        compatibility={},
+        file_inventory=[{"path": conv_rel, "integrity": {"value": good_digest}}],
+        content_items=[],
+    )
+    unreadable_report = build_preview_report(unreadable_manifest, tmp_path)
+    assert unreadable_report["integrity"]["verified_files"] == 0
+    assert unreadable_report["integrity"]["failed_files"] == [
+        {"path": conv_rel, "reason": "unreadable_file"}
+    ]
 
 
 # --- #5195: note_title punctuation/quoted-whitespace/negative max_len & notes._build_title_opts ---
@@ -157,20 +189,21 @@ def test_note_title_handles_punctuation_prefix_quoted_whitespace_and_negative_ma
     short = note_title.generate_note_title_heuristic("--- Hello world", max_len=3)
     assert short and len(short) <= 3
 
-    # Quoted whitespace from LLM must fall back to heuristic instead of returning blank string.
+    # Quoted whitespace AND punctuation-only titles from LLM must fall back to heuristic instead of passing through.
     monkeypatch.setitem(note_title.core_settings, "NOTES_TITLE_LLM_ENABLED", True)
-    monkeypatch.setattr(
-        note_title,
-        "perform_chat_api_call",
-        lambda **_kw: {"choices": [{"message": {"content": '"   "'}}]},
-    )
     prompt = SimpleNamespace(parts={"system": "sys", "title_instruction": "Make a title"})
-    generated = note_title.generate_note_title(
-        "Meaningful note content here",
-        options=note_title.TitleGenOptions(strategy="llm", max_len=20),
-        service_prompt=cast(Any, prompt),
-    )
-    assert generated.strip() == "Meaningful note"
+    for bad_llm_output in ('"   "', "---", "..."):
+        monkeypatch.setattr(
+            note_title,
+            "perform_chat_api_call",
+            lambda _out=bad_llm_output, **_kw: {"choices": [{"message": {"content": _out}}]},
+        )
+        generated = note_title.generate_note_title(
+            "Meaningful note content here",
+            options=note_title.TitleGenOptions(strategy="llm", max_len=20),
+            service_prompt=cast(Any, prompt),
+        )
+        assert generated.strip() == "Meaningful note"
 
     # notes._build_title_opts honors title_max_len in 1..9 instead of raising to 10.
     opts = notes_ep._build_title_opts(SimpleNamespace(title_max_len=5, title_strategy="heuristic", language=None))
@@ -280,6 +313,9 @@ def test_delete_question_hard_delete_enforces_expected_version_and_wraps_backend
         )
         with pytest.raises(CharactersRAGDBError, match="Failed to update question"):
             db.update_question(qid, {"question_text": "3+3?"}, quiz_id=quiz_id)
+        # No-op update branch (empty updates with quiz_id) also wraps BackendDatabaseError.
+        with pytest.raises(CharactersRAGDBError, match="Failed to update question"):
+            db.update_question(qid, {}, quiz_id=quiz_id)
         with pytest.raises(CharactersRAGDBError, match="Failed to delete question"):
             db.delete_question(qid, hard_delete=False, quiz_id=quiz_id)
     finally:

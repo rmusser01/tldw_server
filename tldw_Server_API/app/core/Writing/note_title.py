@@ -185,8 +185,8 @@ def _try_generate_title_llm(
             # Fallback to string-like result if provider returns simple content
             title = str(result).strip()
         title = (title or "").strip().strip('"\'').strip()
-        # Basic sanitization
-        title = re.sub(r"\s+", " ", title).strip()
+        # Basic sanitization (strip punctuation-only titles so caller falls back to heuristic)
+        title = re.sub(r"\s+", " ", title).strip(" .:;,-—…")
         if title:
             return title
     except LLMPolicyRefusal:

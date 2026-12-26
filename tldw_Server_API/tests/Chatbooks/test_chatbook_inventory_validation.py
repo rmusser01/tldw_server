@@ -61,9 +61,11 @@ def test_duplicate_inventory_reads_once_per_file(
     a, b = tmp_path / "a.txt", tmp_path / "b.txt"
     a.write_text("a")
     b.write_text("b")
+    alias = tmp_path / "alias.txt"
+    alias.symlink_to(a)
     first = _entry(a)
     second = _entry(b)
-    repeated = {**first, "path": "./a.txt"}
+    repeated = {**first, "path": alias.name}
     if conflict:
         repeated["integrity"] = second["integrity"]
     manifest = _manifest(file_inventory=[first, second, first, repeated])

@@ -10136,7 +10136,7 @@ class ChatbookService:
             try:
                 await await_owned_worker(asyncio.to_thread(output_path.unlink, missing_ok=True))
             except OSError as exc:
-                logger.warning("Failed Chatbook export cleanup failed ({})", type(exc).__name__)
+                logger.warning("Chatbook export failure cleanup failed ({})", type(exc).__name__)
             raise
 
     @staticmethod
