@@ -97,6 +97,7 @@ def build_pack_import_commit_payload(
     target_mode: str,
     character_action: str,
     target_character_id: int | None = None,
+    target_guest_character_id: int | None = None,
     target_pack_id: int | None = None,
     conflict_decisions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -109,6 +110,7 @@ def build_pack_import_commit_payload(
         "target_mode": str(target_mode),
         "character_action": str(character_action),
         "target_character_id": None if target_character_id is None else int(target_character_id),
+        **({"target_guest_character_id": target_guest_character_id} if target_guest_character_id is not None else {}),
         "target_pack_id": None if target_pack_id is None else int(target_pack_id),
         "conflict_decisions": dict(conflict_decisions or {}),
     }
@@ -300,6 +302,7 @@ def create_pack_import_commit_job(
     target_mode: str,
     character_action: str,
     target_character_id: int | None = None,
+    target_guest_character_id: int | None = None,
     target_pack_id: int | None = None,
     conflict_decisions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -322,6 +325,7 @@ def create_pack_import_commit_job(
             target_mode=target_mode,
             character_action=character_action,
             target_character_id=target_character_id,
+            target_guest_character_id=target_guest_character_id,
             target_pack_id=target_pack_id,
             conflict_decisions=conflict_decisions,
         ),

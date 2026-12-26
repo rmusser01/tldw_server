@@ -282,6 +282,7 @@ export interface VNPackImportCommitRequest {
     | 'create_placeholder_character'
     | 'fail_import';
   target_character_id?: number | null;
+  target_guest_character_id?: number;
   target_pack_id?: number | null;
   conflict_decisions?: Record<string, unknown>;
   idempotency_key: string;
@@ -317,4 +318,31 @@ export interface VNPackImportJob {
   error_code?: string | null;
   error_message?: string | null;
   completed_at?: string | null;
+}
+
+interface VNAssetStorage {
+  registered_bytes: number;
+  file_count: number;
+}
+
+export interface VNAssetOperations extends VNAssetStorage {
+  local_workers_enabled: boolean;
+  queues: Array<{
+    queue: string;
+    health: string;
+    diagnostic: string | null;
+    queued: number;
+    active: number;
+    failed: number;
+  }>;
+  by_review_status: Record<VNAssetReviewStatus, VNAssetStorage>;
+  cleanup_history: Array<{
+    audit_id: number;
+    pack_id: number;
+    updated_at: string;
+    status: 'in_progress' | 'partial_failure' | 'completed';
+    files_deleted: number;
+    reclaimed_bytes: number;
+    blocked_count: number;
+  }>;
 }

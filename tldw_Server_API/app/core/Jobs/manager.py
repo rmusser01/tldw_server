@@ -2518,6 +2518,63 @@ class JobManager:
         return self._should_enforce_ack()
 
     # --- Queue controls (pause/drain) ---
+    def record_queue_heartbeat(self, domain: str, queue: str) -> None:
+        """Observe a worker using database time, preserving control flags and their edit time."""
+        with contextlib.closing(self._connect()) as conn:
+            if self.backend == "postgres":
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
+                    cur.execute(
+                        "INSERT INTO job_queue_controls(domain, queue, worker_seen_at) VALUES (%s, %s, NOW()) "
+                        "ON CONFLICT(domain, queue) DO UPDATE SET worker_seen_at = clock_timestamp()",
+                        (domain, queue),
+                    )
+            else:
+                with conn:
+                    conn.execute(
+                        "INSERT INTO job_queue_controls(domain, queue, worker_seen_at) VALUES (?, ?, DATETIME('now')) "
+                        "ON CONFLICT(domain, queue) DO UPDATE SET worker_seen_at = excluded.worker_seen_at",
+                        (domain, queue),
+                    )
+
+    def queue_diagnostics(self, domain: str, queue: str) -> dict[str, Any]:
+        """Return aggregate live-table counts, worker age and the last failure category only."""
+        pg = self.backend == "postgres"
+        controls = (
+            "SELECT paused, drain, EXTRACT(EPOCH FROM clock_timestamp() - worker_seen_at) AS age "
+            "FROM job_queue_controls WHERE domain = %s AND queue = %s"
+            if pg else
+            "SELECT paused, drain, strftime('%s','now') - strftime('%s',worker_seen_at) AS age "
+            "FROM job_queue_controls WHERE domain = ? AND queue = ?"
+        )
+        counts = """
+            SELECT COUNT(CASE WHEN status = 'queued' THEN 1 END) AS queued,
+                   COUNT(CASE WHEN status = 'processing' AND cancel_requested_at IS NULL
+                              AND lease_id IS NOT NULL AND leased_until > NOW() THEN 1 END) AS active,
+                   COUNT(CASE WHEN status IN ('failed','quarantined') THEN 1 END) AS failed
+            FROM jobs WHERE domain = %s AND queue = %s
+        """
+        failure = """
+            SELECT error_class, error_code FROM jobs WHERE domain = %s AND queue = %s
+              AND status IN ('failed','quarantined') ORDER BY updated_at DESC, id DESC LIMIT 1
+        """
+        if not pg:
+            counts = counts.replace("%s", "?").replace(
+                "leased_until > NOW()", "julianday(leased_until) > julianday('now')"
+            )
+            failure = failure.replace("%s", "?")
+        scope = (domain, queue)
+        with contextlib.closing(self._connect()) as conn:
+            with self._pg_cursor(conn) if pg else contextlib.closing(conn.cursor()) as cur:
+                # Read jobs before controls, the order the PostgreSQL schema installer locks them.
+                cur.execute(counts, scope)
+                result = dict(cur.fetchone())
+                if result["failed"]:
+                    cur.execute(failure, scope)
+                    result.update(dict(cur.fetchone() or {}))
+                cur.execute(controls, scope)
+                result.update(dict(cur.fetchone() or {}))
+                return result
+
     def get_queue_flags(self, domain: str, queue: str) -> dict[str, bool]:
         """The queue's control flags (paused, drain)."""
         return self._get_queue_flags(domain, queue)

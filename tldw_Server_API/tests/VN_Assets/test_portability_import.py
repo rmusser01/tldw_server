@@ -1531,3 +1531,108 @@ async def test_update_existing_refuses_publishing_into_soft_deleted_pack(
     assert journal["status"] == "failed"
     assert journal["completed_at"] is None
     assert unregistered == [saver.records[0]["id"]]
+
+
+@pytest.mark.asyncio
+async def test_cast_round_trip_rebinds_two_actors_after_interruption(repo, chacha_db, tmp_path, target_character_id):
+    """Cross databases and restart with different local IDs without duplicating a file."""
+    from tldw_Server_API.app.core.VN_Assets.portability.exporter import VNPackExporter
+    from tldw_Server_API.app.core.VN_Assets.portability.models import VNPackExportOptions
+
+    class Files:
+        async def get_file_by_id(self, file_id):
+            return {
+                "id": file_id, "user_id": USER_ID, "source_feature": "vn_assets",
+                "source_ref": f"vn_asset_item:{file_id}", "storage_path": f"vn_assets/{file_id}.png",
+                "filename": f"{file_id}.png", "mime_type": "image/png",
+            }
+
+    source = CharactersRAGDB(str(tmp_path / "source.db"), client_id="source")
+    try:
+        origin = VNAssetPacksRepository.initialized(source)
+        cast = {key: source.add_character_card({"name": key, "description": key}) for key in ("guest", "lead")}
+        pack = origin.create_pack(owner_user_id=USER_ID, primary_character_id=cast["lead"], title="Pair", cast=cast)
+        for index, key in enumerate(cast, 1):
+            slot = origin.create_slot(
+                pack_id=pack["id"], asset_type="sprite", slot_key=f"sprite.{key}.neutral",
+                labels={"member_key": key, "emotion": "neutral", "pose": "standing"}, required_for_runtime=True,
+            )
+            origin.create_item(
+                pack_id=pack["id"], slot_id=slot["id"], variant_index=0, generated_file_id=index,
+                mime_type="image/png", storage_ref=f"vn_assets/{index}.png", review_status="approved",
+                generation_job_id="source-job",
+            )
+        background_key = f"background.{cast['lead']}.day"
+        labels = {"matrix": "starter", "primary_character_id": cast["lead"], "slot_name": "day"}
+        background = origin.create_slot(
+            pack_id=pack["id"], asset_type="background", slot_key=background_key, labels=labels,
+        )
+        origin.create_slot(
+            pack_id=pack["id"], asset_type="depth_companion", slot_key=f"depth_companion.{cast['lead']}.day",
+            labels={**labels, "parent_slot_key": background_key}, depends_on_slot_id=background["id"],
+            required_for_runtime=False, variant_count=0,
+        )
+        exporter = VNPackExporter(
+            repo=origin, owner_user_id=USER_ID, generated_files_repo=Files(),
+            read_generated_file_bytes=lambda _: PNG_BYTES, staging_root=tmp_path / "export",
+        )
+        archive = await exporter.export_pack(pack_id=pack["id"], options=VNPackExportOptions(strict=True))
+    finally:
+        source.close_connection()
+    guest = chacha_db.add_character_card({"name": "Local guest", "description": "Local"})
+    preview = await _create_completed_preview(repo, archive.archive_path)
+    assert preview["schema_version"] == "tldw.vnpack.v2"
+    saver = FakeGeneratedFileSaver(interruption="after_registration")
+    importer = VNPackImporter(repo=repo, owner_user_id=USER_ID, save_vn_asset_image=saver)
+    request = {
+        "preview_id": preview["id"],
+        "job_id": "cast-restore",
+        "trust_mode": TRUST_MODE_UNTRUSTED_IMPORT,
+        "target_mode": "create_new",
+        "character_action": "link_existing_character",
+        "target_character_id": target_character_id,
+        "target_guest_character_id": guest,
+    }
+    with pytest.raises(ImportWorkerStopped):
+        await importer.import_pack(**request)
+    journal = repo.get_import_journal(1, owner_user_id=USER_ID)
+    result = await importer.import_pack(**request, journal_id=journal["id"])
+    restored = repo.get_pack(result["pack_id"])
+    assert json.loads(restored["cast_json"]) == {"lead": target_character_id, "guest": guest}
+    assert result["id_maps"]["characters"] == {str(cast["lead"]): target_character_id, str(cast["guest"]): guest}
+    slots = repo.list_slots(restored["id"])
+    assert {slot["slot_key"]: json.loads(slot["labels_json"])["member_key"] for slot in slots if slot["asset_type"] == "sprite"} == {
+        "sprite.lead.neutral": "lead", "sprite.guest.neutral": "guest",
+    }
+    assert len(saver.records) == 2
+    assert [item["review_status"] for item in repo.list_items(restored["id"])] == ["draft", "draft"]
+    shared = next(slot for slot in slots if slot["asset_type"] == "background")
+    depth = next(slot for slot in slots if slot["asset_type"] == "depth_companion")
+    assert shared["slot_key"] == f"background.{target_character_id}.day"
+    assert depth["depends_on_slot_id"] == shared["id"]
+    assert json.loads(depth["labels_json"])["parent_slot_key"] == shared["slot_key"]
+    assert all(item["generation_job_id"] is None for item in repo.list_items(restored["id"]))
+
+    from tldw_Server_API.app.core.VN_Assets.worker import VNAssetGenerationWorker
+
+    journal = repo.create_import_journal(
+        owner_user_id=USER_ID, preview_id=preview["id"], job_id="123", status="queued", stage="queued",
+        trust_mode=TRUST_MODE_TRUSTED_RESTORE, target_mode="create_new",
+    )
+    repo.create_portability_job(
+        owner_user_id=USER_ID, job_id="123", operation="import_commit", status="queued", stage="queued",
+        preview_id=preview["id"], import_id=journal["id"],
+    )
+    worker = VNAssetGenerationWorker(repo=repo, jobs_manager=FakeJobs(), save_vn_asset_image=saver)
+    job = {
+        "id": 123, "job_type": VN_PACK_IMPORT_COMMIT_JOB_TYPE, "owner_user_id": str(USER_ID),
+        "payload": build_pack_import_commit_payload(
+            import_id=journal["id"], preview_id=preview["id"], request_id="pair", user_id=USER_ID,
+            trust_mode=TRUST_MODE_TRUSTED_RESTORE, target_mode="create_new",
+            character_action="link_existing_character", target_character_id=target_character_id,
+            target_guest_character_id=guest,
+        ),
+    }
+    trusted = await worker.handle_job_async(job)
+    assert repo.get_pack(trusted["pack_id"])["cast_json"] == restored["cast_json"]
+    assert [item["review_status"] for item in repo.list_items(trusted["pack_id"])] == ["approved", "approved"]

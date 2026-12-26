@@ -14,14 +14,17 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.Utils.path_utils import staged_output_path
+from tldw_Server_API.app.core.VN_Assets.cast import read_cast
 from tldw_Server_API.app.core.VN_Assets.manifest import build_manifest
 from tldw_Server_API.app.core.VN_Assets.models import VNAssetItem, VNAssetPack, VNAssetSlot
 from tldw_Server_API.app.core.VN_Assets.portability.archive import validate_archive_members
+from tldw_Server_API.app.core.VN_Assets.portability.cast import validate_archive_cast
 from tldw_Server_API.app.core.VN_Assets.portability.constants import (
     ASSET_BYTES_STATUS_MISSING,
     ASSET_BYTES_STATUS_PRESENT,
     CHECKSUMS_PATH,
     MANIFEST_PATH,
+    VNPACK_CAST_SCHEMA_VERSION,
     VNPACK_EXTENSION,
     VNPACK_SCHEMA_VERSION,
 )
@@ -63,20 +66,27 @@ class VNPackExporter:
         options: VNPackExportOptions,
         progress: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> VNPackExportResult:
-        pack = self.repo.get_pack(pack_id)
-        if pack is None or int(pack["owner_user_id"]) != self.owner_user_id or bool(pack.get("deleted")):
-            raise ValueError("pack_not_found")
-        if pack.get("cast_json"):
-            raise ValueError("vn_cast_requires_v2_archive")
-        source_world_book_ids = _loads_json(pack.get("source_world_book_ids_json"), [])
-        if options.include_world_book_payloads and source_world_book_ids:
-            raise ValueError("world_book_payloads_unavailable")
-
         self._progress(progress, "collecting_metadata", {"pack_id": int(pack_id)})
-        slots = sorted(self.repo.list_slots(pack_id), key=lambda row: int(row["id"]))
-        slot_by_id = {int(slot["id"]): slot for slot in slots}
-        items = sorted(self.repo.list_items(pack_id), key=lambda row: int(row["id"]))
-        batches = sorted(self.repo.list_batches(pack_id), key=lambda row: int(row["id"]))
+        # Freeze the slot graph and item metadata before asynchronous file reads.
+        with self.repo.db.transaction(preserve_existing=True):
+            pack = self.repo.get_pack(pack_id)
+            if pack is None or int(pack["owner_user_id"]) != self.owner_user_id or bool(pack.get("deleted")):
+                raise ValueError("pack_not_found")
+            cast = read_cast(pack)
+            if cast and options.include_character_payload:
+                raise ValueError("vn_cast_character_payload_unsupported")
+            source_world_book_ids = _loads_json(pack.get("source_world_book_ids_json"), [])
+            if options.include_world_book_payloads and source_world_book_ids:
+                raise ValueError("world_book_payloads_unavailable")
+
+            slots = sorted(self.repo.list_slots(pack_id), key=lambda row: int(row["id"]))
+            slot_by_id = {int(slot["id"]): slot for slot in slots}
+            exported_slots = [self._export_slot_row(slot, slot_by_id=slot_by_id) for slot in slots]
+            exported_pack = self._export_pack_row(pack)
+            if cast:
+                validate_archive_cast({"schema_version": VNPACK_CAST_SCHEMA_VERSION}, exported_pack, exported_slots)
+            items = sorted(self.repo.list_items(pack_id), key=lambda row: int(row["id"]))
+            batches = sorted(self.repo.list_batches(pack_id), key=lambda row: int(row["id"]))
 
         warnings: list[str] = []
         self._progress(progress, "collecting_assets", {"item_count": len(items)})
@@ -92,10 +102,8 @@ class VNPackExporter:
                 )
 
                 sections: dict[str, Any] = {
-                    "metadata/pack.json": {"pack": self._export_pack_row(pack)},
-                    "metadata/slots.json": {
-                        "slots": [self._export_slot_row(slot, slot_by_id=slot_by_id) for slot in slots]
-                    },
+                    "metadata/pack.json": {"pack": exported_pack},
+                    "metadata/slots.json": {"slots": exported_slots},
                     "metadata/items.json": {"items": exported_items},
                     "metadata/batches.json": {"batches": [self._export_batch_row(batch) for batch in batches]},
                     "metadata/provenance.json": {
@@ -119,7 +127,7 @@ class VNPackExporter:
                         "source_world_book_ids": source_world_book_ids,
                     }
 
-                fingerprint_payload = {
+                fingerprint_payload: dict[str, Any] = {
                     "pack": _canonical_pack_for_fingerprint(sections["metadata/pack.json"]["pack"]),
                     "slots": [
                         _canonical_slot_for_fingerprint(slot)
@@ -139,6 +147,9 @@ class VNPackExporter:
                     ],
                     "assets": asset_fingerprints,
                 }
+                if cast:
+                    fingerprint_payload["member_keys"] = sorted(cast)
+                    _normalize_cast_starter_keys(fingerprint_payload)
                 if "metadata/character.json" in sections:
                     fingerprint_payload["character"] = _canonical_character_for_fingerprint(
                         sections["metadata/character.json"]["character"]
@@ -282,7 +293,7 @@ class VNPackExporter:
             if path.startswith("metadata/") or path.startswith("assets/")
         ]
         return {
-            "schema_version": VNPACK_SCHEMA_VERSION,
+            "schema_version": VNPACK_CAST_SCHEMA_VERSION if pack.get("cast_json") else VNPACK_SCHEMA_VERSION,
             "exported_by": {"app": "tldw_server"},
             "exported_at": datetime.now(timezone.utc).isoformat(),
             "archive_profile": "backup",
@@ -325,6 +336,7 @@ class VNPackExporter:
 
     def _export_pack_row(self, row: Mapping[str, Any]) -> dict[str, Any]:
         return {
+            **({"cast": read_cast(row)} if row.get("cast_json") else {}),
             "source_pack_id": int(row["id"]),
             "title": row["title"],
             "description": row.get("description"),
@@ -513,6 +525,7 @@ class VNPackExporter:
                 owner_user_id=int(pack["owner_user_id"]),
                 title=str(pack["title"]),
                 primary_character_id=int(pack["primary_character_id"]),
+                cast=read_cast(pack),
                 description=pack.get("description"),
                 status=str(pack["status"]),
                 content_rating=str(pack["content_rating"]),
@@ -536,7 +549,7 @@ class VNPackExporter:
         return (
             f"# {pack['title']}\n\n"
             "This archive is a tldw_server VN asset pack backup bundle.\n"
-        ).encode("utf-8")
+        ).encode()
 
     def _progress(
         self,
@@ -678,6 +691,27 @@ def _review_counts(items: list[dict[str, Any]]) -> dict[str, int]:
         status = str(item.get("review_status") or "")
         counts[status] = counts.get(status, 0) + 1
     return counts
+
+
+def _normalize_cast_starter_keys(payload: dict[str, Any]) -> None:
+    """Remove the lead ID embedded in shared starter keys only in the fingerprint."""
+    keys = {}
+    for slot in payload["slots"]:
+        labels = slot["labels"]
+        if labels.get("matrix") != "starter" or "primary_character_id" not in labels or "slot_name" not in labels:
+            continue
+        labels = slot["labels"] = dict(labels)
+        source = labels.pop("primary_character_id")
+        if slot["slot_key"] == f"{slot['asset_type']}.{source}.{labels.get('slot_name')}":
+            keys[slot["slot_key"]] = f"{slot['asset_type']}.shared.{labels['slot_name']}"
+    for section in ("slots", "items", "assets"):
+        for row in payload[section]:
+            row["slot_key"] = keys.get(row["slot_key"], row["slot_key"])
+    for slot in payload["slots"]:
+        parent = slot["depends_on_slot_key"]
+        if parent in keys:
+            slot["depends_on_slot_key"] = keys[parent]
+            slot["labels"] = {**slot["labels"], "parent_slot_key": keys[parent]}
 
 
 def _canonical_pack_for_fingerprint(pack: Mapping[str, Any]) -> dict[str, Any]:

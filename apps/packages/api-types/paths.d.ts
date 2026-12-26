@@ -2044,6 +2044,7 @@ export type ApiPath =
   | "/api/v1/vn/vn-assets/import/previews"
   | "/api/v1/vn/vn-assets/import/previews/{preview_id}"
   | "/api/v1/vn/vn-assets/import/previews/{preview_id}/cancel"
+  | "/api/v1/vn/vn-assets/operations"
   | "/api/v1/vn/vn-assets/packs"
   | "/api/v1/vn/vn-assets/packs/{pack_id}"
   | "/api/v1/vn/vn-assets/packs/{pack_id}/cleanup"

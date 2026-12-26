@@ -52,6 +52,7 @@ from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
     VNAssetSlotUpdate,
     VNAssetStarterMatricesResponse,
     VNAssetStorageOrphanReport,
+    VNOperationsResponse,
     VNPackExportRequest,
     VNPackExportResponse,
     VNPackImportCommitRequest,
@@ -85,9 +86,14 @@ from tldw_Server_API.app.core.VN_Assets.jobs import (
 )
 from tldw_Server_API.app.core.VN_Assets.matrix import expand_starter_matrix
 from tldw_Server_API.app.core.VN_Assets.portability.archive import DEFAULT_MAX_ARCHIVE_SIZE_BYTES
+from tldw_Server_API.app.core.VN_Assets.portability.bindings import destination_cast
 from tldw_Server_API.app.core.VN_Assets.portability.constants import VNPACK_EXTENSION
 from tldw_Server_API.app.core.VN_Assets.portability.recovery import ImportCleanupConflict, discard_import_checkpoint
-from tldw_Server_API.app.core.VN_Assets.preflight import generation_preflight, populate_preflight_storage
+from tldw_Server_API.app.core.VN_Assets.preflight import (
+    generation_preflight,
+    local_generation_workers_enabled,
+    populate_preflight_storage,
+)
 from tldw_Server_API.app.core.VN_Assets.runtime_integrity import (
     VNAssetRuntimeIssue,
     inspect_runtime_assets,
@@ -99,7 +105,9 @@ from tldw_Server_API.app.core.VN_Assets.storage import (
     image_format_from_mime_type,
     resolve_registered_vn_asset_content,
 )
+from tldw_Server_API.app.core.VN_Assets.storage_diagnostics import storage_diagnostics
 from tldw_Server_API.app.core.VN_Assets.storage_inventory import inspect_storage_orphans
+from tldw_Server_API.app.core.VN_Assets.worker_diagnostics import worker_diagnostics
 from tldw_Server_API.app.core.VN_Platform.errors import (
     ERROR_IDEMPOTENCY_KEY_CONFLICT,
     ERROR_POLICY_BLOCKED,
@@ -967,6 +975,25 @@ async def _item_file_response(
     return FileResponse(path=str(full_path), filename=filename, media_type=media_type)
 
 
+async def _require_vn_operator(current_user: User = Depends(get_request_user)) -> None:
+    """Protect global queue counts before opening storage or resolving pack data."""
+    if not current_user.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="vn_operator_required")
+
+
+@router.get("/operations", dependencies=[Depends(_require_vn_operator)])
+async def get_operations(
+    service: VNAssetPackService = Depends(_service),
+    files_repo: AuthnzGeneratedFilesRepo = Depends(_generated_files_repo),
+) -> VNOperationsResponse:
+    """Inspect shared queues and the signed-in operator's VN storage."""
+    queues = await worker_diagnostics()
+    storage = await storage_diagnostics(service, files_repo)
+    return VNOperationsResponse(
+        local_workers_enabled=local_generation_workers_enabled(), **queues, **storage,
+    )
+
+
 @router.post(
     "/packs",
     response_model=VNAssetPackResponse,
@@ -1195,8 +1222,8 @@ def start_pack_export(
             return replay
     try:
         try:
-            if service.get_pack(pack_id).cast:
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_requires_v2_archive")
+            if service.get_pack(pack_id).cast and export_request.include_character_payload:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_character_payload_unsupported")
         except ValueError as exc:
             raise _handle_value_error(exc) from exc
         idempotency_key = _require_idempotency_key(idempotency_key)
@@ -1657,15 +1684,11 @@ def start_pack_import_commit(
     owner_user_id = _current_user_id(current_user)
     resource_id = f"preview:{request.preview_id}"
     idempotency_key = request.idempotency_key or request.request_id
-    payload_hash = canonical_payload_hash(
-        {
-            "preview_id": request.preview_id,
-            "request": request.model_dump(
-                mode="json",
-                exclude={"idempotency_key", "request_id"},
-            ),
-        }
-    )
+    payload = request.model_dump(mode="json", exclude={"idempotency_key", "request_id"})
+    if request.target_guest_character_id is None:
+        # Preserve hashes for v1 receipts issued before two-actor support.
+        payload.pop("target_guest_character_id")
+    payload_hash = canonical_payload_hash({"preview_id": request.preview_id, "request": payload})
     if idempotency_key:
         replay = _claim_or_replay_idempotency(
             service,
@@ -1685,7 +1708,7 @@ def start_pack_import_commit(
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="target_pack_required")
             try:
                 if service.get_pack(int(request.target_pack_id)).cast:
-                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_requires_v2_archive")
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_update_unsupported")
             except ValueError as exc:
                 raise _handle_value_error(exc) from exc
         if request.character_action == "fail_import":
@@ -1709,6 +1732,15 @@ def start_pack_import_commit(
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="import_preview_not_completed")
             idempotency_key = _require_idempotency_key(idempotency_key)
             request_id = request.request_id or idempotency_key
+            try:
+                destination_cast(
+                    service.repo, version=preview.get("schema_version"), mode=request.target_mode,
+                    action=request.character_action, lead=request.target_character_id,
+                    guest=request.target_guest_character_id, target_pack_id=request.target_pack_id,
+                )
+            except ValueError as exc:
+                code = 404 if str(exc) == "target_character_not_found" else 400
+                raise HTTPException(status_code=code, detail=str(exc)) from exc
             journal = service.repo.create_import_journal(
                 owner_user_id=owner_user_id,
                 preview_id=request.preview_id,
@@ -1732,6 +1764,7 @@ def start_pack_import_commit(
             target_mode=request.target_mode,
             character_action=request.character_action,
             target_character_id=request.target_character_id,
+            target_guest_character_id=request.target_guest_character_id,
             target_pack_id=request.target_pack_id,
             conflict_decisions=request.conflict_decisions,
         )

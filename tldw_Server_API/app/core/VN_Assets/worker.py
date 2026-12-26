@@ -1255,6 +1255,7 @@ class VNAssetGenerationWorker:
                 target_mode=target_mode,
                 character_action=character_action,
                 target_character_id=target_character_id,
+                target_guest_character_id=_payload_optional_int(payload, "target_guest_character_id"),
                 target_pack_id=target_pack_id,
                 conflict_decisions=conflict_decisions,
                 journal_id=import_id,

@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.VN_Assets.jobs import (
     create_pack_export_job,
     pack_export_idempotency_key,
 )
+from tldw_Server_API.app.core.VN_Assets.portability import exporter as portability_exporter
 from tldw_Server_API.app.core.VN_Assets.portability.constants import (
     ASSET_BYTES_STATUS_MISSING,
     ASSET_BYTES_STATUS_PRESENT,
@@ -24,7 +25,6 @@ from tldw_Server_API.app.core.VN_Assets.portability.constants import (
     REQUIRED_MEMBERS,
     VNPACK_SCHEMA_VERSION,
 )
-from tldw_Server_API.app.core.VN_Assets.portability import exporter as portability_exporter
 from tldw_Server_API.app.core.VN_Assets.portability.exporter import VNPackExporter
 from tldw_Server_API.app.core.VN_Assets.portability.fingerprints import sha256_file
 from tldw_Server_API.app.core.VN_Assets.portability.models import VNPackExportOptions
@@ -187,7 +187,7 @@ async def test_export_pack_writes_backup_archive_with_redacted_missing_assets(
 
     with zipfile.ZipFile(result.archive_path) as archive:
         names = set(archive.namelist())
-        assert REQUIRED_MEMBERS <= names
+        assert names >= REQUIRED_MEMBERS
         assert "metadata/provenance.json" in names
 
         manifest = json.loads(archive.read(MANIFEST_PATH))
@@ -625,3 +625,50 @@ async def test_export_removes_staged_archive_on_final_failure(repo, pack_with_ex
             pack_id=int(pack_with_export_items["pack"]["id"]), options=VNPackExportOptions(), progress=progress,
         )
     assert list(staging.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_cast_backup_requires_two_links_and_preserves_incomplete_runtime(
+    repo: VNAssetPacksRepository, character_id: int, tmp_path: Path,
+) -> None:
+    """An incomplete backup keeps membership independently of numeric source IDs."""
+    from tldw_Server_API.app.core.VN_Assets.portability.preview import VNPackImportPreviewer
+
+    exporter = VNPackExporter(
+        repo=repo, owner_user_id=USER_ID, generated_files_repo=FakeGeneratedFilesRepo({}),
+        read_generated_file_bytes=lambda _: PNG_BYTES, staging_root=tmp_path,
+    )
+    fingerprints = []
+    other = repo.db.add_character_card({"name": "Other", "description": "Traveller"})
+    for lead, guest in ((character_id, 101), (other, 102)):
+        cast = {"lead": lead, "guest": guest}
+        pack = repo.create_pack(
+            owner_user_id=USER_ID, primary_character_id=lead, title="Duo", cast=cast,
+        )
+        repo.create_slot(
+            pack_id=pack["id"], asset_type="sprite", slot_key="sprite.guest.neutral",
+            labels={"member_key": "guest", "emotion": "neutral", "pose": "standing"},
+        )
+        repo.create_slot(
+            pack_id=pack["id"], asset_type="background", slot_key=f"background.{lead}.home",
+            labels={"matrix": "starter", "primary_character_id": lead, "slot_name": "home"},
+            required_for_runtime=False,
+        )
+        result = await exporter.export_pack(pack_id=pack["id"], options=VNPackExportOptions())
+        fingerprints.append(result.canonical_payload_fingerprint)
+        with zipfile.ZipFile(result.archive_path) as archive:
+            assert json.loads(archive.read("metadata/pack.json"))["pack"]["cast"] == cast
+            runtime = json.loads(archive.read("metadata/runtime_manifest.json"))
+            assert runtime["schema_version"] == "vn_asset_manifest.v2"
+            assert runtime["member_keys"] == ["lead", "guest"]
+            assert len(runtime["missing_required"]) == 2
+        preview = await VNPackImportPreviewer(repo=repo).create_preview(
+            archive_path=result.archive_path, owner_user_id=USER_ID,
+        )
+        assert preview["schema_version"] == "tldw.vnpack.v2"
+        assert not preview["proposed_plan"]["update_existing"]["allowed"]
+        assert all("update_existing" not in conflict["allowed_actions"] for conflict in preview["conflicts"])
+        assert {choice["member_key"]: choice["source_character_id"] for choice in preview["required_choices"]} == cast
+    assert fingerprints[0] == fingerprints[1]
+    with pytest.raises(ValueError, match="vn_cast_character_payload_unsupported"):
+        await exporter.export_pack(pack_id=pack["id"], options=VNPackExportOptions(include_character_payload=True))

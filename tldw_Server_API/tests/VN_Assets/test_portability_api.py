@@ -1393,10 +1393,10 @@ def _write_preview_archive(archive_path: Path) -> Path:
     return archive_path
 
 
-def test_cast_export_is_rejected_before_enqueue(
+def test_cast_export_queues_without_embedded_cards(
     client: TestClient, fake_jobs: FakeJobManager, chacha_db: CharactersRAGDB, character_id: int,
 ) -> None:
-    """The one-character archive cannot preserve cast ownership."""
+    """Cast backups carry bindings and require local destination cards."""
     guest = chacha_db.add_character_card({"name": "Guest", "description": "Second actor"})
     url = "/api/v1/vn/vn-assets/packs"
     pack = client.post(url, json={
@@ -1404,6 +1404,34 @@ def test_cast_export_is_rejected_before_enqueue(
     })
     assert pack.status_code == 201
     response = client.post(f"{url}/{pack.json()['id']}/export", json={"idempotency_key": "pair-export"})
-    assert response.status_code == 409
-    assert response.json()["detail"] == "vn_cast_requires_v2_archive"
-    assert fake_jobs.created == []
+    assert response.status_code == 202
+    assert len(fake_jobs.created) == 1
+    denied = client.post(f"{url}/{pack.json()['id']}/export", json={
+        "idempotency_key": "pair-cards", "include_character_payload": True,
+    })
+    assert denied.status_code == 409
+    assert len(fake_jobs.created) == 1
+
+
+def test_cast_commit_requires_distinct_owned_targets(client, fake_jobs, repo, character_id, chacha_db):
+    """Reject ambiguous mappings before scheduling or claiming a journal."""
+    guest = chacha_db.add_character_card({"name": "Second", "description": "Guest"})
+    preview = repo.create_import_preview(
+        owner_user_id=42, job_id="cast-preview", status="completed", archive_path="cast.tldw-vnpack",
+        archive_sha256="a" * 64, canonical_payload_fingerprint="b" * 64, schema_version="tldw.vnpack.v2",
+    )
+    url = "/api/v1/vn/vn-assets/import/commit"
+    body = {
+        "preview_id": preview["id"], "trust_mode": "untrusted_import", "character_action": "link_existing_character",
+        "target_character_id": character_id, "idempotency_key": "cast-transfer",
+    }
+    for lead in (True, "1", 1.0):
+        invalid = {**body, "target_character_id": lead, "target_guest_character_id": guest}
+        assert client.post(url, json=invalid).status_code == 422
+    for bad in (None, character_id, guest + 900):
+        assert client.post(url, json={**body, "target_guest_character_id": bad}).status_code in (400, 404)
+    assert not fake_jobs.created
+    body["target_guest_character_id"] = guest
+    assert client.post(url, json=body).status_code == 202
+    assert fake_jobs.created[0]["payload"]["target_guest_character_id"] == guest
+    assert client.post(url, json={**body, "target_guest_character_id": guest + 1}).status_code == 409
