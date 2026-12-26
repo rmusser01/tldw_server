@@ -2048,7 +2048,10 @@ class ACPSessionsDB:
         )
         with self._get_conn() as conn:
             conn.execute(sql, params)
-            return self.get_agent_entry(agent_type)  # type: ignore[return-value]
+            entry = self.get_agent_entry(agent_type)
+            if entry is None:
+                raise RuntimeError(f"Agent registry entry {agent_type!r} missing after upsert")
+            return entry
 
     def delete_agent_entry(self, agent_type: str) -> bool:
         """Delete an agent entry. Returns True if a row was removed."""
