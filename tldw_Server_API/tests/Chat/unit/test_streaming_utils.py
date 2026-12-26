@@ -196,9 +196,9 @@ class TestStreamingResponseHandler:
 
         """Test activity timestamp update."""
         handler = StreamingResponseHandler("conv_123", "gpt-4")
+        handler.last_activity -= 1  # A sleep can be shorter than one Windows clock tick.
         initial_time = handler.last_activity
 
-        time.sleep(0.01)  # Small delay
         handler.update_activity()
 
         assert handler.last_activity > initial_time

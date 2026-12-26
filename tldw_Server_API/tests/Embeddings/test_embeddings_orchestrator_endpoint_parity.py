@@ -2960,32 +2960,26 @@ async def test_executor_explicit_fallback_owns_late_result_before_cancellation_e
         current_user=_user(),
         user_metadata=None,
     )
-    if termination == "timeout":
-        task = asyncio.create_task(
-            asyncio.wait_for(
-                executor.create(
-                    ["late result"],
-                    provider="openai",
-                    model="text-embedding-3-small",
-                    dimensions=None,
-                ),
-                timeout=0.01,
-            )
-        )
-    else:
-        task = asyncio.create_task(
-            executor.create(
+    deadline = asyncio.timeout(None)
+
+    async def create():
+        async with deadline:
+            return await executor.create(
                 ["late result"],
                 provider="openai",
                 model="text-embedding-3-small",
                 dimensions=None,
             )
-        )
+
+    task = asyncio.create_task(create())
 
     try:
-        await asyncio.wait_for(entered.wait(), timeout=1.0)
+        await asyncio.wait_for(entered.wait(), timeout=10.0)
         if termination == "cancel":
             task.cancel()
+        else:
+            # Expire only once the provider runs; a fixed short timeout can fire first.
+            deadline.reschedule(asyncio.get_running_loop().time())
         await asyncio.sleep(0.03)
         assert task.done() is False
         assert credentials.touch_last_used.await_count == 0

@@ -469,6 +469,27 @@ def test_feed_promotion_requires_current_schedule(scheduled_collections_monitor,
     assert "promoted" not in prefs["collections_schedule"]
 
 
+def test_edits_within_one_clock_tick_are_told_apart(scheduled_collections_monitor, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import Watchlists_DB
+
+    db, job = scheduled_collections_monitor
+    frozen = Watchlists_DB.datetime.utcnow()
+
+    class FrozenClock(Watchlists_DB.datetime):
+        """Windows clocks can stand still for 16 ms."""
+
+        @classmethod
+        def utcnow(cls):
+            return frozen
+
+    monkeypatch.setattr(Watchlists_DB, "datetime", FrozenClock)
+    observed = db.update_job(job.id, {"name": "Observed"})
+    db.update_job(job.id, {"schedule_expr": None})
+    with pytest.raises(Watchlists_DB.WatchlistJobChangedError):
+        db.update_job(job.id, {"schedule_expr": "0 9 * * *"}, expected_job=observed)
+    assert db.get_job(job.id).schedule_expr is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["concurrent-link", "watchlist-store"])
 async def test_schedule_clear_does_not_delete_before_winning_job_update(

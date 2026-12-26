@@ -250,8 +250,24 @@ def normalize_published_at(value: str | None) -> str | None:
     return parsed.astimezone(timezone.utc).isoformat()
 
 
+_last_utcnow = datetime.min.replace(tzinfo=timezone.utc)
+_last_utcnow_lock = threading.Lock()
+
+
 def _utcnow_iso() -> str:
-    return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+    """Return the current UTC time, never the same value twice in a row.
+
+    Writers compare ``updated_at`` to notice concurrent edits, and a Windows clock can
+    stand still for 16 ms. A clock set back by a second or more is followed as is.
+    """
+    # ponytail: per process; two processes writing in one tick would need a version column.
+    global _last_utcnow
+    with _last_utcnow_lock:
+        now = datetime.utcnow().replace(tzinfo=timezone.utc)
+        if timedelta(0) <= _last_utcnow - now < timedelta(seconds=1):
+            now = _last_utcnow + timedelta(microseconds=1)
+        _last_utcnow = now
+    return now.isoformat()
 
 
 class WatchlistJobChangedError(RuntimeError):
@@ -7914,7 +7930,7 @@ class WatchlistsDatabase:
             row = self.backend.execute(query, params, connection=conn).first
             if not row:
                 return False
-            now = datetime.now(timezone.utc)
+            now = datetime.fromisoformat(_utcnow_iso())
             if mode == "subscribe":
                 if row["state"] == "verified":
                     return True
