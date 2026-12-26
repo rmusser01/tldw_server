@@ -45,17 +45,16 @@ class _FakeValidationRunsRepo:
             return None
         return dict(self.run)
 
-    async def mark_running(self, run_id: str, *, job_id: str | None):
+    async def mark_running(self, run_id: str, *, job_id: str, attempt_key: str):
         self.running_calls.append((run_id, job_id))
-        updated = dict(self.run)
-        updated["status"] = "running"
-        updated["job_id"] = job_id
-        return updated
+        return True
 
     async def mark_complete(
         self,
         run_id: str,
         *,
+        job_id: str,
+        attempt_key: str,
         keys_checked: int,
         valid_count: int,
         invalid_count: int,
@@ -77,7 +76,7 @@ class _FakeValidationRunsRepo:
         updated["error_count"] = error_count
         return updated
 
-    async def mark_failed(self, run_id: str, *, error_message: str):
+    async def mark_failed(self, run_id: str, *, error_message: str, job_id: str, attempt_key: str):
         self.failed_calls.append((run_id, error_message))
         updated = dict(self.run)
         updated["status"] = "failed"
@@ -1010,9 +1009,9 @@ async def test_validation_job_sanitizes_repository_lifecycle_failures(
             test_provider_credentials_fn=unused_validator,
         )
 
-    assert repo.failed_calls == [
-        ("run-repository-failure", "provider_validation_failed")
-    ]
+    # A read or claim failure gives this worker no authority to fail someone else's run.
+    expected = [("run-repository-failure", "provider_validation_failed")]
+    assert repo.failed_calls == (expected if failure_method == "mark_complete" else [])
     assert exc_info.value.code == "provider_unavailable"
     assert exc_info.value.message == PROVIDER_STREAM_ERROR_MESSAGES["provider_unavailable"]
     assert exc_info.value.__cause__ is None
@@ -1048,7 +1047,9 @@ async def test_validation_job_sanitizes_failure_when_mark_failed_also_fails(
     ) -> list[validation_worker.ByokValidationCandidate]:
         raise RuntimeError(loader_sentinel)
 
-    async def fail_mark_failed(run_id: str, *, error_message: str) -> None:
+    async def fail_mark_failed(
+        run_id: str, *, error_message: str, job_id: str, attempt_key: str,
+    ) -> None:
         repo.failed_calls.append((run_id, error_message))
         raise RuntimeError(repository_sentinel)
 
