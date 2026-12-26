@@ -125,19 +125,28 @@ class RGSimpleMiddleware:
             env_path = os.getenv("RG_POLICY_PATH")
             if not env_path:
                 return
+            from pathlib import Path
+
+            from tldw_Server_API.app.core.config import resolve_repo_relative_path
+
+            resolved_env_path = str(Path(resolve_repo_relative_path(env_path)).resolve())
             loader = getattr(request.app.state, "rg_policy_loader", None)
             snap = None
             try:
                 snap = loader.get_snapshot() if loader else None
             except _RG_MIDDLEWARE_NONCRITICAL_EXCEPTIONS:
                 snap = None
-            current_path = str(getattr(snap, "source_path", "")) if snap else None
-            if (loader is None) or (snap is None) or (current_path and str(current_path) != str(env_path)):
+            current_raw = str(getattr(snap, "source_path", "")) if snap else ""
+            current_path = str(Path(resolve_repo_relative_path(current_raw)).resolve()) if current_raw else ""
+            if (loader is None) or (snap is None) or (current_path and current_path != resolved_env_path):
                 from .policy_loader import PolicyLoader, PolicyReloadConfig
                 # Respect reload flags from env for consistency
                 reload_enabled = (os.getenv("RG_POLICY_RELOAD_ENABLED", "true").lower() in {"1", "true", "yes"})
                 interval = int(os.getenv("RG_POLICY_RELOAD_INTERVAL_SEC", "10") or "10")
-                new_loader = PolicyLoader(env_path, PolicyReloadConfig(enabled=reload_enabled, interval_sec=interval))
+                new_loader = PolicyLoader(
+                    resolved_env_path,
+                    PolicyReloadConfig(enabled=reload_enabled, interval_sec=interval),
+                )
                 await new_loader.load_once()
                 request.app.state.rg_policy_loader = new_loader
                 request.app.state.rg_policy_store = "file"
@@ -166,6 +175,53 @@ class RGSimpleMiddleware:
         except _RG_MIDDLEWARE_NONCRITICAL_EXCEPTIONS:
             return None
         return None
+
+    async def _principal_entity_impl(self, request: Request) -> str | None:
+        """Resolve and cache validated principal identity, recording principal entity on request.state."""
+        from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+        settings = get_settings()
+        auth_header = request.headers.get("Authorization")
+        api_key = request.headers.get("X-API-KEY")
+        session = request.cookies.get(settings.SINGLE_USER_SESSION_COOKIE_NAME)
+        if not (auth_header or api_key is not None or session):
+            request.state._rg_principal_entity = None
+            return None
+        # Every credential the resolver may read is in the key, plus the client IP because
+        # validation is IP-gated (per-key allowed_ips); raw values are never stored. AuthNZ
+        # derives its own client IP for that gate, which can differ from RG's (TASK-13144).
+        from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
+
+        client_ip = str(getattr(request.state, "rg_client_ip", "") or "")
+        try:
+            authnz_ip = resolve_client_ip(request, settings) or ""
+        except _RG_MIDDLEWARE_NONCRITICAL_EXCEPTIONS:
+            authnz_ip = ""
+        creds = (
+            ("ip", client_ip),
+            ("authnz-ip", authnz_ip),
+            ("bearer", auth_header),
+            ("x-api-key", api_key),
+            ("session-cookie", session),
+        )
+        key = hashlib.sha256("\0".join(f"{kind}\0{value}" for kind, value in creds if value is not None).encode()).hexdigest()
+        now = time.monotonic()
+        hit = self._identity_cache.get(key)
+        if hit is not None and hit[0] > now:
+            self._identity_cache.move_to_end(key)
+            identity = hit[1]
+            request.state._rg_principal_entity = identity.entity if identity is not None else None
+            return self._charge_entity(request, identity)
+        identity = await self._resolve_principal_entity(request, settings, auth_header or "", client_ip, now)
+        if identity is _BUDGET_SPENT:
+            request.state._rg_principal_entity = None
+            return None  # budget spent: charge the IP and cache nothing
+        self._identity_cache[key] = (now + (_IDENTITY_TTL_SEC if identity else _IDENTITY_NEGATIVE_TTL_SEC), identity)
+        self._identity_cache.move_to_end(key)
+        while len(self._identity_cache) > _IDENTITY_CACHE_MAX:
+            self._identity_cache.popitem(last=False)
+        request.state._rg_principal_entity = identity.entity if identity is not None else None
+        return self._charge_entity(request, identity)
 
     async def _principal_entity(self, request: Request) -> str | None:
         """Charge the validated principal. Invalid or absent credentials charge the IP.
@@ -197,45 +253,7 @@ class RGSimpleMiddleware:
           (cached with it) can name a tenant, so anonymous and invalid callers rotating
           the header still share the IP bucket (TASK-13402).
         """
-        from tldw_Server_API.app.core.AuthNZ.settings import get_settings
-
-        settings = get_settings()
-        auth_header = request.headers.get("Authorization")
-        api_key = request.headers.get("X-API-KEY")
-        session = request.cookies.get(settings.SINGLE_USER_SESSION_COOKIE_NAME)
-        if not (auth_header or api_key is not None or session):
-            return None
-        # Every credential the resolver may read is in the key, plus the client IP because
-        # validation is IP-gated (per-key allowed_ips); raw values are never stored. AuthNZ
-        # derives its own client IP for that gate, which can differ from RG's (TASK-13144).
-        from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
-
-        client_ip = str(getattr(request.state, "rg_client_ip", "") or "")
-        try:
-            authnz_ip = resolve_client_ip(request, settings) or ""
-        except _RG_MIDDLEWARE_NONCRITICAL_EXCEPTIONS:
-            authnz_ip = ""
-        creds = (
-            ("ip", client_ip),
-            ("authnz-ip", authnz_ip),
-            ("bearer", auth_header),
-            ("x-api-key", api_key),
-            ("session-cookie", session),
-        )
-        key = hashlib.sha256("\0".join(f"{kind}\0{value}" for kind, value in creds if value is not None).encode()).hexdigest()
-        now = time.monotonic()
-        hit = self._identity_cache.get(key)
-        if hit is not None and hit[0] > now:
-            self._identity_cache.move_to_end(key)
-            return self._charge_entity(request, hit[1])
-        identity = await self._resolve_principal_entity(request, settings, auth_header or "", client_ip, now)
-        if identity is _BUDGET_SPENT:
-            return None  # budget spent: charge the IP and cache nothing
-        self._identity_cache[key] = (now + (_IDENTITY_TTL_SEC if identity else _IDENTITY_NEGATIVE_TTL_SEC), identity)
-        self._identity_cache.move_to_end(key)
-        while len(self._identity_cache) > _IDENTITY_CACHE_MAX:
-            self._identity_cache.popitem(last=False)
-        return self._charge_entity(request, identity)
+        return await self._principal_entity_impl(request)
 
     def _charge_entity(self, request: Request, identity: _Identity | None) -> str | None:
         """The principal's tenant when tenant scoping is enabled and it has one, else its entity."""
@@ -354,9 +372,16 @@ class RGSimpleMiddleware:
         send: Send,
         *,
         charged: tuple[str, str] | None = None,
+        principal_entity: str | None = None,
+        tenant_entity: str | None = None,
     ) -> None:
         """Bind only the current application's governor for downstream HTTP work."""
-        context = GovernorContext(getattr(request.app.state, "rg_governor", None), charged)
+        context = GovernorContext(
+            getattr(request.app.state, "rg_governor", None),
+            charged,
+            principal_entity,
+            tenant_entity,
+        )
         token = request_governor.set(context)
         try:
             await self.app(request.scope, request.receive, send)
@@ -420,17 +445,33 @@ class RGSimpleMiddleware:
         # (tokens/streams/jobs/minutes/etc.) are enforced at endpoint level.
         bearer_only = ingress_path is not None
         entity = self._derive_entity(request, bearer_only=bearer_only)
+        principal_entity: str | None = None
+        tenant_entity: str | None = None
         if bearer_only:
             # Never consult the generic credential resolver, its cache, or preexisting auth state.
             token = select_bearer_jwt(request)
             if token is not None:
                 try:
-                    entity = self._charge_entity(request, _jwt_ingress_identity(token, bearer_only=True)) or entity
+                    jwt_ident = _jwt_ingress_identity(token, bearer_only=True)
+                    resolved_entity = self._charge_entity(request, jwt_ident)
+                    if resolved_entity:
+                        entity = resolved_entity
+                    if jwt_ident is not None:
+                        principal_entity = jwt_ident.entity
+                        if resolved_entity and resolved_entity.startswith("tenant:"):
+                            tenant_entity = resolved_entity
                 except Exception as exc:  # noqa: BLE001 - unrecognized bearer is charged to IP
                     logger.debug("RG ingress JWT identity failed: {}", type(exc).__name__)
         else:
             # The principal (or its tenant) when a credential validates, else the IP (TASK-13402).
-            entity = await self._principal_entity(request) or entity
+            resolved_charge = await self._principal_entity(request)
+            if resolved_charge:
+                entity = resolved_charge
+            resolved_principal = getattr(request.state, "_rg_principal_entity", None)
+            if isinstance(resolved_principal, str) and resolved_principal:
+                principal_entity = resolved_principal
+                if resolved_charge and resolved_charge.startswith("tenant:"):
+                    tenant_entity = resolved_charge
         # Never derive the op_id from a client header: a repeated op_id replays the
         # cached decision without charging, so a fixed X-Request-ID would bypass limits.
         op_id = str(uuid.uuid4())
@@ -448,7 +489,12 @@ class RGSimpleMiddleware:
             if self._effective_fail_mode(request, policy_id) == "fail_closed":
                 await self._enforcement_unavailable(scope, receive, send, policy_id=policy_id, reason="reserve_error")
                 return
-            await self._call_app(request, send)
+            await self._call_app(
+                request,
+                send,
+                principal_entity=principal_entity,
+                tenant_entity=tenant_entity,
+            )
             return
 
         if not decision.allowed:
@@ -625,7 +671,13 @@ class RGSimpleMiddleware:
             await send(message)
 
         try:
-            await self._call_app(request, _send_wrapped, charged=(policy_id, entity))
+            await self._call_app(
+                request,
+                _send_wrapped,
+                charged=(policy_id, entity),
+                principal_entity=principal_entity,
+                tenant_entity=tenant_entity,
+            )
         finally:
             try:
                 if handle_id:

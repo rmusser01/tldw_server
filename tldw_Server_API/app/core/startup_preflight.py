@@ -72,7 +72,9 @@ def check_ffmpeg_available() -> dict[str, Any]:
 
 def _database_directories() -> tuple[Path, ...]:
     """Resolve local content and AuthNZ storage independently, without opening a pool."""
-    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from urllib.parse import urlparse
+
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, _apply_single_user_fallback
     from tldw_Server_API.app.core.AuthNZ.settings import get_settings
     from tldw_Server_API.app.core.AuthNZ.startup_integrity import _resolve_authnz_sqlite_path
     from tldw_Server_API.app.core.config import config_without_storage_initialization, load_comprehensive_config
@@ -86,7 +88,18 @@ def _database_directories() -> tuple[Path, ...]:
         if content.backend_type == BackendType.SQLITE:
             roots.append(DatabasePaths.resolve_user_db_base_dir())
         settings = get_settings()
-        if DatabasePool(settings).backend_type == "sqlite":
+        effective_url = _apply_single_user_fallback(
+            settings.DATABASE_URL,
+            auth_mode=settings.AUTH_MODE,
+        )
+        parsed = urlparse(str(effective_url or ""))
+        parsed_scheme = (parsed.scheme or "").lower()
+        is_sqlite_url = (
+            not parsed_scheme
+            or parsed_scheme.startswith("sqlite")
+            or (parsed_scheme == "file" and not parsed.netloc)
+        )
+        if is_sqlite_url and DatabasePool(settings).backend_type == "sqlite":
             path = _resolve_authnz_sqlite_path(database_url=settings.DATABASE_URL, auth_mode=settings.AUTH_MODE)
             if path is not None and path.parent not in roots:
                 roots.append(path.parent)
@@ -121,13 +134,21 @@ def check_database_directories(base_dir: str | Path | None = None) -> dict[str, 
     roots = (Path(base_dir),) if base_dir is not None else _database_directories()
     failures = []
     for root in roots:
+        raw_path: str | None = None
         try:
             root.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=root, prefix=".preflight-") as probe:
+            with tempfile.NamedTemporaryFile(dir=root, prefix=".preflight-", delete=False) as probe:
+                raw_path = probe.name
                 probe.write(b"1")
                 probe.flush()
         except OSError as exc:
             failures.append(f"Cannot write to {root} ({type(exc).__name__})")
+        finally:
+            if raw_path is not None:
+                try:
+                    os.unlink(raw_path)
+                except OSError:
+                    pass
     return {
         "name": "database_directories",
         "status": "fail" if failures else "ok",

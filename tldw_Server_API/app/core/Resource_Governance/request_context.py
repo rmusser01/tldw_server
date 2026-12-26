@@ -9,10 +9,12 @@ from .governor import ResourceGovernor
 
 
 class GovernorContext(NamedTuple):
-    """The app governor and the (policy ID, entity) already charged at ingress."""
+    """The app governor, ingress charge, and validated principal/tenant entities."""
 
     governor: ResourceGovernor | None
     charged: tuple[str, str] | None
+    principal_entity: str | None = None
+    tenant_entity: str | None = None
 
 
 # None indicates a standalone caller. An unavailable HTTP governor must not

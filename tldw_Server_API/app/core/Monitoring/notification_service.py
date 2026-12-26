@@ -204,8 +204,15 @@ class NotificationService:
         self.smtp_host = os.getenv("MONITORING_NOTIFY_SMTP_HOST", (ncfg or {}).get("smtp_host", ""))
         raw_smtp_port = os.getenv("MONITORING_NOTIFY_SMTP_PORT", (ncfg or {}).get("smtp_port", "587"))
         self.smtp_port = self._coerce_int(raw_smtp_port, 587, "MONITORING_NOTIFY_SMTP_PORT")
+        raw_starttls: Any = os.getenv("MONITORING_NOTIFY_SMTP_STARTTLS")
+        if raw_starttls is None or (isinstance(raw_starttls, str) and not raw_starttls.strip()):
+            cfg_starttls = (ncfg or {}).get("smtp_starttls")
+            if isinstance(cfg_starttls, str) and not cfg_starttls.strip():
+                raw_starttls = None
+            else:
+                raw_starttls = cfg_starttls
         self.smtp_starttls = parse_bool(
-            os.getenv("MONITORING_NOTIFY_SMTP_STARTTLS", (ncfg or {}).get("smtp_starttls")),
+            raw_starttls,
             default=True,
             key="MONITORING_NOTIFY_SMTP_STARTTLS",
         )
