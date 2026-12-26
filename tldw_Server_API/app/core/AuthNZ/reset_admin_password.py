@@ -75,6 +75,11 @@ async def reset_user_password(
         pool = users_db.db_pool
         if pool is None:
             raise RuntimeError("User database pool is unavailable")
+        # Initialize TokenBlacklist before opening the write transaction so cold CLI runs
+        # do not perform DDL, Redis pings, or second DB connections while holding a write lock.
+        from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
+
+        await get_token_blacklist().initialize()
         new_hash = password_service.hash_password(new_password)
         async with pool.transaction() as connection:
             await replace_password_and_revoke_sessions(
