@@ -432,14 +432,16 @@ async def test_a_failed_replacement_also_rolls_back_a_callers_transaction(reproc
 async def test_overlapping_replacements_leave_only_the_last_claims(reprocessing):
     """SQLite allows one writer at a time; PostgreSQL has to make the second replacement wait."""
     await reprocessing.save("Old")
+    waiting_for_us = "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
     with reprocessing.db.transaction():
         _replace(reprocessing, "First")
         second = asyncio.create_task(reprocessing.save("Second"))
         for _ in range(600):
             await asyncio.sleep(0.05)
-            if reprocessing.db.execute_query("SELECT 1 FROM pg_locks WHERE NOT granted").fetchone():
+            if second.done() or reprocessing.db.execute_query(waiting_for_us).fetchone():
                 break
         else:
             pytest.fail("the second replacement never waited for the first")
+        assert not second.done()
     assert (await second)["claims_details"]["stored_in_db"] == 1
     assert reprocessing.active() == ["Second"]
