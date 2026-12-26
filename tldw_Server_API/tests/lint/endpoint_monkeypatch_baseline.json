@@ -137,7 +137,7 @@
   "api/v1/endpoints/prompt_studio/prompt_studio_optimization.py": {"monkeypatch": 15, "other": 0, "reason": null},
   "api/v1/endpoints/prompt_studio/prompt_studio_projects.py": {"monkeypatch": 1, "other": 0, "reason": null},
   "api/v1/endpoints/prompt_studio/prompt_studio_prompts.py": {"monkeypatch": 47, "other": 1, "reason": null},
-  "api/v1/endpoints/prompt_studio/prompt_studio_status.py": {"monkeypatch": 9, "other": 0, "reason": null},
+  "api/v1/endpoints/prompt_studio/prompt_studio_status.py": {"monkeypatch": 2, "other": 0, "reason": null},
   "api/v1/endpoints/prompt_studio/prompt_studio_test_cases.py": {"monkeypatch": 2, "other": 0, "reason": null},
   "api/v1/endpoints/prompt_studio/prompt_studio_websocket.py": {"monkeypatch": 23, "other": 4, "reason": null},
   "api/v1/endpoints/prompts.py": {"monkeypatch": 5, "other": 2, "reason": null},

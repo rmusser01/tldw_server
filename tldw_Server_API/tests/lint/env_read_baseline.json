@@ -214,11 +214,6 @@
     "import_time": 0,
     "reason": null
   },
-  "api/v1/endpoints/prompt_studio/prompt_studio_status.py": {
-    "reads": 2,
-    "import_time": 0,
-    "reason": null
-  },
   "api/v1/endpoints/prompt_studio/prompt_studio_websocket.py": {
     "reads": 1,
     "import_time": 0,
