@@ -1,12 +1,69 @@
-"""Registered PostgreSQL dictionary catalog schema and tenant verification."""
+"""SQLite dictionary upgrades and PostgreSQL catalog schema and tenant verification."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from sqlite3 import Connection
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 DICTIONARY_TABLES = ("chat_dictionaries", "dictionary_entries", "dictionary_transform_activity", "dictionary_version_history")
 _OWNER_DEFAULT = "NULLIF(current_setting('app.current_user_id', true), '')"
+
+
+_SQLITE_SCHEMA = "chat_dictionary_schema"
+_SQLITE_VERSION = 1
+
+
+def _sqlite_dictionary_current(conn: Connection) -> bool:
+    """Unmarked catalogs predate versioning. Never repair a newer writer's schema."""
+    row = conn.execute("SELECT version FROM db_schema_version WHERE schema_name = ?", (_SQLITE_SCHEMA,)).fetchone()
+    if row is None:
+        return False
+    if row["version"] != _SQLITE_VERSION:
+        from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
+
+        raise SchemaError(f"Unsupported dictionary schema version {row['version']}.")
+    return True
+
+
+@contextmanager
+def sqlite_dictionary_upgrade(db: CharactersRAGDB) -> Iterator[Connection | None]:
+    """Yield a writer only for the first opener, keeping DDL and the marker atomic."""
+    if _sqlite_dictionary_current(db.get_connection()):
+        yield None
+        return
+    with db.savepoint_transaction() as conn:
+        # BEGIN IMMEDIATE may have waited behind a different opener's upgrade.
+        if _sqlite_dictionary_current(conn):
+            yield None
+            return
+        yield conn
+        for row in conn.execute("SELECT id FROM chat_dictionaries"):
+            normalize_entry_order(conn, int(row["id"]))
+        conn.execute(
+            "INSERT INTO db_schema_version(schema_name, version) VALUES (?, ?)",
+            (_SQLITE_SCHEMA, _SQLITE_VERSION),
+        )
+
+
+def normalize_entry_order(conn: Any, dictionary_id: int) -> None:
+    """Compact only changed positions within one catalog, preserving legacy ID ties."""
+    conn.execute(
+        """
+        WITH ranked AS (
+            SELECT id, ROW_NUMBER() OVER (ORDER BY COALESCE(sort_order, id), id) AS position
+            FROM dictionary_entries WHERE dictionary_id = ?
+        )
+        UPDATE dictionary_entries AS entry SET sort_order = ranked.position
+        FROM ranked WHERE entry.id = ranked.id
+        AND (entry.sort_order IS NULL OR entry.sort_order <> ranked.position)
+        """,
+        (dictionary_id,),
+    )
 
 
 def dictionary_owner_predicates() -> dict[str, str]:
