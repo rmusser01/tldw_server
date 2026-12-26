@@ -281,39 +281,44 @@ def _normalize_manifest_shape(
     if not isinstance(manifest, dict):
         raise PersonaVisualManifestError("Manifest must be an object")
 
-    _check_animation_sequences(manifest.get("animations", {}))
-    normalized = deepcopy(manifest)
-    if ARTWORK_MANIFEST_KEY in normalized:
+    artwork_record = None
+    has_artwork = ARTWORK_MANIFEST_KEY in manifest
+    if has_artwork:
         try:
-            normalized[ARTWORK_MANIFEST_KEY] = validate_artwork_record(normalized[ARTWORK_MANIFEST_KEY])
+            artwork_record = validate_artwork_record(manifest[ARTWORK_MANIFEST_KEY])
         except ValueError as exc:
             raise PersonaVisualManifestError("artwork_attribution_invalid") from exc
-    renderer_type = normalized.get("renderer_type")
+    renderer_type = manifest.get("renderer_type")
     renderer_type_for_error = _format_renderer_type_for_error(renderer_type)
     capability = get_persona_visual_renderer_capability(str(renderer_type or ""))
     if capability is None or not capability.can_validate:
         raise PersonaVisualManifestError(f"unsupported renderer_type: {renderer_type_for_error}")
     if require_activatable and not capability.can_activate:
         raise PersonaVisualManifestError(f"unsupported renderer_type for activation: {renderer_type_for_error}")
-    if normalized.get("manifest_version") not in capability.manifest_versions:
+    if manifest.get("manifest_version") not in capability.manifest_versions:
         raise PersonaVisualManifestError(
             "manifest_version must be one of " f"{', '.join(str(version) for version in capability.manifest_versions)}"
         )
 
-    states = normalized.setdefault("states", {})
-    animations = normalized.setdefault("animations", {})
-    fallbacks = normalized.setdefault("fallbacks", {})
-    authored_triggers = normalized.setdefault("authored_triggers", [])
-    state_catalog = normalized.setdefault("state_catalog", {})
-
-    if not isinstance(states, dict):
+    if "states" in manifest and not isinstance(manifest["states"], dict):
         raise PersonaVisualManifestError("states must be an object")
-    if not isinstance(fallbacks, dict):
+    if "fallbacks" in manifest and not isinstance(manifest["fallbacks"], dict):
         raise PersonaVisualManifestError("fallbacks must be an object")
-    if not isinstance(authored_triggers, list):
+    if "authored_triggers" in manifest and not isinstance(manifest["authored_triggers"], list):
         raise PersonaVisualManifestError("authored_triggers must be a list")
-    if not isinstance(state_catalog, dict):
+    if "state_catalog" in manifest and not isinstance(manifest["state_catalog"], dict):
         raise PersonaVisualManifestError("state_catalog must be an object")
+
+    _check_animation_sequences(manifest.get("animations", {}))
+    normalized = deepcopy(manifest)
+    if has_artwork:
+        normalized[ARTWORK_MANIFEST_KEY] = artwork_record
+
+    normalized.setdefault("states", {})
+    animations = normalized.setdefault("animations", {})
+    normalized.setdefault("fallbacks", {})
+    normalized.setdefault("authored_triggers", [])
+    state_catalog = normalized.setdefault("state_catalog", {})
 
     for animation in animations.values():
         if animation.get("frames") is None:

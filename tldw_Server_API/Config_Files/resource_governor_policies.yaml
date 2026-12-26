@@ -287,6 +287,7 @@ route_map:
     llamacpp: core.default
     mcp-catalogs-scope: mcp.default
     resource-governor: core.default
+    vn-capabilities: core.default
   by_path:
     "/health": health.default
     "/metrics": core.default
@@ -381,6 +382,7 @@ route_map:
     "/api/v1/quizzes*": quizzes.default
     "/api/v1/chunking*": core.default
     "/api/v1/resource-governor*": core.default
+    "/api/v1/vn/vn-capabilities": core.default
 
 # Observability note: Do not include entity label in metrics by default.
 # Use RG_METRICS_ENTITY_LABEL=true to enable hashed entity label if necessary.

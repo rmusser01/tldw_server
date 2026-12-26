@@ -8,7 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from tldw_Server_API.app.core.Persona import visual_starter_catalog, visual_starter_fixtures
+from tldw_Server_API.app.core.Persona import (
+    visual_generation_recipes,
+    visual_starter_catalog,
+    visual_starter_fixtures,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -104,3 +108,40 @@ def test_default_slice_and_concurrent_lookup_share_only_the_selected_pack(cold_c
     assert all(data == packs[-1].assets[0].content for data, _ in results)
     assert packs[-1:] == (packs[-1],)
     assert list(reads.values()) == [1]
+
+
+def test_cold_recipe_lookup_reads_only_requested_starter_and_custom_valid_fixture_stays_isolated(
+    cold_catalog, monkeypatch
+):
+    fixtures, catalog, reads = cold_catalog
+
+    spec = importlib.util.spec_from_file_location(
+        visual_generation_recipes.__name__,
+        visual_generation_recipes.__file__,
+    )
+    recipes_mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, recipes_mod)
+    spec.loader.exec_module(recipes_mod)
+
+    # Cold lookup via visual_generation_recipes._starter_by_id loads ONLY the requested starter pack.
+    starter = recipes_mod._starter_by_id(
+        fixtures.LEGACY_PERSONA_VISUAL_STARTER_PACK_ID,
+        starter_packs=fixtures.DEFAULT_PERSONA_VISUAL_STARTER_PACKS,
+    )
+    assert starter.id == fixtures.DEFAULT_PERSONA_VISUAL_STARTER_PACK_ID
+    assert reads
+    assert all(path.parent.parent.name == starter.id and count == 1 for path, count in reads.items())
+
+    # Valid custom fixture with a different title does not pollute default catalog cache and vice versa.
+    base_pack = fixtures.DEFAULT_PERSONA_VISUAL_STARTER_PACKS[0]
+    custom_valid = replace(base_pack, title="Custom Isolated Starter")
+    custom_service = catalog.PersonaVisualStarterCatalogService(None, starter_packs=(custom_valid,))
+    default_service = catalog.PersonaVisualStarterCatalogService(None)
+
+    custom_list = custom_service.list_starter_packs()
+    default_list = default_service.list_starter_packs()
+    assert len(custom_list) == 1
+    assert custom_list[0]["title"] == "Custom Isolated Starter"
+    assert next(p for p in default_list if p["id"] == base_pack.id)["title"] == base_pack.title
+    # Re-reading custom still reflects custom title (not overwritten by default cache).
+    assert custom_service.get_starter_pack(base_pack.id)["title"] == "Custom Isolated Starter"

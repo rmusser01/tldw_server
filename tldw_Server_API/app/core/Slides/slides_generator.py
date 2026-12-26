@@ -124,14 +124,12 @@ def _positive_int_setting(name: str, default: int) -> int:
 
 
 def source_limits(max_tokens: int | None, max_chars: int | None) -> tuple[int, int]:
-    """Resolve request overrides and generation defaults for source admission."""
+    """Resolve request overrides bounded by configured server generation limits."""
+    server_max_tokens = _positive_int_setting("SLIDES_MAX_SOURCE_TOKENS", DEFAULT_MAX_SOURCE_TOKENS)
+    server_max_chars = _positive_int_setting("SLIDES_MAX_SOURCE_CHARS", DEFAULT_MAX_SOURCE_CHARS)
     return (
-        max_tokens
-        if max_tokens is not None
-        else _positive_int_setting("SLIDES_MAX_SOURCE_TOKENS", DEFAULT_MAX_SOURCE_TOKENS),
-        max_chars
-        if max_chars is not None
-        else _positive_int_setting("SLIDES_MAX_SOURCE_CHARS", DEFAULT_MAX_SOURCE_CHARS),
+        min(max_tokens, server_max_tokens) if max_tokens is not None else server_max_tokens,
+        min(max_chars, server_max_chars) if max_chars is not None else server_max_chars,
     )
 
 

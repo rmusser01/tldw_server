@@ -15,8 +15,8 @@ router = APIRouter(prefix="/vn-capabilities", tags=["vn-capabilities"])
 @router.get("", response_model=VNCapabilitiesResponse, operation_id="get_vn_capabilities")
 async def get_vn_capabilities(request: Request, db_pool: DatabasePool = Depends(get_db_pool)) -> VNCapabilitiesResponse:
     """Return route-aware capability metadata for VN clients."""
-    store = await VNPolicyProfileStore.for_pool(db_pool)
-    policy, generation = await store.list_visible_profile_summaries()
+    store = await VNPolicyProfileStore.for_pool(db_pool, initialize=False)
+    policy, generation = await store.get_visible_profile_summaries_cached()
     return VNCapabilitiesResponse.model_validate(
         build_vn_capabilities(request.app.routes, policy_profiles=policy, generation_profiles=generation)
     )
