@@ -33,6 +33,7 @@ except ImportError:  # Fallback for v1
 
 from loguru import logger
 from mcp_unified.interfaces.path_scope import PathScopeCandidate
+from mcp_unified.jsonrpc_limits import jsonrpc_batch_limit_error
 from mcp_unified.tool_use_reporting.models import ToolUseEvent, ToolUseStatus
 
 from ..exception_types import PromptCatalogError
@@ -1269,8 +1270,14 @@ class MCPProtocol:
                     "Invalid request: empty batch",
                     None,
                 )
+            if error := jsonrpc_batch_limit_error(len(request)):
+                return self._error_response(ErrorCode.INVALID_REQUEST, error, None)
             responses: list[MCPResponse] = []
             for item in request:
+                if isinstance(item, list):
+                    # A batch member must be one request, never another dispatch loop.
+                    responses.append(self._error_response(ErrorCode.INVALID_REQUEST, "Invalid request", None))
+                    continue
                 try:
                     resp = await self.process_request(item, context)
                     # Notifications return None; do not include in batch response
