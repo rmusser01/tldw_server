@@ -127,8 +127,14 @@ async def augment_passages(rcfg: RagRunConfig, state: "PipelineState") -> None:
                         looks_table = (chunk_type == "table") or (text.count("|") >= 3) or ("\t" in text)
                         if looks_table or numbers >= 6:
                             score_val = float(getattr(d, "score", 0.0) or 0.0)
-                            # modest boost within [0,1]
-                            d.score = min(1.0, score_val * 1.1 + 0.02)
+                            # Modest boost within [0,1] for bounded similarity scores,
+                            # while boosting unbounded inner-product scores monotonically.
+                            if score_val > 1.0:
+                                d.score = score_val * 1.1 + 0.02
+                            elif score_val < 0.0:
+                                d.score = score_val + abs(score_val) * 0.1 + 0.02
+                            else:
+                                d.score = min(1.0, score_val * 1.1 + 0.02)
                             md["numeric_table_boost"] = True
                             d.metadata = md
                             affected += 1

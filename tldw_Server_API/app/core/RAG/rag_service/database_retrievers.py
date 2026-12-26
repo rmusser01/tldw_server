@@ -2691,7 +2691,7 @@ class MediaDBRetriever(BaseRetriever):
                     )
                     if d_id not in doc_map:
                         doc_map[d_id] = d
-                    prev = best_score.get(d_id, 0.0)
+                    prev = best_score.get(d_id, float("-inf"))
                     if d.score > prev:
                         best_score[d_id] = d.score
                         doc_map[d_id].score = d.score
@@ -2702,9 +2702,9 @@ class MediaDBRetriever(BaseRetriever):
 
                 # Add/adjust HYDE
                 for r in hyde_results:
-                    adj = min(1.0, r.score + hyde_weight)
+                    adj = r.score + hyde_weight if r.score > 1.0 else min(1.0, r.score + hyde_weight)
                     d_id = r.metadata.get("media_id", r.id)
-                    prev = best_score.get(d_id, 0.0)
+                    prev = best_score.get(d_id, float("-inf"))
                     if adj > prev:
                         best_score[d_id] = adj
                         if d_id in doc_map:
@@ -2748,7 +2748,7 @@ class MediaDBRetriever(BaseRetriever):
             hyde_by_parent: dict[str, tuple[float, Any]] = {}
             for r in hyde_results:
                 parent = str(r.metadata.get("parent_chunk_id") or r.id)
-                sc = min(1.0, float(r.score) + hyde_weight)
+                sc = float(r.score) + hyde_weight if float(r.score) > 1.0 else min(1.0, float(r.score) + hyde_weight)
                 if parent not in hyde_by_parent or sc > hyde_by_parent[parent][0]:
                     hyde_by_parent[parent] = (sc, r)
 
@@ -2758,8 +2758,8 @@ class MediaDBRetriever(BaseRetriever):
             for ck in chunk_keys:
                 base_tuple = base_by_parent.get(ck)
                 hyde_tuple = hyde_by_parent.get(ck)
-                base_sc = base_tuple[0] if base_tuple else 0.0
-                hyde_sc = hyde_tuple[0] if hyde_tuple else 0.0
+                base_sc = base_tuple[0] if base_tuple else float("-inf")
+                hyde_sc = hyde_tuple[0] if hyde_tuple else float("-inf")
                 best_sc = max(base_sc, hyde_sc)
                 # Prefer base result's metadata/content when present; else use HYDE
                 src = base_tuple[1] if base_tuple else (hyde_tuple[1] if hyde_tuple else None)

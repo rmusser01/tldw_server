@@ -1020,28 +1020,35 @@ class UnifiedFeedbackSystem:
         """
         saved = False
         try:
-            try:
-                saved = await asyncio.to_thread(
-                    _persist_implicit_event,
-                    user_id,
-                    event_type=event_type,
-                    doc_id=doc_id,
-                    corpus=corpus,
-                    impression=impression or [],
-                    chunk_ids=chunk_ids,
-                    rank=rank,
-                    session_id=session_id,
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    dwell_ms=dwell_ms,
-                    query=query,
-                )
-            except ValueError:
-                logger.debug("Personalization store update skipped")
-            except (AttributeError, OSError, RuntimeError, TypeError):
-                logger.debug("Personalization store update failed")
+            saved = await asyncio.to_thread(
+                _persist_implicit_event,
+                user_id,
+                event_type=event_type,
+                doc_id=doc_id,
+                corpus=corpus,
+                impression=impression or [],
+                chunk_ids=chunk_ids,
+                rank=rank,
+                session_id=session_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                dwell_ms=dwell_ms,
+                query=query,
+            )
+        except ValueError:
+            # Invalid caller input (e.g., invalid user_id) is a 400 validation error,
+            # not a retryable 503 persistence outage.
+            raise
+        except (BackendDatabaseError, AttributeError, OSError, RuntimeError, TypeError):
+            logger.debug("Personalization store update failed")
+            saved = False
 
-            # Emit anonymized analytics
+        if not saved:
+            raise PersonalizationPersistenceError("Could not save personalization feedback")
+
+        # Emit anonymized analytics only after personalization persistence succeeds
+        # so retried 503 requests do not emit duplicate analytics events.
+        try:
             if self.enable_analytics and self.analytics:
                 def _hash_identifier(value: Optional[str]) -> Optional[str]:
                     if not value:
@@ -1078,9 +1085,7 @@ class UnifiedFeedbackSystem:
                 )
                 await self.analytics.record_event(evt)
         except (BackendDatabaseError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
-            logger.debug("Implicit interaction recording failed")
-        if not saved:
-            raise PersonalizationPersistenceError("Could not save personalization feedback")
+            logger.debug("Implicit interaction analytics recording failed")
 
     async def record_search(
         self,
