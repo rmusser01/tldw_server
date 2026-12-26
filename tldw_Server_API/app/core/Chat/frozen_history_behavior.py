@@ -112,11 +112,8 @@ def resolve_frozen_child_behavior(
         return None
 
     snapshot = bundle.get("behavior_snapshot")
-    participants = (
-        snapshot.get("participants")
-        if isinstance(snapshot, Mapping) and isinstance(snapshot.get("participants"), list)
-        else []
-    )
+    entries = snapshot.get("participants") if isinstance(snapshot, Mapping) else None
+    participants = entries if isinstance(entries, list) else []
     target_pid = str(binding.get("primary_participant_id") or "")
 
     def _participant_id(entry: Mapping[str, Any]) -> str:
@@ -133,9 +130,9 @@ def resolve_frozen_child_behavior(
         ),
         participants[0] if participants and isinstance(participants[0], Mapping) else {},
     )
-    identity = primary.get("identity") if isinstance(primary.get("identity"), Mapping) else {}
-    prompt = primary.get("prompt") if isinstance(primary.get("prompt"), Mapping) else {}
-    source = primary.get("source") if isinstance(primary.get("source"), Mapping) else {}
+    identity = value if isinstance(value := primary.get("identity"), Mapping) else {}
+    prompt = value if isinstance(value := primary.get("prompt"), Mapping) else {}
+    source = value if isinstance(value := primary.get("source"), Mapping) else {}
     return {
         "mode": "snapshot_v1",
         "assistant_id": binding.get("assistant_id"),

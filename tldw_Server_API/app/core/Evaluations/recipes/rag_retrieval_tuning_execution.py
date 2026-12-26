@@ -89,7 +89,7 @@ def plan_candidate_indexes(
 
 def effective_search_mode(config: Mapping[str, Any]) -> str:
     """Return the stage(s) with positive weight in this candidate."""
-    mode = config.get("search_mode", "hybrid")
+    mode: str = config.get("search_mode", "hybrid")
     if mode == "hybrid":
         weight = config.get("hybrid_alpha", 0.7)
         if weight == 0:

@@ -58,6 +58,7 @@ def _backfill_project(db: Any, conn: Any, project_id: int) -> None:
     updates = []
     for prompt_id in prompts:
         current = prompt_id
+        outcome: tuple[str | None, str | None]
         path: set[int] = set()
         while current not in resolved:
             if current in path:
@@ -99,7 +100,7 @@ def backfill_lineage(db: Any) -> None:
     """Migrate pending components after repairing legacy public identifiers."""
     tenant = getattr(db, "tenant_user_id", None)
     query = "SELECT DISTINCT project_id FROM prompt_studio_prompts WHERE family_uuid IS NULL AND lineage_error IS NULL"
-    params = ()
+    params: tuple[str, ...] = ()
     if tenant is not None:
         query += " AND project_id IN (SELECT id FROM prompt_studio_projects WHERE user_id = ?)"
         params = (str(tenant),)

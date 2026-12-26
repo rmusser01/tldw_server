@@ -1208,65 +1208,57 @@ async def test_arxiv_download_adapter_uses_central_http_client_for_pdf_url(monke
         search as search_module,
     )
 
-    calls: list[dict[str, object]] = []
+    import httpx
 
-    class _FakeResponse:
-        content = b"%PDF-1.7\ncentral"
-        status_code = 200
+    url = "https://8.8.8.8/paper.pdf"
+    body = b"%PDF-1.7\ncentral\n%%EOF"
+    calls = []
 
-        def raise_for_status(self) -> None:
-            return None
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=body)
 
-    async def _fake_afetch(**kwargs):
-        calls.append(dict(kwargs))
-        return _FakeResponse()
-
-    monkeypatch.setattr(search_module, "afetch", _fake_afetch, raising=False)
+    client = search_module.create_async_client(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(search_module, "create_async_client", lambda **kwargs: client)
+    monkeypatch.setenv("WORKFLOWS_EGRESS_ALLOWLIST", "8.8.8.8")
     monkeypatch.setattr(search_module, "_resolve_artifacts_dir", lambda _step_run_id: tmp_path)
 
-    result = await run_arxiv_download_adapter(
-        {"pdf_url": "http://127.0.0.1:65535/paper.pdf"},
-        {"step_run_id": "arxiv-pdf-egress-test"},
-    )
+    result = await run_arxiv_download_adapter({"pdf_url": url}, {"step_run_id": "arxiv-pdf-egress-test"})
 
     assert result["downloaded"] is True
-    assert Path(result["pdf_path"]).read_bytes() == _FakeResponse.content
+    assert Path(result["pdf_path"]).read_bytes() == body
     assert len(calls) == 1
-    assert calls[0]["method"] == "GET"
-    assert calls[0]["url"] == "http://127.0.0.1:65535/paper.pdf"
-    assert calls[0]["allow_redirects"] is True
-    assert calls[0]["timeout"] == 60
-    assert getattr(calls[0]["client"], "_trust_env", None) is False
+    assert calls[0].method == "GET"
+    assert str(calls[0].url) == url
+    assert calls[0].extensions["timeout"]["read"] == 60
+    assert client.is_closed
+    assert client.trust_env is False
 
 
 @pytest.mark.asyncio
 async def test_arxiv_download_adapter_private_pdf_url_denied_by_central_policy(monkeypatch, tmp_path):
     """Private direct PDF URLs should fail through central egress before network I/O."""
+    import httpx
+
+    from tldw_Server_API.app.core.Workflows.adapters.research import search as search_module
+
     monkeypatch.setenv("TEST_MODE", "0")
     monkeypatch.setenv("TLDW_TEST_MODE", "0")
-
-    from tldw_Server_API.app.core.exceptions import EgressPolicyError
-    from tldw_Server_API.app.core.Workflows.adapters.research import (
-        run_arxiv_download_adapter,
-        search as search_module,
-    )
-
-    calls: list[str] = []
-
-    async def _fake_afetch(**kwargs):
-        calls.append(str(kwargs["url"]))
-        raise EgressPolicyError("private_network")
-
-    monkeypatch.setattr(search_module, "afetch", _fake_afetch, raising=False)
+    monkeypatch.setenv("WORKFLOWS_EGRESS_BLOCK_PRIVATE", "1")
+    monkeypatch.setenv("WORKFLOWS_EGRESS_ALLOWLIST", "127.0.0.1")
+    calls = []
+    client = search_module.create_async_client(transport=httpx.MockTransport(calls.append))
+    monkeypatch.setattr(search_module, "create_async_client", lambda **kwargs: client)
     monkeypatch.setattr(search_module, "_resolve_artifacts_dir", lambda _step_run_id: tmp_path)
 
-    result = await run_arxiv_download_adapter(
-        {"pdf_url": "http://127.0.0.1:65535/paper.pdf"},
+    result = await search_module.run_arxiv_download_adapter(
+        {"pdf_url": "http://127.0.0.1/paper.pdf"},
         {"step_run_id": "arxiv-private-pdf-egress-test"},
     )
 
     assert result == {"error": "arXiv download failed", "downloaded": False}
-    assert calls == ["http://127.0.0.1:65535/paper.pdf"]
+    assert not calls
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.asyncio

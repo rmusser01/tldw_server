@@ -3,6 +3,12 @@ repos:
     rev: v4.6.0
     hooks:
       - id: check-yaml
+        exclude: ^Dockerfiles/docker-compose\.proxy(-nginx)?\.yml$
+      - id: check-yaml
+        name: Check YAML syntax for Compose overlays with !reset
+        # Parse tags without constructing values. Profile tests check the actual Compose merge.
+        files: ^Dockerfiles/docker-compose\.proxy(-nginx)?\.yml$
+        args: [--unsafe]
       - id: check-toml
       - id: end-of-file-fixer
         # ESLint writes this file without a final newline on every --suppress-all/--prune-suppressions.

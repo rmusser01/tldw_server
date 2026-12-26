@@ -39,7 +39,9 @@ class _SQLiteTxConnWithPoolHelperTraps:
         self.execute_calls.append((str(query), params))
         if "count(*)" in q:
             return _CursorStub(row=(1,))
-        if "ifnull(bytes_in_total,0)" in q:
+        if "pragma_table_info" in q:
+            return _CursorStub(rows=[("bytes_in_total",)])
+        if "coalesce(u.bytes_in_total,0)" in q:
             return _CursorStub(
                 rows=[
                     {
@@ -69,7 +71,9 @@ class _SQLiteTxConnTopWithPoolHelperTraps:
     async def execute(self, query: str, params: Any) -> _CursorStub:
         q = str(query).lower()
         self.execute_calls.append((str(query), params))
-        if "sum(requests)" in q and "ifnull(sum(bytes_in_total),0)" in q:
+        if "pragma_table_info" in q:
+            return _CursorStub(rows=[("bytes_in_total",)])
+        if "sum(u.requests)" in q and "coalesce(sum(u.bytes_in_total),0)" in q:
             return _CursorStub(
                 rows=[
                     {
@@ -106,6 +110,8 @@ class _PostgresTxConnWithSqliteTrap:
         self.fetch_calls.append((str(query), tuple(args)))
         if "?" in str(query):
             raise AssertionError("postgres path should not use sqlite placeholders")
+        if "pg_catalog.pg_attribute" in query:
+            return [{"name": "bytes_in_total"}]
         return [
             {
                 "user_id": 11,
@@ -126,8 +132,8 @@ class _PostgresSummaryFallbackConn:
 
     async def fetch(self, query: str, *args: Any) -> list[dict[str, Any]]:
         self.fetch_calls.append((str(query), tuple(args)))
-        if len(self.fetch_calls) == 1:
-            raise RuntimeError("cache columns missing")
+        if "pg_catalog.pg_attribute" in query:
+            return [{"name": "prompt_tokens"}, {"name": "estimated"}]
         return [
             {
                 "group_value": "openai",

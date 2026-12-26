@@ -44,6 +44,10 @@ VN_Assets manages visual novel asset packs, asset-slot state, generated asset jo
 - `app/core/VN_Play/` and `app/core/VN_Scripts/` use VN asset readiness and manifests for runtime setup.
 - `app/core/Image_Generation/` and generated-file storage helpers supply provider output and file persistence.
 
+## Lazy depth generation
+
+Approving a background schedules only visible depth slots that depend on its slot. An approved companion covers its own parent item. A queued, enqueued or processing batch covers the selected slots, or the full pack when the selection is absent or null. The repository checks these conditions together and returns candidate IDs in slot order. Implicit jobs use the same admission and queue paths as explicit generation without building a pack-wide status response.
+
 ## Interrupted storage operations
 
 Retry an upload or confirmed cleanup with the same key, payload and owner. The receipt returns a retryable 409 during the two-minute lease, then allows one retry to take over. Each metadata checkpoint renews the lease. Completed requests replay the original response. Different payloads still conflict.

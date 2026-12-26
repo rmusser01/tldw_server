@@ -5,10 +5,36 @@ import pytest
 from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings import (
     build_character_exemplar_collection_name,
     delete_character_exemplar_embeddings,
+    run_exemplar_worker,
     score_exemplars_with_embeddings,
     score_exemplars_with_vector_index,
     upsert_character_exemplar_embeddings,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
+    chacha_operation,
+    current_operation_is_open,
+    outside_chacha_operation,
+)
+
+
+@pytest.mark.unit
+async def test_exemplar_worker_owns_an_operation_without_middleware() -> None:
+    with outside_chacha_operation():
+        assert await run_exemplar_worker(current_operation_is_open)
+        assert not current_operation_is_open()
+
+
+@pytest.mark.unit
+async def test_exemplar_worker_joins_request_operation_and_propagates_errors() -> None:
+    def fail() -> None:
+        with chacha_operation() as operation:
+            assert operation is owner
+            raise ValueError("invalid selection")
+
+    with chacha_operation(independent=True) as owner:
+        with pytest.raises(ValueError, match="invalid selection"):
+            await run_exemplar_worker(fail)
+        assert current_operation_is_open()
 
 
 @pytest.mark.unit
@@ -87,8 +113,11 @@ def test_score_exemplars_with_embeddings_uses_vector_scores_when_complete():
     def _vector_scores(**kwargs):  # noqa: ARG001
         return {"e1": 0.95, "e2": 0.25}
 
-    def _unexpected_embeddings(*args, **kwargs):  # noqa: ARG001
-        raise AssertionError("Embedding fallback should not execute when vector scores cover all candidates")
+    fallback_requests = []
+
+    def _unexpected_embeddings(texts, *args, **kwargs):
+        fallback_requests.append(texts)
+        return []
 
     scores = score_exemplars_with_embeddings(
         user_turn="query text",
@@ -101,6 +130,7 @@ def test_score_exemplars_with_embeddings_uses_vector_scores_when_complete():
     )
 
     assert scores == {"e1": 0.95, "e2": 0.25}
+    assert fallback_requests == []  # nosec B101
 
 
 @pytest.mark.unit
@@ -114,10 +144,9 @@ def test_score_exemplars_with_embeddings_merges_vector_and_embedding_scores():
         return {"e1": 0.8}
 
     def _fake_embeddings_batch(texts, config, model_id_override):  # noqa: ARG001
-        assert len(texts) == 3
+        assert texts == ["query text", "second"]
         return [
             [1.0, 0.0],  # query
-            [0.0, 1.0],  # e1 - ignored because vector score already present
             [1.0, 0.0],  # e2 -> normalized cosine 1.0
         ]
 
@@ -243,3 +272,56 @@ def test_upsert_character_exemplar_embeddings_handles_nonfatal_base_exception(mo
     )
 
     assert count == 0
+
+
+@pytest.mark.unit
+def test_fallback_aligns_only_missing_distinct_ids_in_candidate_order() -> None:
+    requests = []
+
+    def embed(texts: list[str], config: dict, model_id: str | None) -> list[list[float]]:
+        requests.append(texts)
+        return [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [1.0, 0.0]]
+
+    scores = score_exemplars_with_embeddings(
+        "query",
+        [
+            {"id": "a", "text": "first"},
+            {"id": "b", "text": "hit"},
+            {"id": "c", "text": "third"},
+            {"id": " d ", "text": "other hit"},
+            {"id": "a", "text": "duplicate"},
+            {"id": "e", "text": "last"},
+            {"id": "bad", "text": " "},
+        ],
+        user_id="1",
+        character_id=7,
+        vector_score_fn=lambda **kwargs: {"unknown": 1.0, "c": "invalid", " b ": 0.0, "d": 0.91, "e": float("nan")},
+        create_embeddings_fn=embed,
+        embedding_config={},
+    )
+    assert requests == [["query", "first", "third", "last"]]  # nosec B101
+    assert scores == {"a": 0.0, "b": 0.0, "c": 0.5, "d": 0.91, "e": 1.0}  # nosec B101
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fallback", ["exception", "empty", "query_only", "invalid_query"])
+def test_fallback_failure_retains_index_hits(fallback: str) -> None:
+    def embed(texts: list[str], config: dict, model_id: str | None) -> list[list[float]]:
+        if fallback == "exception":
+            raise RuntimeError("provider unavailable")
+        if fallback == "empty":
+            return []
+        if fallback == "query_only":
+            return [[1.0]]
+        return [[], [1.0]]
+
+    scores = score_exemplars_with_embeddings(
+        "query",
+        [{"id": "a", "text": "hit"}, {"id": "b", "text": "missing"}],
+        user_id="1",
+        character_id=7,
+        vector_score_fn=lambda **kwargs: {"a": 0.86},
+        create_embeddings_fn=embed,
+        embedding_config={},
+    )
+    assert scores == {"a": 0.86}  # nosec B101

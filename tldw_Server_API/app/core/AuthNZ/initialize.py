@@ -40,11 +40,13 @@ from tldw_Server_API.app.core.AuthNZ.api_key_manager import (
     get_api_key_manager,
     invalidate_api_key_verify_cache,
 )
+from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 from tldw_Server_API.app.core.AuthNZ.migrations import check_migration_status, ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.monitoring import get_authnz_monitor
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+from tldw_Server_API.app.core.AuthNZ.pg_setup_scope import coordinated_pg_setup
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
 from tldw_Server_API.app.core.AuthNZ.username_utils import normalize_admin_username
@@ -56,6 +58,7 @@ from tldw_Server_API.app.core.config_sections.auth import (
     single_user_api_key_env,
 )
 from tldw_Server_API.app.core.config_sections.database import database_url_env
+from tldw_Server_API.app.core.DB_Management.connection_diagnostics import database_url_backend_label
 from tldw_Server_API.app.core.DB_Management.Users_DB import ensure_user_directories, get_users_db
 from tldw_Server_API.app.core.testing import is_test_mode
 
@@ -148,37 +151,8 @@ async def _repair_existing_admin_memberships(users_db) -> None:
 
 
 def _sanitize_db_url(url: Optional[str]) -> str:
-    """Strip credentials from DB URL for safe diagnostics."""
-    if not url:
-        return "unknown"
-
-    try:
-        parsed = urlsplit(url)
-
-        # For file-based URLs (e.g., sqlite) that lack a netloc, return as-is.
-        if not parsed.netloc:
-            return url
-
-        netloc_no_auth = parsed.netloc.split("@", 1)[-1]
-        host = parsed.hostname or netloc_no_auth
-        port = f":{parsed.port}" if parsed.port else ""
-        # urlsplit strips IPv6 brackets; restore them when reconstructing
-        if ":" in host and not host.startswith("["):
-            host = f"[{host}]"
-
-        sanitized_netloc = f"{host}{port}"
-        prefix = f"{parsed.scheme}://" if parsed.scheme else ""
-        sanitized_url = f"{prefix}{sanitized_netloc}{parsed.path}"
-
-        if parsed.query:
-            sanitized_url += f"?{parsed.query}"
-        if parsed.fragment:
-            sanitized_url += f"#{parsed.fragment}"
-
-        return sanitized_url or url
-    except _AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS:
-        # Fall back to the original string if parsing fails; avoid raising during diagnostics.
-        return url
+    """Identify the backend without printing credentials, paths or URL options."""
+    return database_url_backend_label(url)
 
 
 def _resolve_sqlite_db_path(db_url: str) -> Optional[Path]:
@@ -524,6 +498,7 @@ def _allow_unrepresentable_status_text() -> None:
         reconfigure(errors="backslashreplace")
 
 
+@coordinated_pg_setup()
 async def setup_database():
     """Setup database and run migrations"""
     _allow_unrepresentable_status_text()
@@ -535,13 +510,12 @@ async def setup_database():
     db_url = settings.DATABASE_URL
     db_path = _resolve_sqlite_db_path(db_url)
     if db_path is not None:
-
         # Ensure directory exists
         db_path.parent.mkdir(parents=True, exist_ok=True)
         print(f"   Database path: {db_path}")
 
         # Check migration status
-        status = check_migration_status(db_path)
+        status = await asyncio.to_thread(check_migration_status, db_path)
         print(f"   Current version: {status['current_version']}")
         print(f"   Latest version: {status['latest_version']}")
 
@@ -592,8 +566,14 @@ async def setup_database():
             if not await ensure_sharing_tables_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres sharing tables")
 
+            await pool.data_subject_requests_schema.ensure(pool)
             if not await ensure_admin_webhook_canonical_tables_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres canonical admin webhook tables")
+
+            from tldw_Server_API.app.core.DB_Management.admin_storage import ensure_admin_storage_pg
+
+            if not await ensure_admin_storage_pg(pool):
+                raise RuntimeError("Failed to ensure Postgres admin settings and dependency history")
 
             # Ensure billing tables used by webhook/invoice/audit paths.
             ok_billing_tables = await ensure_billing_tables_pg(pool)
@@ -928,7 +908,7 @@ async def ensure_single_user_rbac_seed_if_needed() -> None:
             primary_api_key = (settings.SINGLE_USER_API_KEY or "").strip()
             if primary_api_key and primary_api_key != "CHANGE_ME_TO_SECURE_API_KEY":
                 api_manager = APIKeyManager(db_pool=pool)
-                key_hash = api_manager.hash_api_key(primary_api_key)
+                key_hash = await run_api_key_kdf(api_manager.hash_api_key, primary_api_key)
                 key_prefix = (
                     (primary_api_key[:10] + "...")
                     if len(primary_api_key) > 10
@@ -1261,7 +1241,7 @@ async def bootstrap_single_user_profile() -> bool:
         manager = APIKeyManager(db_pool=pool)
         await manager.initialize()
 
-        key_hash = manager.hash_api_key(api_key_value)
+        key_hash = await run_api_key_kdf(manager.hash_api_key, api_key_value)
         key_prefix = (api_key_value[:10] + "...") if len(api_key_value) > 10 else api_key_value
         key_identifier = None
         try:
