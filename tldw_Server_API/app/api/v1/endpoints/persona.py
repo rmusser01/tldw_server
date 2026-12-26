@@ -2093,29 +2093,32 @@ def _validated_persona_visual_import_preview_archive_path(user_id: str, archive_
 
 async def _save_persona_visual_import_preview_archive(archive: UploadFile, archive_path: Path) -> int:
     total_bytes = 0
+    completed = False
     try:
-        # lgtm[py/path-injection] archive_path is generated under the user's import-preview staging root.
-        await aiofiles.os.makedirs(archive_path.parent, exist_ok=True)
-        # lgtm[py/path-injection] archive_path is generated under the user's import-preview staging root.
-        async with aiofiles.open(archive_path, "wb") as output:
-            while chunk := await archive.read(_PERSONA_VISUAL_PACK_UPLOAD_CHUNK_SIZE_BYTES):
-                total_bytes += len(chunk)
-                if total_bytes > DEFAULT_MAX_ARCHIVE_SIZE_BYTES:
-                    raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="archive_too_large")
-                await output.write(chunk)
-    except HTTPException:
-        with contextlib.suppress(OSError):
+        try:
             # lgtm[py/path-injection] archive_path is generated under the user's import-preview staging root.
-            archive_path.unlink(missing_ok=True)
-        raise
-    except OSError as exc:
-        with contextlib.suppress(OSError):
+            await aiofiles.os.makedirs(archive_path.parent, exist_ok=True)
             # lgtm[py/path-injection] archive_path is generated under the user's import-preview staging root.
-            archive_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="archive_save_failed") from exc
+            async with aiofiles.open(archive_path, "wb") as output:
+                while chunk := await archive.read(_PERSONA_VISUAL_PACK_UPLOAD_CHUNK_SIZE_BYTES):
+                    total_bytes += len(chunk)
+                    if total_bytes > DEFAULT_MAX_ARCHIVE_SIZE_BYTES:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="archive_too_large"
+                        )
+                    await output.write(chunk)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="archive_save_failed"
+            ) from exc
+        finally:
+            await archive.close()
+        completed = True
+        return total_bytes
     finally:
-        await archive.close()
-    return total_bytes
+        if not completed:
+            # lgtm[py/path-injection] archive_path is generated under the user's import-preview staging root.
+            archive_path.unlink(missing_ok=True)
 
 
 def _compose_persona_visual_portability_response(
@@ -4653,38 +4656,20 @@ async def start_persona_visual_pack_export(
         if pack is None:
             raise HTTPException(status_code=404, detail="Persona visual pack not found")
         options = export_request.model_dump(exclude={"request_id"})
-        job = await _run_persona_db_call(
+        repo = await _run_persona_db_call(_persona_visual_portability_repo, db)
+        portability_job = await _run_persona_db_call(
             create_visual_pack_export_job,
             jobs_manager,
+            repo=repo,
             user_id=user_id,
             persona_id=persona_id,
             pack_id=pack_id,
-            portability_job_id="",
             request_id=request_id,
             options=options,
         )
-        job_id = str(job.get("id") or "")
-        repo = await _run_persona_db_call(_persona_visual_portability_repo, db)
-        portability_job = await _run_persona_db_call(
-            repo.get_portability_job_by_job_id,
-            job_id,
-            owner_user_id=user_id,
-        )
-        if portability_job is None:
-            portability_job = await _run_persona_db_call(
-                repo.create_portability_job,
-                owner_user_id=user_id,
-                job_id=job_id,
-                operation="export",
-                status=str(job.get("status") or "queued"),
-                stage="queued",
-                persona_id=persona_id,
-                pack_id=pack_id,
-                progress={"request_id": request_id},
-            )
         composed = _compose_persona_visual_portability_response(
             portability_job=portability_job,
-            job=job,
+            job=None,
             persona_id=persona_id,
             pack_id=pack_id,
         )
@@ -4921,51 +4906,29 @@ async def start_persona_visual_pack_import_preview(
             error_factory=lambda _exc: HTTPException(status_code=400, detail="invalid_archive_path"),
         )
         archive_path = Path(archive_path_str)
-        uploaded_bytes = await _save_persona_visual_import_preview_archive(archive, archive_path)
         repo = await _run_persona_db_call(_persona_visual_portability_repo, db)
-        preview = await _run_persona_db_call(
-            repo.create_import_preview,
-            owner_user_id=user_id,
-            job_id=f"pending:{request_id}",
-            status="queued",
-            archive_path=str(archive_path),
-            target_persona_id=persona_id,
-        )
-        job = await _run_persona_db_call(
-            create_visual_pack_import_preview_job,
-            jobs_manager,
-            user_id=user_id,
-            preview_id=str(preview["id"]),
-            archive_path=str(archive_path),
-            request_id=request_id,
-            target_persona_id=persona_id,
-        )
-        job_id = str(job.get("id") or "")
-        updated_preview = await _run_persona_db_call(
-            repo.update_import_preview,
-            str(preview["id"]),
-            {"job_id": job_id, "status": str(job.get("status") or "queued")},
-            owner_user_id=user_id,
-        )
-        preview = updated_preview or preview
-        portability_job = await _run_persona_db_call(
-            repo.create_portability_job,
-            owner_user_id=user_id,
-            job_id=job_id,
-            operation="import_preview",
-            status=str(job.get("status") or "queued"),
-            stage="queued",
-            preview_id=str(preview["id"]),
-            archive_path=str(archive_path),
-            progress={"request_id": request_id, "uploaded_bytes": uploaded_bytes},
+        uploaded_bytes = await _save_persona_visual_import_preview_archive(archive, archive_path)
+        # From here the offloaded publisher owns compensation even if the HTTP caller disconnects.
+        portability_job = await asyncio.shield(
+            _run_persona_db_call(
+                create_visual_pack_import_preview_job,
+                jobs_manager,
+                repo=repo,
+                user_id=user_id,
+                preview_id=str(uuid.uuid4()),
+                archive_path=str(archive_path),
+                request_id=request_id,
+                target_persona_id=persona_id,
+                uploaded_bytes=uploaded_bytes,
+            )
         )
         return PersonaVisualImportPreviewStartResponse(
-            preview_id=str(preview["id"]),
-            job_id=job_id,
+            preview_id=str(portability_job["preview_id"]),
+            job_id=str(portability_job["job_id"]),
             portability_job_id=str(portability_job["id"]),
             operation="import_preview",
             target_persona_id=persona_id,
-            status=str(job.get("status") or portability_job["status"]),
+            status=str(portability_job["status"]),
             stage=str(portability_job["stage"]),
         )
     except HTTPException:
@@ -5243,13 +5206,14 @@ async def start_persona_visual_pack_import_commit(
                 detail="target_pack_id_requires_replace_draft",
             )
 
-        request_id = str(payload.request_id or uuid.uuid4().hex)
-        job = await _run_persona_db_call(
+        request_id = str(payload.request_id or preview_id)
+        portability_job = await _run_persona_db_call(
             create_visual_pack_import_commit_job,
             jobs_manager,
             user_id=user_id,
             preview_id=str(preview["id"]),
-            portability_job_id="",
+            repo=repo,
+            preview=preview,
             request_id=request_id,
             target_persona_id=persona_id,
             trust_mode=payload.trust_mode,
@@ -5258,35 +5222,13 @@ async def start_persona_visual_pack_import_commit(
             title=payload.title,
             conflict_choice_explicit=bool(conflicts and explicit_target_mode),
         )
-        job_id = str(job.get("id") or "")
-        portability_job = await _run_persona_db_call(
-            repo.create_portability_job,
-            owner_user_id=user_id,
-            job_id=job_id,
-            operation="import_commit",
-            status=str(job.get("status") or "queued"),
-            stage="queued",
-            persona_id=persona_id,
-            preview_id=str(preview["id"]),
-            archive_path=preview.get("archive_path"),
-            archive_sha256=preview.get("archive_sha256"),
-            canonical_payload_fingerprint=preview.get("canonical_payload_fingerprint"),
-            progress={
-                "request_id": request_id,
-                "trust_mode": payload.trust_mode,
-                "target_mode": payload.target_mode,
-                "target_pack_id": payload.target_pack_id,
-                "title": payload.title,
-                "conflict_choice_explicit": bool(conflicts and explicit_target_mode),
-            },
-        )
         return PersonaVisualImportCommitStartResponse(
-            job_id=job_id,
+            job_id=str(portability_job["job_id"]),
             portability_job_id=str(portability_job["id"]),
             operation="import_commit",
             preview_id=str(preview["id"]),
             target_persona_id=persona_id,
-            status=str(job.get("status") or portability_job["status"]),
+            status=str(portability_job["status"]),
             stage=str(portability_job["stage"]),
         )
     except HTTPException:

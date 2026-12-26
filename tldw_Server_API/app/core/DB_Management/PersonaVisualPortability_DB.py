@@ -135,6 +135,92 @@ class PersonaVisualPortabilityRepository:
         ensure_persona_visual_portability_tables(self.db)
         self._schema_initialized = True
 
+    def reserve_portability_job(
+        self, operation_id: str, *, owner_user_id: str, operation: str, **fields: Any
+    ) -> dict[str, Any]:
+        """Commit the operation and any new preview before dispatching to Jobs."""
+        pending = f"pending:{operation_id}"
+        with self.db.transaction():
+            current = self.get_portability_job(operation_id, owner_user_id=owner_user_id)
+            if current is not None:
+                return current
+            if operation == "import_preview":
+                self.create_import_preview(
+                    owner_user_id=owner_user_id,
+                    job_id=pending,
+                    status="queued",
+                    archive_path=fields["archive_path"],
+                    target_persona_id=fields["persona_id"],
+                    preview_id=fields["preview_id"],
+                )
+            return self.create_portability_job(
+                owner_user_id=owner_user_id,
+                job_id=pending,
+                portability_job_id=operation_id,
+                operation=operation,
+                status="queued",
+                stage="publishing",
+                **fields,
+            )
+
+    def bind_portability_job(self, operation_id: str, job_id: str, *, owner_user_id: str) -> dict[str, Any]:
+        """Let either dispatcher or worker attach the Jobs ID without resetting progress."""
+        if not job_id or job_id.startswith("pending:"):
+            raise ValueError("invalid_persona_visual_portability_job_id")
+        pending = f"pending:{operation_id}"
+        with self.db.transaction() as conn:
+            current = self.get_portability_job(operation_id, owner_user_id=owner_user_id)
+            if current is None or current["job_id"] not in (pending, job_id):
+                raise ValueError("persona_visual_portability_job_mismatch")
+            if current["job_id"] == job_id:
+                return current
+            # Jobs can replay a pre-upgrade receipt which already has a random operation ID.
+            existing = self.get_portability_job_by_job_id(job_id, owner_user_id=owner_user_id)
+            if existing is not None:
+                if any(existing[key] != current[key] for key in ("operation", "persona_id", "preview_id")) or (
+                    current["operation"] == "export" and existing["pack_id"] != current["pack_id"]
+                ):
+                    raise ValueError("persona_visual_portability_job_mismatch")
+                conn.execute(
+                    "DELETE FROM persona_visual_pack_portability_jobs WHERE id = ? AND owner_user_id = ? AND job_id = ?",
+                    (operation_id, owner_user_id, pending),
+                )
+                return existing
+            conn.execute(
+                "UPDATE persona_visual_pack_portability_jobs SET job_id = ?, stage = 'queued', updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND owner_user_id = ? AND job_id = ?",
+                (job_id, operation_id, owner_user_id, pending),
+            )
+            if current["operation"] == "import_preview":
+                changed = conn.execute(
+                    "UPDATE persona_visual_pack_import_previews SET job_id = ?, updated_at = CURRENT_TIMESTAMP "
+                    "WHERE id = ? AND owner_user_id = ? AND job_id = ?",
+                    (job_id, current["preview_id"], owner_user_id, pending),
+                )
+                if changed.rowcount != 1:
+                    raise ValueError("persona_visual_import_preview_job_mismatch")
+            return {**current, "job_id": job_id, "stage": "queued"}
+
+    def discard_unpublished_preview(self, operation_id: str, *, owner_user_id: str) -> bool:
+        """Release staging only if neither the publisher nor a worker has bound the preview."""
+        pending = f"pending:{operation_id}"
+        with self.db.transaction() as conn:
+            current = self.get_portability_job(operation_id, owner_user_id=owner_user_id)
+            if not current or current["operation"] != "import_preview" or current["job_id"] != pending:
+                return False
+            removed = conn.execute(
+                "DELETE FROM persona_visual_pack_import_previews "
+                "WHERE id = ? AND owner_user_id = ? AND job_id = ? AND status = 'queued'",
+                (current["preview_id"], owner_user_id, pending),
+            )
+            if removed.rowcount != 1:
+                return False
+            conn.execute(
+                "DELETE FROM persona_visual_pack_portability_jobs WHERE id = ? AND owner_user_id = ? AND job_id = ?",
+                (operation_id, owner_user_id, pending),
+            )
+            return True
+
     def create_portability_job(
         self,
         *,
