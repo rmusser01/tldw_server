@@ -6,7 +6,7 @@ Agent_Orchestration coordinates ACP-backed workspaces, projects, tasks, runs, re
 
 - `models.py` defines workspaces, projects, tasks, runs, task statuses, run statuses, and valid state transitions.
 - `db_factory.py` exposes the production per-user SQLite factory.
-- `orchestration_service.py` is a legacy in-memory service retained for older service-level tests.
+- `orchestration_service.py` preserves the database factory and dependency exception imports.
 - `completion_signals.py` parses structured ACP completion and review markers.
 - `artifact_promotion.py` promotes accepted ACP work products into workspace artifacts.
 - Related API surface: `tldw_Server_API/app/api/v1/endpoints/agent_orchestration.py`, declared under `/agent-orchestration`.
@@ -27,7 +27,7 @@ Agent_Orchestration coordinates ACP-backed workspaces, projects, tasks, runs, re
 
 - `models.py`: dataclasses, enums, and state-transition helpers.
 - `db_factory.py`: cached per-user `OrchestrationDB` construction for production callers.
-- `orchestration_service.py`: legacy in-memory orchestration operations used by older tests.
+- `orchestration_service.py`: compatibility exports for callers of the persistent API.
 - `completion_signals.py`: parsing and validation for structured ACP completion and review markers.
 - `artifact_promotion.py`: conversion of accepted ACP work products into durable workspace artifacts.
 - `__init__.py`: package marker.
@@ -45,7 +45,7 @@ Agent_Orchestration coordinates ACP-backed workspaces, projects, tasks, runs, re
 
 ### Core Flow
 
-- `models.py` is the state-machine source of truth. The service and DB layer should reject transitions that do not match the `todo -> inprogress -> review/triage/complete` rules.
+- `models.py` is the state-machine source of truth. The DB layer should reject transitions that do not match the `todo -> inprogress -> review/triage/complete` rules.
 - Task start checks dependency readiness before creating an ACP run. A dependent task is ready only when its dependency is complete or the dependency has been removed.
 - Dispatch checks the workspace working directory and available ACP capacity before claiming a task. A blocked dependency returns 409, an invalid workspace path returns 403, and exhausted session capacity returns 429. Correct the path or free a session slot before retrying the same task.
 - If another dispatch takes the last slot while the runner opens, registration rechecks the owner’s limit inside the ACP SQLite write transaction. The rejected runner session is closed and the provisional claim is released without starting a prompt or adding a failed run. An existing run or review history survives the retry.
@@ -61,6 +61,7 @@ Agent_Orchestration coordinates ACP-backed workspaces, projects, tasks, runs, re
 ### Security And Operations
 
 - Workspace root validation is part of the endpoint boundary. Do not bypass `_validate_workspace_root` when adding alternate workspace creation or discovery paths.
+- SQLite schema v6 records the run ID with each validated automated decision. Run previews use this explicit link. Manual votes and votes from earlier versions remain in task history without an inferred run.
 - Review gates are state transitions, not comments. A rejected review moves the task back toward work or triage based on attempt count, and an accepted review is what unlocks artifact promotion.
 - Completion-marker and review-marker formats are automation contracts. Prompt changes should be tested against parser and endpoint behavior.
 
@@ -81,7 +82,7 @@ Agent_Orchestration coordinates ACP-backed workspaces, projects, tasks, runs, re
 ## Testing
 
 - Direct tests live under `tldw_Server_API/tests/Agent_Orchestration/`.
-- Use `test_orchestration_service.py` for legacy in-memory service behavior.
+- Use `test_orchestration_service.py` for model transitions, store behavior and the factory import contract.
 - Use `test_orchestration_api.py` for route behavior.
 - Use `test_orchestration_db.py`, `test_workspace_db.py`, and workspace discovery or health tests for persistence changes.
 - Use `test_artifact_promotion.py` and `test_artifact_promotion_contract.py` for promoted work-product behavior.
