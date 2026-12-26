@@ -484,6 +484,7 @@ class ACPSessionsDB:
             conn = open_versioned_sqlite_connection(self._db_path, "ACP sessions", _SCHEMA_VERSION)
             conn.create_function("acp_session_expired", 5, _session_expired, deterministic=True)
             self._conn_local.conn = conn
+            self._conn_local.identity = object()
         self._ensure_schema()
         return conn
 
@@ -1919,9 +1920,19 @@ class ACPSessionsDB:
     # Agent Registry CRUD
     # ------------------------------------------------------------------
 
+    def agent_registry_change_token(self) -> tuple[object, int, int]:
+        """Detect SQLite writes without scanning the registry.
+
+        data_version only compares commits by other connections on the same
+        open connection. Include its identity and local writes so changing
+        threads, reopening a connection or writing locally also invalidates.
+        """
+        conn = self._get_conn()
+        version = conn.execute("PRAGMA data_version").fetchone()[0]
+        return self._conn_local.identity, version, conn.total_changes
+
     def save_agent_entry(self, entry_dict: dict[str, Any]) -> dict[str, Any]:
         """Insert or replace an agent registry entry. Returns the saved entry."""
-        conn = self._get_conn()
         now = _utcnow_iso()
         agent_type = entry_dict.get("agent_type", "")
         name = entry_dict.get("name", "")
@@ -1956,8 +1967,7 @@ class ACPSessionsDB:
         runtime_backend = entry_dict.get("runtime_backend") or "acp_downstream"
         source = entry_dict.get("source", "api")
 
-        conn.execute(
-            """
+        sql = """
             INSERT INTO agent_registry (
                 agent_type, name, description, command, args, env,
                 requires_api_key, is_default, install_instructions, docs_url,
@@ -2001,31 +2011,50 @@ class ACPSessionsDB:
                 runtime_backend = excluded.runtime_backend,
                 source = excluded.source,
                 updated_at = excluded.updated_at
-            """,
-            (
-                agent_type, name, description, command, args, env,
-                requires_api_key, is_default, install_instructions, docs_url,
-                mcp_orchestration, mcp_entry_tool, mcp_structured_response,
-                mcp_llm_provider, mcp_llm_model, mcp_max_iterations, mcp_refresh_tools,
-                entrypoint_strategy, acp_command, acp_args,
-                adapter_source, adapter_package, adapter_version,
-                adapter_version_policy, adapter_install_source,
-                adapter_docs_url, certification_blocker,
-                credential_policy, runtime_backend,
-                source, now, now,
-            ),
+            """
+        params = (
+            agent_type,
+            name,
+            description,
+            command,
+            args,
+            env,
+            requires_api_key,
+            is_default,
+            install_instructions,
+            docs_url,
+            mcp_orchestration,
+            mcp_entry_tool,
+            mcp_structured_response,
+            mcp_llm_provider,
+            mcp_llm_model,
+            mcp_max_iterations,
+            mcp_refresh_tools,
+            entrypoint_strategy,
+            acp_command,
+            acp_args,
+            adapter_source,
+            adapter_package,
+            adapter_version,
+            adapter_version_policy,
+            adapter_install_source,
+            adapter_docs_url,
+            certification_blocker,
+            credential_policy,
+            runtime_backend,
+            source,
+            now,
+            now,
         )
-        conn.commit()
-        return self.get_agent_entry(agent_type)  # type: ignore[return-value]
+        with self._get_conn() as conn:
+            conn.execute(sql, params)
+            return self.get_agent_entry(agent_type)  # type: ignore[return-value]
 
     def delete_agent_entry(self, agent_type: str) -> bool:
         """Delete an agent entry. Returns True if a row was removed."""
-        conn = self._get_conn()
-        cursor = conn.execute(
-            "DELETE FROM agent_registry WHERE agent_type = ?", (agent_type,)
-        )
-        conn.commit()
-        return cursor.rowcount > 0
+        with self._get_conn() as conn:
+            cursor = conn.execute("DELETE FROM agent_registry WHERE agent_type = ?", (agent_type,))
+            return cursor.rowcount > 0
 
     def list_agent_entries(self, source: str | None = None) -> list[dict[str, Any]]:
         """List agent entries, optionally filtered by source."""
