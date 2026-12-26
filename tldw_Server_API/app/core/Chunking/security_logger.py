@@ -7,8 +7,12 @@ Details are included only in memory and explicit JSON exports. The rotating
 file receives the same category and message as the optional application log.
 """
 
+import contextlib
 import json
+import logging
+import logging.handlers
 import threading
+import weakref
 from collections import deque
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -17,7 +21,6 @@ from pathlib import Path
 from typing import Any, Optional
 
 from loguru import logger
-from loguru._logger import Core, Logger
 
 
 class SecurityEventType(Enum):
@@ -70,21 +73,64 @@ def _bounded_details(details: dict[str, Any]) -> dict[str, Any]:
     return bounded
 
 
-def _open_security_file(path: Path) -> Logger:
+class _FallbackRotatingSink:
+    """Fallback isolated file sink used if private loguru._logger internals are unavailable."""
+
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._handler = logging.handlers.RotatingFileHandler(
+            path, maxBytes=100 * 1024 * 1024, backupCount=5, encoding="utf-8"
+        )
+        self._formatter = logging.Formatter("%(asctime)s | %(levelname)s | %(event_type)s | %(message)s")
+        self._handler.setFormatter(self._formatter)
+
+    def bind(self, **fields: Any) -> "_FallbackRotatingSink":
+        self._fields = fields
+        return self
+
+    def log(self, severity: str, fmt: str, message: str) -> None:
+        level = getattr(logging, severity, logging.WARNING)
+        record = logging.LogRecord(
+            name="chunking.security",
+            level=level,
+            pathname="",
+            lineno=0,
+            msg=fmt.format(message),
+            args=(),
+            exc_info=None,
+        )
+        record.event_type = getattr(self, "_fields", {}).get("event_type", "unknown")
+        self._handler.handle(record)
+
+    def remove(self) -> None:
+        self._handler.close()
+
+
+def _close_file_sink(sink: Any) -> None:
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        sink.remove()
+
+
+def _open_security_file(path: Path) -> Any:
     """Create an independent Loguru core so file-only events cannot reach application sinks."""
-    # Loguru 0.7 has no public factory for an empty core. Copying the application
-    # logger would also copy its installed handlers, including non-copyable streams.
-    target = Logger(
-        core=Core(), exception=None, depth=0, record=False, lazy=False, colors=False,
-        raw=False, capture=True, patchers=[], extra={},
-    )
-    target.add(
-        path,
-        format="{time:YYYY-MM-DD HH:mm:ss} | {level} | {extra[event_type]} | {message}",
-        rotation="100 MB",
-        retention="30 days",
-    )
-    return target
+    try:
+        # Loguru 0.7 has no public factory for an empty core. Copying the application
+        # logger would also copy its installed handlers, including non-copyable streams.
+        from loguru._logger import Core, Logger
+
+        target = Logger(
+            core=Core(), exception=None, depth=0, record=False, lazy=False, colors=False,
+            raw=False, capture=True, patchers=[], extra={},
+        )
+        target.add(
+            path,
+            format="{time:YYYY-MM-DD HH:mm:ss} | {level} | {extra[event_type]} | {message}",
+            rotation="100 MB",
+            retention="30 days",
+        )
+        return target
+    except (ImportError, TypeError, AttributeError):
+        return _FallbackRotatingSink(path)
 
 
 class SecurityLogger:
@@ -95,8 +141,15 @@ class SecurityLogger:
     ) -> None:
         self._lock = threading.Lock()
         self._events: deque[dict[str, Any]] = deque()
-        self._file: Logger | None = None
+        self._file: Any | None = None
+        self._finalizer: weakref.finalize | None = None
         self.configure(log_file, enable_console, max_events=max_events)
+
+    def __enter__(self) -> "SecurityLogger":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
 
     def configure(self, log_file: Path | None, enable_console: bool, *, max_events: int) -> None:
         """Retarget existing chunkers in place, preserving the newest retained records."""
@@ -106,6 +159,12 @@ class SecurityLogger:
             recent = deque(self._events, maxlen=max_events)
             target = _open_security_file(log_file) if log_file else None
             previous, self._file = self._file, target
+            prev_finalizer = self._finalizer
+            self._finalizer = (
+                weakref.finalize(self, _close_file_sink, target) if target is not None else None
+            )
+            if prev_finalizer is not None:
+                prev_finalizer.detach()
             self.log_file = log_file
             self.enable_console = enable_console
             self._events = recent
@@ -115,6 +174,9 @@ class SecurityLogger:
     def close(self) -> None:
         """Release only this instance's file sink. Repeated calls are safe."""
         with self._lock:
+            if self._finalizer is not None:
+                self._finalizer.detach()
+                self._finalizer = None
             if self._file is not None:
                 self._file.remove()
                 self._file = None

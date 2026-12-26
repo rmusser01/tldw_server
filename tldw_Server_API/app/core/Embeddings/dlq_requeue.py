@@ -40,10 +40,18 @@ local id, remove, digest, warning, ttl, root, proof = unpack(ARGV, 1, 7)
 local saved = redis.call('GET', receipt)
 local function cleanup()
     if remove == '1' then
+        if redis.acl_check_cmd and (
+            not redis.acl_check_cmd('XDEL', source, id)
+            or not redis.acl_check_cmd('DEL', sidecar)
+            or not redis.acl_check_cmd('EXPIRE', receipt, ttl)
+        ) then
+            return redis.error_reply('Requeue permission denied')
+        end
         redis.call('XDEL', source, id)
         redis.call('DEL', sidecar)
         redis.call('EXPIRE', receipt, ttl)
     end
+    return nil
 end
 local previous, live_id, warned
 if saved then
@@ -57,7 +65,8 @@ end
 local rows = redis.call('XRANGE', source, id, id, 'COUNT', 1)
 if #rows == 0 or rows[1][1] ~= id then
     if not saved then return {'not_found'} end
-    cleanup()
+    local err = cleanup()
+    if err then return err end
     return {'success', live_id, warned, root}
 end
 local state = redis.call('HGET', sidecar, 'state')
@@ -72,7 +81,8 @@ if state and state ~= 'approved_for_requeue' then return {'blocked', state} end
 -- An operator can retire a retained source after publication. Check the
 -- current quarantine state before cleanup, without issuing another XADD.
 if saved then
-    cleanup()
+    local err = cleanup()
+    if err then return err end
     return {'success', live_id, warned, root}
 end
 if #ARGV <= 7 then return redis.error_reply('Missing live fields') end
@@ -243,25 +253,40 @@ async def requeue(
         failed, overrides or {}, stage=stage, entry_id=entry_id, source=source, bulk=bulk
     )
     root = failed.get("root_job_uuid") or ""
-    wire, proof = prepare_admin_requeue(source, entry_id, failed, wire)
+    invalid_override = False
+    try:
+        wire, proof = prepare_admin_requeue(source, entry_id, failed, wire)
+    except ValueError:
+        invalid_override = True
+        wire, proof = {}, ""
     proof_key = admin_receipt_key(live, wire["_embedding_admin_retry"]) if proof else ""
     identity = json.dumps([live, overrides or {}], sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(identity.encode()).hexdigest()
     keys = (source, live, sidecar, f"dlqrequeue:{source}:{entry_id}")
     warning = "1" if warned else "0"
     if isinstance(client, InMemoryAsyncRedis):
-        result = client.run_atomic(
-            lambda core: _publish_in_memory(
-                core, *keys, entry_id, remove, digest, warning, wire, root, proof, proof_key
-            ),
-            notify_stream=live,
-        )
+        try:
+            result = client.run_atomic(
+                lambda core: _publish_in_memory(
+                    core, *keys, entry_id, remove, digest, warning, wire, root, proof, proof_key
+                ),
+                notify_stream=live,
+            )
+        except ValueError as exc:
+            if invalid_override and "Missing live fields" in str(exc):
+                return Outcome("invalid_override")
+            raise
     else:
         redis_keys = (*keys, proof_key) if proof else keys
-        result = await client.eval(
-            _PUBLISH, len(redis_keys), *redis_keys, entry_id, int(remove), digest, warning, _REPLAY_SECONDS,
-            root, proof, *_pairs(wire)
-        )
+        try:
+            result = await client.eval(
+                _PUBLISH, len(redis_keys), *redis_keys, entry_id, int(remove), digest, warning, _REPLAY_SECONDS,
+                root, proof, *_pairs(wire)
+            )
+        except Exception as exc:
+            if invalid_override and "Missing live fields" in str(exc):
+                return Outcome("invalid_override")
+            raise
     if result[0] == "success":
         return Outcome("success", result[1], _WARNING if result[2] == "1" else None, result[3] or None)
     if result[0] == "blocked":

@@ -22,7 +22,10 @@ from typing import Any, Callable, Optional, overload
 from loguru import logger
 
 from tldw_Server_API.app.core.Embeddings.metrics_integration import get_metrics
-from tldw_Server_API.app.core.Infrastructure.redis_factory import create_sync_redis_client
+from tldw_Server_API.app.core.Infrastructure.redis_factory import (
+    InMemorySyncRedis,
+    create_sync_redis_client,
+)
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 
 _REDIS_ERRORS: tuple[type[Exception], ...]
@@ -185,11 +188,15 @@ class L1MemoryCache:
         """Set value in cache"""
         if ttl is not None and ttl <= 0:
             return False
+        if self.max_entries is not None and self.max_entries <= 0:
+            return False
+        now = time.time()
+        lifetime = _lifetime(now, self.default_ttl if ttl is None else ttl, expires_at)
+        if lifetime <= 0:
+            return False
         with self._lock:
             size_bytes = self._estimate_size(value)
-            now = time.time()
-            lifetime = _lifetime(now, self.default_ttl if ttl is None else ttl, expires_at)
-            if lifetime <= 0 or size_bytes > self.max_size_bytes:
+            if size_bytes > self.max_size_bytes:
                 return False
             if key in self.cache:
                 existing_entry = self.cache[key]
@@ -392,6 +399,12 @@ class L2DiskCache:
         """Set value in cache"""
         if ttl is not None and ttl <= 0:
             return False
+        if self.max_entries is not None and self.max_entries <= 0:
+            return False
+        now = time.time()
+        lifetime = _lifetime(now, self.default_ttl if ttl is None else ttl, expires_at)
+        if lifetime <= 0:
+            return False
         with self._lock:
             # Generate file name
             file_name = f"{hashlib.md5(key.encode(), usedforsecurity=False).hexdigest()}.cache"
@@ -521,21 +534,30 @@ class L2DiskCache:
     def _save_index(self):
         """Save index to disk"""
         index_file = self.cache_dir / "index.json"
-        tmp_file = index_file.with_suffix(".json.tmp")
+        tmp_path: Path | None = None
 
         try:
-            with open(tmp_file, 'w') as f:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                dir=self.cache_dir,
+                prefix="index.",
+                suffix=".json.tmp",
+                delete=False,
+            ) as f:
+                tmp_path = Path(f.name)
                 json.dump(self.index, f)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_file, index_file)
+            os.replace(tmp_path, index_file)
+            tmp_path = None
         except _CACHE_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error saving L2 cache index: {e}")
-            try:
-                if tmp_file.exists():
-                    tmp_file.unlink()
-            except _CACHE_NONCRITICAL_EXCEPTIONS:
-                pass
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except _CACHE_NONCRITICAL_EXCEPTIONS:
+                    pass
 
     def clear(self):
         """Clear all cache entries"""
@@ -691,15 +713,17 @@ class L3RemoteCache:
             return False
         if ttl is not None and ttl <= 0:
             return False
+        if self.max_entries is not None and self.max_entries <= 0:
+            return False
 
         full_key = f"{self.key_prefix}{key}"
 
         try:
-            payload = pickle.dumps(value)
             now = time.time()
             lifetime = _lifetime(now, self.default_ttl if ttl is None else ttl, expires_at)
             if lifetime <= 0:
                 return False
+            payload = pickle.dumps(value)
             data = f"emb1:{now + lifetime}:".encode("ascii") + payload
             encoded = base64.b64encode(data).decode("ascii") if getattr(self.redis_client, "_tldw_is_stub", False) else data
             with self._write_lock:
@@ -720,21 +744,50 @@ class L3RemoteCache:
             self.stats['errors'] += 1
             return False
 
+    _TRIM_LUA = """
+local index_key, seq_key = KEYS[1], KEYS[2]
+local full_key, limit, ttl = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3])
+local order = redis.call('INCR', seq_key)
+redis.call('ZADD', index_key, order, full_key)
+if ttl and ttl > 0 then
+    redis.call('EXPIRE', seq_key, ttl)
+    redis.call('EXPIRE', index_key, ttl)
+end
+if limit and limit > 0 then
+    local expired = redis.call('ZRANGE', index_key, 0, -limit - 1)
+    for _, old_key in ipairs(expired) do
+        if old_key ~= full_key then
+            redis.call('DEL', old_key)
+            redis.call('ZREM', index_key, old_key)
+        end
+    end
+end
+return order
+"""
+
     def _trim_writes(self, full_key: str) -> None:
         """Bound the policy namespace without scanning unrelated Redis keys."""
         client = self.redis_client
         limit = self.max_entries
-        if client is None or limit is None:
+        if client is None or limit is None or limit <= 0:
             return
         index = f"{self.key_prefix}__writes"
         sequence = f"{self.key_prefix}__sequence"
+        if (
+            hasattr(client, "eval")
+            and not getattr(client, "_tldw_is_stub", False)
+            and not isinstance(client, InMemorySyncRedis)
+        ):
+            client.eval(self._TRIM_LUA, 2, index, sequence, full_key, limit, self.default_ttl)
+            return
         order = client.incr(sequence)
         client.zadd(index, {full_key: order})
         client.expire(sequence, self.default_ttl)
         client.expire(index, self.default_ttl)
         for old_key in client.zrange(index, 0, -limit - 1):
-            client.delete(old_key)
-            client.zrem(index, old_key)
+            if old_key != full_key:
+                client.delete(old_key)
+                client.zrem(index, old_key)
 
     def clear(self):
         """Clear all cache entries with our prefix"""
@@ -860,8 +913,9 @@ class MultiTierCache:
         if self.l3.enabled:
             hit = await self._call_in_executor(self.l3.get_entry, key)
             if hit is not None:
-                await self._call_in_executor(self.l2.set, key, hit.value, expires_at=hit.expires_at)
-                self.l1.set(key, hit.value, expires_at=hit.expires_at)
+                if hit.expires_at is None or hit.expires_at > time.time():
+                    await self._call_in_executor(self.l2.set, key, hit.value, expires_at=hit.expires_at)
+                    self.l1.set(key, hit.value, expires_at=hit.expires_at)
                 return hit.value
 
         return None
@@ -953,7 +1007,10 @@ class MultiTierCache:
         if self.l3.enabled and self.l3.redis_client is not None:
             full_key = f"{self.l3.key_prefix}{key}"
             try:
-                self.l3.redis_client.delete(full_key)
+                with self.l3._write_lock:
+                    self.l3.redis_client.delete(full_key)
+                    if self.l3.max_entries is not None and hasattr(self.l3.redis_client, "zrem"):
+                        self.l3.redis_client.zrem(f"{self.l3.key_prefix}__writes", full_key)
             except _CACHE_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Failed to delete L3 cache key: key={full_key}, error={e}")
                 try:
@@ -988,15 +1045,39 @@ class MultiTierCache:
 _multi_tier_cache: Optional[MultiTierCache] = None
 
 
-@functools.lru_cache(maxsize=4)
-def _service_cache(directory: Path, ttl: int, maximum: int) -> MultiTierCache:
-    """Share storage only between services with the same retention policy."""
-    return MultiTierCache({
-        "ttl_seconds": ttl,
-        "max_entries": maximum,
-        "l2_dir": directory / f"service-{ttl}-{maximum}",
-        "redis_prefix": f"emb:service:{ttl}:{maximum}:",
-    })
+class _ServiceCacheRegistry:
+    """Thread-safe bounded cache registry keyed by (directory, ttl, max_entries)."""
+
+    def __init__(self, maxsize: int = 4) -> None:
+        self._lock = threading.Lock()
+        self._maxsize = maxsize
+        self._entries: OrderedDict[tuple[Path, int, int], MultiTierCache] = OrderedDict()
+
+    def __call__(self, directory: Path, ttl: int, maximum: int) -> MultiTierCache:
+        """Share storage only between services with the same retention policy."""
+        cache_key = (directory, ttl, maximum)
+        with self._lock:
+            existing = self._entries.get(cache_key)
+            if existing is not None:
+                self._entries.move_to_end(cache_key)
+                return existing
+            created = MultiTierCache({
+                "ttl_seconds": ttl,
+                "max_entries": maximum,
+                "l2_dir": directory / f"service-{ttl}-{maximum}",
+                "redis_prefix": f"emb:service:{ttl}:{maximum}:",
+            })
+            self._entries[cache_key] = created
+            while len(self._entries) > self._maxsize:
+                self._entries.popitem(last=False)
+            return created
+
+    def cache_clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+_service_cache = _ServiceCacheRegistry(maxsize=4)
 
 
 @overload
@@ -1010,9 +1091,19 @@ def get_multi_tier_cache(policy: Any) -> MultiTierCache | None: ...
 def get_multi_tier_cache(policy: Any = None) -> MultiTierCache | None:
     """Skip disabled service tiers and retain the default cache for decorator callers."""
     if policy is not None:
-        if not policy.enabled or policy.ttl_seconds <= 0 or policy.max_size <= 0:
+        ttl = getattr(policy, "ttl_seconds", None)
+        max_size = getattr(policy, "max_size", None)
+        if (
+            not getattr(policy, "enabled", False)
+            or isinstance(ttl, bool)
+            or not isinstance(ttl, int)
+            or ttl <= 0
+            or isinstance(max_size, bool)
+            or not isinstance(max_size, int)
+            or max_size <= 0
+        ):
             return None
-        return _service_cache(Path.cwd() / "cache/l2", policy.ttl_seconds, policy.max_size)
+        return _service_cache(Path.cwd() / "cache/l2", ttl, max_size)
 
     global _multi_tier_cache
     if _multi_tier_cache is None:
