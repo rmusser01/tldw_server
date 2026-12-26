@@ -203,3 +203,73 @@ async def test_failed_fork_bootstrap_update_rolls_back_and_retries(tmp_path):
     assert child.messages[0]["raw_result"] == {"detail": {"opaque": True}}
     assert child.needs_bootstrap and not child.bootstrap_ready
     assert db.get_session("child")["bootstrap_ready"] is False
+
+
+def test_acp_audit_db_hot_cache_lock_prevents_concurrent_purge_mutation(tmp_path):
+    import threading
+    from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import ACPAuditDB
+
+    audit_db = ACPAuditDB(db_path=str(tmp_path / "audit.db"))
+    errors: list[Exception] = []
+    stop = threading.Event()
+    start_barrier = threading.Barrier(2)
+
+    def writer():
+        try:
+            start_barrier.wait(timeout=5)
+            for idx in range(200):
+                audit_db.record_event(
+                    action="prompt",
+                    session_id="s-1",
+                    user_id=1,
+                    metadata={"idx": idx},
+                )
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            stop.set()
+
+    def purger():
+        try:
+            start_barrier.wait(timeout=5)
+            while not stop.is_set():
+                audit_db.purge_old_events()
+                audit_db.get_hot_cache(session_id="s-1")
+        except Exception as exc:
+            errors.append(exc)
+
+    try:
+        t1 = threading.Thread(target=writer)
+        t2 = threading.Thread(target=purger)
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+        assert not t1.is_alive() and not t2.is_alive()
+        assert errors == []
+    finally:
+        audit_db.close()
+
+
+@pytest.mark.asyncio
+async def test_finish_cancelled_preserves_cancelled_error_when_close_session_fails(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    db = ACPSessionsDB(db_path=str(tmp_path / "cancel_close.db"))
+    store = ACPSessionStore(db=db)
+    closed_ids: list[str] = []
+
+    async def failing_close_session(session_id: str):
+        closed_ids.append(session_id)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "close_session", failing_close_session)
+    try:
+        worker = asyncio.create_task(asyncio.sleep(0, result=SimpleNamespace(session_id="orphan-1")))
+        await worker
+        # Must swallow close_session OperationalError cleanly without raising out of _finish_cancelled
+        await store._finish_cancelled(worker, creates_session=True)
+        assert closed_ids == ["orphan-1"]
+    finally:
+        db.close()

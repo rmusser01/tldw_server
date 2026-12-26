@@ -358,7 +358,14 @@ class ACPSessionStore:
         if worker.exception() is not None:
             logger.warning("ACP storage operation failed during cancellation")
         elif creates_session and (record := worker.result()) is not None:
-            await self.close_session(record.session_id)
+            try:
+                await self.close_session(record.session_id)
+            except Exception as exc:  # noqa: BLE001 -- must preserve CancelledError on orphaned-session cleanup failure
+                logger.warning(
+                    "Failed to close orphaned ACP session {} during cancellation ({})",
+                    record.session_id,
+                    type(exc).__name__,
+                )
 
     def _session_lock(self, session_id: str) -> asyncio.Lock:
         """Order related transcript operations without queuing unrelated sessions."""
@@ -618,7 +625,7 @@ class ACPSessionStore:
         )
         if not updated:
             return None
-        return self._read_session(session_id, include_messages=True)
+        return self._read_session(session_id, include_messages=False)
 
     @_storage_worker()
     def check_and_enforce_budget(self, session_id: str) -> bool:

@@ -227,12 +227,13 @@ class ACPAuditDB:
 
     def get_hot_cache(self, *, session_id: str | None = None) -> list[dict[str, Any]]:
         """Get events from in-memory hot cache."""
-        if session_id:
-            return [
-                dict(e) for e in self._hot_cache
-                if str(e.get("session_id")) == str(session_id)
-            ]
-        return [dict(e) for e in self._hot_cache]
+        with self._buffer_lock:
+            if session_id:
+                return [
+                    dict(e) for e in self._hot_cache
+                    if str(e.get("session_id")) == str(session_id)
+                ]
+            return [dict(e) for e in self._hot_cache]
 
     def purge_old_events(self, *, now: float | None = None) -> int:
         """Remove events older than retention_days. Returns count deleted."""
@@ -247,12 +248,13 @@ class ACPAuditDB:
                 (cutoff,),
             )
         deleted = cursor.rowcount
-        retained_hot_cache = []
-        for event in self._hot_cache:
-            event_timestamp = _event_timestamp_seconds(event)
-            if event_timestamp is None or event_timestamp >= cutoff:
-                retained_hot_cache.append(event)
-        self._hot_cache = deque(retained_hot_cache, maxlen=self._hot_cache.maxlen)
+        with self._buffer_lock:
+            retained_hot_cache = []
+            for event in self._hot_cache:
+                event_timestamp = _event_timestamp_seconds(event)
+                if event_timestamp is None or event_timestamp >= cutoff:
+                    retained_hot_cache.append(event)
+            self._hot_cache = deque(retained_hot_cache, maxlen=self._hot_cache.maxlen)
         if deleted:
             logger.info("Purged {} old ACP audit events (retention={}d)", deleted, retention_days)
         return deleted

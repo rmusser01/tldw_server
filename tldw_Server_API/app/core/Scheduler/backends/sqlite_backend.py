@@ -51,7 +51,8 @@ class SQLiteBackend(QueueBackend):
 
         # Connection pool for read operations
         self._read_pool: list[aiosqlite.Connection] = []
-        self._read_pool_size = getattr(config, 'sqlite_pool_size', 5)
+        raw_pool_size = getattr(config, 'sqlite_pool_size', 5)
+        self._read_pool_size = max(0, int(5 if raw_pool_size is None else raw_pool_size))
         self._pool_changed = asyncio.Condition()
         self._active_reads = 0
         self._accepting_reads = False
@@ -110,6 +111,13 @@ class SQLiteBackend(QueueBackend):
         async with self._lifecycle_lock:
             if self._accepting_reads:
                 return
+            if (
+                self._connection is not None
+                or self._write_conn is not None
+                or self._read_pool
+                or self._active_reads > 0
+            ):
+                await self._drain_and_close()
             try:
                 await self._open_connections()
             except BaseException:
@@ -169,13 +177,17 @@ class SQLiteBackend(QueueBackend):
         """Stop admission, wake queued readers, and drain active leases before closing."""
         async with self._lifecycle_lock:
             self._accepting_reads = False
-            # Do not let a cancelled shutdown expose partially closed state to connect().
+            # Do not let repeated shutdown cancellations expose partially closed state to connect().
             cleanup = asyncio.create_task(self._drain_and_close())
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                await cleanup
-                raise
+            cancelled_error: Optional[asyncio.CancelledError] = None
+            while not cleanup.done():
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError as exc:
+                    cancelled_error = exc
+            cleanup.result()
+            if cancelled_error is not None:
+                raise cancelled_error
 
     async def _drain_and_close(self) -> None:
         """Keep connections alive until the last reader and writer have finished."""
