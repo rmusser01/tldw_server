@@ -1589,7 +1589,7 @@ class UnifiedRAGRequest(BaseModel):
     # ========== USER CONTEXT ==========
     user_id: Optional[str] = Field(
         default=None,
-        description="User ID for personalization",
+        description="Ignored. Requests run as the signed-in user.",
         example="user123"
     )
 
@@ -2165,7 +2165,7 @@ class UnifiedBatchRequest(BaseModel):
     circuit_breaker: bool = Field(default=False)
 
     # User Context
-    user_id: Optional[str] = Field(default=None)
+    user_id: Optional[str] = Field(default=None, description="Ignored. Requests run as the signed-in user.")
     session_id: Optional[str] = Field(default=None)
 
     # ========== RETRIEVAL QUALITY METRICS ==========

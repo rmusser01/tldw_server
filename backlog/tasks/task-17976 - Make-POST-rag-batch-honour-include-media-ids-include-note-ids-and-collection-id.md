@@ -41,7 +41,8 @@ Verification (2026-12-25, base 30d6f524e1b):
 - Two independent Opus reviews. Every finding on this change is fixed.
 
 Known and not changed here:
-- openapi.fingerprint.json matches dev but not this branch: three new properties and one description. Regenerating it needs the owner's decision.
+- An administrator who resumed an ownerless checkpoint that searches notes got a 500, because the deletion check asked about user "None". It now checks that administrator (found in the combined review).
+- openapi.fingerprint.json stays as on dev, by the owner's decision for this PR. The schema has three new batch properties and new descriptions for /rag/batch and the ignored ID fields, so regenerate it on dev before the next release into main.
 - The batch still ignores other UnifiedRAGRequest fields. workspace_id is the only other scope field: without it workspace artifacts stay excluded, so results are too narrow, not too wide. sql_target_id, fts_level, strategy, agentic_*, rag_profile, grading and claims fields are ignored too.
 - numeric_fidelity_behavior=retry still searches outside the named media until TASK-17921 (PR 6038) lands.
 - feedback_user_id in the body chose whose personalization data boosts scores, on all RAG routes. Fixed in the same PR by TASK-18020.
