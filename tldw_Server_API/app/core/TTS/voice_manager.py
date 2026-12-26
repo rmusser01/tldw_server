@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -28,6 +29,7 @@ from tldw_Server_API.app.core.config import settings
 
 #
 # Local Imports
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     _normalize_user_db_base_dir,
@@ -371,6 +373,8 @@ def _matches_voice_target(path: Path, target_format: str, rate: int) -> bool:
             stream = audio.streams.audio[0]
             if stream.rate != rate or stream.channels != 1:
                 return False
+            if target_format == "wav" and stream.codec_context.name != "pcm_s16le":
+                return False
             if target_format == "mp3" and not stream.codec_context.name.startswith("mp3"):
                 return False
             decoded = False
@@ -695,14 +699,23 @@ class VoiceManager:
 
         store = self._get_registry_store_safe(user_id)
         if store:
-            committed = await asyncio.to_thread(
-                store.reconcile_voice,
-                user_id,
-                voice_id,
-                self._to_registry_record(previous) if previous else None,
-                self._to_registry_record(discovered) if discovered else None,
-                lambda: file_identity(path) == identity,
-            )
+            try:
+                committed = await asyncio.to_thread(
+                    store.reconcile_voice,
+                    user_id,
+                    voice_id,
+                    self._to_registry_record(previous) if previous else None,
+                    self._to_registry_record(discovered) if discovered else None,
+                    lambda: file_identity(path) == identity,
+                )
+            except (*_VOICE_NONCRITICAL_EXCEPTIONS, VoiceProcessingError, sqlite3.Error, BackendDatabaseError) as exc:
+                logger.warning(
+                    "Voice reconciliation persistence failed for user {} voice {}: {}",
+                    user_id,
+                    voice_id,
+                    exc,
+                )
+                return await self.registry.reconcile_voice(user_id, voice_id, previous, discovered)
             if not committed:
                 return await self._get_persisted_voice(user_id, voice_id)
         else:
@@ -1123,6 +1136,44 @@ class VoiceManager:
 
         return True, ""
 
+    async def _cleanup_failed_voice_upload(
+        self,
+        *,
+        user_id: int,
+        voice_id: str,
+        voices_path: Path,
+        upload_path: Path,
+        processed_path: Path | None,
+        metadata_saved: bool,
+        registered_storage: bool,
+        registered_registry: bool,
+        persisted_voice: bool,
+    ) -> None:
+        """Roll back files, metadata, storage quota, and registry state on aborted uploads."""
+        if registered_registry:
+            with contextlib.suppress(*_VOICE_NONCRITICAL_EXCEPTIONS, VoiceProcessingError):
+                await await_owned_worker(self.registry.remove_voice(user_id, voice_id))
+        if persisted_voice:
+            with contextlib.suppress(*_VOICE_NONCRITICAL_EXCEPTIONS, VoiceProcessingError):
+                await await_owned_worker(self._delete_persisted_voice(user_id, voice_id))
+        if registered_storage and processed_path is not None:
+            with contextlib.suppress(*_VOICE_NONCRITICAL_EXCEPTIONS, VoiceProcessingError):
+                await await_owned_worker(
+                    self._unregister_voice_clone_generated_files(
+                        user_id=user_id,
+                        storage_path=str(processed_path.relative_to(voices_path)),
+                    )
+                )
+        if metadata_saved:
+            with contextlib.suppress(*_VOICE_NONCRITICAL_EXCEPTIONS, VoiceProcessingError):
+                metadata_path = self.get_user_voice_metadata_path(user_id, voice_id)
+                await await_owned_worker(asyncio.to_thread(delete_metadata, metadata_path))
+        with contextlib.suppress(OSError):
+            upload_path.unlink(missing_ok=True)
+        if processed_path is not None:
+            with contextlib.suppress(OSError):
+                processed_path.unlink(missing_ok=True)
+
     async def upload_voice(
         self,
         user_id: int,
@@ -1153,139 +1204,147 @@ class VoiceManager:
             f"{voice_id}_{safe_filename}"
         )
 
+        processed_path: Path | None = None
+        metadata_saved = False
+        registered_storage = False
+        registered_registry = False
+        persisted_voice = False
+        succeeded = False
+
         try:
-            file_hash = await _store_voice_upload(upload_path, file_content, request.provider)
-
-            duration = await self._get_audio_duration(upload_path)
-
-            # Validate duration for provider
-            provider_reqs = PROVIDER_REQUIREMENTS.get(request.provider, _VoiceRequirements())
-            min_duration = provider_reqs.get("duration", {}).get("min", 0)
-            max_duration = provider_reqs.get("duration", {}).get("max", float('inf'))
-
-            warnings = []
-            if duration < min_duration:
-                warnings.append(f"Audio duration {duration:.1f}s is less than recommended {min_duration}s for {request.provider}")
-            elif duration > max_duration:
-                warnings.append(f"Audio duration {duration:.1f}s exceeds maximum {max_duration}s for {request.provider}")
-
-            # Optional strict enforcement for production deployments: when
-            # TTS_VOICE_STRICT_DURATION is truthy, reject uploads that fall
-            # outside the recommended duration range instead of only warning.
-            if warnings and parse_bool(os.getenv("TTS_VOICE_STRICT_DURATION"), default=False):
-                raise VoiceDurationError(
-                    f"Voice sample duration {duration:.1f}s is outside the recommended "
-                    f"range [{min_duration}, {max_duration}] seconds for provider '{request.provider}'"
-                )
-
-            # Process for provider (convert format if needed)
-            processed_path = await self._process_for_provider(
-                upload_path,
-                voices_path / "processed" / f"{voice_id}.wav",
-                request.provider
-            )
-
-            # Persist the transcript before registering a successful upload.
-            metadata = None
-            if request.reference_text:
-                metadata = VoiceReferenceMetadata(voice_id=voice_id, reference_text=request.reference_text.strip() or None)
-                metadata.bind_audio(processed_path)
-                await self.save_reference_metadata(user_id, metadata)
-
-            # Register voice clone with storage tracking (quota + generated files)
-            registered = False
             try:
-                storage_service = await get_storage_service()
-                storage_path = str(processed_path.relative_to(voices_path))
-                mime_type = AUDIO_MIME_TYPES.get(processed_path.suffix.lstrip(".").lower(), "application/octet-stream")
-                tags = [f"voice:{request.name}"]
-                if request.provider:
-                    tags.append(f"provider:{request.provider}")
-                await storage_service.register_generated_file(
-                    user_id=user_id,
-                    filename=processed_path.name,
-                    storage_path=storage_path,
-                    file_category=FILE_CATEGORY_VOICE_CLONE,
-                    source_feature=SOURCE_FEATURE_VOICE_STUDIO,
-                    file_size_bytes=processed_path.stat().st_size,
-                    original_filename=filename,
-                    mime_type=mime_type,
-                    source_ref=f"provider:{request.provider}" if request.provider else None,
-                    tags=tags,
-                    check_quota=True,
-                )
-                registered = True
-            except QuotaExceededError as exc:
-                raise VoiceQuotaExceededError(str(exc)) from exc
-            except StorageError as exc:
-                raise VoiceProcessingError(f"Failed to register voice with storage: {exc}") from exc
-            finally:
-                if metadata and not registered:
-                    metadata_path = self.get_user_voice_metadata_path(user_id, voice_id)
-                    await asyncio.to_thread(delete_metadata, metadata_path)
+                file_hash = await _store_voice_upload(upload_path, file_content, request.provider)
 
-            # Create voice info
-            voice_info = VoiceInfo(
-                voice_id=voice_id,
-                name=request.name,
-                description=request.description,
-                file_path=str(processed_path.relative_to(voices_path)),
-                format=processed_path.suffix[1:],
-                duration=duration,
-                sample_rate=provider_reqs.get("sample_rate", 22050),
-                size_bytes=processed_path.stat().st_size,
-                provider=request.provider,
-                created_at=datetime.utcnow(),
-                file_hash=file_hash
-            )
+                duration = await self._get_audio_duration(upload_path)
 
-            # Register voice
-            await self.registry.register_voice(user_id, voice_info)
-            await self._upsert_persisted_voice(user_id, voice_info)
+                # Validate duration for provider
+                provider_reqs = PROVIDER_REQUIREMENTS.get(request.provider, _VoiceRequirements())
+                min_duration = provider_reqs.get("duration", {}).get("min", 0)
+                max_duration = provider_reqs.get("duration", {}).get("max", float('inf'))
 
-            if metadata and (request.provider or "").strip().lower() == "neutts":
-                try:
-                    await self.encode_voice_reference(
-                        user_id=user_id,
-                        voice_id=voice_id,
-                        provider="neutts",
-                        reference_text=metadata.reference_text,
-                        force=False,
+                warnings = []
+                if duration < min_duration:
+                    warnings.append(f"Audio duration {duration:.1f}s is less than recommended {min_duration}s for {request.provider}")
+                elif duration > max_duration:
+                    warnings.append(f"Audio duration {duration:.1f}s exceeds maximum {max_duration}s for {request.provider}")
+
+                # Optional strict enforcement for production deployments: when
+                # TTS_VOICE_STRICT_DURATION is truthy, reject uploads that fall
+                # outside the recommended duration range instead of only warning.
+                if warnings and parse_bool(os.getenv("TTS_VOICE_STRICT_DURATION"), default=False):
+                    raise VoiceDurationError(
+                        f"Voice sample duration {duration:.1f}s is outside the recommended "
+                        f"range [{min_duration}, {max_duration}] seconds for provider '{request.provider}'"
                     )
-                except VoiceProcessingError as e:
-                    warnings.append(f"NeuTTS auto-encode failed: {e}")
 
-            # Update upload count
-            self.user_upload_counts[user_id].append(datetime.utcnow())
+                # Process for provider (convert format if needed)
+                processed_path = await self._process_for_provider(
+                    upload_path,
+                    voices_path / "processed" / f"{voice_id}.wav",
+                    request.provider
+                )
 
-            return VoiceUploadResponse(
-                voice_id=voice_id,
-                name=request.name,
-                file_path=str(processed_path),
-                duration=duration,
-                format=voice_info.format,
-                provider_compatible=len(warnings) == 0,
-                warnings=warnings,
-                info=f"Voice '{request.name}' uploaded successfully for {request.provider}"
-            )
+                # Persist the transcript before registering a successful upload.
+                metadata = None
+                if request.reference_text:
+                    metadata = VoiceReferenceMetadata(voice_id=voice_id, reference_text=request.reference_text.strip() or None)
+                    metadata.bind_audio(processed_path)
+                    await self.save_reference_metadata(user_id, metadata)
+                    metadata_saved = True
 
-        except (VoiceProcessingError, asyncio.CancelledError):
-            # Clean up on error but preserve the specific voice processing
-            # exception type (e.g., VoiceDurationError) so API layers can
-            # distinguish between validation and generic failures.
-            if upload_path.exists():
-                upload_path.unlink()
-            if "processed_path" in locals() and processed_path.exists():
-                processed_path.unlink()
-            raise
-        except _VOICE_NONCRITICAL_EXCEPTIONS as e:
-            # Clean up on error
-            if upload_path.exists():
-                upload_path.unlink()
-            if "processed_path" in locals() and processed_path.exists():
-                processed_path.unlink()
-            logger.error(f"Failed to upload voice: {e}")
-            raise VoiceProcessingError(f"Failed to process voice upload: {str(e)}") from e
+                # Register voice clone with storage tracking (quota + generated files)
+                try:
+                    storage_service = await get_storage_service()
+                    storage_path = str(processed_path.relative_to(voices_path))
+                    mime_type = AUDIO_MIME_TYPES.get(processed_path.suffix.lstrip(".").lower(), "application/octet-stream")
+                    tags = [f"voice:{request.name}"]
+                    if request.provider:
+                        tags.append(f"provider:{request.provider}")
+                    await storage_service.register_generated_file(
+                        user_id=user_id,
+                        filename=processed_path.name,
+                        storage_path=storage_path,
+                        file_category=FILE_CATEGORY_VOICE_CLONE,
+                        source_feature=SOURCE_FEATURE_VOICE_STUDIO,
+                        file_size_bytes=processed_path.stat().st_size,
+                        original_filename=filename,
+                        mime_type=mime_type,
+                        source_ref=f"provider:{request.provider}" if request.provider else None,
+                        tags=tags,
+                        check_quota=True,
+                    )
+                    registered_storage = True
+                except QuotaExceededError as exc:
+                    raise VoiceQuotaExceededError(str(exc)) from exc
+                except StorageError as exc:
+                    raise VoiceProcessingError(f"Failed to register voice with storage: {exc}") from exc
+
+                # Create voice info
+                voice_info = VoiceInfo(
+                    voice_id=voice_id,
+                    name=request.name,
+                    description=request.description,
+                    file_path=str(processed_path.relative_to(voices_path)),
+                    format=processed_path.suffix[1:],
+                    duration=duration,
+                    sample_rate=provider_reqs.get("sample_rate", 22050),
+                    size_bytes=processed_path.stat().st_size,
+                    provider=request.provider,
+                    created_at=datetime.utcnow(),
+                    file_hash=file_hash
+                )
+
+                # Register voice
+                await self.registry.register_voice(user_id, voice_info)
+                registered_registry = True
+                await self._upsert_persisted_voice(user_id, voice_info)
+                persisted_voice = True
+
+                if metadata and (request.provider or "").strip().lower() == "neutts":
+                    try:
+                        await self.encode_voice_reference(
+                            user_id=user_id,
+                            voice_id=voice_id,
+                            provider="neutts",
+                            reference_text=metadata.reference_text,
+                            force=False,
+                        )
+                    except VoiceProcessingError as e:
+                        warnings.append(f"NeuTTS auto-encode failed: {e}")
+
+                # Update upload count
+                self.user_upload_counts[user_id].append(datetime.utcnow())
+                succeeded = True
+
+                return VoiceUploadResponse(
+                    voice_id=voice_id,
+                    name=request.name,
+                    file_path=str(processed_path),
+                    duration=duration,
+                    format=voice_info.format,
+                    provider_compatible=len(warnings) == 0,
+                    warnings=warnings,
+                    info=f"Voice '{request.name}' uploaded successfully for {request.provider}"
+                )
+
+            except (VoiceProcessingError, asyncio.CancelledError):
+                raise
+            except _VOICE_NONCRITICAL_EXCEPTIONS as e:
+                logger.error(f"Failed to upload voice: {e}")
+                raise VoiceProcessingError(f"Failed to process voice upload: {str(e)}") from e
+        finally:
+            if not succeeded:
+                await self._cleanup_failed_voice_upload(
+                    user_id=user_id,
+                    voice_id=voice_id,
+                    voices_path=voices_path,
+                    upload_path=upload_path,
+                    processed_path=processed_path,
+                    metadata_saved=metadata_saved,
+                    registered_storage=registered_storage,
+                    registered_registry=registered_registry,
+                    persisted_voice=persisted_voice,
+                )
 
     async def encode_voice_reference(
         self,

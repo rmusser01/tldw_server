@@ -54,9 +54,14 @@ class AudioSpool:
                 root = self.root() if callable(self.root) else self.root
                 self.stage = Path(tempfile.mkdtemp(dir=root, prefix=".tts-"))
                 self.stream = (self.stage / "audio").open("xb", buffering=0)
-            if self.stream.write(data) != len(data):
-                raise OSError("Incomplete speech write")
-            self.size += len(data)
+            view = memoryview(data)
+            written = 0
+            while written < len(view):
+                chunk_written = self.stream.write(view[written:])
+                if not chunk_written:
+                    raise OSError("Incomplete speech write")
+                written += chunk_written
+            self.size += written
         except OSError as exc:
             raise SpeechWriteError from exc
 
@@ -173,7 +178,7 @@ class SpeechOutput(AudioSpool):
                 self._remove_stage(ready)
                 raise
         except OSError:
-            self._remove_stage(ready)
+            # Keep the sealed .ready stage intact so transient filesystem errors remain recoverable on retry.
             raise
 
         try:
