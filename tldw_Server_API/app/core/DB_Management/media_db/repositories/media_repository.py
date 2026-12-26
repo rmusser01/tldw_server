@@ -22,6 +22,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.collections import (
     load_collections_database_cls,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_file_ops import soft_delete_media_files_for_media
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_lifecycle_ops import _mark_active_media_deleted
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
@@ -157,6 +159,26 @@ def _update_latest_document_version_metadata(
     return True
 
 
+def _schedule_media_monitoring(
+    client_id: str | None, title: str, content: str, analysis_content: str | None,
+) -> None:
+    """Submit text fields for monitoring after the caller has ruled out metadata-only uploads."""
+    try:
+        from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
+
+        mon = get_topic_monitoring_service()
+        uid = str(client_id) if client_id is not None else None
+        for text in (title, content, analysis_content):
+            if text:
+                mon.schedule_evaluate_and_alert(
+                    user_id=uid, text=text, source="ingestion.media", scope_type="user", scope_id=uid,
+                )
+    except MEDIA_NONCRITICAL_EXCEPTIONS as exc:
+        logger.bind(error_type=type(exc).__name__[:80]).warning("Topic monitoring unavailable during media ingestion")
+    except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        logger.bind(error_type=type(exc).__name__[:80]).warning("Topic monitoring failed during media ingestion")
+
+
 class MediaRepository:
     """Caller-facing seam for media persistence while internals migrate out of the shim."""
 
@@ -166,6 +188,33 @@ class MediaRepository:
     @classmethod
     def from_legacy_db(cls, db: MediaDbLike) -> MediaRepository:
         return cls(session=db)
+
+    def compensate_original_image_creation(
+        self,
+        *,
+        media_id: int,
+        creation_url: str,
+        owner_user_id: int,
+    ) -> None:
+        """Retire only an image created by this failed upload, without inference hooks."""
+        db = self.session
+        with db.transaction() as conn:
+            now = db._get_current_utc_timestamp_str()
+            row = _mark_active_media_deleted(
+                db, conn, media_id, now, failed_image=(creation_url, owner_user_id)
+            )
+            if row is None:
+                return
+            version = int(row["version"]) + 1
+            soft_delete_media_files_for_media(db, media_id)
+            db._log_sync_event(
+                conn,
+                "Media",
+                row["uuid"],
+                "delete",
+                version,
+                {"deleted": 1, "last_modified": now, "version": version},
+            )
 
     @track_email_persistence
     def add_media_with_keywords(
@@ -238,6 +287,16 @@ class MediaRepository:
         if source_hash is not None:
             source_hash_str = str(source_hash).strip()
             source_hash_norm = source_hash_str if source_hash_str else None
+        metadata_only_image = media_type == "image" and content == ""
+        if metadata_only_image:
+            if (
+                source_hash_norm is None
+                or len(source_hash_norm) != 64
+                or any(char not in "0123456789abcdef" for char in source_hash_norm)
+                or owner_user_id is None
+            ):
+                raise InputError("Metadata-only images require an original-byte digest and an owner.")
+            content_hash = source_hash_norm
         owner_lookup_value = (
             media_owner_identity(client_id, owner_user_id)
             if db.backend_type == BackendType.POSTGRESQL
@@ -248,7 +307,7 @@ class MediaRepository:
             dedupe_url_candidates = media_dedupe_url_candidates(raw_url_input)
             url = normalize_media_dedupe_url(raw_url_input) or raw_url_input
         else:
-            url = f"local://{media_type}/{content_hash}"
+            url = f"local://image/{db._generate_uuid()}" if metadata_only_image else f"local://{media_type}/{content_hash}"
             dedupe_url_candidates = (url,)
 
         email_metadata: dict[str, Any] | None = None
@@ -273,41 +332,8 @@ class MediaRepository:
         final_chunk_status = "completed" if chunks is not None else "pending"
 
         logger.info("Media persistence started")
-        try:
-            from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
-                get_topic_monitoring_service,
-            )
-
-            mon = get_topic_monitoring_service()
-            uid = str(client_id) if client_id is not None else None
-            if title:
-                mon.schedule_evaluate_and_alert(
-                    user_id=uid,
-                    text=title,
-                    source="ingestion.media",
-                    scope_type="user",
-                    scope_id=uid,
-                )
-            if content:
-                mon.schedule_evaluate_and_alert(
-                    user_id=uid,
-                    text=content,
-                    source="ingestion.media",
-                    scope_type="user",
-                    scope_id=uid,
-                )
-            if analysis_content:
-                mon.schedule_evaluate_and_alert(
-                    user_id=uid,
-                    text=analysis_content,
-                    source="ingestion.media",
-                    scope_type="user",
-                    scope_id=uid,
-                )
-        except noncritical_exceptions as exc:
-            logger.bind(error_type=type(exc).__name__[:80]).warning("Topic monitoring unavailable during media ingestion")
-        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
-            logger.bind(error_type=type(exc).__name__[:80]).warning("Topic monitoring failed during media ingestion")
+        if not metadata_only_image:
+            _schedule_media_monitoring(client_id, title, content, analysis_content)
 
         def _media_payload(
             uuid_: str,
@@ -425,6 +451,15 @@ class MediaRepository:
                     return db._fetchone_with_connection(conn, query, params)
 
                 def _fetch_existing_by_url(select_columns: str):
+                    if metadata_only_image:
+                        return _fetchone(
+                            # Both callers supply literal internal column lists; values remain bound.
+                            f"SELECT {select_columns} FROM Media "  # nosec B608
+                            "WHERE type = 'image' AND source_hash = ? AND deleted = 0 "
+                            "AND system_operation_id IS NULL "
+                            "AND COALESCE(CAST(owner_user_id AS TEXT), client_id) = ? LIMIT 1",
+                            (content_hash, owner_lookup_value),
+                        )
                     if email_metadata is not None:
                         selected = ", ".join(f"m.{column.strip()}" for column in select_columns.split(","))
                         email = email_metadata.get("email")
@@ -527,16 +562,17 @@ class MediaRepository:
 
                 if db.backend_type == BackendType.POSTGRESQL and media_type != "email":
                     # Serialize the absent-row check across handles until the owning transaction commits.
+                    lock_identity = f"image:{content_hash}" if metadata_only_image else url
                     _exec(
                         "SELECT pg_advisory_xact_lock(hashtext(?),hashtext(?))",
-                        (f"media-owner:{owner_lookup_value}", url),
+                        (f"media-owner:{owner_lookup_value}", lock_identity),
                     )
 
                 row = _fetch_existing_by_url(
                     "id, uuid, version, url, content_hash, source_hash, visibility, owner_user_id, org_id, team_id"
                 )
 
-                if not row and media_type != "email" and deduplicate_content:
+                if not row and media_type != "email" and not metadata_only_image and deduplicate_content:
                     if owner_lookup_value:
                         row = _fetchone(
                             "SELECT id, uuid, version, url, content_hash, source_hash, visibility, owner_user_id, org_id, team_id "
@@ -554,6 +590,8 @@ class MediaRepository:
                         )
 
                 if row:
+                    if metadata_only_image:
+                        return row["id"], row["uuid"], "Original image already exists."
                     if media_type == "email":
                         record_email_dedupe(backend=db.backend_type)
                     media_id = row["id"]
@@ -846,11 +884,12 @@ class MediaRepository:
                         payload["client_id"],
                         payload["deleted"],
                     )
-                    if db.backend_type == BackendType.POSTGRESQL:
+                    postgres = db.backend_type == BackendType.POSTGRESQL
+                    if postgres:
                         insert_sql += " RETURNING id"
 
                     insert_cursor = _exec(insert_sql, insert_params)
-                    if db.backend_type == BackendType.POSTGRESQL:
+                    if postgres:
                         inserted_row = insert_cursor.fetchone()
                         media_id = inserted_row["id"] if inserted_row else None
                     else:
@@ -859,20 +898,21 @@ class MediaRepository:
                         raise DatabaseError("Failed to obtain new media ID.")  # noqa: TRY003
 
                 db._log_sync_event(conn, "Media", media_uuid, "create", 1, payload)
-                db._update_fts_media(conn, media_id, payload["title"], payload["content"])
-                # A newly inserted row cannot have keyword links yet. Keep
-                # replacements and nonempty creation on the existing path.
-                if db.backend_type != BackendType.POSTGRESQL or keywords_norm:
-                    db.update_keywords_for_media(media_id, keywords_norm, conn=conn)
-                db.create_document_version(
-                    media_id=media_id,
-                    content=content,
-                    prompt=prompt,
-                    analysis_content=analysis_content,
-                    safe_metadata=safe_metadata,
-                    **({"version_uuid": initial_version_uuid} if initial_version_uuid is not None else {}),
-                )
-                _persist_chunks(conn, media_id)
+                if not metadata_only_image:
+                    db._update_fts_media(conn, media_id, payload["title"], payload["content"])
+                    # A newly inserted row cannot have keyword links yet. Keep
+                    # replacements and nonempty creation on the existing path.
+                    if not postgres or keywords_norm:
+                        db.update_keywords_for_media(media_id, keywords_norm, conn=conn)
+                    db.create_document_version(
+                        media_id=media_id,
+                        content=content,
+                        prompt=prompt,
+                        analysis_content=analysis_content,
+                        safe_metadata=safe_metadata,
+                        **({"version_uuid": initial_version_uuid} if initial_version_uuid is not None else {}),
+                    )
+                    _persist_chunks(conn, media_id)
 
                 if chunk_options:
                     logger.info("Unused chunk options supplied")

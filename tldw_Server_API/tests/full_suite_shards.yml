@@ -15,6 +15,7 @@ shards:
     paths:
       - tldw_Server_API/tests/Audiobooks
       - tldw_Server_API/tests/Image_Generation
+      - tldw_Server_API/tests/Image_Search
   gap-verified-2:
     paths:
       - tldw_Server_API/tests/Calendar

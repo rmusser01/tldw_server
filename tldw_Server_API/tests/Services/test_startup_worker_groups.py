@@ -128,6 +128,8 @@ def test_collect_startup_worker_specs_accepts_real_provider_graph() -> None:
         "files_jobs_task",
         "ingestion_sources_cleanup",
         "ingestion_sources_task",
+        "image_search_staging_sweeper",
+        "image_search_capabilities",
         "jobs_crypto_rotate_task",
         "jobs_integrity_task",
         "jobs_metrics_reconcile_task",

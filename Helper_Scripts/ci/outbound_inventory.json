@@ -240,6 +240,50 @@
       "assets": []
     },
     {
+      "id": "runtime.image-search-source",
+      "kind": "user-directed",
+      "component": "image-search",
+      "source_path": "tldw_Server_API/app/core/Image_Search/images.py",
+      "purpose": "Read a caller-selected public image within the configured byte and pixel limits",
+      "phase": "runtime",
+      "enabled_when": "An authorized reverse-image search selects a public URL and egress policy allows the destination",
+      "origins": [],
+      "assets": []
+    },
+    {
+      "id": "runtime.image-search-serpapi",
+      "kind": "builtin",
+      "component": "image-search",
+      "source_path": "tldw_Server_API/app/core/Image_Search/providers/serpapi.py",
+      "purpose": "Search with Google Lens or Bing Visual Search through SerpApi",
+      "phase": "runtime",
+      "enabled_when": "An operator grants access to a Lens or Bing backend using the standard SerpApi origin",
+      "origins": ["https://serpapi.com"],
+      "assets": []
+    },
+    {
+      "id": "runtime.image-search-tineye",
+      "kind": "builtin",
+      "component": "image-search",
+      "source_path": "tldw_Server_API/app/core/Image_Search/providers/tineye.py",
+      "purpose": "Find image copies using the TinEye API",
+      "phase": "runtime",
+      "enabled_when": "An operator grants access to a TinEye backend using the standard API origin",
+      "origins": ["https://api.tineye.com"],
+      "assets": []
+    },
+    {
+      "id": "runtime.image-search-configured",
+      "kind": "user-directed",
+      "component": "image-search",
+      "source_path": "tldw_Server_API/app/core/Image_Search/providers/custom_http.py",
+      "purpose": "Discover and query an administrator-configured reverse-image backend",
+      "phase": "runtime",
+      "enabled_when": "An operator configures a backend and application policy permits discovery or a search",
+      "origins": [],
+      "assets": []
+    },
+    {
       "id": "webui.research-sources",
       "kind": "user-directed",
       "component": "webui",

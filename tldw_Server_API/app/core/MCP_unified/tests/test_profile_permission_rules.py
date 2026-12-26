@@ -13,6 +13,13 @@ from mcp_unified.profiles.permission_rules import (
 )
 
 
+def test_image_url_is_a_domain_permission_subject():
+    from mcp_unified.profiles.subjects import extract_permission_rule_subjects
+
+    url = "https://blocked.example/image.png"
+    assert ("domain", url, None) in extract_permission_rule_subjects("web.image_sources", {"image_url": url})
+
+
 def test_parse_permission_rule_classifies_claude_style_subjects() -> None:
     command_rule = parse_permission_rule("Bash(git *)", outcome="allow")
     path_rule = parse_permission_rule("Read(/docs/**)", outcome="allow")

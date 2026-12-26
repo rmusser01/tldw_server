@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass
-from typing import Any
 
 from PIL import Image
 
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_files_repository import MediaFilesRepository
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
+from tldw_Server_API.app.core.exceptions import FileArtifactsValidationError
 from tldw_Server_API.app.core.Image_Generation.capabilities import ResolvedReferenceImage
 from tldw_Server_API.app.core.Image_Generation.config import get_image_generation_config
 from tldw_Server_API.app.core.Image_Generation.request_validation import effective_inline_max_bytes
 from tldw_Server_API.app.core.Storage import get_storage_backend
 from tldw_Server_API.app.core.Storage.storage_interface import StorageBackend, StorageError
-from tldw_Server_API.app.core.exceptions import FileArtifactsValidationError
 
 _REFERENCE_IMAGE_PAGE_SIZE = 50
 
@@ -62,38 +62,12 @@ class ManagedReferenceImageRepository:
         return self._query(file_id=None, limit=limit, offset=offset)
 
     def _query(self, *, file_id: int | None, limit: int, offset: int) -> list[ManagedReferenceImageRow]:
-        query = """
-            SELECT
-                mf.id AS file_id,
-                mf.media_id AS media_id,
-                COALESCE(NULLIF(TRIM(m.title), ''), NULLIF(TRIM(mf.original_filename), ''), 'Untitled image') AS title,
-                mf.storage_path AS storage_path,
-                mf.original_filename AS filename,
-                mf.mime_type AS mime_type,
-                mf.file_size AS file_size,
-                mf.created_at AS created_at
-            FROM MediaFiles mf
-            INNER JOIN Media m ON m.id = mf.media_id
-            WHERE mf.deleted = 0
-              AND m.deleted = 0
-              AND m.is_trash = 0
-              AND lower(m.type) = 'image'
-              AND lower(mf.file_type) = 'original'
-              AND mf.storage_path IS NOT NULL
-              AND TRIM(mf.storage_path) != ''
-              AND mf.mime_type IS NOT NULL
-              AND lower(mf.mime_type) LIKE 'image/%'
-        """
-        params: list[Any] = []
-        if file_id is not None:
-            query += " AND mf.id = ?"
-            params.append(file_id)
-        query += " ORDER BY mf.created_at DESC, mf.id DESC LIMIT ? OFFSET ?"
-        params.append(limit)
-        params.append(offset)
-
-        cursor = self._media_db.execute_query(query, tuple(params))
-        rows = cursor.fetchall()
+        rows = MediaFilesRepository(self._media_db).list_owned_images(
+            user_id=self._user_id,
+            file_id=file_id,
+            limit=limit,
+            offset=offset,
+        )
         return [
             ManagedReferenceImageRow(
                 file_id=int(row["file_id"]),
