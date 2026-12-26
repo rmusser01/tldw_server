@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import configparser
 import os
 from pathlib import Path
 from time import monotonic, sleep
@@ -48,9 +49,34 @@ def _response_body(response: httpx.Response) -> Any:
         return text
 
 
-def _verification_client(*, timeout: float) -> httpx.Client:
+def _verification_client(*, timeout: float, transport: httpx.BaseTransport | None = None) -> httpx.Client:
     """Inspect each endpoint directly, including its own redirect response."""
+    if transport is not None:
+        return httpx.Client(timeout=timeout, follow_redirects=False, transport=transport)
     return httpx.Client(timeout=timeout, follow_redirects=False)
+
+
+def _resolve_quickstart_target(env_values: dict[str, str]) -> str:
+    env_target = env_values.get("QUICKSTART_URL", "").strip()
+    if env_target:
+        return env_target
+    try:
+        from tldw_Server_API.app.core.config import load_comprehensive_config
+
+        cfg = load_comprehensive_config()
+    except (ImportError, OSError, ValueError, RuntimeError, configparser.Error):
+        cfg = None
+    if cfg is not None:
+        try:
+            if cfg.has_section("UI") and cfg.has_option("UI", "quickstart_url"):
+                candidate = str(cfg.get("UI", "quickstart_url", fallback="") or "").strip()
+                return candidate or "/docs"
+            if cfg.has_section("Docs") and cfg.has_option("Docs", "quickstart_url"):
+                candidate = str(cfg.get("Docs", "quickstart_url", fallback="") or "").strip()
+                return candidate or "/docs"
+        except (configparser.Error, ValueError, TypeError):
+            pass
+    return "/docs"
 
 
 def _valid_response(path: str, response: httpx.Response, body: Any, quickstart: str) -> bool:
@@ -74,7 +100,18 @@ def _valid_response(path: str, response: httpx.Response, body: Any, quickstart: 
     if path == "/docs":
         return "swagger-ui" in response.text.lower()
     if path == "/api/v1/config/quickstart":
-        return isinstance(body, str) and "<title>quickstart</title>" in body.lower()
+        content_type = response.headers.get("content-type", "").lower()
+        return "text/html" in content_type and "<title>quickstart</title>" in response.text.lower()
+    if path == "/api/v1/llm/providers":
+        if not isinstance(body, dict):
+            return False
+        providers = body.get("providers")
+        total = body.get("total_configured")
+        return isinstance(providers, (list, dict)) or (type(total) is int and total >= 0)
+    if path == "/":
+        content_type = response.headers.get("content-type", "").lower()
+        lowered = response.text.lower()
+        return "text/html" in content_type and ("<html" in lowered or "<!doctype html" in lowered)
     return True
 
 
@@ -281,7 +318,7 @@ def _configured_provider_count(body: Any) -> int:
         )
 
     total = body.get("total_configured")
-    if isinstance(total, int):
+    if type(total) is int and total >= 0:
         return total
     if provider_entries:
         return len(provider_entries)
@@ -406,7 +443,7 @@ def run_profile_checks(
             base_url,
             "/api/v1/config/quickstart",
             timeout=timeout,
-            quickstart=env_values.get("QUICKSTART_URL", "").strip() or "/docs",
+            quickstart=_resolve_quickstart_target(env_values),
         ),
     }
     actions.append({"endpoints": {key: _response_summary(value) for key, value in endpoint_results.items()}})

@@ -64,12 +64,25 @@ def _structured_postgres(values: dict[str, str]) -> bool:
     )
 
 
+def _load_deployment_env(env_path: Path, *, force_raw: bool = False) -> tuple[dict[str, str], bool]:
+    """Load an env file preserving Docker Compose raw format for structured-Postgres files."""
+    if force_raw:
+        return env_utils.load_env(env_path, raw_values=True), True
+    try:
+        raw_env = env_utils.load_env(env_path, raw_values=True)
+    except ValueError:
+        return env_utils.load_env(env_path, raw_values=False), False
+    if _structured_postgres(raw_env):
+        return raw_env, True
+    return env_utils.load_env(env_path, raw_values=False), False
+
+
 def _resolve_database_url(values: dict[str, str]) -> str | None:
     if _structured_postgres(values):
         return profile_utils.build_postgres_database_url(
             user=values["POSTGRES_USER"], password=values["POSTGRES_PASSWORD"], db=values["POSTGRES_DB"]
         )
-    value = values.get("DATABASE_URL", os.getenv("DATABASE_URL", "")).strip()
+    value = (values.get("DATABASE_URL") or os.getenv("DATABASE_URL") or "").strip()
     return None if value.lower() in {"", "none", "null", "nil"} else value
 
 
@@ -139,7 +152,10 @@ def _prepare_user_databases(base_dir: Path, user_id: int) -> dict[str, Path]:
 
 async def _check_postgres(db_url: str) -> bool:
     """Check the selected DSN without initializing the process-wide AuthNZ pool."""
-    import asyncpg
+    try:
+        import asyncpg
+    except ImportError:
+        return False
 
     dsn = "postgresql:" + db_url.split(":", 1)[1]
     try:
@@ -161,17 +177,27 @@ def _timestamped_backup(path: Path, content: str) -> Path:
     return backup
 
 
-def _replace_ini_value(line: str, start: int, value: str) -> str:
+def _replace_ini_value(line: str, start: int, value: str, newline: str = "\n") -> str:
     """Keep the original option spelling, delimiter, spacing, comment and line ending."""
     raw = line[start:]
     comment = re.search(r"(?<!\S)[#;]", raw)
     field = raw[: comment.start()] if comment else raw
     left = len(field) - len(field.lstrip(" \t"))
+    if comment:
+        line_ending = raw[len(raw.rstrip("\r\n")) :]
+        sep = line_ending or newline
+        comment_text = raw[comment.start() :].rstrip("\r\n")
+        indent_prefix = line[: len(line) - len(line.lstrip(" \t"))]
+        return f"{indent_prefix}{comment_text}{sep}{line[:start]}{raw[:left]}{value}{line_ending}"
     right = max(left, len(field.rstrip()))
     suffix = raw[right:]
-    if comment and suffix.startswith(("#", ";")):
-        suffix = " " + suffix
     return line[:start] + raw[:left] + value + suffix
+
+
+def _serialize_ini_value(key: str, value: str) -> str:
+    if "\r" in value or "\n" in value:
+        raise ValueError(f"INI value for '{key}' cannot contain newline characters.")
+    return value.replace("%", "%%")
 
 
 def _update_ini_section(content: str, section: str, updates: dict[str, str]) -> tuple[str, bool, list[str]]:
@@ -180,12 +206,14 @@ def _update_ini_section(content: str, section: str, updates: dict[str, str]) -> 
         return content, False, []
     lines = content.splitlines(keepends=True)
     newline = next((line[len(line.rstrip("\r\n")) :] for line in lines if line.endswith(("\r", "\n"))), "\n")
-    requested = {key.lower(): (key, value) for key, value in updates.items()}
+    requested = {key.lower(): (key, _serialize_ini_value(key, value)) for key, value in updates.items()}
     last: dict[str, tuple[int, int]] = {}
+    removed_keys: set[str] = set()
     insert_at = None
     active = False
     option_indent = None
     replacing = False
+    replacing_key: str | None = None
     for idx, line in enumerate(lines):
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", ";")):
@@ -195,9 +223,12 @@ def _update_ini_section(content: str, section: str, updates: dict[str, str]) -> 
         if option_indent is not None and indent > option_indent:
             if replacing:
                 lines[idx] = ""
+                if replacing_key is not None:
+                    removed_keys.add(replacing_key)
             continue
         option_indent = None
         replacing = False
+        replacing_key = None
         header = configparser.ConfigParser.SECTCRE.match(stripped)
         if header:
             if active:
@@ -210,26 +241,39 @@ def _update_ini_section(content: str, section: str, updates: dict[str, str]) -> 
             key = line[: delimiter.start()].strip().lower()
             replacing = active and key in requested
             if replacing:
+                replacing_key = key
                 if key in last:
                     lines[last[key][0]] = ""
+                    removed_keys.add(key)
                 last[key] = (idx, delimiter.end())
 
     if active:
         insert_at = len(lines)
+    changed_key_set: set[str] = set(removed_keys)
     for key, (idx, start) in last.items():
-        lines[idx] = _replace_ini_value(lines[idx], start, requested[key][1])
-    additions = [f"{name} = {value}{newline}" for key, (name, value) in requested.items() if key not in last]
+        original_line = lines[idx]
+        replacement_line = _replace_ini_value(original_line, start, requested[key][1], newline)
+        lines[idx] = replacement_line
+        if replacement_line != original_line:
+            changed_key_set.add(key)
+    additions = []
+    for key, (name, value) in requested.items():
+        if key not in last:
+            additions.append(f"{name} = {value}{newline}")
+            changed_key_set.add(key)
     if additions:
         if insert_at is None:
             insert_at = len(lines)
             additions.insert(0, f"[{section}]{newline}")
             if lines and lines[-1].strip():
                 additions.insert(0, newline)
-        if insert_at and not lines[insert_at - 1].endswith(("\r", "\n")):
+        prev = next((line for line in reversed(lines[:insert_at]) if line), "")
+        if prev and not prev.endswith(("\r", "\n")):
             additions.insert(0, newline)
         lines[insert_at:insert_at] = additions
     updated = "".join(lines)
-    return updated, updated != content, []
+    changed_keys = [name for key, (name, _value) in requested.items() if key in changed_key_set]
+    return updated, updated != content, changed_keys
 
 
 _PROVIDER_SOURCES = [
@@ -470,12 +514,45 @@ def _stop_process(proc: subprocess.Popen, timeout: float = 5.0) -> None:
         proc.kill()
 
 
+_DEPLOYMENT_ENV_SCRUB_KEYS = (
+    "AUTH_MODE",
+    "DATABASE_URL",
+    "JOBS_DB_URL",
+    "POSTGRES_USER",
+    "POSTGRES_PASSWORD",
+    "POSTGRES_DB",
+    "SINGLE_USER_API_KEY",
+    "API_KEY",
+    "SINGLE_USER_FIXED_ID",
+    "USER_DB_BASE_DIR",
+    "USER_DB_BASE",
+    "JWT_SECRET_KEY",
+    "SESSION_ENCRYPTION_KEY",
+    "API_KEY_PEPPER",
+    "MCP_JWT_SECRET",
+    "MCP_API_KEY_SALT",
+    "BYOK_ENCRYPTION_KEY",
+    "ADMIN_USERNAME",
+    "ADMIN_PASSWORD",
+    "ADMIN_EMAIL",
+    "TLDW_SERVER_PORT",
+    "TLDW_ENV_FILE",
+    "TLDW_ENV_FILE_EXCLUSIVE",
+)
+
+
 def _deployment_env(env_path: Path) -> dict[str, str]:
     """Pin child processes to the selected deployment, including generated key writes."""
     env = os.environ.copy()
-    env.update(env_utils.load_env(env_path))
+    if env_path.is_file():
+        for key in _DEPLOYMENT_ENV_SCRUB_KEYS:
+            env.pop(key, None)
+        loaded_env, _ = _load_deployment_env(env_path)
+        env.update(loaded_env)
+        env["TLDW_ENV_FILE_EXCLUSIVE"] = "1"
+    else:
+        env["TLDW_ENV_FILE_EXCLUSIVE"] = "0"
     env["TLDW_ENV_FILE"] = str(env_path)
-    env["TLDW_ENV_FILE_EXCLUSIVE"] = "1" if env_path.is_file() else "0"
     return env
 
 
@@ -501,6 +578,7 @@ def _initialize_authnz(
     quiet = yes or json_out
     if quiet:
         cmd.append("--non-interactive")
+        action["command"] = " ".join(cmd)
     stream = subprocess.DEVNULL if quiet else None
     try:
         proc = subprocess.run(  # nosec B603
@@ -569,14 +647,19 @@ def init(
         _emit(result, json_out)
         raise typer.Exit(2) from exc
 
-    env_path = profile_utils.resolve_env_path(profile=setup_profile, start_dir=base, explicit_env_file=env_file)
+    if install_dir is not None and setup_profile is None and env_file is None:
+        env_path = base / ".env"
+    else:
+        env_path = profile_utils.resolve_env_path(profile=setup_profile, start_dir=base, explicit_env_file=env_file)
     actions = []
     if not env_path.exists():
         actions.append({"create": str(env_path)})
     actions.append({"ensure_gitignore": _ENV_GITIGNORE_ENTRIES})
 
-    uses_structured_postgres = bool(setup_profile and profile_utils.profile_uses_structured_postgres(setup_profile))
-    existing_env = env_utils.load_env(env_path, raw_values=uses_structured_postgres)
+    profile_raw = bool(setup_profile and profile_utils.profile_uses_structured_postgres(setup_profile))
+    existing_env, uses_structured_postgres = _load_deployment_env(env_path, force_raw=profile_raw)
+    if setup_profile is not None:
+        uses_structured_postgres = profile_raw
     updates: dict[str, str] = {}
     if setup_profile:
         requested_admin_username = admin_username or os.getenv("ADMIN_USERNAME")
@@ -656,9 +739,12 @@ def init(
         )
         if env_result.backup_path:
             actions.append({"backup": str(env_result.backup_path)})
-        files_utils.ensure_gitignore(
-            (profile_utils.resolve_repo_root(base) or base) / ".gitignore", entries=_ENV_GITIGNORE_ENTRIES
+        gitignore_root = (
+            base
+            if (install_dir is not None and setup_profile is None and env_file is None)
+            else (profile_utils.resolve_repo_root(base) or base)
         )
+        files_utils.ensure_gitignore(gitignore_root / ".gitignore", entries=_ENV_GITIGNORE_ENTRIES)
 
     if auth_mode == "multi_user":
         initializer_action = _initialize_authnz(
@@ -705,7 +791,7 @@ def auth(
         typer.echo("Invalid mode. Use single_user or multi_user.")
         raise typer.Exit(2)
     env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
-    existing_env = env_utils.load_env(env_path)
+    existing_env, uses_structured_postgres = _load_deployment_env(env_path)
     updates: dict[str, str | None] = {"AUTH_MODE": mode}
     notes = []
     actions = []
@@ -753,13 +839,15 @@ def auth(
             }
             _emit(result, json_out)
             raise typer.Exit(2)
-        if not _structured_postgres(existing_env):
+        if not uses_structured_postgres:
             updates["DATABASE_URL"] = db_url
-    env_result = None if dry_run else env_utils.ensure_env(env_path, updates=updates)
+    env_result = (
+        None if dry_run else env_utils.ensure_env(env_path, updates=updates, raw_values=uses_structured_postgres)
+    )
     if mode == "multi_user":
         initializer_action = _initialize_authnz(
             env_path,
-            docker=_structured_postgres(existing_env),
+            docker=uses_structured_postgres,
             dry_run=dry_run,
             yes=yes,
             non_interactive=False,
@@ -848,6 +936,20 @@ def verify(
             _emit(result, json_out)
             raise typer.Exit(0)
 
+        if env_file is not None and not env_path.is_file():
+            result = {
+                "command": "verify",
+                "status": "error",
+                "facts": facts,
+                "actions": [{"env": {"path": str(env_path), "status": "missing"}}],
+                "notes": [f"Specified env file does not exist: {env_path}"],
+                "check_provider": bool(check_provider),
+                "dry_run": False,
+                "paths": {"env": str(env_path)},
+            }
+            _emit(result, json_out)
+            raise typer.Exit(2)
+
         check_result = profile_verify.run_profile_checks(
             profile=setup_profile,
             base_url=resolved_base_url,
@@ -873,6 +975,19 @@ def verify(
         raise typer.Exit(0)
 
     env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
+    if env_file is not None and not env_path.is_file():
+        result = {
+            "command": "verify",
+            "status": "error",
+            "facts": facts,
+            "actions": [{"env": {"path": str(env_path), "status": "missing"}}],
+            "notes": [f"Specified env file does not exist: {env_path}"],
+            "check_provider": bool(check_provider),
+            "dry_run": dry_run,
+            "paths": {"env": str(env_path)},
+        }
+        _emit(result, json_out)
+        raise typer.Exit(2)
     env = _deployment_env(env_path)
     env_port = env.get("TLDW_SERVER_PORT")
     preferred_port = int(env_port) if env_port and env_port.isdigit() else 8000
@@ -1002,7 +1117,7 @@ def providers(
 ):
     """Collect/store provider keys."""
     env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
-    existing_env = env_utils.load_env(env_path)
+    existing_env, uses_structured_postgres = _load_deployment_env(env_path)
     actions: list[dict[str, Any]] = []
     notes: list[str] = []
     env_updates: dict[str, str] = {}
@@ -1056,7 +1171,9 @@ def providers(
     actions.append({"providers": provider_status})
 
     if env_updates:
-        env_result = env_utils.ensure_env(env_path, updates=env_updates, dry_run=dry_run)
+        env_result = env_utils.ensure_env(
+            env_path, updates=env_updates, dry_run=dry_run, raw_values=uses_structured_postgres
+        )
         actions.append({"set_env": env_utils.mask_env_values(env_updates)})
         if env_result.backup_path:
             actions.append({"backup": str(env_result.backup_path)})
@@ -1077,16 +1194,16 @@ def providers(
             created = True
 
         masked_updates = {key: env_utils.mask_value(value) for key, value in config_updates.items()}
-        updated_content, changed, _missing = _update_ini_section(config_content, "API", config_updates)
+        updated_content, changed, changed_keys = _update_ini_section(config_content, "API", config_updates)
         config_action: dict[str, Any] = {
             "path": str(config_path),
             "created": created,
-            "updated_keys": list(masked_updates.keys()),
+            "updated_keys": list(changed_keys),
         }
         if changed:
             if dry_run:
                 config_action["status"] = "would_update"
-                config_action["diff"] = "\n".join(f"Update [API] {key}" for key in config_updates)
+                config_action["diff"] = "\n".join(f"Update [API] {key}" for key in changed_keys)
             else:
                 backup_path = None
                 if config_path.exists() and config_content:
@@ -1131,7 +1248,7 @@ def db(
     notes: list[str] = []
     actions: list[dict[str, Any]] = []
 
-    existing_env = env_utils.load_env(env_path)
+    existing_env, uses_structured_postgres = _load_deployment_env(env_path)
     root = profile_utils.resolve_repo_root() or Path.cwd()
     auth_mode = existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE") or "single_user"
     db_url = _resolve_database_url(existing_env)
@@ -1180,7 +1297,7 @@ def db(
         _emit(result, json_out)
         raise typer.Exit(2)
 
-    if auth_mode == "multi_user" and _structured_postgres(existing_env):
+    if auth_mode == "multi_user" and uses_structured_postgres:
         actions.append({"postgres_check": {"status": "deferred_to_docker"}})
         _emit(
             {"command": "db", "status": "ok", "paths": {"env": str(env_path)}, "actions": actions, "dry_run": dry_run},
@@ -1191,6 +1308,8 @@ def db(
     try:
         fixed_id = existing_env.get("SINGLE_USER_FIXED_ID") or os.getenv("SINGLE_USER_FIXED_ID", "1")
         user_id = int(fixed_id)
+        if user_id < 1:
+            raise ValueError("SINGLE_USER_FIXED_ID must be a positive integer.")
         base_dir = _user_db_base_dir(root, existing_env)
     except (OSError, RuntimeError, ValueError) as exc:
         _emit(
@@ -1591,7 +1710,7 @@ def doctor(
         notes.append("Non-interactive session; use --yes to apply fixes.")
 
     env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
-    existing_env = env_utils.load_env(env_path)
+    existing_env, uses_structured_postgres = _load_deployment_env(env_path)
     env_exists = env_path.exists()
     updates: dict[str, str] = {}
     env_action: dict[str, Any] = {"path": str(env_path), "status": "ok"}
@@ -1626,7 +1745,7 @@ def doctor(
         else:
             valid, reason = _validate_database_url(db_url)
             actions.append({"validate_database_url": {"present": True, "valid": valid, "reason": reason or None}})
-            if valid and "DATABASE_URL" not in existing_env and not _structured_postgres(existing_env):
+            if valid and "DATABASE_URL" not in existing_env and not uses_structured_postgres:
                 updates["DATABASE_URL"] = db_url
 
     if not env_exists:
@@ -1645,7 +1764,9 @@ def doctor(
         masked = env_utils.mask_env_values(updates)
         if apply_fixes:
             try:
-                env_result = env_utils.ensure_env(env_path, updates=updates, dry_run=False)
+                env_result = env_utils.ensure_env(
+                    env_path, updates=updates, dry_run=False, raw_values=uses_structured_postgres
+                )
                 env_action["status"] = "created" if env_result.created else "updated"
                 actions.append({"set_env": masked})
                 if env_result.backup_path:

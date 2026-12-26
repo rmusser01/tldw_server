@@ -227,6 +227,9 @@ async def test_assignment_backed_resolver_uses_stored_default_assignment() -> No
 @pytest.mark.asyncio
 async def test_assignment_backed_resolver_explicit_profile_bypasses_default() -> None:
     class RaisingAssignmentStore(InMemoryProfileAssignmentStore):
+        async def get_gateway_default_assignment(self) -> ProfileAssignment | None:
+            raise AssertionError("explicit profile should bypass default assignment")
+
         async def list_assignments(
             self,
             *,
