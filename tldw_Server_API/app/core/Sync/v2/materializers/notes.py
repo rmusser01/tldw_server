@@ -692,6 +692,7 @@ def _conflict_result(
     return MaterializationResult(
         status="conflict",
         conflict_type="whole_object_conflict",
+        product_unchanged=True,
         message=(
             "notes.note product version changed before projection"
             if reason == "product_version_changed"
