@@ -13,11 +13,11 @@ from tldw_Server_API.app.core.http_client import (
     create_client as _hc_create_client,
 )
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import split_system_message
-from tldw_Server_API.app.core.LLM_Calls.capability_registry import normalize_payload, validate_payload
 from tldw_Server_API.app.core.LLM_Calls.cache_intents import (
     apply_billing_prompt_cache_intent,
     attach_cache_intent_metadata,
 )
+from tldw_Server_API.app.core.LLM_Calls.capability_registry import normalize_payload, validate_payload
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
     encode_google_model_path,
     merge_extra_body,
@@ -314,10 +314,12 @@ class GoogleAdapter(ChatProvider):
                     call_id = call.get("id")
                     if not isinstance(name, str) or not isinstance(call_id, str):
                         continue
-                    try:
-                        args = json.loads(function.get("arguments") or "{}")
-                    except (TypeError, ValueError):
-                        args = {}
+                    args = function.get("arguments")
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except ValueError:
+                            args = {}
                     call_part: dict[str, object] = {"functionCall": {"name": name, "args": args if isinstance(args, dict) else {}}}
                     extra = call.get("extra_content")
                     google = extra.get("google") if isinstance(extra, dict) else None
@@ -431,6 +433,11 @@ class GoogleAdapter(ChatProvider):
         return payload
 
     @staticmethod
+    def _finish_reason(reason: str | None) -> str | None:
+        """Map known Gemini reasons consistently for streamed and complete choices."""
+        return {"STOP": "stop", "MAX_TOKENS": "length"}.get(str(reason).upper(), reason)
+
+    @staticmethod
     def _normalize_to_openai_shape(data: dict[str, Any]) -> dict[str, Any]:
         try:
             cands = data.get("candidates") or []
@@ -468,13 +475,10 @@ class GoogleAdapter(ChatProvider):
                 message: dict[str, Any] = {"role": "assistant", "content": text_accum or None}
                 if tool_calls:
                     message["tool_calls"] = tool_calls
-                finish_reason_raw = cand.get("finishReason")
-                finish_map = {"STOP": "stop", "MAX_TOKENS": "length"}
-                finish_reason = finish_map.get(str(finish_reason_raw).upper(), finish_reason_raw)
                 choices.append({
                     "index": idx,
                     "message": message,
-                    "finish_reason": finish_reason,
+                    "finish_reason": GoogleAdapter._finish_reason(cand.get("finishReason")),
                 })
 
             return {
@@ -541,62 +545,58 @@ class GoogleAdapter(ChatProvider):
         if isinstance(event.get("usageMetadata"), dict):
             state["usage"] = GoogleAdapter._usage_block(event["usageMetadata"])
         cands = event.get("candidates") or []
-        tool_index = int(state.get("tool_index", 0))
-        for idx, cand in enumerate(cands):
-            emitted = False
-            content = (cand or {}).get("content") or {}
-            parts = content.get("parts") or []
-            for part in parts:
+        # IDs stay unique across the response, but each choice has its own tool slots.
+        tool_slots = state.setdefault("tool_slots", {})
+        for position, cand in enumerate(cands):
+            if not isinstance(cand, dict):
+                continue
+            idx = cand.get("index")
+            if type(idx) is not int or idx < 0:
+                idx = position
+            parts = (cand.get("content") or {}).get("parts") or []
+            finish = cand.get("finishReason")
+            for part_position, part in enumerate(parts):
                 if not isinstance(part, dict):
                     continue
-                if isinstance(part.get("text"), str):
-                    text = part.get("text") or ""
-                    if text:
-                        yield sse_data({
-                            "choices": [{"delta": {"content": text}}],
-                            "provider_response": event,
-                        })
-                        emitted = True
+                delta: dict[str, Any]
+                if isinstance(part.get("text"), str) and part["text"]:
+                    delta = {"content": part["text"]}
                 elif isinstance(part.get("functionCall"), dict):
-                    fc = part.get("functionCall") or {}
-                    name = str(fc.get("name") or "")
+                    fc = part["functionCall"]
                     args = fc.get("args")
                     try:
                         arg_str = json.dumps(args if args is not None else {})
                     except (TypeError, ValueError):
                         arg_str = "{}"
+                    slot = tool_slots.get(idx, 0)
+                    tool_slots[idx] = slot + 1
+                    call_id = state.get("tool_index", 0)
+                    state["tool_index"] = call_id + 1
+                    call: dict[str, Any] = {
+                        "index": slot,
+                        "id": f"call_{call_id}",
+                        "type": "function",
+                        "function": {"name": str(fc.get("name") or ""), "arguments": arg_str},
+                    }
                     signature = part.get("thoughtSignature")
-                    yield sse_data({
-                        "choices": [{
-                            "index": idx,
-                            "delta": {
-                                "tool_calls": [{
-                                    "index": tool_index,
-                                    "id": f"call_{tool_index}",
-                                    "type": "function",
-                                    "function": {"name": name, "arguments": arg_str},
-                                    **({"extra_content": {"google": {"thought_signature": signature}}}
-                                       if isinstance(signature, str) and signature else {}),
-                                }]
-                            },
-                        }],
+                    if isinstance(signature, str) and signature:
+                        call["extra_content"] = {"google": {"thought_signature": signature}}
+                    delta = {"tool_calls": [call]}
+                else:
+                    continue
+                choice: dict[str, Any] = {"index": idx, "delta": delta}
+                if finish and part_position == len(parts) - 1:
+                    choice["finish_reason"] = GoogleAdapter._finish_reason(finish)
+                    finish = None
+                yield sse_data({"choices": [choice], "provider_response": event})
+            # A terminal event can have no parts, or end in a non-content part.
+            if finish:
+                yield sse_data(
+                    {
+                        "choices": [{"index": idx, "delta": {}, "finish_reason": GoogleAdapter._finish_reason(finish)}],
                         "provider_response": event,
-                    })
-                    tool_index += 1
-                    emitted = True
-            finish_reason_raw = cand.get("finishReason")
-            if finish_reason_raw and not emitted:
-                finish_map = {"STOP": "stop", "MAX_TOKENS": "length"}
-                finish_reason = finish_map.get(str(finish_reason_raw).upper(), finish_reason_raw)
-                yield sse_data({
-                    "choices": [{
-                        "index": idx,
-                        "delta": {},
-                        "finish_reason": finish_reason,
-                    }],
-                    "provider_response": event,
-                })
-        state["tool_index"] = tool_index
+                    }
+                )
 
     def normalize_error(self, exc: Exception):  # type: ignore[override]
         """Delegate to the shared bounded error policy."""
@@ -693,7 +693,7 @@ class GoogleAdapter(ChatProvider):
         payload, _cache_intent_diagnostic = apply_billing_prompt_cache_intent(self.name, payload, request)
         payload = merge_extra_body(payload, request)
         headers = merge_extra_headers(headers, request)
-        tool_state: dict[str, Any] = {"tool_index": 0}  # the next tool-call index and the last usage block
+        tool_state: dict[str, Any] = {}  # Tool slots by choice, the next call ID and the last usage block.
         try:
             resolved_timeout = self._resolve_timeout(request, timeout)
             with http_client_factory(timeout=resolved_timeout) as client:

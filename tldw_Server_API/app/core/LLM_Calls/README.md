@@ -7,6 +7,8 @@
   - Providers (commercial): OpenAI, Anthropic, Cohere, DeepSeek, Google (Gemini), Qwen, Groq, HuggingFace (OpenAI-compatible), Mistral, OpenRouter, Moonshot, Z.AI, Bedrock (OpenAI-compatible).
   - Providers (local): local-llm, llama.cpp, Kobold, Oobabooga, TabbyAPI, vLLM, Aphrodite, Ollama, custom OpenAI-compatible gateways.
   - OpenAI-compatible chat semantics, tools/tool_choice passthrough where supported.
+  - Moonshot retains assistant tool calls and the matching tool result IDs when converting multimodal messages for both chat and streaming.
+  - [Z.AI](https://docs.z.ai/api-reference/llm/chat-completion) accepts `tool_choice="auto"` with tools. Leave the choice unset to use the provider default. With tools present, `none`, `required` and named choices fail before dispatch. To disable tools, omit the tools list.
   - Anthropic maps `tool_choice="required"` to `{"type":"any"}`. For streamed tool calls, concatenate argument fragments by tool index. A tool block that supplies a complete input and no fragments emits that input once when the block finishes.
   - Streaming normalization to SSE frames; non-stream returns OpenAI-like dicts.
   - Strict OpenAI-compat mode for local gateways to drop non-standard fields.
