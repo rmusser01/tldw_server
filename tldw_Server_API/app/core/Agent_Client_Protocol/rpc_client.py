@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
 from loguru import logger
+
+from .hardening import ACP_STREAM_BUFFER_MAX_BYTES
 
 # A peer cannot make the reader retain unlimited callback frames or tasks.
 MAX_PENDING_CALLBACKS = 64
@@ -50,8 +53,10 @@ class ACPProtocolClient:
     rpc_timeout_sec: float | None
     _request_handler: RequestHandler | None
     _notification_handler: NotificationHandler | None
+    max_buffer_bytes: int = ACP_STREAM_BUFFER_MAX_BYTES
 
     def _init_protocol(self) -> None:
+        self._buffer = bytearray()
         self._closed = False
         self._next_id = 1
         self._write_lock = asyncio.Lock()
@@ -148,6 +153,56 @@ class ACPProtocolClient:
             await self._end_connection("ACP connection closed after write failure")
             raise ACPTransportError("ACP connection closed after write failure") from exc
 
+    async def _receive_bytes(self, data: bytes, *, eof: bool = False) -> None:
+        """Scan only incoming bytes, retaining at most one payload and a pending CR."""
+        start = 0
+        while start < len(data) and not self._closed:
+            room = self.max_buffer_bytes - len(self._buffer)
+            # Look one byte past a possible CR to distinguish CRLF from payload.
+            newline = data.find(b"\n", start, start + room + 2)
+            end = len(data) if newline < 0 else newline
+            if room < 0:
+                if newline != start:
+                    raise ACPTransportError("ACP frame exceeded limit")
+            elif end - start > room:
+                if end - start != room + 1 or not data.endswith(b"\r", start, end):
+                    raise ACPTransportError("ACP frame exceeded limit")
+            self._buffer.extend(data[start:end])
+            if newline < 0:
+                break
+            if self._buffer.endswith(b"\r"):
+                self._buffer.pop()
+            await self._deliver_frame()
+            start = newline + 1
+        if eof and self._buffer and not self._closed:
+            if len(self._buffer) > self.max_buffer_bytes:
+                raise ACPTransportError("ACP frame exceeded limit")
+            await self._deliver_frame()
+
+    async def _deliver_frame(self) -> None:
+        """Decode one complete UTF-8 object and preserve ordered callback dispatch."""
+        frame = self._buffer
+        self._buffer = bytearray()
+        if not frame or frame.isspace():
+            return
+        try:
+            payload = json.loads(frame.decode("utf-8"))
+        except (ValueError, RecursionError) as exc:
+            raise ACPTransportError("Invalid ACP frame") from exc
+        if not isinstance(payload, dict):
+            raise ACPTransportError("Invalid ACP frame")
+        if "method" in payload:
+            if not isinstance(payload["method"], str) or not payload["method"]:
+                raise ACPTransportError("Invalid ACP method frame")
+        # Go omits nil results, so a successful session/close can carry just an ID.
+        elif payload.get("id") is None:
+            raise ACPTransportError("Invalid ACP response frame")
+        if payload.get("error") is not None and not isinstance(payload["error"], dict):
+            raise ACPTransportError("Invalid ACP error frame")
+        self._receive(payload)
+        if payload.get("method"):
+            await asyncio.sleep(0)
+
     def _receive(self, payload: dict[str, Any]) -> None:
         """Correlate replies inline; run ordered callbacks up to their first wait."""
         msg = ACPMessage(jsonrpc=payload.get("jsonrpc", "2.0"), id=payload.get("id"),
@@ -231,6 +286,7 @@ class ACPProtocolClient:
     async def _end_connection(self, reason: str) -> None:
         """Reject new work, settle waiters, and join owned callback tasks."""
         self._closed = True
+        self._buffer.clear()
         for reply in self._pending.values():
             if not reply.done():
                 reply.set_exception(ACPTransportError(reason))
