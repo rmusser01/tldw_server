@@ -201,3 +201,41 @@ def test_multi_user_quarantine_checks_only_the_seed_source(seeded_db, monkeypatc
     assert reopened.get_default_output_template_by_type("summary") == owned
     with pytest.raises(KeyError):
         reopened.get_output_template(old.id)
+
+
+def test_multi_user_rejects_reserved_watchlist_quarantine_metadata_before_writing(seeded_db, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", "multi_user")
+    monkeypatch.setenv("WATCHLISTS_SEED_OUTPUT_TEMPLATES", "false")
+    db = CollectionsDatabase.for_user(user_id=908)
+
+    reserved_payload = json.dumps({"seeded_from": "watchlists_templates"})
+    with pytest.raises(ValueError, match="reserved_template_metadata"):
+        db.create_output_template(
+            "should_not_commit",
+            "summary",
+            "md",
+            "body",
+            None,
+            False,
+            metadata_json=reserved_payload,
+        )
+    # Row must not have been inserted under single-user visibility either.
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", "single_user")
+    with pytest.raises(KeyError):
+        db.get_output_template_by_name("should_not_commit")
+
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", "multi_user")
+    created = db.create_output_template("editable", "summary", "md", "v1", None, False)
+    with pytest.raises(ValueError, match="reserved_template_metadata"):
+        db.update_output_template(
+            created.id,
+            {"body": "v2", "metadata_json": json.dumps({"nested": {"seeded_from": "watchlists_templates"}})},
+        )
+    with pytest.raises(ValueError, match="reserved_template_metadata"):
+        db.update_output_template(
+            created.id,
+            {"body": "v3", "metadata_json": '{\n\t"SEEDED_FROM" : "WATCHLISTS_TEMPLATES"\r\n}'},
+        )
+    assert db.get_output_template(created.id).body == "v1"

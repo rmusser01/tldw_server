@@ -120,3 +120,63 @@ def test_inline_preview_rejects_unrenderable_template(client_with_user):
     )
     assert response.status_code == 422
     assert response.json()["detail"] == "render_failed"
+
+
+def test_outputs_templates_api_rejects_reserved_watchlist_metadata_in_multi_user(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
+    from tldw_Server_API.app.api.v1.endpoints import outputs_templates as outputs_templates_ep
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", "multi_user")
+    monkeypatch.setenv("WATCHLISTS_SEED_OUTPUT_TEMPLATES", "false")
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+
+    db = CollectionsDatabase.for_user(user_id=123)
+    app = FastAPI()
+    app.include_router(outputs_templates_ep.router, prefix="/api/v1")
+
+    async def override_user():
+        return User(id=123, username="tester", email="tester@example.com", is_active=True)
+
+    app.dependency_overrides[get_request_user] = override_user
+    app.dependency_overrides[get_collections_db_for_user] = lambda: db
+
+    with TestClient(app) as client:
+        create_resp = client.post(
+            "/api/v1/outputs/templates",
+            json={
+                "name": "reserved-meta-create",
+                "type": "newsletter_markdown",
+                "format": "md",
+                "body": "# Body",
+                "metadata": {"seeded_from": "watchlists_templates"},
+            },
+        )
+        assert create_resp.status_code == 400
+        assert create_resp.json()["detail"] == "reserved_template_metadata"
+
+        ok_resp = client.post(
+            "/api/v1/outputs/templates",
+            json={
+                "name": "editable-meta-template",
+                "type": "newsletter_markdown",
+                "format": "md",
+                "body": "# Original",
+            },
+        )
+        assert ok_resp.status_code == 200, ok_resp.text
+        tid = ok_resp.json()["id"]
+
+        patch_resp = client.patch(
+            f"/api/v1/outputs/templates/{tid}",
+            json={"body": "# Mutated", "metadata": {"seeded_from": "watchlists_templates"}},
+        )
+        assert patch_resp.status_code == 400
+        assert patch_resp.json()["detail"] == "reserved_template_metadata"
+
+        fetched = client.get(f"/api/v1/outputs/templates/{tid}")
+        assert fetched.status_code == 200
+        assert fetched.json()["body"] == "# Original"

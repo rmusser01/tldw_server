@@ -82,15 +82,18 @@ async def create_output_template(
     current_user: User = Depends(get_request_user),
     db = Depends(get_collections_db_for_user),
 ) -> OutputTemplate:
-    row = db.create_output_template(
-        name=payload.name,
-        type_=payload.type,
-        format_=payload.format,
-        body=payload.body,
-        description=payload.description,
-        is_default=payload.is_default,
-        metadata_json=(json.dumps(payload.metadata) if payload.metadata is not None else None),
-    )
+    try:
+        row = db.create_output_template(
+            name=payload.name,
+            type_=payload.type,
+            format_=payload.format,
+            body=payload.body,
+            description=payload.description,
+            is_default=payload.is_default,
+            metadata_json=(json.dumps(payload.metadata) if payload.metadata is not None else None),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc) or "invalid_template_metadata") from None
     return OutputTemplate(
         id=row.id,
         user_id=row.user_id,
@@ -146,6 +149,8 @@ async def update_output_template(
         row = db.update_output_template(template_id, patch)
     except KeyError:
         raise HTTPException(status_code=404, detail="template_not_found") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc) or "invalid_template_metadata") from None
     return OutputTemplate(
         id=row.id,
         user_id=row.user_id,
