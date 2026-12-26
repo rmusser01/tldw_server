@@ -38,6 +38,7 @@ from urllib.parse import urlparse
 # External Imports
 import yt_dlp
 
+from tldw_Server_API.app.core.Audio.quota_helpers import EXPECTED_DB_EXC
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DatabaseError as AuthNZDatabaseError,
 )
@@ -154,6 +155,7 @@ _AUDIO_FILES_NONCRITICAL_EXCEPTIONS = (
     BackendDatabaseError,
     StorageError,
     UserNotFoundError,
+    *EXPECTED_DB_EXC,
 )
 
 

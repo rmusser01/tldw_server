@@ -168,6 +168,14 @@ def test_malformed_json_file_warns_and_does_not_fall_back_to_line_parser(
     assert vocab.apply_replacements("key foo") == "key foo"
     warning.assert_called_once()
 
+    # Valid non-object JSON (e.g., list) also warns and returns {} without falling back.
+    list_json = tmp_path / "vocab_list.json"
+    list_json.write_text('["a", "b"]', encoding="utf-8")
+    settings["custom_vocab_replacements_file"] = str(list_json)
+    warning.reset_mock()
+    assert vocab.load_replacements() == {}
+    warning.assert_called_once()
+
 
 def test_brace_prefixed_txt_key_invalid_nonempty_and_non_utf8_recovery(
     settings: dict[str, object], tmp_path: Path, monkeypatch: pytest.MonkeyPatch

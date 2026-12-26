@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -60,12 +60,18 @@ def test_silero_load_predictor_falls_back_to_cpu_execution_provider(tmp_path: Pa
         InferenceSession=_fake_session_factory,
         get_available_providers=lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"],
     )
-    predictor = silero_frames.load_predictor(runtime, model_path, 16000)
-    assert predictor.width == 512
-    assert provider_attempts == [
-        ["CoreMLExecutionProvider", "CPUExecutionProvider"],
-        ["CPUExecutionProvider"],
-    ]
+    try:
+        predictor = silero_frames.load_predictor(runtime, model_path, 16000)
+        assert predictor.width == 512
+        # Second load hits the cached CPU session without re-failing CoreML EP.
+        predictor2 = silero_frames.load_predictor(runtime, model_path, 16000)
+        assert predictor2.width == 512
+        assert provider_attempts == [
+            ["CoreMLExecutionProvider", "CPUExecutionProvider"],
+            ["CPUExecutionProvider"],
+        ]
+    finally:
+        silero_frames._session.cache_clear()
 
 
 def test_reset_chat_stream_turn_state_resets_both_transcriber_and_turn_detector() -> None:
@@ -75,18 +81,108 @@ def test_reset_chat_stream_turn_state_resets_both_transcriber_and_turn_detector(
 
     audio_streaming._reset_chat_stream_turn_state(transcriber, detector)
     audio_streaming._reset_chat_stream_turn_state(None, detector)
-    assert events == ["transcriber", "turn_detector", "turn_detector"]
+    # Non-critical reset errors must be swallowed cleanly.
+    broken = SimpleNamespace(reset=lambda: (_ for _ in ()).throw(RuntimeError("vad reset error")))
+    audio_streaming._reset_chat_stream_turn_state(transcriber, broken)
+    assert events == ["transcriber", "turn_detector", "turn_detector", "transcriber"]
 
 
-# --- #4941: quota_helpers includes asyncpg InterfaceError/InternalClientError ---
+# --- #4941: quota_helpers includes asyncpg InterfaceError/InternalClientError & outer_stream cleanup ---
 
 
 def test_quota_helpers_expected_db_exc_includes_asyncpg_connection_errors() -> None:
-    if quota_helpers.asyncpg is not None:
-        for attr in ("PostgresError", "InterfaceError", "InternalClientError"):
-            exc_cls = getattr(quota_helpers.asyncpg, attr, None)
-            if exc_cls is not None:
-                assert exc_cls in quota_helpers.EXPECTED_DB_EXC
+    if quota_helpers.asyncpg is None:
+        pytest.skip("asyncpg not installed")
+    for attr in ("PostgresError", "InterfaceError", "InternalClientError"):
+        exc_cls = getattr(quota_helpers.asyncpg, attr, None)
+        if exc_cls is not None:
+            assert exc_cls in quota_helpers.EXPECTED_DB_EXC
+
+
+@pytest.mark.asyncio
+async def test_guard_audio_ws_work_start_stops_outer_stream_on_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import HTTPException
+
+    stopped = False
+    sent: list[dict[str, Any]] = []
+    closed_codes: list[int] = []
+
+    class _FakeOuterStream:
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            sent.append(payload)
+
+        async def stop(self) -> None:
+            nonlocal stopped
+            stopped = True
+
+    class _FakeWS:
+        app = object()
+
+        async def close(self, *, code: int = 1000, reason: str = "") -> None:
+            closed_codes.append(code)
+
+    monkeypatch.setattr(
+        audio_streaming._app_lifecycle,
+        "assert_may_start_work",
+        lambda _app, _kind: (_ for _ in ()).throw(HTTPException(status_code=503, detail="draining")),
+    )
+    ok = await audio_streaming._guard_audio_ws_work_start(
+        _FakeWS(),
+        kind="audio.chat.stream",
+        outer_stream=_FakeOuterStream(),
+        request_id="req-drain",
+    )
+    assert ok is False
+    assert stopped is True
+    assert closed_codes == [1013]
+    assert sent and sent[0]["code"] == "service_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_stops_outer_stream_when_stt_context_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stopped = False
+
+    class _FakeOuterStream:
+        def __init__(self, *_a: Any, **_kw: Any) -> None:
+            pass
+
+        async def start(self) -> None:
+            return None
+
+        async def stop(self) -> None:
+            nonlocal stopped
+            stopped = True
+
+    class _FakeWS:
+        headers: dict[str, str] = {}
+        query_params: dict[str, str] = {}
+        app = None
+
+        async def accept(self) -> None:
+            return None
+
+        async def close(self, *_a: Any, **_kw: Any) -> None:
+            return None
+
+    async def _fake_auth(*_a: Any, **_kw: Any) -> tuple[bool, int | None]:
+        return True, 7
+
+    async def _cancel_context(*_a: Any, **_kw: Any) -> None:
+        raise asyncio.CancelledError
+
+    from tldw_Server_API.app.core.Streaming import streams as streams_mod
+
+    monkeypatch.setattr(audio_streaming._streaming_service, "_audio_ws_authenticate", _fake_auth)
+    monkeypatch.setattr(streams_mod, "WebSocketStream", _FakeOuterStream)
+    monkeypatch.setattr(audio_streaming, "_stream_stt_context", _cancel_context)
+
+    with pytest.raises(asyncio.CancelledError):
+        await audio_streaming.websocket_audio_chat_stream(_FakeWS(), token=None)
+    assert stopped is True
 
 
 # --- #4940: LiveMeetingInsights._emit_live_update re-checks _should_emit_live after advancing watermarks ---

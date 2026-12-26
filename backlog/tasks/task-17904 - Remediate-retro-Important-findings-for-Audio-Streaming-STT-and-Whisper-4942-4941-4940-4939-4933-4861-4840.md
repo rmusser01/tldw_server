@@ -30,6 +30,7 @@ Remediate 11 Important retroactive code-review findings across Audio/STT PRs #49
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (2fab81fb) addressed: updated whisper_models.py docstring and test_whisper_model_aliases.py, unpacked *EXPECTED_DB_EXC in Audio_Files._AUDIO_FILES_NONCRITICAL_EXCEPTIONS, cached CPU EP fallback inside silero_frames._session(), added WS drain/cancellation/turn-reset/non-object-JSON/DB-error regression tests, and sorted Audio_Files.py imports. Verification: pytest 88 passed, ruff/mypy ratchets 0 new, suppression guard pass, Bandit 0 new on changed lines, websocket_audio_chat_stream=1721<=1722.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

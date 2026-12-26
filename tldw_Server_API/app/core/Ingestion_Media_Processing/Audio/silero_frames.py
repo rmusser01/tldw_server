@@ -71,26 +71,24 @@ def _validate(meta: Any, shape: tuple[int, ...], dtype: str = "tensor(float)") -
 @lru_cache(maxsize=4)
 def _session(factory: Any, path: str, version: tuple[int, int, int], providers: tuple[str, ...]) -> Any:
     """Cache only the read-only graph. Replacement of the model invalidates it."""
-    return factory(path, providers=list(providers))
+    try:
+        return factory(path, providers=list(providers))
+    except Exception:
+        if providers != ("CPUExecutionProvider",) and "CPUExecutionProvider" in providers:
+            return factory(path, providers=["CPUExecutionProvider"])
+        raise
 
 
 def load_predictor(runtime: Any, path: Path, rate: int) -> "SileroPredictor":
     """Create fresh recurrent state even when two streams share the same session."""
     stat = path.stat()
     version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-    providers = tuple(runtime.get_available_providers())
     try:
+        providers = tuple(runtime.get_available_providers())
         session = _session(runtime.InferenceSession, str(path), version, providers)
     except Exception as exc:
-        if providers != ("CPUExecutionProvider",) and "CPUExecutionProvider" in providers:
-            try:
-                session = _session(runtime.InferenceSession, str(path), version, ("CPUExecutionProvider",))
-            except Exception as cpu_exc:
-                # The runtime defines its own exception hierarchy in a native extension.
-                raise RuntimeError("onnx_session_error") from cpu_exc
-        else:
-            # The runtime defines its own exception hierarchy in a native extension.
-            raise RuntimeError("onnx_session_error") from exc
+        # The runtime defines its own exception hierarchy in a native extension.
+        raise RuntimeError("onnx_session_error") from exc
     return SileroPredictor(session, rate)
 
 

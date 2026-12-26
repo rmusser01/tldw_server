@@ -27,8 +27,8 @@ WHISPER_MODEL_SIZES = (
 def normalize_whisper_model(model: str | None, known_sizes: Iterable[str] | None = None) -> str:
     """Map a Whisper selector, using built-in sizes only when live metadata is unavailable.
 
-    Keep direct identifiers intact for downstream validation. Only aliases are
-    translated to canonical size names.
+    Keep repository identifiers (``org/model``) intact while canonicalizing known
+    size names and aliases to the active catalog's casing.
     """
     raw = str(model or "").strip()
     if "/" in raw:

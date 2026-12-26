@@ -448,9 +448,20 @@ async def test_remote_audio_quota_check_runs_on_caller_event_loop(monkeypatch, t
     assert "Storage quota exceeded" in result["results"][0]["error"]
 
 
-def test_remote_mp3_quota_gating_conversion_and_mixed_batch_db_error_isolation(context, monkeypatch):
+@pytest.mark.parametrize(
+    "quota_exc_factory",
+    [
+        lambda owner: __import__(
+            "tldw_Server_API.app.core.AuthNZ.exceptions", fromlist=["UserNotFoundError"]
+        ).UserNotFoundError(f"User {owner} missing during quota check"),
+        lambda _owner: __import__("sqlite3").OperationalError("database is locked"),
+    ],
+    ids=["user-not-found", "sqlite-locked"],
+)
+def test_remote_mp3_quota_gating_conversion_and_mixed_batch_db_error_isolation(
+    context, monkeypatch, quota_exc_factory
+):
     """#4840: non-wav .mp3 exercises convert_to_wav gating and quota DB errors stay per-item in mixed batches."""
-    from tldw_Server_API.app.core.AuthNZ.exceptions import UserNotFoundError
     from tldw_Server_API.app.services import storage_quota_service
 
     context.owner = 2
@@ -463,7 +474,7 @@ def test_remote_mp3_quota_gating_conversion_and_mixed_batch_db_error_isolation(c
         return str(path)
 
     async def failing_check(owner, size, *, raise_on_exceed):
-        raise UserNotFoundError(f"User {owner} missing during quota check")
+        raise quota_exc_factory(owner)
 
     monkeypatch.setattr(audio, "download_audio_file", download)
     monkeypatch.setattr(audio, "convert_to_wav", lambda *args, **kwargs: conversions.append(args) or args[0])
