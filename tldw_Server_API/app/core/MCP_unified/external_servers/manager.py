@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import inspect
 import re
+import socket
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 from loguru import logger
 from mcp_unified.federation.models import VirtualExternalTool
 from mcp_unified.federation.tool_discovery import IncompleteToolCatalog
+from websockets.exceptions import ConnectionClosed
+
+from tldw_Server_API.app.core.Agent_Client_Protocol.rpc_client import ACPTransportError
+from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitBreaker, CircuitBreakerConfig
 
 from .config_schema import (
     ExternalMCPServerConfig,
@@ -33,6 +40,47 @@ _EXTERNAL_SERVER_HEALTH_CHECK_FAILED = "external_server_health_check_failed"
 _EXTERNAL_SERVER_CONNECT_FAILED = "external_server_connect_failed"
 _EXTERNAL_SERVER_CALL_TIMEOUT = "external_server_call_timeout"
 _EXTERNAL_SERVER_CALL_FAILED = "external_server_call_failed"
+_EXTERNAL_SERVER_CIRCUIT_OPEN = "external_server_circuit_open"
+_T = TypeVar("_T")
+
+
+class _CircuitOpen(RuntimeError):
+    """The server is cooling down after consecutive failed operations."""
+
+
+def _is_transient(error: Exception) -> bool:
+    """Recognize transport failures, including a lost discovery continuation."""
+    cause = error.__cause__ if isinstance(error, IncompleteToolCatalog) else error
+    if isinstance(cause, (TimeoutError, ConnectionError, EOFError, ConnectionClosed, ACPTransportError)):
+        return True
+    if isinstance(cause, socket.gaierror):
+        return cause.errno == socket.EAI_AGAIN
+    return isinstance(cause, OSError) and cause.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH}
+
+
+async def _retry_safe(server: ExternalMCPServerConfig, operation: Callable[[], Awaitable[_T]]) -> _T:
+    """Retry a replay-safe stage only, with the initial request counted as attempt one."""
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            return await operation()
+        except Exception as exc:
+            if attempts >= server.retries.max_attempts or not _is_transient(exc):
+                raise
+            await asyncio.sleep(server.retries.backoff_seconds)
+
+
+@contextmanager
+def _record_outcome(breaker: CircuitBreaker) -> Iterator[None]:
+    """Record one logical adapter operation, excluding cancellation and local checks."""
+    try:
+        yield
+    except Exception:
+        breaker.record_failure()
+        raise
+    else:
+        breaker.record_success()
 
 
 @dataclass(slots=True)
@@ -118,6 +166,10 @@ class ExternalServerManager:
         self._discovery_errors: dict[str, str] = {}
         self._telemetry: dict[str, ExternalServerTelemetry] = {}
         self._initialized = False
+        self._circuits: dict[str, tuple[ExternalMCPServerConfig, CircuitBreaker]] = {}
+        # A failed replacement must neither trip the retained adapter's breaker
+        # nor lose its own cooldown when that adapter serves another request.
+        self._candidates: dict[str, tuple[ExternalMCPServerConfig, CircuitBreaker]] = {}
         self._access: dict[str, _ServerAccess] = {}
         self._reconcile_sequence = 0
         self._last_full_reconcile = 0
@@ -128,6 +180,29 @@ class ExternalServerManager:
         self._credential_broker: (
             Callable[..., Awaitable[BrokeredExternalCredential | None] | BrokeredExternalCredential | None] | None
         ) = None
+
+    def _admit(self, server: ExternalMCPServerConfig, *, candidate: bool = False) -> CircuitBreaker:
+        """Gate an operation under the server lock, including the single recovery probe."""
+        circuits = self._candidates if candidate else self._circuits
+        entry = circuits.get(server.id)
+        if entry is None or entry[0] != server:
+            policy = server.circuit_breaker
+            breaker = CircuitBreaker(
+                name=f"mcp_external:{server.id}",
+                config=CircuitBreakerConfig(
+                    failure_threshold=policy.failure_threshold,
+                    recovery_timeout=policy.recovery_timeout_seconds,
+                    max_recovery_timeout=policy.recovery_timeout_seconds,
+                    success_threshold=1,
+                    emit_metrics=False,
+                ),
+            )
+            circuits[server.id] = (server, breaker)
+        else:
+            breaker = entry[1]
+        if not breaker.can_attempt():
+            raise _CircuitOpen(_EXTERNAL_SERVER_CIRCUIT_OPEN)
+        return breaker
 
     def with_server_loader(
         self,
@@ -182,8 +257,7 @@ class ExternalServerManager:
             try:
                 async with self._server_access(server.id).operation:
                     self._adapters[server.id] = build_transport_adapter(server)
-                    await self._connect_server(server.id)
-                    await self._refresh_server_tools(server.id)
+                    await self._refresh_server_tools(server.id, connect=True)
                     self._discovery_errors.pop(server.id, None)
             except Exception as exc:
                 self._discovery_errors[server.id] = _EXTERNAL_SERVER_INITIALIZATION_FAILED
@@ -225,6 +299,8 @@ class ExternalServerManager:
         self._virtual_tools.clear()
         self._discovery_errors.clear()
         self._telemetry.clear()
+        self._circuits.clear()
+        self._candidates.clear()
 
     async def refresh_discovery(self, server_id: str | None = None) -> dict[str, Any]:
         """Refresh one or all servers without holding up unrelated operations."""
@@ -254,12 +330,12 @@ class ExternalServerManager:
     async def _refresh_live_server(self, sid: str, *, reconnect: bool = False) -> str | None:
         """Refresh a locked adapter. Incomplete catalogs retain the last complete inventory."""
         try:
-            if reconnect:
-                await self._connect_server(sid)
-            if not await self._refresh_server_tools(sid):
+            if not await self._refresh_server_tools(sid, connect=reconnect):
                 return "unknown_server"
             self._discovery_errors.pop(sid, None)
             return None
+        except _CircuitOpen:
+            return _EXTERNAL_SERVER_CIRCUIT_OPEN
         except Exception as exc:
             self._discovery_errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
             if not isinstance(exc, IncompleteToolCatalog):
@@ -326,6 +402,7 @@ class ExternalServerManager:
 
                 next_server = configured_by_id.get(sid)
                 if next_server is None or not next_server.enabled:
+                    self._candidates.pop(sid, None)
                     if sid in self._servers or sid in self._adapters:
                         await self._remove_server_runtime(sid)
                         reconciled += 1
@@ -339,11 +416,17 @@ class ExternalServerManager:
                     or sid not in self._adapters
                     or self._server_fingerprint(current) != self._server_fingerprint(next_server)
                 ):
-                    if not await self._replace_server(next_server):
+                    try:
+                        replaced = await self._replace_server(next_server)
+                    except _CircuitOpen:
+                        errors[sid] = _EXTERNAL_SERVER_CIRCUIT_OPEN
+                        return
+                    if not replaced:
                         errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
                         return
                     reconciled += 1
                 else:
+                    self._candidates.pop(sid, None)
                     self._servers[sid] = next_server
                     error = await self._refresh_live_server(sid, reconnect=True)
                     if error:
@@ -365,11 +448,14 @@ class ExternalServerManager:
         """Discover a candidate completely before publishing its adapter and tools together."""
         sid = server.id
         candidate: ExternalMCPTransportAdapter | None = None
+        breaker = self._admit(server, candidate=True)
         try:
             candidate = build_transport_adapter(server)
-            await self._connect_adapter(sid, candidate)
-            tools = await self._discover_server_tools(server_id=sid, server_cfg=server, adapter=candidate)
+            with _record_outcome(breaker):
+                tools = await self._load_tools(server, candidate, connect=True)
         except asyncio.CancelledError:
+            if sid not in self._servers:
+                self._candidates.pop(sid, None)
             if candidate is not None:
                 await self._dispose_adapter(sid, candidate)
             raise
@@ -395,6 +481,7 @@ class ExternalServerManager:
         old = self._adapters.get(sid)
         self._servers[sid] = server
         self._adapters[sid] = candidate
+        self._circuits[sid] = self._candidates.pop(sid)
         self._clear_server_tools(sid)
         self._virtual_tools.update(tools)
         self._discovery_errors.pop(sid, None)
@@ -431,7 +518,10 @@ class ExternalServerManager:
                 continue
             connected = bool(checks.get("connected"))
             discovery_ok = server_id not in self._discovery_errors
-            if connected and discovery_ok:
+            telemetry = self._snapshot_telemetry(server.id)
+            if telemetry["circuit_state"] == "open":
+                status = "unhealthy"
+            elif connected and discovery_ok:
                 status = "healthy"
             elif connected or discovery_ok:
                 status = "degraded"
@@ -448,7 +538,7 @@ class ExternalServerManager:
                     "discovery_ok": discovery_ok,
                     "checks": checks,
                     "last_error": self._discovery_errors.get(server.id),
-                    "telemetry": self._snapshot_telemetry(server.id),
+                    "telemetry": telemetry,
                 }
             )
         return rows if self._shutdown_task is None else []
@@ -558,19 +648,23 @@ class ExternalServerManager:
                 raise PermissionError("Write confirmation required. Re-run with '__confirm_write': true.")
             call_args.pop("__confirm_write", None)
 
-        result = await self._call_external_tool(
+        breaker = self._admit(self._servers[server_id])
+        runtime_auth = await self._resolve_runtime_auth(
             server_id=server_id,
-            adapter=adapter,
             upstream_tool_name=upstream_tool_name,
             call_args=call_args,
             context=context,
-            runtime_auth=await self._resolve_runtime_auth(
+        )
+        # Once sent, even a timed-out tool invocation may have taken effect.
+        with _record_outcome(breaker):
+            result = await self._call_external_tool(
                 server_id=server_id,
+                adapter=adapter,
                 upstream_tool_name=upstream_tool_name,
                 call_args=call_args,
                 context=context,
-            ),
-        )
+                runtime_auth=runtime_auth,
+            )
         metadata = dict(result.metadata or {})
         return {
             "content": result.content,
@@ -593,14 +687,27 @@ class ExternalServerManager:
 
         return parts[1], parts[2]
 
-    async def _refresh_server_tools(self, server_id: str) -> bool:
+    async def _load_tools(
+        self,
+        server: ExternalMCPServerConfig,
+        adapter: ExternalMCPTransportAdapter,
+        *,
+        connect: bool,
+    ) -> dict[str, VirtualExternalTool]:
+        """Retry each safe stage independently without publishing a partial catalog."""
+        if connect:
+            await _retry_safe(server, lambda: self._connect_adapter(server.id, adapter))
+        return await _retry_safe(
+            server,
+            lambda: self._discover_server_tools(server_id=server.id, server_cfg=server, adapter=adapter),
+        )
+
+    async def _refresh_server_tools(self, server_id: str, *, connect: bool = False) -> bool:
         """Refresh discovery cache for a single server."""
 
-        server_tools = await self._discover_server_tools(
-            server_id=server_id,
-            server_cfg=self._servers[server_id],
-            adapter=self._adapters[server_id],
-        )
+        server = self._servers[server_id]
+        with _record_outcome(self._admit(server)):
+            server_tools = await self._load_tools(server, self._adapters[server_id], connect=connect)
 
         if self._shutdown_task is not None:
             return False
@@ -674,6 +781,7 @@ class ExternalServerManager:
         self._clear_server_tools(server_id)
         self._discovery_errors.pop(server_id, None)
         self._telemetry.pop(server_id, None)
+        self._circuits.pop(server_id, None)
         if adapter is not None:
             await self._dispose_adapter(server_id, adapter, published=True)
 
@@ -731,10 +839,10 @@ class ExternalServerManager:
         return telemetry
 
     def _snapshot_telemetry(self, server_id: str) -> dict[str, Any]:
-        return self._get_telemetry(server_id).snapshot()
-
-    async def _connect_server(self, server_id: str) -> None:
-        await self._connect_adapter(server_id, self._adapters[server_id])
+        snapshot = self._get_telemetry(server_id).snapshot()
+        entry = self._circuits.get(server_id) or self._candidates.get(server_id)
+        snapshot["circuit_state"] = entry[1].state.name.lower() if entry else "closed"
+        return snapshot
 
     async def _connect_adapter(self, server_id: str, adapter: ExternalMCPTransportAdapter) -> None:
         telemetry = self._get_telemetry(server_id)

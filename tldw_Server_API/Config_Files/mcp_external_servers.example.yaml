@@ -3,6 +3,10 @@
 # Copy to: tldw_Server_API/Config_Files/mcp_external_servers.yaml
 # Or set: MCP_EXTERNAL_SERVERS_CONFIG=/path/to/file
 
+# Host connection and tools/list each get max_attempts (including the first).
+# Transient failures wait backoff_seconds between attempts. Tool calls are never retried.
+# The breaker counts failed operations after retries and blocks calls and discovery
+# for this server until recovery_timeout_seconds has elapsed.
 servers:
   - id: docs
     name: "Docs MCP"
