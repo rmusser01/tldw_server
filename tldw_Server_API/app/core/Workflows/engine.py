@@ -2057,6 +2057,18 @@ class WorkflowEngine:
             return {"__status__": "cancelled"}
         # Inject helper hooks
         ctx = {**context, "prev": last_outputs}
+        if step_type == "llm_with_tools":
+            import json
+
+            # Step outputs can share names with context keys. Restore execution
+            # identity and policy from the pinned run on initial and resumed calls.
+            saved = json.loads(run.definition_snapshot_json or "{}")
+            ctx.update(
+                user_id=run.user_id,
+                tenant_id=run.tenant_id,
+                workflow_metadata=saved.get("metadata"),
+                workflow_mcp_policy=saved.get("mcp_policy") or saved.get("mcp"),
+            )
         ctx["run_id"] = run_id
         if step_run_id:
             ctx["step_run_id"] = step_run_id

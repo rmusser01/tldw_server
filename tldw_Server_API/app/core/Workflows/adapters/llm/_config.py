@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import AliasChoices, Field, field_validator, model_validator
 
 from tldw_Server_API.app.core.Workflows.adapters._base import BaseAdapterConfig
 
@@ -47,9 +47,39 @@ class LLMWithToolsConfig(BaseAdapterConfig):
     tool_choice: Literal["auto", "none", "required"] | dict[str, Any] | None = Field(
         "auto", description="Tool choice strategy"
     )
-    max_tool_rounds: int = Field(5, ge=1, le=20, description="Maximum tool call rounds")
+    max_tool_rounds: int = Field(
+        5,
+        ge=1,
+        le=20,
+        validation_alias=AliasChoices("max_tool_rounds", "max_tool_calls"),
+        description="Maximum tool rounds before a final text-only turn",
+    )
+    auto_execute: bool = Field(True, description="Execute declared tools permitted by the workflow")
     temperature: float = Field(0.7, ge=0, le=2, description="Sampling temperature")
     max_tokens: int | None = Field(None, ge=1, description="Maximum tokens to generate")
+
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_text_only(cls, value: Any) -> Any:
+        """The legacy zero budget permits one model response and no tool rounds."""
+        if isinstance(value, dict) and "max_tool_rounds" not in value and value.get("max_tool_calls") in (0, "0"):
+            return {**value, "max_tool_rounds": 1, "tools": [], "auto_execute": False, "tool_choice": None}
+        return value
+
+    @field_validator("tools", mode="before")
+    @classmethod
+    def normalize_tools(cls, tools: Any) -> Any:
+        """Allow both catalog definitions and OpenAI function envelopes."""
+        if isinstance(tools, list):
+            return [
+                (
+                    item["function"]
+                    if isinstance(item, dict) and item.get("type") == "function" and "function" in item
+                    else item
+                )
+                for item in tools
+            ]
+        return tools
 
 
 class LLMCompareConfig(BaseAdapterConfig):
