@@ -42,6 +42,12 @@ _CLAIMS_ALERT_DELIVERY_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] =
     EgressPolicyError,
     RetryExhaustedError,
 )
+_WEBHOOK_EVENT_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_CLAIMS_ALERT_DELIVERY_NONCRITICAL_EXCEPTIONS,
+    DatabaseError,
+    BackendDatabaseError,
+    sqlite3.Error,
+)
 
 
 def normalize_claims_alert_channels(raw_value: Any | None) -> dict[str, bool]:
@@ -167,7 +173,7 @@ def _record_webhook_event(
                 severity="info" if status == "success" else "warning",
                 payload_json=json.dumps(payload),
             )
-    except (*_CLAIMS_ALERT_DELIVERY_NONCRITICAL_EXCEPTIONS, DatabaseError, BackendDatabaseError, sqlite3.Error) as exc:
+    except _WEBHOOK_EVENT_EXCEPTIONS as exc:
         # Raising would retry the job, and a delivered alert would be sent again.
         if status == "success":
             logger.warning(
