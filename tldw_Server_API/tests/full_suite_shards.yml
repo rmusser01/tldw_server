@@ -1423,6 +1423,7 @@ shards:
       - tldw_Server_API/tests/Services/test_executor_*.py
       - tldw_Server_API/tests/Services/test_file_*.py
       - tldw_Server_API/tests/Services/test_jobs_*.py
+      - tldw_Server_API/tests/Services/test_minimal_optional_router_contract.py
       - tldw_Server_API/tests/Services/test_kanban_*.py
       - tldw_Server_API/tests/Services/test_lifecycle_*.py
       - tldw_Server_API/tests/Services/test_loop_*.py

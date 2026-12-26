@@ -174,11 +174,6 @@
     "params": 0,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.router_groups.minimal:iter_minimal_optional_router_specs": {
-    "lines": 835,
-    "params": 0,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Admin_Webhooks.delivery:AdminWebhookDeliveryService.redeliver_webhook": {
     "lines": 329,
     "params": 3,
