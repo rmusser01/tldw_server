@@ -25,7 +25,7 @@ import Virtualization
         vmID: "vm-transport",
         templatePath: bundleDirectory.path(),
         workspacePath: workspace.path(),
-        startupTimeoutSeconds: 5
+        deadline: VMStartupDeadline(seconds: 5)
     )
     defer { try? driver.stop(vmID: "vm-transport") }
 
@@ -55,7 +55,7 @@ import Virtualization
         vmID: "vm-config",
         templatePath: bundleDirectory.path(),
         workspacePath: workspace.path(),
-        startupTimeoutSeconds: 5
+        deadline: VMStartupDeadline(seconds: 5)
     )
     defer { try? driver.stop(vmID: "vm-config") }
 

@@ -16,8 +16,8 @@ final class RecordingBootDriver: VZBootDriving {
     }
 
     @discardableResult
-    func boot(vmID: String, templatePath: String, workspacePath: String, startupTimeoutSeconds: TimeInterval) throws -> VMResourceSnapshot {
-        lastReadinessTimeoutSeconds = startupTimeoutSeconds
+    func boot(vmID: String, templatePath: String, workspacePath: String, deadline: VMStartupDeadline) throws -> VMResourceSnapshot {
+        lastReadinessTimeoutSeconds = deadline.remaining
         onBoot(vmID)
         return resourceSnapshot
     }
@@ -41,8 +41,8 @@ final class FailingBootDriver: VZBootDriving {
     }
 
     @discardableResult
-    func boot(vmID: String, templatePath: String, workspacePath: String, startupTimeoutSeconds: TimeInterval) throws -> VMResourceSnapshot {
-        lastReadinessTimeoutSeconds = startupTimeoutSeconds
+    func boot(vmID: String, templatePath: String, workspacePath: String, deadline: VMStartupDeadline) throws -> VMResourceSnapshot {
+        lastReadinessTimeoutSeconds = deadline.remaining
         throw error
     }
 
@@ -54,11 +54,14 @@ final class FailingBootDriver: VZBootDriving {
 final class ReadyGuestBridge: GuestBridging {
     private let info: GuestAgentInfo?
 
-    init(info: GuestAgentInfo? = nil) {
+    private let onWait: (TimeInterval) throws -> Void
+
+    init(info: GuestAgentInfo? = nil, onWait: @escaping (TimeInterval) throws -> Void = { _ in }) {
+        self.onWait = onWait
         self.info = info
     }
 
-    func waitUntilReady(vmID: String, timeoutSeconds: TimeInterval) throws {}
+    func waitUntilReady(vmID: String, timeoutSeconds: TimeInterval) throws { try onWait(timeoutSeconds) }
 
     func guestInfo(vmID: String) -> GuestAgentInfo? {
         info
