@@ -24,6 +24,7 @@ from ..base.exceptions import PermanentTaskError, WorkerError
 from ..base.queue_backend import QueueBackend
 from ..base.registry import TaskRegistry
 from ..config import SchedulerConfig
+from ..recurring_skip import execute_task
 from ..services.lease_service import LeaseService
 
 
@@ -430,7 +431,7 @@ class ImprovedWorker:
     async def _execute_handler(self, task: Task, handler: Any) -> Any:
         """Execute handler with proper error handling"""
         try:
-            return await self.registry.execute_handler(task.handler, task.payload)
+            return await execute_task(self.registry, task)
         except Exception as e:
             # Log but re-raise
             logger.error(f"Handler execution failed for task {task.id}: {e}")

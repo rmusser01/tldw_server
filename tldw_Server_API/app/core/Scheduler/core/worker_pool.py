@@ -17,6 +17,7 @@ from ..base.exceptions import PermanentTaskError
 from ..base.queue_backend import QueueBackend
 from ..base.registry import TaskRegistry
 from ..config import SchedulerConfig
+from ..recurring_skip import execute_task
 from ..services.lease_service import LeaseService
 
 
@@ -201,7 +202,7 @@ class Worker:
 
             # Execute with timeout
             result = await asyncio.wait_for(
-                self.registry.execute_handler(task.handler, task.payload),
+                execute_task(self.registry, task),
                 timeout=timeout
             )
 
