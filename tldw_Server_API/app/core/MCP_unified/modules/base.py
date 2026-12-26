@@ -369,10 +369,7 @@ class BaseModule(ABC):
         self._lifecycle_lock = asyncio.Lock()
         self._workspace_availability_generation = 0
 
-        # Tools, resources, and prompts cache
-        self._tools_cache = None
-        self._resources_cache = None
-        self._prompts_cache = None
+        self._capability_indexes: dict[str, dict[str, dict[str, Any]]] = {}
         self._capability_cache_generation = 0
 
         # Per-module concurrency guard
@@ -466,11 +463,43 @@ class BaseModule(ABC):
                 # Continue shutdown even if there's an error
 
     def invalidate_capability_caches(self) -> None:
-        """Clear cached capability lists after dynamic catalog changes."""
+        """Invalidate all exact lookups after a dynamic catalogue change."""
         self._capability_cache_generation += 1
-        self._tools_cache = None
-        self._resources_cache = None
-        self._prompts_cache = None
+        self._capability_indexes.clear()
+
+    async def _capability_index(
+        self,
+        kind: str,
+        load: Callable[[], Awaitable[list[dict[str, Any]]]],
+        key: str = "name",
+        *,
+        tool_name: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Index the first descriptor per name, retrying a concurrent invalidation once."""
+        for _ in range(2):
+            if kind in self._capability_indexes:
+                return self._capability_indexes[kind]
+            generation = self._capability_cache_generation
+            descriptors = await load()
+            if generation != self._capability_cache_generation:
+                continue
+            index: dict[str, dict[str, Any]] = {}
+            try:
+                for descriptor in descriptors or []:
+                    if isinstance(descriptor, dict) and isinstance(name := descriptor.get(key), str):
+                        index.setdefault(name, descriptor)
+            except Exception as error:
+                if tool_name is None:
+                    raise
+                logger.bind(
+                    module_id=self.name,
+                    tool_id=tool_name,
+                    reason_code="module_tool_cache_lookup_failed",
+                    error_type=_safe_exception_family(error),
+                ).debug("MCP module tool cache lookup failed")
+                return {}
+            return self._capability_indexes.setdefault(kind, index)
+        return {}
 
     def _workspace_tool_definition_state(self) -> tuple[int, int] | None:
         """Read lifecycle evidence; reflective attribute edits are not a lifecycle API."""
@@ -634,25 +663,9 @@ class BaseModule(ABC):
             raise original_to_raise.with_traceback(original_traceback)
 
     async def get_tool_def(self, tool_name: str) -> Optional[dict[str, Any]]:
-        """Return a single tool definition, using cached tool list if available."""
-        tools = self._tools_cache
-        if tools is None:
-            generation = self._capability_cache_generation
-            tools = await self.get_tools()
-            if generation == self._capability_cache_generation:
-                self._tools_cache = tools
-        try:
-            for tool in tools or []:
-                if isinstance(tool, dict) and tool.get("name") == tool_name:
-                    return tool
-        except Exception as tool_lookup_error:
-            logger.bind(
-                module_id=self.name,
-                tool_id=tool_name,
-                reason_code="module_tool_cache_lookup_failed",
-                error_type=_safe_exception_family(tool_lookup_error),
-            ).debug("MCP module tool cache lookup failed")
-        return None
+        """Return the first matching definition from the current tool catalogue."""
+        tools = await self._capability_index("tools", self.get_tools, tool_name=tool_name)
+        return tools.get(tool_name)
 
     def get_metrics(self) -> ModuleMetrics:
         """Get module metrics"""
@@ -709,13 +722,7 @@ class BaseModule(ABC):
 
     async def has_tool(self, tool_name: str) -> bool:
         """Check if module provides a tool"""
-        tools = self._tools_cache
-        if tools is None:
-            generation = self._capability_cache_generation
-            tools = await self.get_tools()
-            if generation == self._capability_cache_generation:
-                self._tools_cache = tools
-        return any(isinstance(tool, dict) and tool.get("name") == tool_name for tool in tools or [])
+        return tool_name in await self._capability_index("tools", self.get_tools)
 
     async def get_resources(self) -> list[dict[str, Any]]:
         """Get list of resources (optional)"""
@@ -723,13 +730,7 @@ class BaseModule(ABC):
 
     async def has_resource(self, uri: str) -> bool:
         """Check if module provides a resource"""
-        resources = self._resources_cache
-        if resources is None:
-            generation = self._capability_cache_generation
-            resources = await self.get_resources()
-            if generation == self._capability_cache_generation:
-                self._resources_cache = resources
-        return any(isinstance(resource, dict) and resource.get("uri") == uri for resource in resources or [])
+        return uri in await self._capability_index("resources", self.get_resources, "uri")
 
     async def read_resource(self, uri: str, context: Optional[Any] = None) -> dict[str, Any]:
         """Read a resource"""
@@ -741,13 +742,7 @@ class BaseModule(ABC):
 
     async def has_prompt(self, name: str) -> bool:
         """Check if module provides a prompt"""
-        prompts = self._prompts_cache
-        if prompts is None:
-            generation = self._capability_cache_generation
-            prompts = await self.get_prompts()
-            if generation == self._capability_cache_generation:
-                self._prompts_cache = prompts
-        return any(isinstance(prompt, dict) and prompt.get("name") == name for prompt in prompts or [])
+        return name in await self._capability_index("prompts", self.get_prompts)
 
     async def get_prompt(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Get a prompt with arguments"""

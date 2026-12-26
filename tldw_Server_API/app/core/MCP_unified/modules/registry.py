@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import hashlib
 import sys
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -83,6 +84,15 @@ class ModuleStatus(str, Enum):
     INACTIVE = "inactive"
     ERROR = "error"
 
+    @classmethod
+    def from_health(cls, status: HealthStatus) -> "ModuleStatus":
+        """Classify initial publication and monitored health consistently."""
+        if status == HealthStatus.HEALTHY:
+            return cls.ACTIVE
+        if status == HealthStatus.DEGRADED:
+            return cls.DEGRADED
+        return cls.INACTIVE
+
 
 @dataclass
 class ModuleRegistration:
@@ -96,6 +106,7 @@ class ModuleRegistration:
     last_health_check: Optional[datetime] = None
     error_message: Optional[str] = None
     capabilities: set[str] = field(default_factory=set)
+    _lifecycle: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False, compare=False)
     _workspace_refresh: object | None = field(default=None, init=False, repr=False, compare=False)
 
     def is_operational(self) -> bool:
@@ -120,7 +131,7 @@ class ModuleRegistry:
         self._module_instances: dict[str, BaseModule] = {}
         self._lock = asyncio.Lock()
         self._health_check_interval = health_check_interval
-        self._health_check_task = None
+        self._health_check_task: asyncio.Task[None] | None = None
         self._shutdown = False
 
         # Tool/Resource/Prompt to module mapping for fast lookup
@@ -212,6 +223,8 @@ class ModuleRegistry:
             if module_id in self._modules:
                 raise ValueError(f"Module {module_id} already registered")
 
+            if self._workspace_shutdowns:
+                raise RuntimeError("Module registry is shutting down")
             logger.info(f"Registering module: {module_id}")
 
             # Create registration entry
@@ -226,53 +239,39 @@ class ModuleRegistry:
 
             self._modules[module_id] = registration
 
-            # Initialize module
+        # Keep the ID reserved while module callbacks run outside the registry lock.
+        async with registration._lifecycle:
+            registration.status = ModuleStatus.INITIALIZING
             try:
-                await self._initialize_module(registration)
+                module = module_type(config)
+                registration.module_instance = module
+                await module.initialize()
+                if not await self._update_registries(module_id, module):
+                    # A drain can be cancelled before it takes ownership of this ID.
+                    await self._remove_registration(registration)
+            except asyncio.CancelledError:
+                await self._remove_registration(registration)
+                raise
             except Exception as e:
+                logger.error(f"Module initialization failed: {module_id} ({_exception_type_name(e)})")
                 logger.error(f"Failed to initialize module {module_id} ({_exception_type_name(e)})")
                 registration.status = ModuleStatus.ERROR
                 registration.error_message = str(e)
 
-    async def _initialize_module(self, registration: ModuleRegistration):
-        """Initialize a module instance"""
-        registration.status = ModuleStatus.INITIALIZING
-
-        try:
-            # Create module instance
-            module = registration.module_type(registration.config)
-            registration.module_instance = module
-
-            # Initialize module
-            await module.initialize()
-
-            # Store instance
-            self._module_instances[registration.module_id] = module
-
-            # Update registries
-            await self._update_registries(registration.module_id, module)
-
-            # Check health
-            health = await module.health_check()
-
-            if health.is_operational:
-                registration.status = ModuleStatus.ACTIVE
-                logger.info(f"Module {registration.module_id} initialized successfully")
-            else:
-                registration.status = ModuleStatus.DEGRADED
-                self._retire_workspace_module_locked(registration)
-                logger.warning(f"Module {registration.module_id} initialized but degraded: {health.message}")
-
-            registration.last_health_check = datetime.now(timezone.utc)
-
-        except Exception as e:
-            logger.error(f"Module initialization failed: {registration.module_id} ({_exception_type_name(e)})")
-            self._retire_workspace_module_locked(registration)
-            registration.status = ModuleStatus.ERROR
-            registration.error_message = str(e)
-            raise
-
     async def _build_registry_mappings(
+        self,
+        module_id: str,
+        module: BaseModule,
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
+        """Retry one concurrent catalogue change before publishing any part of the snapshot."""
+        for _ in range(2):
+            generation = getattr(module, "_capability_cache_generation", None)
+            mappings = await self._discover_mappings(module_id, module)
+            if generation == getattr(module, "_capability_cache_generation", None):
+                return mappings
+        raise RuntimeError("Module catalogue changed during discovery")
+
+    async def _discover_mappings(
         self,
         module_id: str,
         module: BaseModule,
@@ -312,29 +311,45 @@ class ModuleRegistry:
         return tool_registry, resource_registry, prompt_registry, workspace_digests
 
     async def _update_registries(self, module_id: str, module: BaseModule) -> bool:
-        """Update tool/resource/prompt registries."""
+        """Return whether the registry took ownership of the initialized instance."""
+        async with self._lock:
+            registration = self._modules.get(module_id)
+        if registration is not None and registration.module_instance is module:
+            health = await module.health_check()
+        else:
+            health = None
+        state = (
+            BaseModule._workspace_tool_definition_state(module)
+            if _is_workspace_native(module_id, type(module))
+            else None
+        )
         try:
-            state = (
-                BaseModule._workspace_tool_definition_state(module)
-                if _is_workspace_native(module_id, type(module))
-                else None
-            )
             tools, resources, prompts, digests = await self._build_registry_mappings(module_id, module)
+        except Exception as e:
+            # Dynamic providers can still answer lookups after initial discovery failed.
+            logger.error(f"Failed to update registries for {module_id} ({_exception_type_name(e)})")
+            tools, resources, prompts, digests = {}, {}, {}, {}
+
+        async with self._lock:
+            if (
+                registration is None
+                or health is None
+                or self._modules.get(module_id) is not registration
+                or registration.module_instance is not module
+                or self._workspace_shutdowns
+            ):
+                return False
+            self._module_instances[module_id] = module
+            registration.last_health_check = datetime.now(timezone.utc)
+            registration.status = ModuleStatus.from_health(health.status)
+            # Keep inactive instances for health recovery without displacing a live provider.
+            if not registration.is_operational():
+                return True
             self._merge_tool_mappings_locked(tools)
             self._resource_registry.update(resources)
             self._prompt_registry.update(prompts)
             self._publish_workspace_revisions_locked(module_id, module, state, digests)
-            for tool_name in tools:
-                logger.debug(f"Registered tool {tool_name} -> {module_id}")
-            for resource_uri in resources:
-                logger.debug(f"Registered resource {resource_uri} -> {module_id}")
-            for prompt_name in prompts:
-                logger.debug(f"Registered prompt {prompt_name} -> {module_id}")
             return True
-
-        except Exception as e:
-            logger.error(f"Failed to update registries for {module_id} ({_exception_type_name(e)})")
-            return False
 
     def _retire_workspace_name_locked(self, name: str) -> None:
         if not isinstance(name, str):
@@ -403,37 +418,42 @@ class ModuleRegistry:
                 and state == BaseModule._workspace_tool_definition_state(module)
             }
 
+    def _drop_mappings_locked(self, module_id: str) -> None:
+        """Remove this owner's entries without replacing the maps held by live lookups."""
+        for mapping in (self._tool_registry, self._resource_registry, self._prompt_registry):
+            for key in [key for key, owner in mapping.items() if owner == module_id]:
+                del mapping[key]
+
     async def unregister_module(self, module_id: str) -> None:
-        """Unregister a module"""
+        """Wait only for the requested ID, keeping it reserved through shutdown."""
         async with self._lock:
-            if module_id not in self._modules:
+            registration = self._modules.get(module_id)
+            if registration is None:
                 raise ValueError(f"Module {module_id} not found")
+        async with registration._lifecycle:
+            await self._remove_registration(registration)
 
-            logger.info(f"Unregistering module: {module_id}")
-
-            registration = self._modules[module_id]
+    async def _remove_registration(self, registration: ModuleRegistration) -> None:
+        """Retire a registration under its lifecycle lock before invoking shutdown."""
+        module_id = registration.module_id
+        async with self._lock:
+            if self._modules.get(module_id) is not registration:
+                return
             self._retire_workspace_module_locked(registration)
-
-            # Shutdown module if active
-            if registration.module_instance:
-                try:
-                    await registration.module_instance.shutdown()
-                except Exception as e:
-                    logger.error(f"Error shutting down module {module_id} ({_exception_type_name(e)})")
-
-            # Remove from registries
-            self._tool_registry = {k: v for k, v in self._tool_registry.items() if v != module_id}
-            self._resource_registry = {k: v for k, v in self._resource_registry.items() if v != module_id}
-            self._prompt_registry = {k: v for k, v in self._prompt_registry.items() if v != module_id}
-
-            # Remove from instances
-            if module_id in self._module_instances:
-                del self._module_instances[module_id]
-
-            # Remove registration
-            del self._modules[module_id]
-
-            logger.info(f"Module {module_id} unregistered")
+            self._drop_mappings_locked(module_id)
+            self._module_instances.pop(module_id, None)
+            registration.status = ModuleStatus.INACTIVE
+            module = registration.module_instance
+            registration.module_instance = None
+        try:
+            if module is not None:
+                await module.shutdown()
+        except Exception as e:
+            logger.error(f"Error shutting down module {module_id} ({_exception_type_name(e)})")
+        finally:
+            async with self._lock:
+                if self._modules.get(module_id) is registration:
+                    del self._modules[module_id]
 
     async def get_module(self, module_id: str) -> Optional[BaseModule]:
         """Get a module by ID"""
@@ -482,62 +502,60 @@ class ModuleRegistry:
         self, tool_name: str, *, indexed_only: bool = False
     ) -> Optional[BaseModule]:
         """Resolve a live tool, optionally excluding discovery on an index miss."""
-        async with self._lock:
-            module_id = self._tool_registry.get(tool_name)
-            observed_module = self._module_instances.get(module_id) if module_id else None
-            pair = (module_id, tool_name) if module_id is not None else None
-            observed_evidence = self._workspace_revisions.get(pair) if pair is not None else None
-            module = observed_module
-            if module is not None and not self._is_current_operational_instance_locked(
-                module_id,
-                module,
-            ):
-                module = None
+        return await self._find_provider(
+            tool_name, self._tool_registry, lambda module: module.has_tool(tool_name), indexed_only=indexed_only
+        )
 
-        if module_id:
-            has_tool = module is not None and await module.has_tool(tool_name)
+    async def _find_provider(
+        self,
+        key: str,
+        mapping: dict[str, str],
+        provides: Callable[[BaseModule], Awaitable[bool]],
+        *,
+        indexed_only: bool = False,
+    ) -> Optional[BaseModule]:
+        """Check provider identity and availability again after each asynchronous probe."""
+        is_tool = mapping is self._tool_registry
+        async with self._lock:
+            owner = mapping.get(key)
+            observed = self._module_instances.get(owner) if owner is not None else None
+            evidence = self._workspace_revisions.get((owner, key)) if is_tool and owner is not None else None
+            live = owner is not None and observed is not None and self._is_current_operational_instance_locked(
+                owner, observed,
+            )
+
+        if owner is not None:
+            found = live and observed is not None and await provides(observed)
             async with self._lock:
-                if (
-                    module is not None
-                    and has_tool
-                    and self._tool_registry.get(tool_name) == module_id
-                    and self._is_current_operational_instance_locked(module_id, module)
+                unchanged = mapping.get(key) == owner and self._module_instances.get(owner) is observed
+                if unchanged and observed is not None and found and self._is_current_operational_instance_locked(
+                    owner, observed,
                 ):
-                    return module
-                if self._tool_registry.get(tool_name) == module_id and (
-                    pair is None
-                    or pair not in WORKSPACE_PREVIEW_TOOLS
-                    or (
-                        self._module_instances.get(module_id) is observed_module
-                        and self._workspace_revisions.get(pair) is observed_evidence
-                    )
-                ):
-                    self._tool_registry.pop(tool_name, None)
-                    self._retire_workspace_name_locked(tool_name)
+                    return observed
+                if unchanged and (not is_tool or self._workspace_revisions.get((owner, key)) is evidence):
+                    mapping.pop(key, None)
+                    if is_tool:
+                        self._retire_workspace_name_locked(key)
 
         if indexed_only:
             return None
 
-        # Fallback: search all modules
         async with self._lock:
-            module_snapshot = [
-                (candidate_id, candidate)
-                for candidate_id, candidate in self._module_instances.items()
-                if self._is_current_operational_instance_locked(candidate_id, candidate)
+            candidates = [
+                (module_id, module)
+                for module_id, module in self._module_instances.items()
+                if self._is_current_operational_instance_locked(module_id, module)
             ]
-        for module_id, module in module_snapshot:
-            if await module.has_tool(tool_name):
-                async with self._lock:
-                    mapped_module_id = self._tool_registry.get(tool_name)
-                    if (
-                        mapped_module_id in {None, module_id}
-                        and self._is_current_operational_instance_locked(module_id, module)
-                    ):
-                        if mapped_module_id is None:
-                            self._retire_workspace_name_locked(tool_name)
-                        self._tool_registry[tool_name] = module_id
-                        return module
-
+        for module_id, module in candidates:
+            if not await provides(module):
+                continue
+            async with self._lock:
+                current = mapping.get(key)
+                if current in (None, module_id) and self._is_current_operational_instance_locked(module_id, module):
+                    if is_tool and current is None:
+                        self._retire_workspace_name_locked(key)
+                    mapping[key] = module_id
+                    return module
         return None
 
     def get_module_id_for_tool(self, tool_name: str) -> Optional[str]:
@@ -587,9 +605,7 @@ class ModuleRegistry:
                 next_owner = tools.get(name, owner if owner != module_id else None)
                 if owner != next_owner:
                     self._retire_workspace_name_locked(name)
-            self._tool_registry = {k: v for k, v in self._tool_registry.items() if v != module_id}
-            self._resource_registry = {k: v for k, v in self._resource_registry.items() if v != module_id}
-            self._prompt_registry = {k: v for k, v in self._prompt_registry.items() if v != module_id}
+            self._drop_mappings_locked(module_id)
             self._tool_registry.update(tools)
             self._resource_registry.update(resources)
             self._prompt_registry.update(prompts)
@@ -598,56 +614,16 @@ class ModuleRegistry:
         return True
 
     async def find_module_for_resource(self, uri: str) -> Optional[BaseModule]:
-        """Find module that provides a specific resource"""
-        async with self._lock:
-            module_id = self._resource_registry.get(uri)
-        if module_id:
-            module = await self.get_module(module_id)
-            if module is not None and await module.has_resource(uri):
-                return module
-            async with self._lock:
-                if self._resource_registry.get(uri) == module_id:
-                    self._resource_registry.pop(uri, None)
-
-        # Fallback: search all modules
-        async with self._lock:
-            module_snapshot = list(self._module_instances.items())
-        for module_id, module in module_snapshot:
-            if await module.has_resource(uri):
-                async with self._lock:
-                    if module_id in self._module_instances:
-                        self._resource_registry[uri] = module_id  # Cache for next time
-                return module
-
-        return None
+        """Find a live resource provider."""
+        return await self._find_provider(uri, self._resource_registry, lambda module: module.has_resource(uri))
 
     def get_module_id_for_resource(self, uri: str) -> Optional[str]:
         """Return module id for a resource uri, if cached."""
         return self._resource_registry.get(uri)
 
     async def find_module_for_prompt(self, name: str) -> Optional[BaseModule]:
-        """Find module that provides a specific prompt"""
-        async with self._lock:
-            module_id = self._prompt_registry.get(name)
-        if module_id:
-            module = await self.get_module(module_id)
-            if module is not None and await module.has_prompt(name):
-                return module
-            async with self._lock:
-                if self._prompt_registry.get(name) == module_id:
-                    self._prompt_registry.pop(name, None)
-
-        # Fallback: search all modules
-        async with self._lock:
-            module_snapshot = list(self._module_instances.items())
-        for module_id, module in module_snapshot:
-            if await module.has_prompt(name):
-                async with self._lock:
-                    if module_id in self._module_instances:
-                        self._prompt_registry[name] = module_id  # Cache for next time
-                return module
-
-        return None
+        """Find a live prompt provider."""
+        return await self._find_provider(name, self._prompt_registry, lambda module: module.has_prompt(name))
 
     def get_module_id_for_prompt(self, name: str) -> Optional[str]:
         """Return module id for a prompt name, if cached."""
@@ -658,17 +634,10 @@ class ModuleRegistry:
         health_results = {}
 
         # Run health checks concurrently
-        snapshot = await self._snapshot_registrations()
-        registrations = {
-            module_id: registration
-            for module_id, registration in snapshot.items()
-            if registration.module_instance is not None
-        }
-        tasks = {
-            module_id: registration.module_instance.health_check()
-            for module_id, registration in registrations.items()
-            if registration.module_instance is not None
-        }
+        async with self._lock:
+            instances = dict(self._module_instances)
+            snapshot = {key: self._modules[key] for key in instances}
+        tasks = {module_id: module.health_check() for module_id, module in instances.items()}
 
         if tasks:
             results = await asyncio.gather(*tasks.values(), return_exceptions=True)
@@ -679,7 +648,7 @@ class ModuleRegistry:
                     if registration is None:
                         continue
 
-                    if isinstance(result, Exception):
+                    if isinstance(result, BaseException):
                         health_results[module_id] = ModuleHealth(
                             status=HealthStatus.UNHEALTHY,
                             message=f"Health check failed: {str(result)}"
@@ -687,20 +656,16 @@ class ModuleRegistry:
                         status = ModuleStatus.ERROR
                     else:
                         health_results[module_id] = result
-                        if result.status == HealthStatus.HEALTHY:
-                            status = ModuleStatus.ACTIVE
-                        elif result.status == HealthStatus.DEGRADED:
-                            status = ModuleStatus.DEGRADED
-                        else:
-                            status = ModuleStatus.INACTIVE
+                        status = ModuleStatus.from_health(result.status)
 
-                    if registration is not registrations[module_id] and _is_workspace_native(
-                        module_id, registration.module_type,
+                    if (
+                        registration is not snapshot[module_id]
+                        or registration.module_instance is not instances[module_id]
                     ):
                         continue
                     was_operational = registration.is_operational()
                     registration.status = status
-                    if isinstance(result, Exception):
+                    if isinstance(result, BaseException):
                         registration.error_message = str(result)
                     if registration.is_operational() != was_operational:
                         self._retire_workspace_module_locked(registration)
@@ -743,29 +708,15 @@ class ModuleRegistry:
         # Stop health monitoring first
         await self.stop_health_monitoring()
 
-        # Shutdown modules concurrently
+        # A registration may still be initializing. Its lifecycle lock orders
+        # shutdown after that work, without delaying unrelated modules.
         snapshot = await self._snapshot_registrations()
-        shutdown_work = [
-            (module_id, registration.module_instance.shutdown())
-            for module_id, registration in snapshot.items()
-            if registration.module_instance
-        ]
-        tasks = [task for _module_id, task in shutdown_work]
 
-        if tasks:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+        async def retire(registration: ModuleRegistration) -> None:
+            async with registration._lifecycle:
+                await self._remove_registration(registration)
 
-            for (module_id, _task), result in zip(shutdown_work, results, strict=True):
-                if isinstance(result, Exception):
-                    logger.error(f"Error shutting down module {module_id} ({_exception_type_name(result)})")
-
-        # Clear all registrations
-        async with self._lock:
-            self._modules.clear()
-            self._module_instances.clear()
-            self._tool_registry.clear()
-            self._resource_registry.clear()
-            self._prompt_registry.clear()
+        await asyncio.gather(*(retire(registration) for registration in snapshot.values()))
 
         logger.info("All modules shut down")
 
