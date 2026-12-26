@@ -490,9 +490,17 @@ def test_migration_115_repairs_databases_that_recorded_it_as_114(tmp_path: Path)
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
             (114, "Seed workspace source indexing permission"),
         )
+        # The preview seeded the permission; an operator then removed the admin grant.
+        conn.execute(
+            "INSERT INTO permissions (name, description, category) VALUES ('workspaces.sources.index', '', 'workspaces')"
+        )
     ensure_authnz_tables(db_path)
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (115,)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id "
+            "WHERE p.name='workspaces.sources.index'"
+        ).fetchone() == (0,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
