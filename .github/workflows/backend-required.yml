@@ -351,6 +351,7 @@ jobs:
             --junitxml="$report" \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_ablate_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_ownership.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py \
@@ -423,6 +424,7 @@ jobs:
           python - "$report" \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_ablate_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_ownership.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py \
