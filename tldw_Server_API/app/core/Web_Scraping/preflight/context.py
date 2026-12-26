@@ -20,6 +20,8 @@ from .probes import (
     ExternalToolProbe,
     HttpProbe,
     ProbeBudgetExhausted,
+    ProbeHttpRequest,
+    ProbeHttpResponse,
 )
 
 if TYPE_CHECKING:
@@ -413,6 +415,26 @@ class PreflightRuntimeControls:
             )
             observe_physical(self._cleanup_task)
         await self._await_cleanup_supervisor(self._cleanup_task)
+
+
+async def robots_response(http: HttpProbe, request: ProbeHttpRequest) -> ProbeHttpResponse:
+    """Reuse admission evidence or coalesce advisory-only probes within this operation."""
+    from ..robots import RobotsDocument, RobotsKey, current_robots_page, robots_url
+
+    page = current_robots_page.get()
+    if page is None:
+        return await http.get(request)
+    url = robots_url(request.url)
+    document = page.admission(url)
+    if document is None:
+
+        async def fetch(origin: str) -> RobotsDocument:
+            return RobotsDocument.parse(await http.get(replace(request, url=origin)))
+
+        document = await page.cache.get(RobotsKey(url, "advisory"), fetch)
+    return ProbeHttpResponse(
+        url=url, status=document.status, text=document.text, headers={"content-type": document.content_type}
+    )
 
 
 @dataclass(slots=True)

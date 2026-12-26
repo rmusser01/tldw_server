@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlparse
-from urllib.robotparser import RobotFileParser
 
 from loguru import logger
 
@@ -14,6 +12,7 @@ from tldw_Server_API.app.core.exceptions import EgressPolicyError
 from tldw_Server_API.app.core.Web_Scraping.url_utils import url_path_extension, without_default_port
 
 from .policy.async_egress import evaluate_egress
+from .robots import RobotsCache, RobotsDocument, RobotsKey, RobotsPage, current_robots_page, robots_url
 
 try:
     # Local HTTP client used across the project; enforces egress policy internally
@@ -225,14 +224,6 @@ _RobotsStatus = Literal["allowed", "disallowed", "egress_denied", "egress_error"
 
 
 @dataclass(slots=True, frozen=True)
-class _RobotsFetchResult:
-    """Internal representation of a robots.txt fetch attempt."""
-
-    parser: RobotFileParser | None
-    status: Literal["ok", "unreachable"]
-
-
-@dataclass(slots=True, frozen=True)
 class RobotsCheckResult:
     """Structured result for a robots.txt permission check."""
 
@@ -241,7 +232,7 @@ class RobotsCheckResult:
 
 
 class RobotsFilter:
-    """Asynchronous robots.txt gate with per-domain cache.
+    """Asynchronous robots.txt gate with operation-scoped origin cache.
 
     Notes:
     - This filter is not part of the synchronous FilterChain. Call `await check(...)`
@@ -257,6 +248,8 @@ class RobotsFilter:
         user_agent: str,
         *,
         ttl_seconds: int = 1800,
+        max_entries: int = 64,
+        cache: RobotsCache | None = None,
         backend: str = "httpx",
         timeout: float = 5.0,
         credential_free: bool = False,
@@ -268,84 +261,62 @@ class RobotsFilter:
         self.timeout = float(timeout)
         self.credential_free = credential_free
         self._fetch_robots = fetch_robots
-        # Replace the host's previous document when its admitted addresses change.
-        self._cache: dict[str, tuple[RobotFileParser | None, float, tuple[str, ...]]] = {}
-        # Lock to avoid stampede on first fetch per host
-        self._locks: dict[str, asyncio.Lock] = {}
+        page = current_robots_page.get()
+        self.cache = cache or (page.cache if page is not None else RobotsCache(max_entries))
+        self._cache = self.cache.entries
+        self._locks = self.cache.locks
 
-    def _robots_url_for(self, target_url: str) -> str:
-        p = urlparse(target_url)
-        return f"{p.scheme}://{p.netloc}/robots.txt"
-
-    def _host(self, url: str) -> str:
+    async def _fetch_document(self, robots_url: str) -> RobotsDocument:
+        """Fetch through the caller's governed transport without caching decisions."""
         try:
-            return urlparse(url).netloc.lower()
+            if http_fetch is None and self._fetch_robots is None:
+                return RobotsDocument()
+            if self._fetch_robots is not None:
+                resp = await self._fetch_robots(robots_url)
+            elif self.credential_free:
+                from tldw_Server_API.app.core.Web_Scraping.ua_profiles import build_browser_headers
+
+                resp = await asyncio.to_thread(
+                    http_fetch,
+                    robots_url,
+                    timeout=self.timeout,
+                    backend=self.backend,
+                    headers=build_browser_headers("chrome_120_win", accept_lang="en-US,en;q=0.9"),
+                    follow_redirects=True,
+                    trust_env=False,
+                    max_response_bytes=1_000_000,
+                )
+            else:
+                resp = await asyncio.to_thread(
+                    http_fetch,
+                    method="GET",
+                    url=robots_url,
+                    timeout=self.timeout,
+                    allow_redirects=True,
+                )
+            return RobotsDocument.parse(resp)
+        except (EgressPolicyError, *_WEB_FILTER_NONCRITICAL_EXCEPTIONS) as exc:
+            logger.debug("Robots fetch failed: {}", type(exc).__name__)
+            return RobotsDocument()
+
+    async def _fetch_parser(self, url: str, *, fail_open: bool, resolved_ips: tuple[str, ...]) -> RobotsDocument:
+        try:
+            origin = robots_url(url)
         except (TypeError, ValueError):
-            return ""
-
-    async def _fetch_parser(self, url: str, resolved_ips: tuple[str, ...]) -> _RobotsFetchResult:
-        host = self._host(url)
-        if not host:
-            return _RobotsFetchResult(parser=None, status="unreachable")
-
-        lock = self._locks.setdefault(host, asyncio.Lock())
-        async with lock:
-            cached = self._cache.get(host)
-            if cached is not None:
-                parser, ts, addresses = cached
-                if addresses == resolved_ips and (time.time() - ts) < self.ttl_seconds:
-                    return _RobotsFetchResult(parser=parser, status="ok" if parser is not None else "unreachable")
-
-            robots_url = self._robots_url_for(url)
-            try:
-                if http_fetch is None:
-                    logger.debug("http_fetch not available; allowing by default (no robots fetch)")
-                    self._cache[host] = (None, time.time(), resolved_ips)
-                    return _RobotsFetchResult(parser=None, status="unreachable")
-
-                # Use thread offload to keep interface consistent with other code paths
-                if self._fetch_robots is not None:
-                    resp = await self._fetch_robots(robots_url)
-                elif self.credential_free:
-                    from tldw_Server_API.app.core.Web_Scraping.ua_profiles import build_browser_headers
-
-                    resp = await asyncio.to_thread(
-                        http_fetch,
-                        robots_url,
-                        timeout=self.timeout,
-                        backend=self.backend,
-                        headers=build_browser_headers("chrome_120_win", accept_lang="en-US,en;q=0.9"),
-                        follow_redirects=True,
-                        trust_env=False,
-                        max_response_bytes=1_000_000,
-                    )
-                else:
-                    resp = await asyncio.to_thread(
-                        http_fetch,
-                        method="GET",
-                        url=robots_url,
-                        timeout=self.timeout,
-                        allow_redirects=True,
-                    )
-                if isinstance(resp, dict):
-                    text = resp.get("text")
-                    http_status = resp.get("status")
-                else:
-                    text = getattr(resp, "text", None)
-                    http_status = getattr(resp, "status_code", None)
-                if not text or (isinstance(http_status, int) and http_status >= 400):
-                    # Treat missing/unreadable robots as unreachable and let the caller
-                    # decide whether to fail open or closed.
-                    self._cache[host] = (None, time.time(), resolved_ips)
-                    return _RobotsFetchResult(parser=None, status="unreachable")
-                rp = RobotFileParser()
-                rp.parse(text.splitlines())
-                self._cache[host] = (rp, time.time(), resolved_ips)
-                return _RobotsFetchResult(parser=rp, status="ok")
-            except (EgressPolicyError, *_WEB_FILTER_NONCRITICAL_EXCEPTIONS) as e:  # network/parse errors
-                logger.debug(f"Robots fetch failed for host={host}: {e}")
-                self._cache[host] = (None, time.time(), resolved_ips)
-                return _RobotsFetchResult(parser=None, status="unreachable")
+            return RobotsDocument()
+        key = RobotsKey(
+            origin,
+            "compat" if fail_open else "strict",
+            self.backend,
+            self.credential_free,
+            tuple(sorted(set(resolved_ips))),
+        )
+        document = await self.cache.get(key, self._fetch_document, self.ttl_seconds)
+        page = current_robots_page.get()
+        if page is not None and self.cache is page.cache:
+            # Immutable bindings isolate concurrent child tasks using the same cache.
+            current_robots_page.set(RobotsPage(page.cache, key))
+        return document
 
     async def check(
         self,
@@ -354,6 +325,7 @@ class RobotsFilter:
         skip_egress_check: bool = False,
         fail_open: bool = True,
         resolved_ips: tuple[str, ...] = (),
+        user_agent: str | None = None,
     ) -> RobotsCheckResult:
         """Return a structured robots.txt decision for the target URL.
 
@@ -362,7 +334,9 @@ class RobotsFilter:
         skip_egress_check:
             Reuse a prior egress decision instead of evaluating policy again.
         resolved_ips:
-            Admitted addresses used only to match the cached robots document.
+            Approved addresses when reusing the prior egress check.
+        user_agent:
+            Optional request-specific agent for a shared filter.
         fail_open:
             When `True`, unreachable or unreadable robots.txt is treated as allowed.
             When `False`, the same condition is treated as blocked.
@@ -386,12 +360,12 @@ class RobotsFilter:
                 # On egress evaluation error, fail closed and preserve that distinction for observability.
                 return RobotsCheckResult(allowed=False, status="egress_error")
 
-        fetch_result = await self._fetch_parser(url, resolved_ips)
-        if fetch_result.status != "ok" or fetch_result.parser is None:
+        fetch_result = await self._fetch_parser(url, fail_open=fail_open, resolved_ips=resolved_ips)
+        if fetch_result.parser is None:
             return RobotsCheckResult(allowed=fail_open, status="unreachable")
 
         try:
-            allowed = bool(fetch_result.parser.can_fetch(self.user_agent, url))
+            allowed = bool(fetch_result.parser.can_fetch(user_agent or self.user_agent, url))
         except _WEB_FILTER_NONCRITICAL_EXCEPTIONS:
             return RobotsCheckResult(allowed=fail_open, status="unreachable")
         return RobotsCheckResult(
