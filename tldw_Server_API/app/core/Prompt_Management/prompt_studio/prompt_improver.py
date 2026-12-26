@@ -5,8 +5,11 @@ import asyncio
 import json
 import os
 import re
+from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
+from threading import Lock
 from typing import Any, Optional, TypedDict
 from xml.etree.ElementTree import Element, SubElement, tostring  # nosec B405 - serializes elements built here
 
@@ -21,6 +24,7 @@ from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
     PromptStudioDatabase,
 )
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_metrics import EvaluationMetrics
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.gateway_call import call_prompt_studio_llm
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts.assembler import _TEMPLATE_VARIABLE_PATTERN
 
@@ -148,6 +152,28 @@ IMPROVEMENT_STRATEGIES = {
 ########################################################################################################################
 # Prompt Improver Class
 
+def _rewrite_words(prompt: str, replacements: dict[str, str]) -> str:
+    """Replace lowercase prose tokens once, preserving template, example and code spans."""
+    words = "|".join(re.escape(word) for word in replacements)
+    pattern = re.compile(
+        r"```[\s\S]*?```|`[^`\n]*`"
+        r'|"(?:[^"\\]|\\.)*"|(?<!\w)\'[^\'\n]*\''
+        r"|\{[^{}]*\}"
+        r"|(?im:^[ \t]*(?:examples?|input|output):[^\n]*(?:\n(?![ \t]*\n).+)*)"
+        rf"|(?<![\w./-])(?P<word>{words})(?![\w/-]|\.\w)"
+    )
+    return pattern.sub(lambda m: replacements[m["word"]] if m["word"] else m[0], prompt)
+
+
+def _is_json_native(value: Any) -> bool:
+    """Reject options that JSON coerces to a different rendered type."""
+    if type(value) is dict:
+        return all(type(key) is str and _is_json_native(item) for key, item in value.items())
+    if type(value) is list:
+        return all(_is_json_native(item) for item in value)
+    return value is None or type(value) in (str, int, float, bool)
+
+
 class _PromptChanges(TypedDict, total=False):
     prompt_definition: dict
     system_prompt: str | None
@@ -156,6 +182,8 @@ class _PromptChanges(TypedDict, total=False):
 
 class PromptImprover:
     """Improves and optimizes prompts for Prompt Studio projects."""
+
+    CACHE_LIMIT = 128
 
     def __init__(self, db: PromptStudioDatabase, enable_cache: bool = False, enable_chain_of_thought: Optional[bool] = None):
         """
@@ -168,7 +196,8 @@ class PromptImprover:
         self.db = db
         self.client_id = db.client_id if db else None
         self.enable_cache = enable_cache
-        self.cache = {} if enable_cache else None
+        self.cache: OrderedDict[str, ImprovementResult] | None = OrderedDict() if enable_cache else None
+        self._cache_lock = Lock()
         self.strategies = list(ImprovementStrategy)
         self.analyzers = {}
         self.llm_client = None  # Mock LLM client
@@ -214,6 +243,32 @@ class PromptImprover:
         if not prompt or not prompt.strip():
             raise ValueError("Prompt cannot be empty")
 
+        cache_key = None
+        if self.enable_cache and self.cache is not None:
+            try:
+                # Key AUTO before strategy selection to avoid analyzing cache hits.
+                options = [
+                    prompt,
+                    strategy.value,
+                    context,
+                    examples,
+                    constraints,
+                    fallback,
+                    self.enable_chain_of_thought,
+                ]
+                # Nested values in examples render in insertion order.
+                if _is_json_native(options):
+                    cache_key = json.dumps(options, allow_nan=False)
+            except (TypeError, ValueError, RecursionError):
+                # Custom Python contexts are allowed but cannot reliably share a cache key.
+                cache_key = None
+            if cache_key is not None:
+                with self._cache_lock:
+                    cached = self.cache.get(cache_key)
+                    if cached is not None:
+                        self.cache.move_to_end(cache_key)
+                        return deepcopy(cached)
+
         try:
             # Analyze before
             before_analysis = self.analyze(prompt)
@@ -238,10 +293,11 @@ class PromptImprover:
                 improvements_made=self._list_improvements(prompt, improved)
             )
 
-            # Cache if enabled
-            if self.enable_cache:
-                cache_key = f"{prompt}:{strategy.value}"
-                self.cache[cache_key] = result
+            if cache_key is not None and self.cache is not None:
+                with self._cache_lock:
+                    self.cache[cache_key] = deepcopy(result)
+                    if len(self.cache) > self.CACHE_LIMIT:
+                        self.cache.popitem(last=False)
 
             return result
 
@@ -378,13 +434,16 @@ class PromptImprover:
         return min(1.0, matches / max(1, len(task_words)))
 
     def fuzzy_compare_outputs(self, actual: dict, expected: dict, threshold: float = 0.9) -> bool:
-        """Fuzzy comparison of outputs."""
-        if "text" in actual and "text" in expected:
-            # Simple similarity check
-            a = actual["text"].lower()
-            b = expected["text"].lower()
-            return a in b or b in a or abs(len(a) - len(b)) < 2
-        return False
+        """Compare nonblank, trimmed, casefolded text at an inclusive similarity threshold."""
+        if not 0 <= threshold <= 1:
+            raise ValueError("threshold must be between 0 and 1")
+        left, right = actual.get("text"), expected.get("text")
+        if not isinstance(left, str) or not isinstance(right, str):
+            return False
+        left, right = left.strip().casefold(), right.strip().casefold()
+        if not left or not right:
+            return False
+        return EvaluationMetrics.calculate_similarity(right, left) >= threshold
 
     ####################################################################################################################
     # Strategy Implementation
@@ -418,18 +477,10 @@ class PromptImprover:
 
     def _improve_clarity(self, prompt: str) -> str:
         """Improve clarity."""
-        # Remove hedge words
-        improved = prompt
-        improved = improved.replace("maybe", "")
-        improved = improved.replace("perhaps", "")
-        improved = improved.replace("try to", "")
-        improved = improved.replace("if you can", "")
-
-        # If no changes were made, add clarity instruction
+        improved = _rewrite_words(prompt, {"maybe": "", "perhaps": "", "try to": "", "if you can": ""})
         if improved == prompt and not prompt.startswith("Please"):
-            improved = f"Please {prompt.lower()}"
-
-        return improved.strip()
+            return f"Please {prompt}"
+        return improved.strip() or prompt
 
     def _improve_specificity(self, prompt: str, context: dict = None) -> str:
         """Improve specificity."""
@@ -450,9 +501,7 @@ class PromptImprover:
                 "something": "a specific task",
                 "it": "the target item"
             }
-            for vague, specific in vague_terms.items():
-                if vague in improved.lower():
-                    improved = improved.replace(vague, specific)
+            improved = _rewrite_words(prompt, vague_terms)
 
             # If still no changes, add instruction for specificity
             if improved == prompt:
@@ -505,9 +554,7 @@ class PromptImprover:
             "utilize": "use",
             "comprehensive": "complete"
         }
-        for old, new in replacements.items():
-            prompt = prompt.replace(old, new)
-        return prompt
+        return _rewrite_words(prompt, replacements)
 
     def _expand(self, prompt: str) -> str:
         """Expand prompt."""
@@ -522,9 +569,7 @@ class PromptImprover:
             "plz": "please",
             "ok": "acceptable"
         }
-        for old, new in replacements.items():
-            prompt = prompt.replace(old, new)
-        return prompt
+        return _rewrite_words(prompt, replacements)
 
     def _make_technical(self, prompt: str, context: dict = None) -> str:
         """Make prompt more technical."""
@@ -597,7 +642,8 @@ class PromptImprover:
     def clear_cache(self):
         """Clear the cache."""
         if self.cache is not None:
-            self.cache.clear()
+            with self._cache_lock:
+                self.cache.clear()
 
     def export_improvements(self, results: list[ImprovementResult], format: str = "json") -> str:
         """Export improvements."""
