@@ -319,6 +319,7 @@ def _write_openwebui_db(
     service: ChatbookService,
     *,
     chat_meta: dict | None = None,
+    chat_payload: dict | None = None,
 ) -> str:
     path = service.temp_dir / "webui.db"
     conn = sqlite3.connect(path)
@@ -401,7 +402,7 @@ def _write_openwebui_db(
                     "chat-a",
                     "user-a",
                     "Alice DB chat",
-                    json.dumps(_branched_export()[0]["chat"]),
+                    json.dumps(chat_payload or _branched_export()[0]["chat"]),
                     1700000100,
                     1700000200,
                     None,
@@ -429,6 +430,81 @@ def _write_openwebui_db(
     finally:
         conn.close()
     return str(path)
+
+
+def test_reversed_openwebui_chain_reads_each_edge_once():
+    reads = 0
+
+    class Message:
+        def __init__(self, index: int) -> None:
+            self.source_id = str(index)
+
+        @property
+        def parent_source_id(self) -> str | None:
+            nonlocal reads
+            reads += 1
+            index = int(self.source_id)
+            return str(index - 1) if index else None
+
+    chain = [Message(i) for i in reversed(range(500))]
+    ordered, warnings = ChatbookService._ordered_openwebui_messages(SimpleNamespace(messages=chain))
+    assert ordered == chain[::-1]
+    assert not warnings
+    assert reads <= 2 * len(chain)
+
+
+@pytest.mark.parametrize("source_format", ["json", "db"])
+def test_openwebui_import_counts_unresolved_dependencies_and_keeps_siblings(
+    openwebui_service, source_format, monkeypatch
+):
+    service = openwebui_service
+    payload = _branched_export()
+    history = payload[0]["chat"]["history"]
+    history["currentId"] = "second"
+    edges = {
+        "first": "root",
+        "cycle-b": "cycle-a",
+        "orphan": "missing",
+        "root": None,
+        "second": "root",
+        "cycle-a": "cycle-b",
+        "blocked": "cycle-a",
+    }
+    history["messages"] = {
+        key: {"id": key, "parentId": parent, "role": "user", "content": key, "timestamp": 1700000000}
+        for key, parent in edges.items()
+    }
+    inserted = []
+    add = service.db.add_message
+
+    def capture(message, *args, **kwargs):
+        inserted.append(message)
+        return add(message, *args, **kwargs)
+
+    monkeypatch.setattr(service.db, "add_message", capture)
+    try:
+        if source_format == "json":
+            success, detail, result = service.import_openwebui_json(
+                _write_export(service, payload), ConflictResolution.SKIP
+            )
+        else:
+            success, detail, result = service.import_openwebui_db(
+                _write_openwebui_db(service, chat_payload=payload[0]["chat"]),
+                selected_user_id="user-a",
+                conflict_resolution=ConflictResolution.SKIP,
+            )
+        assert success, detail
+        assert result["imported_messages"] == 4
+        assert result["skipped_messages"] == 3
+        assert sum("missing parent missing" in w for w in result["warnings"]) == 1
+        assert sum("dependency skipped: blocked, cycle-a, cycle-b" in w for w in result["warnings"]) == 1
+        by_name = {row["content"]: row for row in inserted}
+        assert list(by_name) == ["orphan", "root", "first", "second"]
+        assert by_name["orphan"]["parent_message_id"] is None
+        for name in ("first", "second"):
+            assert by_name[name]["parent_message_id"] == by_name["root"]["id"]
+    finally:
+        service.db.close_all_connections()
 
 
 def test_import_openwebui_json_preserves_branch_parent_links_and_metadata(openwebui_service):

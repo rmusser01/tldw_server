@@ -109,6 +109,7 @@ def test_build_child_env_writes_inert_runtime_config_and_env_files(tmp_path: Pat
     config_text = Path(env["TLDW_CONFIG_FILE"]).read_text(encoding="utf-8")
     env_text = Path(env["TLDW_ENV_FILE"]).read_text(encoding="utf-8")
     combined_text = config_text + env_text
+    assert DEFAULT_TEST_API_KEY not in combined_text
     for value in external_values.values():
         assert value not in combined_text
     assert "disable = setup" in config_text
@@ -208,6 +209,7 @@ def test_build_server_env_removes_guarded_test_flags_and_writes_safe_env_file(tm
     server_env_file = Path(server_env["TLDW_ENV_FILE"])
     assert server_env_file.exists()
     server_env_text = server_env_file.read_text(encoding="utf-8")
+    assert DEFAULT_TEST_API_KEY not in server_env_text
     assert "TEST_MODE" not in server_env_text
     assert "TESTING" not in server_env_text
     assert "TLDW_TEST_MODE" not in server_env_text

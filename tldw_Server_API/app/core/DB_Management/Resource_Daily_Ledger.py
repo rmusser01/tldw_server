@@ -56,7 +56,7 @@ class ResourceDailyLedger:
         try:
             await self.db_pool.initialize()
         except Exception as exc:
-            logger.debug("ResourceDailyLedger: db_pool initialization failed; assuming SQLite: {}", exc)
+            logger.debug("ResourceDailyLedger pool initialization failed ({}), assuming SQLite", type(exc).__name__)
             return False
         return getattr(self.db_pool, "pool", None) is not None
 
@@ -156,7 +156,7 @@ class ResourceDailyLedger:
             self._initialized = True
             logger.info("ResourceDailyLedger initialized (table ensured)")
         except Exception as e:
-            logger.error(f"ResourceDailyLedger initialize failed: {e}")
+            logger.error("ResourceDailyLedger initialize failed ({})", type(e).__name__)
             raise
 
     @staticmethod
@@ -312,7 +312,7 @@ class ResourceDailyLedger:
                     "DELETE FROM resource_daily_ledger WHERE day_utc=$1 AND entity_scope=$2 AND entity_value=$3 "
                     "AND category=$4 AND op_id=$5 AND units=$6 AND id=$7"
                 )
-                day = date.fromisoformat(day_utc)
+                day: date | str = date.fromisoformat(day_utc)
             else:
                 query = (
                     "DELETE FROM resource_daily_ledger WHERE day_utc=? AND entity_scope=? AND entity_value=? "
@@ -430,7 +430,7 @@ class ResourceDailyLedger:
                 )
                 return self._affected_rows(result) == 1
         except Exception as e:
-            logger.error(f"ResourceDailyLedger.add failed: {e}")
+            logger.error("ResourceDailyLedger.add failed ({})", type(e).__name__)
             raise
 
     async def consume_if_available(self, entry: LedgerEntry, daily_cap: int) -> tuple[bool, int]:

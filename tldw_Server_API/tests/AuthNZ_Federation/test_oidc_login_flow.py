@@ -1230,3 +1230,36 @@ def test_federation_callback_revokes_only_provider_managed_grants_in_safe_revoke
     assert any(int(row["org_id"]) == manual_org_id for row in org_memberships)
     assert any(int(row["team_id"]) == manual_team_id for row in team_memberships)
     assert "admin" not in role_names
+
+
+def test_federation_callback_losing_the_subject_returns_conflict_without_a_session(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another sign-in bound the subject after this callback resolved an email."""
+    from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
+    from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+
+    losing_user, callback = _sso_sign_in_of_a_user_who_changed_address(federation_client, monkeypatch)
+    resolve = FederationProvisioningService.resolve_user_for_login
+    winner = []
+
+    async def resolve_then_link_elsewhere(self, *, provider, mapped_claims):
+        user = await resolve(self, provider=provider, mapped_claims=mapped_claims)
+        owner = await ensure_test_user(self.db_pool, "other-owner")
+        winner.append(
+            await self.upsert_identity_link(
+                provider=provider,
+                mapped_claims={"subject": mapped_claims["subject"]},
+                raw_claims={},
+                user_id=owner,
+            )
+        )
+        return user
+
+    monkeypatch.setattr(FederationProvisioningService, "resolve_user_for_login", resolve_then_link_elsewhere)
+    response = federation_client.get(callback)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Federated account link conflict"}
+    assert _sessions_and_links(losing_user) == ([], [])
+    assert _sessions_and_links(winner[0]["user_id"]) == ([], winner)

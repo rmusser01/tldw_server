@@ -239,14 +239,26 @@ def run_guard(
     *,
     base_ref: str | None = None,
     staged: bool = False,
+    head_ref: str | None = None,
     scope_prefixes: Sequence[str] = DEFAULT_SCOPE_PREFIXES,
 ) -> int:
     """Run the diff-scoped suppression/TODO guard and return exit status."""
     try:
-        merge_base = _resolve_merge_base(repo_root, base_ref, staged=staged)
         added_by_file: dict[str, set[int] | None] = {}
-
-        if staged:
+        if head_ref:
+            if not base_ref or staged:
+                raise GuardError("A committed range requires two refs and no staged changes argument")
+            # Resolve both endpoints before using them in a revision expression or path lookup.
+            base, head_ref = (
+                _run_git(repo_root, ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"]).stdout.strip()
+                for ref in (base_ref, head_ref)
+            )
+            diff_out = _run_git(
+                repo_root, ["diff", "--unified=0", "--no-color", f"{base}...{head_ref}", "--"]
+            ).stdout
+            added_by_file.update(_parse_added_lines_by_file(diff_out, scope_prefixes))
+        elif staged:
+            merge_base = _resolve_merge_base(repo_root, base_ref, staged=True)
             diff_args = ["diff", "--cached", "--unified=0", "--no-color"]
             if merge_base:
                 diff_args.append(merge_base)
@@ -254,6 +266,7 @@ def run_guard(
             for rel, lines in _parse_added_lines_by_file(diff_out, scope_prefixes).items():
                 added_by_file[rel] = lines
         else:
+            merge_base = _resolve_merge_base(repo_root, base_ref, staged=False)
             if merge_base:
                 diff_out = _run_git(
                     repo_root,
@@ -272,8 +285,8 @@ def run_guard(
 
         violations: list[Violation] = []
         for rel in sorted(added_by_file):
-            if staged:
-                source = _run_git_bytes(repo_root, ["show", f":{rel}"]).decode("utf-8", errors="replace")
+            if staged or head_ref:
+                source = _run_git_bytes(repo_root, ["show", f"{head_ref or ''}:{rel}"]).decode("utf-8", errors="replace")
             else:
                 path = repo_root / rel
                 if not path.is_file():
@@ -307,6 +320,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     args = _parse_args(sys.argv[1:] if argv is None else argv)
     repo_root = Path(_run_git(Path.cwd(), ["rev-parse", "--show-toplevel"]).stdout.strip())
+    # Hosted pre-commit runs on a clean index. Inspect the committed PR range,
+    # even when the local worktree contains different bytes.
+    if args.staged:
+        base, head = os.getenv("PRE_COMMIT_FROM_REF"), os.getenv("PRE_COMMIT_TO_REF")
+        if base and head:
+            return run_guard(repo_root, base_ref=base, head_ref=head)
+        if base or head:
+            print("Incomplete pre-commit revision range", file=sys.stderr)
+            return 2
     return run_guard(repo_root, base_ref=args.base, staged=args.staged)
 
 

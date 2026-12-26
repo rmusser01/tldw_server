@@ -4,6 +4,7 @@ import pathlib
 import pytest
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
@@ -58,10 +59,9 @@ def client(monkeypatch):
     app.dependency_overrides[get_request_user] = override_user
 
     # Patch adapter factory in the endpoint module
-    import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
     async def _fake_get_adapter(user, dim):
         return FakeAdapter(embedding_dim=dim or 8)
-    monkeypatch.setattr(vs, '_get_adapter_for_user', _fake_get_adapter)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter)
 
     settings = get_settings()
     headers = {"X-API-KEY": settings.SINGLE_USER_API_KEY}

@@ -59,6 +59,35 @@ def _item_text(item: ScrapedItemRow) -> str:
     return "\n".join(str(part) for part in parts if part)
 
 
+def _match_boundary_regex(
+    expr: str,
+    text: str,
+    *,
+    rule_id: int,
+    strict: bool,
+) -> tuple[int, int, str] | None:
+    try:
+        match = regex_engine.search(
+            expr,
+            text,
+            flags=regex_engine.IGNORECASE,
+            timeout=CONTENT_ALERT_REGEX_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        if strict:
+            raise ValueError("content_alert_regex_timeout") from None
+        logger.warning("Content alert regex timed out for rule {}", rule_id)
+        return None
+    except regex_engine.error:
+        if strict:
+            raise ValueError("invalid_content_alert_regex") from None
+        logger.warning("Content alert regex failed for rule {}", rule_id)
+        return None
+    if not match:
+        return None
+    return match.start(), match.end(), match.group(0)
+
+
 def _match_rule(rule: WatchlistContentAlertRuleRow, text: str, *, strict: bool = False) -> tuple[int, int, str] | None:
     if not text:
         return None
@@ -66,30 +95,18 @@ def _match_rule(rule: WatchlistContentAlertRuleRow, text: str, *, strict: bool =
     if not pattern:
         return None
     if rule.rule_kind == "regex" or rule.match_mode == "regex":
-        try:
-            match = regex_engine.search(
-                pattern,
-                text,
-                flags=regex_engine.IGNORECASE,
-                timeout=CONTENT_ALERT_REGEX_TIMEOUT_SECONDS,
-            )
-        except TimeoutError:
-            if strict:
-                raise ValueError("content_alert_regex_timeout") from None
-            logger.warning("Content alert regex timed out for rule {}", rule.id)
-            return None
-        except regex_engine.error:
-            if strict:
-                raise ValueError("invalid_content_alert_regex") from None
-            logger.warning("Content alert regex failed for rule {}", rule.id)
-            return None
-        if not match:
-            return None
-        return match.start(), match.end(), match.group(0)
+        return _match_boundary_regex(pattern, text, rule_id=rule.id, strict=strict)
+    if rule.rule_kind == "cve":
+        expr = rf"(?<![A-Za-z0-9_-]){regex_engine.escape(pattern)}(?![A-Za-z0-9_-])"
+        return _match_boundary_regex(expr, text, rule_id=rule.id, strict=strict)
+    if rule.rule_kind == "ioc":
+        expr = rf"(?<![A-Za-z0-9._-]){regex_engine.escape(pattern)}(?![A-Za-z0-9._-])"
+        return _match_boundary_regex(expr, text, rule_id=rule.id, strict=strict)
     if rule.match_mode == "exact":
-        if text == pattern:
+        if text.strip().lower() == pattern.lower():
             return 0, len(text), text
-        return None
+        expr = rf"(?<![A-Za-z0-9_]){regex_engine.escape(pattern)}(?![A-Za-z0-9_])"
+        return _match_boundary_regex(expr, text, rule_id=rule.id, strict=strict)
     lowered_text = text.lower()
     lowered_pattern = pattern.lower()
     start = lowered_text.find(lowered_pattern)
