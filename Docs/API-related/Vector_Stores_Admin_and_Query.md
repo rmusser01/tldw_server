@@ -26,6 +26,12 @@ This document describes vector store administration endpoints and advanced query
   - Body: `{ "index_type": "hnsw"|"ivfflat"|"drop", "metric": "cosine"|"euclidean"|"ip", "m": 16, "ef_construction": 200, "lists": 100 }`
   - Drops existing embedding index and creates requested type (or drops only).
 
+## Adapter lifetime
+
+Each request reuses an initialized adapter for the same user and vector dimension. A request that discovers a different dimension can open a second adapter. Both are released when the request ends. The existing media import worker owns and closes its adapter separately.
+
+With psycopg pooling enabled, the `[RAG]` settings `pgvector_pool_min_size` and `pgvector_pool_max_size` apply to each pool and default to 1 and 5. The older `pgvector_pool_size` supplies the maximum when `pgvector_pool_max_size` is absent.
+
 ## Import existing media embeddings
 
 Send a POST request to `/api/v1/vector_stores/create_from_media` with `use_existing_embeddings` set to `true`. Select media with `media_ids` or `keywords`. The import copies the owner’s stored chunks, including their IDs, vectors, documents and metadata, to a new store or to `update_existing_store_id`. It recognizes both current string and historical numeric media identifiers. A selection with no matching vectors completes with `upserted` equal to zero.

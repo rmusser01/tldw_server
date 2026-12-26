@@ -10,8 +10,11 @@ import asyncio
 import contextlib
 import fnmatch
 import re
+import threading
+from collections.abc import Callable
 from typing import Any, Optional, cast
 
+import anyio
 from loguru import logger
 from prometheus_client import Counter, Histogram
 
@@ -96,6 +99,28 @@ class PGVectorAdapter(VectorStoreAdapter):
         self._ef_search = int(self.config.connection_params.get('hnsw_ef_search', 64))
         self._vector_cls: Optional[type] = None  # pgvector.Vector when available
 
+    async def _connect(self, connect: Callable[[str], Any], dsn: str) -> None:
+        """Retain ownership if a blocking connect finishes after its waiter is cancelled."""
+        # Cancellation cannot stop an in-flight driver call. Transfer ownership
+        # under a lock so either initialize's finally block or this worker closes it.
+        handoff = threading.Lock()
+        abandoned = False
+
+        def open_connection() -> None:
+            conn = connect(dsn)
+            with handoff:
+                if not abandoned:
+                    self._conn = conn
+                    return
+            conn.close()
+
+        try:
+            await asyncio.to_thread(open_connection)
+        except asyncio.CancelledError:
+            with handoff:
+                abandoned = True
+            raise
+
     async def initialize(self) -> None:
         if self._initialized:
             return
@@ -109,8 +134,12 @@ class PGVectorAdapter(VectorStoreAdapter):
                     try:
                         self._pool = ConnectionPool(
                             conninfo=dsn,
-                            min_size=1,
-                            max_size=int(self.config.connection_params.get('pool_size', 5)),
+                            min_size=int(self.config.connection_params.get("pool_min_size", 1)),
+                            max_size=int(
+                                self.config.connection_params.get(
+                                    "pool_max_size", self.config.connection_params.get("pool_size", 5)
+                                )
+                            ),
                         )
                         self._driver = 'psycopg_pool'
                     except Exception as exc:  # noqa: BLE001 - fallback to single connection
@@ -123,18 +152,13 @@ class PGVectorAdapter(VectorStoreAdapter):
                     self._pool = None
                 if self._pool is None:
                     # Fallback to single psycopg connection
-                    self._conn = await asyncio.get_event_loop().run_in_executor(
-                        None,
-                        lambda: psycopg.connect(dsn),
-                    )
+                    await self._connect(psycopg.connect, dsn)
                     self._driver = 'psycopg'
             except ImportError:
                 # Final fallback: psycopg2 single connection
                 import psycopg2
-                self._conn = await asyncio.get_event_loop().run_in_executor(
-                    None,
-                    lambda: psycopg2.connect(dsn),
-                )
+
+                await self._connect(psycopg2.connect, dsn)
                 self._driver = 'psycopg2'
             except Exception as exc:  # noqa: BLE001 - fallback to psycopg2 on psycopg failure
                 logger.debug(
@@ -142,10 +166,8 @@ class PGVectorAdapter(VectorStoreAdapter):
                     type(exc).__name__,
                 )
                 import psycopg2
-                self._conn = await asyncio.get_event_loop().run_in_executor(
-                    None,
-                    lambda: psycopg2.connect(dsn),
-                )
+
+                await self._connect(psycopg2.connect, dsn)
                 self._driver = 'psycopg2'
 
             await self._register_vector_support()
@@ -156,9 +178,10 @@ class PGVectorAdapter(VectorStoreAdapter):
             logger.info("PGVector adapter initialized")
         except Exception:  # noqa: BLE001 - initialization should not raise
             logger.error("Failed to initialize PGVector adapter")
-            self._conn = None
-            self._pool = None
-            self._initialized = False
+        finally:
+            if not self._initialized:
+                with anyio.CancelScope(shield=True):
+                    await self.close()
 
     def _build_dsn(self, params: dict[str, Any]) -> str:
         # Support both DSN and discrete params
@@ -822,12 +845,14 @@ class PGVectorAdapter(VectorStoreAdapter):
         finally:
             self._pool = None
         try:
-            if self._conn:
+            if self._conn is not None:
                 await asyncio.get_event_loop().run_in_executor(None, self._conn.close)
         except Exception:  # noqa: BLE001 - close best-effort
             logger.debug("pgvector connection close failed")
         finally:
             self._conn = None
+        self._driver = None
+        self._vector_cls = None
         await super().close()
 
     async def health(self) -> dict[str, Any]:
