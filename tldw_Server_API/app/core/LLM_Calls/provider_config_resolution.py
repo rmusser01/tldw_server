@@ -279,6 +279,10 @@ def resolve_provider_model_value(
         env_model = first_env_provider_value(custom_openai_model_env_keys(custom_number))
         if env_model:
             return env_model
+    if provider_name == "mlx":
+        env_model = first_env_provider_value(("MLX_MODEL_PATH",))
+        if env_model:
+            return env_model
     return provider_config_value(config_parser, section_name, model_field)
 
 

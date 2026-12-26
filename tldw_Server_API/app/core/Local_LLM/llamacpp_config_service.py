@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import os
+import signal
 # Validation probes a user-selected local binary without shell.
 import subprocess  # nosec B404
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -160,28 +163,41 @@ def validate_binary(
             "warnings": ["Binary path is required."],
         }
 
-    path = Path(raw_path).expanduser()
-    exists = path.exists()
-    executable = path.is_file() and os.access(path, os.X_OK)
+    try:
+        path = Path(raw_path).expanduser()
+        exists = path.exists()
+        executable = path.is_file() and os.access(path, os.X_OK)
+        resolved = path.resolve() if exists else None
+    except (OSError, RuntimeError):
+        return {
+            "valid": False,
+            "exists": False,
+            "executable": False,
+            "resolved_path": None,
+            "version_output": None,
+            "help_output": None,
+            "warnings": ["Binary path is invalid or inaccessible."],
+        }
     if not exists:
         warnings.append(f"Binary '{path.name or 'llama-server'}' was not found.")
     elif not executable:
         warnings.append(f"Binary '{path.name}' is not executable.")
 
-    resolved_path = str(path.resolve()) if exists else None
+    resolved_path = str(resolved) if resolved is not None else None
     version_output = None
     help_output = None
     probe_allowed = True
-    if run_probe and exists and executable:
-        probe_allowed = _matches_saved_or_active_executable(path, llm_manager)
+    if run_probe and exists and executable and resolved is not None:
+        probe_allowed = _matches_saved_or_active_executable(resolved, llm_manager)
         if not probe_allowed:
             warnings.append("Binary probe requires the path to be saved first.")
-    if run_probe and exists and executable and probe_allowed:
-        version_output = _probe_binary(path, "--version", timeout_seconds, warnings)
+    if run_probe and exists and executable and resolved is not None and probe_allowed:
+        deadline = time.monotonic() + max(0.1, float(timeout_seconds))
+        version_output = _probe_binary(resolved, "--version", deadline, warnings)
         if version_output is None:
-            help_output = _probe_binary(path, "--help", timeout_seconds, warnings)
+            help_output = _probe_binary(resolved, "--help", deadline, warnings)
         if version_output is None and help_output is None:
-            warnings.append(f"Binary '{path.name}' failed both version and help probes.")
+            warnings.append(f"Binary '{resolved.name}' failed both version and help probes.")
 
     probe_succeeded = version_output is not None or help_output is not None
     return {
@@ -323,27 +339,96 @@ def _validate_list_config_value(field: str, value: Any) -> str:
     return text
 
 
-def _probe_binary(path: Path, flag: str, timeout_seconds: float, warnings: list[str]) -> str | None:
+_PROBE_MAX_CAPTURE_BYTES = 64 * 1024
+
+
+def _terminate_probe_process(proc: subprocess.Popen[bytes]) -> None:
+    """Terminate the probe subprocess and its POSIX process group cleanly."""
+    if os.name == "posix" and proc.pid > 0:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            proc.kill()
+    else:
+        proc.kill()
+
+
+def _read_bounded_pipe(stream: Any, limit: int, chunks: list[bytes]) -> None:
+    remaining = limit
     try:
-        # No shell, bounded args, executable path prechecked above.
-        completed = subprocess.run(  # nosec B603
-            [str(path), flag],
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=timeout_seconds,
-        )
-    except subprocess.TimeoutExpired:
+        while True:
+            data = stream.read(4096)
+            if not data:
+                break
+            if remaining > 0:
+                take = data[:remaining]
+                chunks.append(take)
+                remaining -= len(take)
+    except OSError:
+        pass
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def _probe_binary(path: Path, flag: str, deadline: float, warnings: list[str]) -> str | None:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
         warnings.append(f"Binary '{path.name}' timed out while probing {flag}.")
         return None
+    popen_kwargs: dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "stdin": subprocess.DEVNULL,
+    }
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+    try:
+        # No shell, bounded args, absolute resolved executable path prechecked above.
+        proc = subprocess.Popen([str(path), flag], **popen_kwargs)  # nosec B603
     except OSError:
         warnings.append(f"Binary '{path.name}' could not be executed for {flag}.")
         return None
 
-    output = "\n".join(part.strip() for part in (completed.stdout, completed.stderr) if part and part.strip()).strip()
-    if completed.returncode != 0:
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+    t_out = threading.Thread(
+        target=_read_bounded_pipe,
+        args=(proc.stdout, _PROBE_MAX_CAPTURE_BYTES, stdout_chunks),
+        daemon=True,
+    )
+    t_err = threading.Thread(
+        target=_read_bounded_pipe,
+        args=(proc.stderr, _PROBE_MAX_CAPTURE_BYTES, stderr_chunks),
+        daemon=True,
+    )
+    t_out.start()
+    t_err.start()
+    try:
+        proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        _terminate_probe_process(proc)
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pass
+        t_out.join(timeout=0.5)
+        t_err.join(timeout=0.5)
+        warnings.append(f"Binary '{path.name}' timed out while probing {flag}.")
+        return None
+    t_out.join(timeout=1.0)
+    t_err.join(timeout=1.0)
+
+    stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace").strip()
+    stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
+    output = "\n".join(part for part in (stdout_text, stderr_text) if part).strip()
+    if proc.returncode != 0:
         diagnostic = f": {output}" if output else ""
-        warnings.append(f"Binary '{path.name}' exited with status {completed.returncode} for {flag}{diagnostic}"[:4000])
+        warnings.append(f"Binary '{path.name}' exited with status {proc.returncode} for {flag}{diagnostic}"[:4000])
         return None
     return output[:4000]
 
@@ -418,6 +503,8 @@ def _normalize_list(value: Any) -> list[str]:
 
 def _matches_saved_or_active_executable(path: Path, llm_manager: Any | None) -> bool:
     requested = _resolve_for_compare(path)
+    if requested is None:
+        return False
     candidates: list[str] = []
 
     try:
@@ -437,5 +524,8 @@ def _matches_saved_or_active_executable(path: Path, llm_manager: Any | None) -> 
     return any(requested == _resolve_for_compare(Path(candidate).expanduser()) for candidate in candidates)
 
 
-def _resolve_for_compare(path: Path) -> str:
-    return str(path.expanduser().resolve())
+def _resolve_for_compare(path: Path) -> str | None:
+    try:
+        return str(path.expanduser().resolve())
+    except (OSError, RuntimeError):
+        return None

@@ -496,9 +496,9 @@ def _detect_configured_llm_providers() -> list[str]:
         ):
             configured.append(provider_name)
             continue
-        if model_field and _valid_config_value(
-            _config_option(config_parser, section_name, model_field)
-            or (os.getenv("MLX_MODEL_PATH") if provider_name == "mlx" else None),
+        if model_field and (
+            (provider_name == "mlx" and _valid_config_value(os.getenv("MLX_MODEL_PATH")))
+            or _valid_config_value(_config_option(config_parser, section_name, model_field))
         ):
             configured.append(provider_name)
     return configured

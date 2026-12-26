@@ -60,11 +60,15 @@ class JsonLlamaCppProfileStore:
     def _writer(self) -> Iterator[list[LlamaCppProfile]]:
         """Lock a stable sibling because publishing replaces the JSON inode."""
         lock_path = self.path.with_name(f".{self.path.name}.lock")
+        lock = FileLock(lock_path, timeout=10)
         try:
-            with FileLock(lock_path, timeout=10):
-                yield self._read_profiles()
+            lock.__enter__()
         except (LockAcquisitionError, OSError) as exc:
             raise LlamaCppProfileStoreError("Unable to lock llama.cpp profile store.") from exc
+        try:
+            yield self._read_profiles()
+        finally:
+            lock.__exit__(None, None, None)
 
     def upsert(self, profile: LlamaCppProfile, *, create_only: bool = False) -> LlamaCppProfile:
         """Persist a definition, rejecting an occupied ID for a create request."""

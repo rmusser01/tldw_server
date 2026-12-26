@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 from uuid import uuid4
 
+from loguru import logger
+
 from tldw_Server_API.app.core.Local_LLM import handler_utils, llamacpp_inventory_service
 from tldw_Server_API.app.core.Local_LLM.llamacpp_metrics import new_llamacpp_metrics
 from tldw_Server_API.app.core.Local_LLM.llamacpp_process_runner import (
@@ -211,9 +213,7 @@ class LlamaCppSupervisor:
 
     async def _start_profile_unlocked(self, profile_id: str, *, restart: bool = False) -> LlamaCppRuntime:
         self._guard_snapshots(profile_id)
-        profile = self._require_profile(profile_id)
-        if not profile.enabled:
-            profile = await self._store_update(profile_id, {"enabled": True})
+        profile = await self._store_update(profile_id, {"enabled": True})
         self._paused.discard(profile_id)
         runner = self._runner_for(profile_id)
         async with self._start_lock:
@@ -237,22 +237,33 @@ class LlamaCppSupervisor:
                         self._snapshot_launches.append(launch)
             if profile.last_runtime_failure:
                 # A different supervisor may have recorded a newer failure during startup.
-                await self._store_update(
-                    profile_id,
-                    lambda current: (
-                        {"last_runtime_failure": {}}
-                        if current.last_runtime_failure == profile.last_runtime_failure
-                        else {}
-                    ),
-                )
+                try:
+                    await self._store_update(
+                        profile_id,
+                        lambda current: (
+                            {"last_runtime_failure": {}}
+                            if current.last_runtime_failure == profile.last_runtime_failure
+                            else {}
+                        ),
+                    )
+                except LlamaCppProfileNotFoundError:
+                    await runner.stop()
+                    self._runners.pop(profile_id, None)
+                    raise
+                except LlamaCppProfileConflictError:
+                    logger.debug(
+                        "Skipping stale last_runtime_failure clear for llama.cpp profile '{}' due to concurrent edit",
+                        profile_id,
+                    )
             return runtime
 
     async def stop_profile(self, profile_id: str, disable: bool = False) -> LlamaCppRuntime:
         async with self._lock_for(profile_id):
             self._guard_snapshots(profile_id, stop=True)
-            profile = self._require_profile(profile_id)
-            if disable and profile.enabled:
+            if disable:
                 await self._store_update(profile_id, {"enabled": False})
+            else:
+                self._require_profile(profile_id)
             self._paused.discard(profile_id)
             runner = self._runners.get(profile_id)
             if runner is None:
@@ -264,23 +275,20 @@ class LlamaCppSupervisor:
     async def pause_profile(self, profile_id: str) -> LlamaCppRuntime:
         async with self._lock_for(profile_id):
             self._guard_snapshots(profile_id)
-            profile = self._require_profile(profile_id)
+            self._require_profile(profile_id)
             runner = self._runners.get(profile_id)
             if runner is not None:
                 runtime = runner.status()
                 if runtime.pid is not None or runtime.state == LlamaCppRuntimeState.RUNNING:
                     await runner.stop()
-            if profile.enabled:
-                await self._store_update(profile_id, {"enabled": False})
+            await self._store_update(profile_id, {"enabled": False})
             self._paused.add(profile_id)
             return LlamaCppRuntime(profile_id=profile_id, state=LlamaCppRuntimeState.PAUSED, message="Paused")
 
     async def resume_profile(self, profile_id: str) -> LlamaCppRuntime:
         async with self._lock_for(profile_id):
             self._guard_snapshots(profile_id)
-            profile = self._require_profile(profile_id)
-            if not profile.enabled:
-                await self._store_update(profile_id, {"enabled": True})
+            await self._store_update(profile_id, {"enabled": True})
             self._paused.discard(profile_id)
             return await self._start_profile_unlocked(profile_id)
 
