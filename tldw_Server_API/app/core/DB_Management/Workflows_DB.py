@@ -2071,7 +2071,10 @@ class WorkflowsDatabase:
             "FROM workflows WHERE id IN ("
         )
         query += ",".join("?" for _ in ids) + ")"
-        rows = self._conn.cursor().execute(query, tuple(ids)).fetchall()
+        conn = self._conn
+        if conn is None:
+            raise WorkflowsSchemaError("WorkflowsDB connection is closed")
+        rows = conn.cursor().execute(query, tuple(ids)).fetchall()
         return {str(row["id"]): dict(row) for row in rows}
 
     def get_definition(self, workflow_id: int) -> WorkflowDefinition | None:
