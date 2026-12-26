@@ -57,6 +57,8 @@ def client_with_overrides(monkeypatch, auth_headers):
             return None
         fastapi_app.dependency_overrides[_get_media_db] = _none_media_db
         fastapi_app.dependency_overrides[_get_chacha_db] = _none_chacha_db
+        from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
+        fastapi_app.dependency_overrides[get_collections_db_for_user] = lambda: None
     except Exception:
         _ = None
 

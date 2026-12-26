@@ -454,6 +454,8 @@ def _build_batch_request_bundle(
     db_paths: dict[str, Optional[str]],
 ) -> ResolvedRequestBundle:
     """Resolve a batch request once and attach endpoint-owned pipeline paths."""
+    if current_user is not None:
+        request = _copy_rag_request_with_updates(request, {"user_id": _authenticated_retrieval_owner(current_user)})
     return build_request_bundle(
         request=request,
         current_user=current_user,
@@ -487,7 +489,7 @@ def _build_resume_batch_request(
 
 
 def _batch_searches_notes(sources: Any, include_note_ids: Any) -> bool:
-    """Whether a batch reads Notes; naming a note searches Notes even when ``sources`` leaves it out."""
+    """Whether a batch may read Notes; naming a note can search Notes even when ``sources`` leaves it out."""
     return bool(include_note_ids) or any(source in {"notes", "sql"} for source in (sources or ()))
 
 
@@ -1721,8 +1723,8 @@ async def rag_implicit_feedback(
     description="""
     Process multiple queries concurrently using the unified pipeline.
 
-    All parameters from the single search endpoint are available and will
-    be applied to all queries in the batch.
+    The parameters in the request schema are applied to every query in the
+    batch. Parameters only the single search endpoint has are ignored.
     """,
     response_description="Batch processing results",
     dependencies=[

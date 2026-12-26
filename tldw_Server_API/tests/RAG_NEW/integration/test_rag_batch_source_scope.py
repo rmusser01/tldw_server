@@ -107,14 +107,18 @@ def _collection(library, *items, user_id=1):
     """A media collection holding ``(media_id, status)`` items."""
     db = CollectionsDatabase.from_backend(user_id, library.media_db.backend)
     collection = db.create_media_collection(name="Rowan talks", kind="conference")
+    _add_items(db, collection.id, *items)
+    return collection.id
+
+
+def _add_items(db, collection_id, *items):
     for media_id, status in items:
         db.add_media_collection_item(
-            collection_id=collection.id,
+            collection_id=collection_id,
             source_url=f"https://example.com/{media_id}",
             status=status,
             media_id=media_id,
         )
-    return collection.id
 
 
 def _resume(library, checkpoint_id):
@@ -164,6 +168,23 @@ def test_media_ids_outside_the_collection_are_not_searched(library):
     assert _found(_post(library, collection_id=collection_id, include_media_ids=[other])) == [set()] * 2
 
 
+def test_a_default_batch_searches_as_the_signed_in_user_within_its_scope(library, monkeypatch):
+    """The vector store is chosen by user id, so a body naming someone else must not reach it."""
+    seen = {}
+
+    async def record(**kwargs):
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(up, "unified_batch_pipeline", record)
+    body = {"queries": QUERIES, "user_id": "73", "include_media_ids": [1], "include_note_ids": [NOTE_NAMED]}
+
+    assert library.client.post("/api/v1/rag/batch", json=body).status_code == 200
+    assert (seen["search_mode"], seen["include_media_ids"], seen["include_note_ids"]) == ("hybrid", [1], [NOTE_NAMED])
+    assert seen["user_id"] == "1"
+    assert seen["retrieval_plan"].collection_names["media_db"] == "user_1_media_embeddings"
+
+
 def test_another_users_collection_is_refused_before_any_query_runs(library, monkeypatch):
     ran = []
 
@@ -171,19 +192,28 @@ def test_another_users_collection_is_refused_before_any_query_runs(library, monk
         ran.extend(queries)
         return []
 
+    def admit(*_args):
+        async def check(response, **_kwargs):
+            response.headers["X-Billing-Limit"] = "10"
+
+        return check
+
     monkeypatch.setattr(up, "unified_batch_pipeline", record)
+    monkeypatch.setattr(rag_ep._billing_deps, "require_within_limit", admit)
     collection_id = _collection(library, (library.media[0], "completed"), user_id=2)
 
     response = _post(library, collection_id=collection_id)
 
     assert (response.status_code, response.json()["detail"]) == (404, "media_collection_not_found")
+    assert response.headers["X-Billing-Limit"] == "10"
     assert ran == []
 
 
 def test_a_resumed_batch_keeps_its_collection_scope(library):
-    named, _other = library.media
+    named, other = library.media
     collection_id = _collection(library, (named, "completed"))
     checkpoint_id = _post(library, collection_id=collection_id, enable_checkpoint=True).json()["checkpoint_id"]
+    _add_items(library.collections, collection_id, (other, "completed"))
     assert _found(_resume(library, checkpoint_id)) == [{str(named)}] * 2
 
 

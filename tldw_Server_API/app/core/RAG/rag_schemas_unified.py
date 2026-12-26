@@ -1959,7 +1959,7 @@ class UnifiedBatchRequest(BaseModel):
         description="Enable incremental checkpointing for batch runs (supports resume).",
     )
 
-    # Include all optional parameters from UnifiedRAGRequest that will be applied to all queries
+    # The UnifiedRAGRequest parameters a batch supports, applied to all queries. Others are ignored.
     # Data Sources
     sources: Optional[list[str]] = Field(
         default=["media_db", "notes", "characters"],
