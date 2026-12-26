@@ -125,12 +125,16 @@ def _get_embeddings_fn():
     return _impl
 
 
+def _store_owner(user: User) -> str:
+    return str(_auth_deps.resolve_user_id_for_request(user, error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR))
+
+
 async def _embed_texts(texts: list[str], provider: str, model_id: str, user: Any) -> list[list[float]]:
     """Embed through the runtime entry, so admin denials, the cache and the breaker apply (TASK-13950.222)."""
     from tldw_Server_API.app.core.Embeddings.request_policy import _resolve_model_and_provider
 
     model, resolved_provider = _resolve_model_and_provider(model_id, provider)
-    uid = str(getattr(user, "id", settings.get("SINGLE_USER_FIXED_ID", "1")))
+    uid = _store_owner(user)
     vectors: list[list[float]] = await _get_embeddings_fn()(texts, resolved_provider, model, metadata={"user_id": uid})
     return vectors
 
@@ -147,7 +151,7 @@ except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
 
 
 # In-memory store dimension registry (authoritative if present)
-_STORE_DIMENSIONS: dict[str, int] = {}
+_STORE_DIMENSIONS: dict[tuple[str, str], int] = {}
 _CREATED_NAMES_BY_USER: dict[str, set[str]] = {}
 
 
@@ -289,6 +293,16 @@ def _now_ts() -> int:
     return int(time.time())
 
 
+async def _require_owned_collection(adapter: VectorStoreAdapter, store_id: str) -> bool:
+    """Use the backend's authoritative lookup when available, before any side effects."""
+    exists = getattr(adapter, "has_collection", None)
+    if not callable(exists):
+        return False
+    if not await exists(store_id):
+        raise HTTPException(status_code=404, detail="Vector store not found")
+    return True
+
+
 @router.post("/vector_stores", response_model=VectorStoreObject)
 async def create_vector_store(
     payload: VectorStoreCreate = Body(...),
@@ -374,7 +388,7 @@ async def create_vector_store(
 
     # Track expected dimension in-memory for correctness in tests and fakes
     with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
-        _STORE_DIMENSIONS[store_id] = payload.dimensions
+        _STORE_DIMENSIONS[str(uid), store_id] = payload.dimensions
     # Track created name in this process for duplicate policies during tests
     try:
         if payload.name and payload.name.strip():
@@ -612,6 +626,7 @@ async def delete_vector_store(
 ):
     adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
+    await _require_owned_collection(adapter, store_id)
     await adapter.delete_collection(store_id)
     try:
         _vector_store_meta_db.delete_store(
@@ -625,7 +640,7 @@ async def delete_vector_store(
         logger.warning("Failed to delete vector store from meta DB")
     # Remove from in-memory registry
     with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
-        _STORE_DIMENSIONS.pop(store_id, None)
+        _STORE_DIMENSIONS.pop((_store_owner(current_user), store_id), None)
     return {"id": store_id, "deleted": True}
 
 
@@ -643,11 +658,12 @@ async def upsert_vectors(
             break
 
     # Resolve known store dimension from in-memory registry first
-    registry_dim = _as_int(_STORE_DIMENSIONS.get(store_id))
+    registry_dim = _as_int(_STORE_DIMENSIONS.get((_store_owner(current_user), store_id)))
 
     # Initialize adapter preferring the known/store dimension when available
     adapter = await vector_store_deps.get_adapter_for_user(current_user, (registry_dim or first_values_len or 1536))
     await adapter.initialize()
+    await _require_owned_collection(adapter, store_id)
 
     # Fetch stats (may be from real or fake adapter). Be tolerant if collection isn't created yet.
     try:
@@ -666,7 +682,7 @@ async def upsert_vectors(
         if md_dim and md_dim > 0:
             registry_dim = md_dim
             with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
-                _STORE_DIMENSIONS[store_id] = md_dim
+                _STORE_DIMENSIONS[_store_owner(current_user), store_id] = md_dim
 
     # Determine emptiness robustly
     is_empty: bool | None = None
@@ -930,6 +946,7 @@ async def get_index_info(
 ):
     adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
+    await _require_owned_collection(adapter, store_id)
     get_fn = getattr(adapter, 'get_index_info', None)
     if callable(get_fn):
         info = await get_fn(store_id)  # type: ignore[misc]
@@ -987,6 +1004,7 @@ async def rebuild_index(
 ):
     adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
+    await _require_owned_collection(adapter, store_id)
     rebuild_fn = getattr(adapter, 'rebuild_index', None)
     if not callable(rebuild_fn):
         raise HTTPException(status_code=400, detail="Index rebuild not supported for this backend")
@@ -1056,6 +1074,7 @@ async def delete_by_filter(
         raise HTTPException(status_code=400, detail="Filter cannot be empty")
     adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
+    await _require_owned_collection(adapter, store_id)
     fn = getattr(adapter, 'delete_by_filter', None)
     if not callable(fn):
         raise HTTPException(status_code=400, detail="Delete by filter not supported for this backend")
@@ -1114,6 +1133,7 @@ async def list_vectors(
     """List vectors in a store with pagination and optional filters/ordering."""
     adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
+    await _require_owned_collection(adapter, store_id)
     items: list[VectorItem] = []
     total: int = 0
     meta_filter: dict[str, Any] | None = None
@@ -1225,22 +1245,19 @@ async def delete_vector(
     vector_id: str = Path(...),
     current_user: User = Depends(get_request_user)
 ):
-    # Validate store via meta DB
-    uid = _auth_deps.resolve_user_id_for_request(
-        current_user,
-        error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
-    )
-    try:
-        _vector_store_meta_db.init_meta_db(uid)
-        if _vector_store_meta_db.get_store_by_id(uid, store_id) is None:
-            raise HTTPException(status_code=404, detail="Vector store not found")
-    except HTTPException:
-        raise
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-        raise HTTPException(status_code=404, detail="Vector store not found") from None
-
     adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
+    # An explicitly migrated pgvector table can precede the local display-name registry.
+    if not await _require_owned_collection(adapter, store_id):
+        uid = _store_owner(current_user)
+        try:
+            _vector_store_meta_db.init_meta_db(uid)
+            store = _vector_store_meta_db.get_store_by_id(uid, store_id)
+        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
+            raise HTTPException(status_code=404, detail="Vector store not found") from None
+        if store is None:
+            raise HTTPException(status_code=404, detail="Vector store not found")
+
     # Verify existence using adapter if possible; otherwise best-effort fallback
     get_fn = getattr(adapter, 'get_vector', None)
     if callable(get_fn):
@@ -1271,6 +1288,7 @@ async def query_vectors(
 ):
     adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
+    await _require_owned_collection(adapter, store_id)
 
     # Determine the query vector
     qvec: list[float] | None = None
@@ -1345,7 +1363,7 @@ async def query_vectors(
             # If undeterminable, assume empty to avoid false rejections
             is_empty = True
 
-        registry_dim = _as_int(_STORE_DIMENSIONS.get(store_id))
+        registry_dim = _as_int(_STORE_DIMENSIONS.get((_store_owner(current_user), store_id)))
         if is_empty is False:
             if registry_dim is not None and registry_dim != 1536 and len(qvec) != registry_dim:
                 raise HTTPException(status_code=400, detail=f"Vector length {len(qvec)} != expected {registry_dim}")
@@ -1594,14 +1612,15 @@ async def _import_existing_media_embeddings(
 ) -> dict[str, Any]:
     """Import worker vectors, reporting only pages the destination acknowledged."""
     copied = 0
-    try:
-        _vector_store_batches_db.create_batch(
-            batch_id, store_id=store_id, user_id=uid, meta={"source": "create_from_media", "items": item_count},
-        )
-        async with contextlib.AsyncExitStack() as resources:
-            adapter = await vector_store_deps.get_adapter_for_user(current_user, dimension)
-            resources.push_async_callback(adapter.close)
-            await adapter.initialize()
+    async with contextlib.AsyncExitStack() as resources:
+        adapter = await vector_store_deps.get_adapter_for_user(current_user, dimension)
+        resources.push_async_callback(adapter.close)
+        await adapter.initialize()
+        await _require_owned_collection(adapter, store_id)
+        try:
+            _vector_store_batches_db.create_batch(
+                batch_id, store_id=store_id, user_id=uid, meta={"source": "create_from_media", "items": item_count},
+            )
             source = resources.enter_context(_media_embedding_source(adapter, uid))
             if source is not None:
                 for media_id in media_ids:
@@ -1617,30 +1636,32 @@ async def _import_existing_media_embeddings(
                             if count < _EXISTING_EMBEDDINGS_PAGE_SIZE:
                                 break
                             offset += count
-        _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="completed", upserted=copied)
-    except (Exception, asyncio.CancelledError) as exc:
-        error = "Existing media embedding import failed"
-        try:
-            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="failed", upserted=copied, error=error)
-        except Exception:  # noqa: BLE001 - preserve the import error if its separate ledger is unavailable
-            logger.warning("Could not record failure for vector import batch {}", batch_id)
-        if isinstance(exc, asyncio.CancelledError):
-            logger.warning(
-                "Existing media embedding import cancelled for batch {} (store {}, upserted={})",
+            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="completed", upserted=copied)
+        except HTTPException:
+            raise
+        except (Exception, asyncio.CancelledError) as exc:
+            error = "Existing media embedding import failed"
+            try:
+                _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="failed", upserted=copied, error=error)
+            except Exception:  # noqa: BLE001 - preserve the import error if its separate ledger is unavailable
+                logger.warning("Could not record failure for vector import batch {}", batch_id)
+            if isinstance(exc, asyncio.CancelledError):
+                logger.warning(
+                    "Existing media embedding import cancelled for batch {} (store {}, upserted={})",
+                    batch_id,
+                    store_id,
+                    copied,
+                )
+                raise
+            logger.exception(
+                "Existing media embedding import failed for batch {} (store {}, upserted={})",
                 batch_id,
                 store_id,
                 copied,
             )
-            raise
-        logger.exception(
-            "Existing media embedding import failed for batch {} (store {}, upserted={})",
-            batch_id,
-            store_id,
-            copied,
-        )
-        raise HTTPException(500, detail={
-            "status": "failed", "error": error, "store_id": store_id, "batch_id": batch_id, "upserted": copied,
-        }) from exc
+            raise HTTPException(500, detail={
+                "status": "failed", "error": error, "store_id": store_id, "batch_id": batch_id, "upserted": copied,
+            }) from exc
     return {"store_id": store_id, "batch_id": batch_id, "upserted": copied}
 
 
@@ -1767,6 +1788,7 @@ async def _write_media_selection(
     try:
         adapter = await vector_store_deps.get_adapter_for_user(current_user, payload.dimensions or 1536)
         await adapter.initialize()
+        await _require_owned_collection(adapter, created_store_id)
         while True:
             # Never hold a worker token while the provider or destination awaits I/O.
             batch = await anyio.to_thread.run_sync(_media_db_worker, db, next, batches, None)
