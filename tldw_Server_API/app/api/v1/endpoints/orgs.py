@@ -944,7 +944,7 @@ async def create_invite(
             allowed_email_domain=body.allowed_email_domain,
         )
 
-        logger.info(f"Created invite {invite['code'][:8]}... for org {ctx.org_id} by user {principal.user_id}")
+        logger.info(f"Created invite {invite['id']} for org {ctx.org_id} by user {principal.user_id}")
 
         async def _safe_audit_log_invite_create() -> None:
             try:
@@ -979,7 +979,7 @@ async def create_invite(
                         "max_uses": invite.get("max_uses"),
                         "expires_at": invite.get("expires_at"),
                         "allowed_email_domain": invite.get("allowed_email_domain"),
-                        "code_prefix": str(invite.get("code") or "")[:8],
+                        "outcome": "created",
                     },
                 )
             except Exception:

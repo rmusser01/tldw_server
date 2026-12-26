@@ -171,6 +171,75 @@ def _registration_settings(tmp_path, *, org_scoped: bool) -> SimpleNamespace:
 
 
 @pytest.mark.asyncio
+async def test_invited_registration_is_single_use_across_connections(test_db_pool, tmp_path, monkeypatch):
+    """Two workers registering with the same invitation get one success and one normal refusal."""
+    import asyncio
+
+    from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidRegistrationCodeError
+    from tldw_Server_API.app.services import admin_system_ops_service as ops
+
+    monkeypatch.setattr(ops, "_STORE_PATH", tmp_path / "ops.json")
+    address = "pg-invited@example.com"
+    invitation = ops.create_invitation(email=address)
+    settings = _registration_settings(tmp_path, org_scoped=False)
+    settings.REQUIRE_REGISTRATION_CODE = True
+    services = [
+        RegistrationService(db_pool=test_db_pool, password_service=_PasswordService(), settings=settings)
+        for _ in range(2)
+    ]
+    for service in services:
+        monkeypatch.setattr(service, "_create_user_directories", lambda _id: True)
+    results = await asyncio.gather(
+        *(
+            service.register_user(
+                username=f"pg-invited-{index}", email=address, password=address, invitation_token=invitation["token"]
+            )
+            for index, service in enumerate(services)
+        ),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(item, dict) for item in results) == 1
+    assert sum(isinstance(item, InvalidRegistrationCodeError) for item in results) == 1
+    assert await test_db_pool.fetchval("SELECT COUNT(*) FROM users WHERE email=$1", address) == 1
+    assert len(ops.list_invitations(status="accepted")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [False, True])
+async def test_registration_commit_error_releases_only_uncommitted_invitation(
+    test_db_pool, tmp_path, monkeypatch, committed
+):
+    """A failed commit is retryable, but a connection error after commit is not."""
+    from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
+    from tldw_Server_API.app.services import admin_system_ops_service as ops
+
+    monkeypatch.setattr(ops, "_STORE_PATH", tmp_path / "ops.json")
+    address = "pg-commit-invited@example.com"
+    invitation = ops.create_invitation(email=address)
+    pool = _ObservedPool(test_db_pool)
+    service = RegistrationService(
+        db_pool=pool, password_service=_PasswordService(), settings=_registration_settings(tmp_path, org_scoped=False)
+    )
+    monkeypatch.setattr(service, "_create_user_directories", lambda _id: True)
+
+    @asynccontextmanager
+    async def broken_commit(**kwargs):
+        async with test_db_pool.transaction(**kwargs) as conn:
+            yield conn
+            if not committed:
+                raise TransactionError("commit failed")
+        raise TransactionError("release failed")
+
+    monkeypatch.setattr(pool, "transaction", broken_commit)
+    with pytest.raises(TransactionError):
+        await service.register_user(
+            username="pg-commit-invited", email=address, password=address, invitation_token=invitation["token"]
+        )
+    assert await test_db_pool.fetchval("SELECT COUNT(*) FROM users WHERE email=$1", address) == int(committed)
+    assert ops.list_invitations()[0]["status"] == ("accepted" if committed else "pending")
+
+
+@pytest.mark.asyncio
 async def test_org_scoped_registration_uses_registration_writer_on_same_pg_connection(
     test_db_pool,
     tmp_path,
