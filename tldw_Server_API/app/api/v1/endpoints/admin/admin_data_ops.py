@@ -188,9 +188,7 @@ async def _get_backup_schedules_repo(
     """Build the backup schedules repository from the shared AuthNZ pool."""
     from tldw_Server_API.app.core.AuthNZ.repos.backup_schedules_repo import AuthnzBackupSchedulesRepo
 
-    repo = AuthnzBackupSchedulesRepo(pool)
-    await repo.ensure_schema()
-    return repo
+    return AuthnzBackupSchedulesRepo(pool)
 
 
 async def _get_backup_schedule_service(
