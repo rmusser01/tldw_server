@@ -8,7 +8,6 @@ providers:
   - name: openai
     priority: 1
     enabled: true
-    api_url: https://api.openai.com/v1
     models:
       - text-embedding-ada-002
       - text-embedding-3-small
