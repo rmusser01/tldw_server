@@ -67,6 +67,16 @@ Both routes also accept the `/api/v1/chats` prefix.
 - Standard limits apply; heavy operations (streaming, tool calls) count toward per-user RPM/TPM.
 - If authentication is required and missing/invalid, the endpoint returns `401`.
 
+Before an automatic routing call or slash command, Chat checks the request size,
+available token capacity, and input policy. The router and command receive
+redacted user text when required. Quota checks use the provider for each
+operation, including the selected completion provider. Rules-only routing
+does not require a separate model call.
+
+Chat checks the expanded prompt again after command injection. The initial
+capacity check does not spend the final request's token reservation. Commands
+still require their own permission checks and have independent rate limits.
+
 Slash commands:
 - When enabled, user messages starting with `/command` are intercepted and
   processed by the Chat command router before reaching the LLM.

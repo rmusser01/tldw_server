@@ -601,6 +601,7 @@ async def _select_auto_chat_llm_router_choice(
     current_user: User | None,
     request_id: str | None,
     credential_runtime: ProviderCredentialRuntime,
+    estimated_tokens: int = 1,
 ) -> tuple[dict[str, str] | None, dict[str, Any]]:
     try:
         request_state = getattr(request, "state", None)
@@ -641,6 +642,10 @@ async def _select_auto_chat_llm_router_choice(
 
     async def _execute_router_call(router_model, router_messages):
         nonlocal router_credential_handle, terminal_credential_error
+        # A rules-only route has no router call to admit. Scope this decision
+        # to the actual router provider, independently of the eventual target.
+        with llm_call_context():
+            await enforce_llm_quota(getattr(current_user, "id", None), estimated_tokens, provider=router_model.provider)
         try:
             handle = await credential_runtime.resolve(
                 router_model.provider,
@@ -817,6 +822,7 @@ async def _resolve_auto_chat_routing_decision(
     current_user: User | None,
     request_id: str | None,
     credential_runtime: ProviderCredentialRuntime,
+    estimated_tokens: int = 1,
 ) -> tuple[Any | None, dict[str, Any]]:
     """Resolve `model='auto'` into a canonical provider/model pair."""
     provider_overrides = get_llm_provider_overrides_snapshot()
@@ -851,6 +857,7 @@ async def _resolve_auto_chat_routing_decision(
             request=request,
             current_user=current_user,
             request_id=request_id,
+            estimated_tokens=estimated_tokens,
             credential_runtime=credential_runtime,
         ),
         route_model_fn=route_model,
@@ -1334,12 +1341,17 @@ async def create_chat_completion(
     state.credential_runtime_owned_by_stream = False
 
     try:
+        rate_user_id = partial(
+            resolve_user_id_for_request, state.current_user, error_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
         if auto_model_requested:
+            await _completion_admission.preflight_optional_chat_work(state, resolve_rate_limit_user_id=rate_user_id)
             try:
                 state.routing_decision, routing_debug = await _resolve_auto_chat_routing_decision(
                     state.request_data,
                     request=state.request,
                     sticky_store=routing_decision_store,
+                    estimated_tokens=state._estimated_request_tokens,
                     current_user=state.current_user,
                     request_id=state.request_id,
                     credential_runtime=state.credential_runtime,
@@ -1383,13 +1395,11 @@ async def create_chat_completion(
             # If it fails, FastAPI raises 401 before reaching here. No further checks needed.
 
             # Slash command handling: compute, moderate, then optionally inject
-            await _completion_admission.admit_chat_completion_request(
+            input_checked = await _completion_admission.admit_chat_completion_request(
                 state,
                 prepare_saved_media_analysis=_prepare_saved_media_analysis,
-                resolve_rate_limit_user_id=partial(
-                    resolve_user_id_for_request, state.current_user,
-                    error_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                ),
+                resolve_rate_limit_user_id=rate_user_id,
+                check_command_quota=enforce_llm_quota,
             )
 
             # Reuse admission's estimate, which excludes persistence-only envelopes.
@@ -1449,7 +1459,7 @@ async def create_chat_completion(
             state.selected_model = state.model
 
             if (
-                early := await _completion_admission.finish_chat_completion_admission(state)
+                early := await _completion_admission.finish_chat_completion_admission(state, input_checked=input_checked)
             ) is not None:
                 return early
 
