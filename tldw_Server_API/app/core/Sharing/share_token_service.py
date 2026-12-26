@@ -1,16 +1,66 @@
 """Service for creating, validating, and revoking share tokens."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import secrets
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
+from weakref import WeakValueDictionary
 
 import bcrypt
 
 from tldw_Server_API.app.core.AuthNZ.blocked_owners import owner_blocked_async
+from tldw_Server_API.app.core.AuthNZ.password_service import get_password_service
 from tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo import SharedWorkspaceRepo, share_token_expiry
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+# Reserve room for other requests in the shared executor and limit Argon2 memory.
+_PASSWORD_WORKERS = 2
+_password_slots: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.BoundedSemaphore] = WeakValueDictionary()
+
+
+async def _password_work(func: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T:
+    """Bound both queued and active work across request-scoped sharing services."""
+    loop = asyncio.get_running_loop()
+    slots = _password_slots.setdefault(loop, asyncio.BoundedSemaphore(_PASSWORD_WORKERS))
+    await slots.acquire()
+    try:
+        worker = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
+    except BaseException:
+        slots.release()
+        raise
+
+    def finished(task: asyncio.Task[_T]) -> None:
+        slots.release()
+        if not task.cancelled():
+            task.exception()  # Observe failures even if the HTTP caller disconnected.
+
+    # Cancelling a request cannot stop a running hash. Release only on worker exit.
+    worker.add_done_callback(finished)
+    return await asyncio.shield(worker)
+
+
+def _hash_share_password(password: str) -> str:
+    """Use the configured Argon2id encoding with the share API's own length rules."""
+    encoded: str = get_password_service().hasher.hash(password)
+    return encoded
+
+
+def _verify_share_password(password: str, stored: str) -> bool:
+    """Keep legacy bcrypt records readable without silently truncating candidates."""
+    if stored.startswith("$argon2id$"):
+        return get_password_service().verify_password(password, stored)[0]
+    candidate = password.encode("utf-8")
+    if len(candidate) > 72:
+        return False
+    try:
+        return bool(bcrypt.checkpw(candidate, stored.encode("utf-8")))
+    except ValueError:
+        return False  # Malformed or unknown encoding.
 
 
 class ShareTokenService:
@@ -46,10 +96,7 @@ class ShareTokenService:
 
         password_hash: str | None = None
         if password:
-            password_hash = bcrypt.hashpw(
-                password.encode("utf-8"),
-                bcrypt.gensalt(),
-            ).decode("utf-8")
+            password_hash = await _password_work(_hash_share_password, password)
 
         record = await self._repo.create_token(
             token_hash=token_hash,
@@ -146,10 +193,9 @@ class ShareTokenService:
         stored_hash = token_record.get("password_hash")
         if not stored_hash:
             return True  # No password required
-        return bcrypt.checkpw(
-            password.encode("utf-8"),
-            stored_hash.encode("utf-8"),
-        )
+        if not isinstance(stored_hash, str) or len(password) > 128:
+            return False
+        return await _password_work(_verify_share_password, password, stored_hash)
 
     async def use_token(self, token_id: int) -> None:
         await self._repo.increment_token_use_count(token_id)
