@@ -3,6 +3,7 @@
 Periodically checks agent availability via the registry and tracks
 health status with consecutive failure counting.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -19,6 +20,7 @@ from loguru import logger
 @dataclass
 class AgentHealthStatus:
     """Health status for a single agent."""
+
     agent_type: str
     health: str  # "healthy" | "degraded" | "unavailable" | "unknown"
     consecutive_failures: int = 0
@@ -46,59 +48,99 @@ class AgentHealthMonitor:
         self._check_interval = check_interval
         self._failure_threshold = failure_threshold
         self._statuses: dict[str, AgentHealthStatus] = {}
+        self._check_lock = threading.Lock()
         self._lock = threading.Lock()
         self._task: asyncio.Task | None = None
         self._running = False
 
-    def check_all(self) -> dict[str, AgentHealthStatus]:
-        """Check health of all registered agents synchronously."""
+    def check_all(self, *, periodic: bool = False) -> dict[str, AgentHealthStatus]:
+        """Probe locally, then publish the pass with one shared write transaction."""
         if self._registry is None:
             return {}
 
-        now = _utcnow_iso()
-        with self._lock:
+        with self._check_lock:
+            now = _utcnow_iso()
+            observations: dict[str, dict[str, Any]] = {}
             for entry in self._registry.entries:
-                avail = entry.check_availability()
-                status = self._statuses.get(entry.type)
-                if status is None:
-                    status = AgentHealthStatus(agent_type=entry.type, health="unknown")
-                    self._statuses[entry.type] = status
+                try:
+                    observations[entry.type] = entry.check_availability()
+                except Exception as exc:
+                    logger.warning("Agent '{}' probe failed ({})", entry.type, type(exc).__name__)
+                    observations[entry.type] = {"status": "unavailable", "reason": "probe_failed"}
 
-                status.last_check = now
-                status.details = avail
+            if self._db is not None and observations:
+                try:
+                    with self._db.health_check_batch():
+                        statuses, rows = self._evaluate(observations, now, periodic, self._db)
+                        self._db.record_health_checks(rows)
+                except Exception as exc:
+                    logger.warning("Failed to persist agent health checks ({})", type(exc).__name__)
+                    statuses, _ = self._evaluate(observations, now, periodic)
+            else:
+                statuses, _ = self._evaluate(observations, now, periodic)
 
-                is_available = avail.get("status") == "available"
-                if is_available:
-                    if status.consecutive_failures > 0:
-                        logger.info(
-                            "Agent '{}' recovered after {} failures",
-                            entry.type,
-                            status.consecutive_failures,
-                        )
-                    status.health = "healthy"
-                    status.consecutive_failures = 0
-                    status.last_healthy = now
-                else:
-                    status.consecutive_failures += 1
-                    if status.consecutive_failures >= self._failure_threshold:
-                        status.health = "unavailable"
-                    else:
-                        status.health = "degraded"
+            with self._lock:
+                self._statuses.update(statuses)
+                return self._statuses
 
-                # Persist to DB if available
-                if self._db is not None:
-                    try:
-                        self._db.record_health_check(
-                            agent_type=entry.type,
-                            health=status.health,
-                            consecutive_failures=status.consecutive_failures,
-                            details=json.dumps(avail),
-                        )
-                    except Exception as exc:
-                        logger.warning("Failed to persist health check for '{}': {}",
-                                       entry.type, exc)
+    def _evaluate(
+        self,
+        observations: dict[str, dict[str, Any]],
+        now: str,
+        periodic: bool,
+        db: Any = None,
+    ) -> tuple[dict[str, AgentHealthStatus], list[tuple[str, str, int, str, str]]]:
+        """Count failures across workers and preserve transitions inside one interval."""
+        statuses: dict[str, AgentHealthStatus] = {}
+        rows: list[tuple[str, str, int, str, str]] = []
+        for name, details in observations.items():
+            previous = self._statuses.get(name)
+            last_healthy = previous.last_healthy if previous else None
+            failures = previous.consecutive_failures if previous else 0
+            available = details.get("status") == "available"
+            history = db.get_health_history(name, limit=1) if db is not None else []
+            if history:
+                latest = history[0]
+                failures = latest["consecutive_failures"]
+                healthy = latest["health"] == "healthy"
+                if healthy:
+                    last_healthy = latest["checked_at"]
+                age = (datetime.fromisoformat(now) - datetime.fromisoformat(latest["checked_at"])).total_seconds()
+                if periodic and age < 0:
+                    # A slower pass finished after a newer sample was committed.
+                    statuses[name] = AgentHealthStatus(
+                        name,
+                        latest["health"],
+                        failures,
+                        latest["checked_at"],
+                        last_healthy,
+                        json.loads(latest["details"]),
+                    )
+                    continue
+                if periodic and age < self._check_interval and healthy == available:
+                    # Report the local probe without counting the interval twice.
+                    statuses[name] = AgentHealthStatus(
+                        name,
+                        latest["health"],
+                        failures,
+                        now,
+                        now if healthy else last_healthy,
+                        details,
+                    )
+                    continue
 
-        return self._statuses
+            if available:
+                if failures:
+                    logger.info("Agent '{}' recovered after {} failures", name, failures)
+                health, failures, last_healthy = "healthy", 0, now
+            else:
+                failures += 1
+                health = "unavailable" if failures >= self._failure_threshold else "degraded"
+
+            statuses[name] = AgentHealthStatus(name, health, failures, now, last_healthy, details)
+            if db is not None:
+                rows.append((name, health, failures, json.dumps(details), now))
+        return statuses, rows
 
     def get_status(self, agent_type: str) -> AgentHealthStatus | None:
         """Get health status for a specific agent (returns a copy)."""
@@ -137,10 +179,9 @@ class AgentHealthMonitor:
 
     async def _check_loop(self) -> None:
         """Background loop that periodically checks all agents."""
-        loop = asyncio.get_running_loop()
         while self._running:
             try:
-                await loop.run_in_executor(None, self.check_all)
+                await asyncio.to_thread(self.check_all, periodic=True)
             except Exception as exc:
                 logger.error("Health check failed: {}", exc)
             await asyncio.sleep(self._check_interval)
