@@ -161,10 +161,10 @@ class RunStreamHub:
     def _publish(self, run_id: str, frame: dict) -> None:
         # Local dispatch first
         self._publish_local(run_id, frame)
-        # Redis relay for cross-worker subscribers if enabled
+        # Redis relay for cross-worker subscribers only when listener confirmed ready
         try:
             client = self._redis_client
-            if client is not None and not self._redis_stop.is_set():
+            if client is not None and self._redis_ready.is_set() and not self._redis_stop.is_set():
                 payload = {"origin": self._instance_id, "run_id": run_id, "frame": frame}
                 data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 # fire-and-forget; swallow errors
@@ -604,9 +604,12 @@ class RunStreamHub:
             if thread.is_alive():
                 logger.warning("Sandbox Redis listener is still stopping")
 
+    _PUBSUB_PING_INTERVAL_SEC = 15.0
+    _PUBSUB_PONG_TIMEOUT_SEC = 5.0
+
     @staticmethod
     def _connect_redis():
-        """Set finite socket deadlines so failed connections can be retried."""
+        """Set finite socket deadlines and TCP health checks so failed connections can be retried."""
         url = os.getenv("SANDBOX_REDIS_URL") or redis_url_env()
         if not url:
             host = os.getenv("REDIS_HOST", "127.0.0.1")
@@ -618,7 +621,11 @@ class RunStreamHub:
             context="sandbox_streams",
             fallback_to_fake=False,
             decode_responses=True,
-            redis_kwargs={"socket_connect_timeout": 1.0, "socket_timeout": 1.0},
+            redis_kwargs={
+                "socket_connect_timeout": 1.0,
+                "socket_timeout": 1.0,
+                "health_check_interval": 15,
+            },
         )
 
     def _redis_listen_loop(self) -> None:
@@ -671,12 +678,28 @@ class RunStreamHub:
             if not ack or ack.get("type") != "subscribe" or channel != self._redis_channel:
                 raise ConnectionError("Missing Redis subscription acknowledgement")
             self._redis_ready.set()
+            last_activity = time.monotonic()
+            awaiting_pong_since: float | None = None
+            ping_fn = getattr(pubsub, "ping", None)
             while not self._redis_stop.is_set():
                 msg = pubsub.get_message(timeout=0.25)
-                if msg and msg.get("type") == "unsubscribe":
-                    raise ConnectionError("Redis subscription ended")
-                if msg and msg.get("type") == "message" and not self._redis_stop.is_set():
-                    self._receive_redis_frame(msg)
+                now = time.monotonic()
+                if msg:
+                    last_activity = now
+                    msg_type = msg.get("type")
+                    if msg_type == "unsubscribe":
+                        raise ConnectionError("Redis subscription ended")
+                    if msg_type == "pong":
+                        awaiting_pong_since = None
+                    elif msg_type == "message" and not self._redis_stop.is_set():
+                        self._receive_redis_frame(msg)
+                elif callable(ping_fn):
+                    if awaiting_pong_since is not None:
+                        if now - awaiting_pong_since >= self._PUBSUB_PONG_TIMEOUT_SEC:
+                            raise ConnectionError("Redis pubsub ping timed out")
+                    elif now - last_activity >= self._PUBSUB_PING_INTERVAL_SEC:
+                        ping_fn()
+                        awaiting_pong_since = now
         finally:
             self._redis_ready.clear()
             self._close_redis_resource(pubsub)

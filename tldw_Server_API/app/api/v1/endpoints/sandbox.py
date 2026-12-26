@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import hashlib
 import hmac
 import json
+import math
 import mimetypes
 import os
 import tempfile
@@ -557,19 +559,73 @@ async def get_runtimes(current_user: User = Depends(get_request_user)) -> Sandbo
     return SandboxRuntimesResponse(runtimes=info)  # type: ignore[arg-type]
 
 
-async def _sandbox_store_health() -> tuple[dict, dict]:
-    """Check the store used for dispatch, without creating another store on probe."""
-    active = _sandbox_default.sandbox_service._orch._store
-    timings = {}
+_SANDBOX_HEALTH_INFLIGHT: dict[tuple[int, int], asyncio.Task[tuple[dict, dict]]] = {}
+_SANDBOX_HEALTH_PUBLIC_CACHE: tuple[object, float, dict, dict] | None = None
+
+
+def _public_health_cache_ttl_sec() -> float:
+    raw = os.getenv("SANDBOX_PUBLIC_HEALTH_CACHE_TTL_SEC", "0")
     try:
-        if active.mode != "memory":
-            started = time.perf_counter()
-            await asyncio.to_thread(active.check_health)
-            timings["store_ms"] = (time.perf_counter() - started) * 1000.0
-    except Exception as exc:  # noqa: BLE001 - drivers have distinct errors and may include secrets.
-        logger.warning("Sandbox store probe failed ({})", type(exc).__name__)
-        return {"mode": active.mode, "healthy": False, "code": "internal_error"}, timings
-    return {"mode": active.mode, "healthy": True}, timings
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    return value if math.isfinite(value) and value > 0.0 else 0.0
+
+
+async def _sandbox_store_health(*, use_public_cache: bool = False) -> tuple[dict, dict]:
+    """Check the store used for dispatch, coalescing concurrent probes without creating another store."""
+    global _SANDBOX_HEALTH_PUBLIC_CACHE
+    mode = "unknown"
+    timings: dict[str, float] = {}
+    try:
+        active = _sandbox_default.sandbox_service._orch._store
+        if active is None:
+            return {"mode": mode, "healthy": False, "code": "internal_error"}, timings
+        mode = str(getattr(active, "mode", "unknown") or "unknown")
+    except Exception as exc:  # noqa: BLE001 - service/orchestrator may be partially initialized or replaced in tests.
+        logger.warning("Sandbox store handle lookup failed ({})", type(exc).__name__)
+        return {"mode": mode, "healthy": False, "code": "internal_error"}, timings
+
+    if mode == "memory":
+        return {"mode": mode, "healthy": True}, timings
+
+    ttl = _public_health_cache_ttl_sec() if use_public_cache else 0.0
+    if ttl > 0.0:
+        cached = _SANDBOX_HEALTH_PUBLIC_CACHE
+        if cached is not None and cached[0] is active and (time.monotonic() - cached[1]) < ttl:
+            return dict(cached[2]), dict(cached[3])
+
+    loop = asyncio.get_running_loop()
+    inflight_key = (id(loop), id(active))
+    task = _SANDBOX_HEALTH_INFLIGHT.get(inflight_key)
+    if task is None or task.done():
+        async def _run_probe() -> tuple[dict, dict]:
+            global _SANDBOX_HEALTH_PUBLIC_CACHE
+            probe_timings: dict[str, float] = {}
+            try:
+                started = time.perf_counter()
+                await asyncio.to_thread(active.check_health)
+                probe_timings["store_ms"] = (time.perf_counter() - started) * 1000.0
+                result_info: dict = {"mode": mode, "healthy": True}
+            except Exception as exc:  # noqa: BLE001 - drivers have distinct errors and may include secrets.
+                logger.warning("Sandbox store probe failed ({})", type(exc).__name__)
+                result_info = {"mode": mode, "healthy": False, "code": "internal_error"}
+            if _public_health_cache_ttl_sec() > 0.0:
+                _SANDBOX_HEALTH_PUBLIC_CACHE = (active, time.monotonic(), dict(result_info), dict(probe_timings))
+            return result_info, probe_timings
+
+        def _cleanup_probe(done_task: asyncio.Task[tuple[dict, dict]]) -> None:
+            if _SANDBOX_HEALTH_INFLIGHT.get(inflight_key) is done_task:
+                _SANDBOX_HEALTH_INFLIGHT.pop(inflight_key, None)
+            if not done_task.cancelled():
+                done_task.exception()
+
+        task = loop.create_task(_run_probe(), context=contextvars.Context())
+        _SANDBOX_HEALTH_INFLIGHT[inflight_key] = task
+        task.add_done_callback(_cleanup_probe)
+
+    info, shared_timings = await asyncio.shield(task)
+    return dict(info), dict(shared_timings)
 
 
 @router.get("/health", summary="Sandbox health and readiness probe")
@@ -593,7 +649,7 @@ async def sandbox_health_public() -> dict:
     Reports the same payload as /sandbox/health, including store mode, connectivity,
     Redis fan-out status and ping timings when available.
     """
-    store_info, timings = await _sandbox_store_health()
+    store_info, timings = await _sandbox_store_health(use_public_cache=True)
     # Redis status via hub (no auth required)
     redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
     ok = bool(store_info.get("healthy", True)) and redis_ok
