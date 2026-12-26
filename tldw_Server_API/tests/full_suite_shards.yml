@@ -316,6 +316,7 @@ shards:
     paths:
       - tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
       - tldw_Server_API/tests/Admin/test_admin_ops_dependencies.py
+      - tldw_Server_API/tests/Admin/test_admin_dependency_roundtrip.py
   admin-ops-endpoints:
     paths:
       - tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
