@@ -20,6 +20,7 @@ Key Adaptations from Single-User:
 
 import asyncio
 import base64
+import collections.abc
 import contextlib
 import hashlib
 import json
@@ -35,7 +36,7 @@ from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
 from collections import deque
 from collections.abc import Callable, Set
-from typing import Any, TextIO
+from typing import Any, TextIO, TypeVar
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import aiofiles
@@ -50,6 +51,8 @@ from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     validate_chat_settings_storage,
 )
 
+from ..DB_Management import chatbook_admission
+from ..DB_Management.jobs_exception_policy import _PG_ERRORS
 from ..DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -99,6 +102,7 @@ from .chatbook_format_v1_1 import (
 # imports or depends on legacy audit loggers.
 # Import custom exceptions
 from .exceptions import (
+    DispatchUnconfirmed,
     ArchiveError,
     DatabaseError,
     ExportError,
@@ -140,6 +144,8 @@ from .openwebui_hydration import (
 )
 from .quota_manager import QuotaManager
 
+_ImportResult = TypeVar("_ImportResult")
+
 _CHATBOOK_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     ArchiveError,
     DatabaseError,
@@ -160,6 +166,13 @@ _CHATBOOK_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     ValueError,
     json.JSONDecodeError,
     zipfile.BadZipFile,
+)
+_ADMISSION_ERRORS: tuple[type[BaseException], ...] = (
+    *_CHATBOOK_NONCRITICAL_EXCEPTIONS,
+    *_PG_ERRORS,
+    sqlite3.Error,
+    BackendDatabaseError,
+    CharactersRAGDBError,
 )
 _OPENWEBUI_FOLDER_MIRROR_EXCEPTIONS: tuple[type[BaseException], ...] = (
     *_CHATBOOK_NONCRITICAL_EXCEPTIONS,
@@ -828,8 +841,21 @@ class ChatbookService:
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"Chatbooks: core Jobs adapter unavailable: {exc}")
 
-        # Initialize job tracking tables
-        self._init_job_tables()
+        # Inventory-only stores support queries without transaction ownership.
+        # Submitting work still requires a transactional store.
+        if not callable(getattr(self.db, "transaction", None)):
+            return
+        # Publish the job tables and the initial usage snapshot together. A
+        # second PostgreSQL connection must not wait for our first request.
+        with self.db.transaction():
+            self._init_job_tables()
+            chatbook_admission.initialize(self.db, self.user_id)
+            dispatches = self._fetch_results(chatbook_admission.unconfirmed(self.db, self.user_id))
+        for dispatch in dispatches:
+            self._settle_dispatch(
+                dispatch["job_id"], dispatch["source_uuid"], dispatch["operation"], dispatch["usage_day"],
+                "Chatbook dispatch interrupted before publication",
+            )
 
 
     # -------------------------------------------------------------------------
@@ -2149,12 +2175,11 @@ class ChatbookService:
             return False, "Export allowlist contains no exportable items.", None
 
         job_limits = await self._resolve_job_limits()
-        if not async_mode:
-            self._check_chatbook_job_admission_with_lock("export", job_limits)
 
         if async_mode:
             # Create job and run asynchronously
-            job_id = str(uuid4())
+            source_uuid = uuid4()
+            job_id = str(source_uuid)
             job = ExportJob(
                 job_id=job_id,
                 user_id=self.user_id,
@@ -2163,7 +2188,7 @@ class ChatbookService:
             )
 
             # Store job in database after atomically reserving Chatbooks quota.
-            self._save_export_job_with_quota(job, job_limits)
+            usage_day = self._save_export_job_with_quota(job, job_limits)
 
             # Enqueue into core Jobs and start worker if needed
             job_created = None
@@ -2193,6 +2218,7 @@ class ChatbookService:
                     "format_version": format_version.value if hasattr(format_version, "value") else str(format_version),
                 }
                 job_created = self._core_jobs.create_job(
+                    job_uuid=source_uuid,
                     domain="chatbooks",
                     queue="default",
                     job_type="export",
@@ -2202,22 +2228,21 @@ class ChatbookService:
                     max_retries=3,
                     request_id=request_id,
                 )
-            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
+            except _ADMISSION_ERRORS as e:
                 enqueue_error = str(e)
                 logger.warning(f"Failed to enqueue export job into core Jobs: {e}")
-            if not job_created:
+            if job_created:
+                self._acknowledge_dispatch(job_id)
+            else:
                 err_msg = enqueue_error or "Failed to enqueue export job"
-                job.status = ExportStatus.FAILED
-                job.completed_at = datetime.now(timezone.utc)
-                job.error_message = err_msg
-                try:
-                    self._save_export_job(job)
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as save_err:
-                    logger.warning(f"Failed to persist failed export job state: {save_err}")
-                return False, f"Export job failed to enqueue: {err_msg}", job_id
-
+                published = self._settle_dispatch(job_id, str(source_uuid), "export", usage_day, err_msg)
+                if published is None:
+                    return False, "Export queue confirmation pending. Check job status before retrying.", job_id
+                if not published:
+                    return False, f"Export job failed to enqueue: {err_msg}", job_id
             return True, f"Export job started: {job_id}", job_id
-        else:
+
+        async with self._sync_admission("export", job_limits):
             # Run synchronously (wrapped in async)
             return await self._create_chatbook_sync_wrapper(
                 name, description, content_selections,
@@ -2250,6 +2275,20 @@ class ChatbookService:
         """
         if async_mode:
             return False, "Async continuation exports are not yet supported", None
+        try:
+            pages = evaluation_continuation_cursors(continuations)
+        except (AttributeError, TypeError, ValueError) as exc:
+            return False, f"Error creating continuation chatbook: {exc}", None
+        if not pages:
+            return False, "No continuation tokens provided", None
+
+        async with self._sync_admission("export", await self._resolve_job_limits()):
+            return await self._continue_export(export_id, pages, name)
+
+    async def _continue_export(
+        self, export_id: str, pages: dict[str, str], name: str | None
+    ) -> tuple[bool, str, str | None]:
+        """Build a validated continuation while holding an export reservation."""
         from ..DB_Management import notes_purge_exports
 
         purge_epoch = await asyncio.to_thread(notes_purge_exports.epoch, self.db)
@@ -2257,9 +2296,6 @@ class ChatbookService:
         work_dir: Path | None = None
         output_path: Path | None = None
         try:
-            pages = evaluation_continuation_cursors(continuations)
-            if not pages:
-                return False, "No continuation tokens provided", None
             evals_db = self._get_evaluations_db()
             if evals_db is None:
                 raise ExportError("Evaluations database unavailable for continuation")
@@ -2967,8 +3003,6 @@ class ChatbookService:
             safe_source_filename = ""
 
         job_limits = await self._resolve_job_limits()
-        if not async_mode:
-            self._check_chatbook_job_admission_with_lock("import", job_limits)
 
         if async_mode:
             # Create job and run asynchronously
@@ -2991,7 +3025,7 @@ class ChatbookService:
             )
 
             # Store job in database after atomically reserving Chatbooks quota.
-            self._save_import_job_with_quota(job, job_limits)
+            usage_day = self._save_import_job_with_quota(job, job_limits)
 
             # Start async task through core Jobs.
             job_created = None
@@ -3031,31 +3065,30 @@ class ChatbookService:
                     max_retries=3,
                     request_id=request_id,
                 )
-            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
+            except _ADMISSION_ERRORS as e:
                 enqueue_error = str(e)
                 logger.warning(f"Failed to enqueue import job into core Jobs: {e}")
-            if not job_created:
+            if job_created:
+                self._acknowledge_dispatch(job_id)
+            else:
                 err_msg = enqueue_error or "Failed to enqueue import job"
-                job.status = ImportStatus.FAILED
-                job.completed_at = datetime.now(timezone.utc)
-                job.error_message = err_msg
-                try:
-                    self._save_import_job(job)
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as save_err:
-                    logger.warning(f"Failed to persist failed import job state: {save_err}")
-                return False, f"Import job failed to enqueue: {err_msg}", job_id
-
+                published = self._settle_dispatch(job_id, str(source_uuid), "import", usage_day, err_msg)
+                if published is None:
+                    raise DispatchUnconfirmed(job_id)
+                if not published:
+                    return False, f"Import job failed to enqueue: {err_msg}", job_id
             return True, f"Import job started: {job_id}", job_id
-        else:
+
+        async with self._sync_admission("import", job_limits):
             if source_format_value == "openwebui_json":
-                return await asyncio.to_thread(
+                return await self._run_import_thread(
                     self.import_openwebui_json,
                     str(resolved_path),
                     conflict_resolution,
                     prefix_imported,
                 )
             if source_format_value == "openwebui_db":
-                return await asyncio.to_thread(
+                return await self._run_import_thread(
                     self.import_openwebui_db,
                     str(resolved_path),
                     selected_user_id=str(selected_openwebui_user_id),
@@ -3064,7 +3097,7 @@ class ChatbookService:
                 )
             # Run synchronously (wrapped in executor for async compatibility)
             # Return (success, message, structured sync import result)
-            sync_result = await asyncio.to_thread(
+            sync_result = await self._run_import_thread(
                 self._import_chatbook_sync,
                 str(resolved_path), content_selections,
                 conflict_resolution, prefix_imported,
@@ -8643,34 +8676,10 @@ class ChatbookService:
         return int(row[0])
 
     def _count_operations_today_for_quota(self, operation_type: str) -> int:
-        start = datetime.now(timezone.utc).date().isoformat()
-        if operation_type == "export":
-            cursor = self.db.execute_query(
-                "SELECT COUNT(1) AS c FROM export_jobs WHERE user_id = ? AND created_at >= ?",
-                (self.user_id, start),
-            )
-        else:
-            cursor = self.db.execute_query(
-                "SELECT COUNT(1) AS c FROM import_jobs WHERE user_id = ? AND created_at >= ?",
-                (self.user_id, start),
-            )
-        return self._cursor_count(cursor)
+        return self._cursor_count(chatbook_admission.daily_count(self.db, self.user_id, operation_type))
 
     def _count_active_jobs_for_quota(self) -> int:
-        export_cursor = self.db.execute_query(
-            "SELECT COUNT(1) AS c FROM export_jobs WHERE user_id = ? AND status IN (?, ?)",
-            (self.user_id, ExportStatus.PENDING.value, ExportStatus.IN_PROGRESS.value),
-        )
-        import_cursor = self.db.execute_query(
-            "SELECT COUNT(1) AS c FROM import_jobs WHERE user_id = ? AND status IN (?, ?, ?)",
-            (
-                self.user_id,
-                ImportStatus.PENDING.value,
-                ImportStatus.VALIDATING.value,
-                ImportStatus.IN_PROGRESS.value,
-            ),
-        )
-        return self._cursor_count(export_cursor) + self._cursor_count(import_cursor)
+        return self._cursor_count(chatbook_admission.active_count(self.db, self.user_id))
 
     def _uses_postgres_backend(self) -> bool:
         backend_type = getattr(self.db, "backend_type", None)
@@ -8727,22 +8736,102 @@ class ChatbookService:
                     current=active_jobs,
                 )
 
-    def _check_chatbook_job_admission_with_lock(self, operation_type: str, limits: ChatbookJobLimits) -> None:
-        with self.db.transaction():
-            self._acquire_chatbook_quota_admission_lock()
-            self._check_chatbook_job_admission(operation_type, limits)
+    def _admit_operation(self, operation: str, limits: ChatbookJobLimits) -> str:
+        """Charge once under the same transaction as the job or synchronous lease."""
+        self._acquire_chatbook_quota_admission_lock()
+        day = chatbook_admission.start_day(self.db, self.user_id)
+        self._check_chatbook_job_admission(operation, limits)
+        chatbook_admission.record(self.db, self.user_id, operation, day)
+        return day
 
-    def _save_export_job_with_quota(self, job: ExportJob, limits: ChatbookJobLimits) -> None:
+    def _save_export_job_with_quota(self, job: ExportJob, limits: ChatbookJobLimits) -> str:
         with self.db.transaction():
-            self._acquire_chatbook_quota_admission_lock()
-            self._check_chatbook_job_admission("export", limits)
+            day = self._admit_operation("export", limits)
             self._save_export_job(job, commit=False)
+            chatbook_admission.dispatch_started(
+                self.db, self.user_id, job.job_id, job.job_id, "export", day
+            )
+            return day
 
-    def _save_import_job_with_quota(self, job: ImportJob, limits: ChatbookJobLimits) -> None:
+    def _save_import_job_with_quota(self, job: ImportJob, limits: ChatbookJobLimits) -> str:
         with self.db.transaction():
-            self._acquire_chatbook_quota_admission_lock()
-            self._check_chatbook_job_admission("import", limits)
+            day = self._admit_operation("import", limits)
             self._save_import_job(job, commit=False)
+            chatbook_admission.dispatch_started(
+                self.db, self.user_id, job.job_id, job.metadata["jobs_source_uuid"], "import", day
+            )
+            return day
+
+    def _settle_dispatch(
+        self, job_id: str, source_uuid: str, operation: str, usage_day: str, failure: str
+    ) -> bool | None:
+        """Resolve uncertain publication by the exact Jobs UUID before refunding a pending job."""
+        from ..Jobs.manager import JobManager
+
+        try:
+            if not hasattr(self, "_core_jobs"):
+                self._core_jobs = JobManager()
+            source = self._core_jobs.get_job_or_archived_by_uuid(
+                source_uuid, domain="chatbooks", owner_user_id=self.user_id
+            )
+            if source is None:
+                if chatbook_admission.fail_dispatch(self.db, self.user_id, job_id, operation, usage_day, failure):
+                    return False
+            elif (source.get("payload") or {}).get("chatbooks_job_id") == job_id:
+                self._acknowledge_dispatch(job_id)
+                return True
+        except _ADMISSION_ERRORS:
+            logger.warning("Could not verify Chatbook dispatch, retaining reservation for retry")
+        return None
+
+    def _acknowledge_dispatch(self, job_id: str) -> None:
+        """A failed local cleanup must not turn an accepted queue job into a refusal."""
+        try:
+            chatbook_admission.acknowledge(self.db, self.user_id, job_id)
+        except _ADMISSION_ERRORS:
+            logger.warning("Chatbook dispatch confirmed, deferring receipt cleanup")
+
+    @contextlib.asynccontextmanager
+    async def _sync_admission(self, operation: str, limits: ChatbookJobLimits) -> collections.abc.AsyncIterator[None]:
+        """Keep synchronous work visible to every process without locking the DB during work."""
+        lease_id = str(uuid4())
+        with self.db.transaction():
+            self._admit_operation(operation, limits)
+            chatbook_admission.hold(self.db, self.user_id, lease_id)
+
+        async def heartbeat() -> None:
+            while True:
+                await asyncio.sleep(chatbook_admission.RENEW_SECONDS)
+                try:
+                    await asyncio.to_thread(chatbook_admission.renew, self.db, self.user_id, lease_id)
+                except _ADMISSION_ERRORS:
+                    logger.warning("Unable to renew synchronous Chatbook lease, retrying on the next heartbeat")
+
+        task = asyncio.create_task(heartbeat())
+        try:
+            yield
+        finally:
+            task.cancel()
+            try:
+                await asyncio.gather(task, return_exceptions=True)
+            finally:
+                try:
+                    chatbook_admission.release(self.db, self.user_id, lease_id)
+                except _ADMISSION_ERRORS:
+                    logger.warning("Unable to release synchronous Chatbook lease, deferring to expiry")
+
+    @staticmethod
+    async def _run_import_thread(func: Callable[..., _ImportResult], *args: Any, **kwargs: Any) -> _ImportResult:
+        """A cancelled waiter cannot stop the import thread. Hold its slot until it finishes."""
+        work = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            drain = asyncio.gather(work, return_exceptions=True)
+            while not drain.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(drain)
+            raise
 
     def _save_active_job(self, job):
         """Lock the existing owner row before replacing it, leaving terminal/deleted rows alone."""

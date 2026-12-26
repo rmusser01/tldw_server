@@ -74,12 +74,31 @@ Days and months are calendar UTC. With the switch on and the key unset, nothing 
 | `limits.workflows_runs_per_day` | Workflow runs per day, API-started and scheduled | Resource ledger `workflows_runs` | HTTP 429 `Daily quota exceeded` |
 | `limits.evaluations_per_day` | Evaluations per day | Evaluations DB `daily_usage.total_evaluations` | HTTP 429 `Daily evaluation limit exceeded` |
 | `limits.evaluation_tokens_per_day` | Evaluation tokens per day | Evaluations DB `daily_usage.total_tokens` | HTTP 429 `Daily evaluation token limit exceeded` |
-| `limits.chatbooks_exports_per_day` | Chatbook exports per day | `export_jobs` rows since 00:00 UTC | HTTP 429 `Daily export limit (N) reached. Try again tomorrow.` |
-| `limits.chatbooks_imports_per_day` | Chatbook imports per day | `import_jobs` rows since 00:00 UTC | HTTP 429 `Daily import limit (N) reached. Try again tomorrow.` |
-| `limits.chatbooks_concurrent_jobs` | Chatbook export and import jobs active at once | Active chatbook job rows | HTTP 429 `Maximum concurrent jobs (N) reached...` |
+| `limits.chatbooks_exports_per_day` | Chatbook exports per day | Export admissions since 00:00 UTC, including continuations | HTTP 429 `Daily export limit (N) reached. Try again tomorrow.` |
+| `limits.chatbooks_imports_per_day` | Chatbook imports per day | Import admissions since 00:00 UTC, including synchronous imports | HTTP 429 `Daily import limit (N) reached. Try again tomorrow.` |
+| `limits.chatbooks_concurrent_jobs` | Chatbook export and import jobs active at once | Queued and running jobs plus active synchronous operations | HTTP 429 `Maximum concurrent jobs (N) reached...` |
 | `limits.media_concurrent_jobs` | Media ingest requests running at once: `/media/add`, including its research-discovery handoff. Queued ingest jobs (`/media/ingest/jobs`) and `/media/process-*` are not counted | One lease per running request (see "Concurrency limits" below) | HTTP 429 `Media ingestion concurrency limit reached.`, with `RateLimit-*`, `X-RateLimit-*` and `Retry-After` headers |
 | `limits.audio_concurrent_streams` | Audio streaming sessions open at once: `/audio/stream/transcribe`, `/audio/chat/stream`, `/audio/stream/tts`, `/audio/stream/tts/realtime`, the realtime speech sockets, and `POST /audio/chat` | The same leases | Refused when the stream starts. `/audio/stream/transcribe`: an error frame `Concurrent streams limit reached (N)`, then close code 1000. `/audio/chat/stream`, `/audio/stream/tts` and `/audio/stream/tts/realtime`: the same message in an error frame, then close code 4003 (1008 with `AUDIO_WS_QUOTA_CLOSE_1008`). The realtime speech sockets: close code 4003 before the socket is accepted, with no error frame. `POST /audio/chat`: HTTP 429 with the same message |
 | `limits.audio_concurrent_transcriptions` | Direct transcriptions running at once (`/audio/transcriptions`, `/audio/translations`) | The same leases | HTTP 429 `Concurrent transcription limit reached (N)`, with `RateLimit-*`, `X-RateLimit-*` and `Retry-After` headers |
+
+### Chatbook admission and recovery
+
+Each user has separate daily import and export counters and one shared concurrency limit.
+Changing or deleting job history does not return daily capacity. On upgrade, the first
+service initialization counts retained jobs from the current UTC day. Earlier deleted
+jobs and unrecorded synchronous work cannot be reconstructed.
+
+Validation precedes admission. Once admitted, a synchronous attempt consumes daily
+capacity even if processing fails. A queued request consumes capacity once, including
+worker retries. A submission that fails before reaching Jobs gets its daily capacity
+back. After an interrupted submission, the next service initialization after two
+minutes checks the saved Jobs UUID before releasing an unpublished reservation.
+A missing acknowledgment alone does not erase a published job.
+
+Active jobs retain their slots through queueing and processing. Terminal jobs free
+their slots. Synchronous requests renew a reservation every 30 seconds and release
+it on exit. A stopped process or missed renewal leaves a reservation for at most
+120 seconds after its last renewal.
 
 What `limits.llm_tokens_per_month`, `limits.llm_cost_per_day_usd` and `limits.llm_cost_per_month_usd` count:
 
