@@ -677,6 +677,7 @@ shards:
       - tldw_Server_API/tests/Embeddings/test_storage_idempotency_property.py
       - tldw_Server_API/tests/Embeddings/test_trace_headers.py
       - tldw_Server_API/tests/Embeddings/test_vector*.py
+      - tldw_Server_API/tests/Embeddings/test_model_budget_leases.py
   vector-stores-integration:
     paths:
       - tldw_Server_API/tests/VectorStores/integration
