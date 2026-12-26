@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from psycopg import sql
 
+from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_distinct_media_types, get_media_by_id, search_media
@@ -631,6 +632,38 @@ def test_owner_upgrade_refreshes_legacy_sync_scope_predicates_for_runtime(migrat
         assert get_media_by_id(runtime, f.source_id)["content"] == "Migrated Rowan Observatory source"  # nosec B101 # real owner-upgrade preservation assertion.
     finally:
         runtime.close_connection()
+
+
+def test_nonowner_can_use_existing_chatbook_jobs_without_schema_rights(migrated_runtime, monkeypatch, tmp_path):
+    """Opening Chatbooks must not repeat table creation that only the schema owner may run."""
+    f = migrated_runtime
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    monkeypatch.setenv("JOBS_DB_URL", f"sqlite:///{tmp_path / 'jobs.db'}")
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    owner_backend = DatabaseBackendFactory.create_backend(f.owner.config)
+    try:
+        owner = CharactersRAGDB(":memory:", client_id="101", backend=owner_backend)
+        try:
+            # The first saved job commits the owner's new tables.
+            ChatbookService(user_id="101", user_id_int=101, db=owner).create_import_job("owner.chatbook")
+        finally:
+            owner.close_all_connections()
+    finally:
+        owner_backend.get_pool().close_all()
+    with f.admin.transaction() as conn:
+        conn.execute(
+            sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON export_jobs, import_jobs TO {}").format(
+                sql.Identifier(f.role)
+            )
+        )
+    runtime = CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    try:
+        service = ChatbookService(user_id="101", user_id_int=101, db=runtime)
+        job_id = service.create_import_job("restricted.chatbook")["job_id"]
+        assert service.get_import_job(job_id).user_id == "101"  # nosec B101
+        assert service.list_export_jobs(raise_on_error=True) == []  # nosec B101
+    finally:
+        runtime.close_all_connections()
 
 
 def test_nonowner_settings_roundtrip_does_not_require_schema_creation(migrated_runtime):
