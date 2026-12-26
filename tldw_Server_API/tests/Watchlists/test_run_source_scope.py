@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
@@ -107,3 +109,85 @@ def test_deep_tied_scope_filters_inactive_and_batches_explicit_ids(tmp_path):
             connection.set_trace_callback(None)
     finally:
         backend.get_pool().close_all()
+
+
+@pytest.fixture
+def health_sources(store):
+    """One source per health state in one group and watchlist, plus another owner's paused source."""
+    group = store.create_group("health", None, None).id
+    watchlist = store.create_watchlist(name="Health").id
+    states = {
+        "ok": ("ok", 1, 0),
+        "no-status": (None, 1, 0),
+        "counted": ("ok", 1, 2),
+        "failed": ("ERROR:503", 1, 0),
+        "partial": ("partial:1/2", 1, 0),
+        "deferred": ("deferred", 1, 0),
+        "forum": ("forum_disabled", 1, 0),
+        "paused": ("Paused:404", 0, 0),
+        "disabled": (None, 0, 0),
+    }
+    for name, (status, active, errors) in states.items():
+        source = store.create_source(
+            name=name, url=f"https://example.com/{name}", source_type="rss", tags=["Watched"], group_ids=[group],
+            watchlist_id=watchlist,
+        )
+        store.update_source_scrape_meta(source.id, status=status, active=active, consec_errors=errors)
+    other = WatchlistsDatabase("8", backend=store.backend)
+    foreign = other.create_source(name="paused", url="https://example.com/foreign", source_type="rss")
+    other.update_source_scrape_meta(foreign.id, status="paused:404", active=0)
+    return group, watchlist
+
+
+@pytest.mark.parametrize(
+    ("health", "expected"),
+    [
+        ("paused", {"paused"}),
+        ("inactive", {"disabled"}),
+        ("error", {"counted", "failed", "partial", "deferred", "forum"}),
+        ("healthy", {"ok", "no-status"}),
+    ],
+)
+def test_source_health_filters(store, health_sources, health, expected):
+    group, watchlist = health_sources
+    rows, total = store.list_sources(None, None, 50, 0, health_status=health)
+    assert ({row.name for row in rows}, total) == (expected, len(expected))
+    # Every other filter binds its own values, so the order of the bound patterns matters.
+    rows, total = store.list_sources(
+        "example.com", ["Watched"], 50, 0, group_ids=[group], watchlist_id=watchlist, source_type="rss,site",
+        health_status=health,
+    )
+    assert ({row.name for row in rows}, total) == (expected, len(expected))
+    empty = store.create_watchlist(name="Empty").id
+    assert store.list_sources(None, None, 50, 0, watchlist_id=empty, health_status=health) == ([], 0)
+
+
+def test_count_paused_sources(store, health_sources):
+    group, watchlist = health_sources
+    assert store.count_paused_sources() == 1
+    assert store.count_paused_sources(q="paused", tag_names=["Watched"], group_ids=[group], watchlist_id=watchlist) == 1
+    assert store.count_paused_sources(q="disabled") == 0
+    assert store.count_paused_sources(watchlist_id=store.create_watchlist(name="Empty").id) == 0
+
+
+def test_overview_lists_paused_sources_and_counts_source_error_runs(store, health_sources):
+    _group, watchlist = health_sources
+    job = store.create_job(
+        name="Monitor", description=None, scope_json="{}", schedule_expr=None, schedule_timezone="UTC", active=True,
+        max_concurrency=None, per_host_delay_ms=None, retry_policy_json=None, output_prefs_json=None,
+        watchlist_id=watchlist,
+    )
+    for stats in (
+        {"source_errors": 1},
+        {"source_statuses": [{"status": "error:503"}]},
+        {"source_statuses": [{"status": "partial:1/2"}]},
+        {"source_errors": 0, "source_statuses": [{"status": "ok"}]},
+    ):
+        store.update_run(store.create_run(job.id).id, stats_json=json.dumps(stats))
+    empty = store.create_watchlist(name="Empty").id
+    for scope, paused, error_runs in ((None, ["paused"], 3), (watchlist, ["paused"], 3), (empty, [], 0)):
+        overview = store.get_overview_summary(watchlist_id=scope)
+        assert [source["name"] for source in overview["paused_sources"]] == paused
+        assert overview["runs"]["source_error_runs"] == error_runs
+    # One row per batch makes the keyset cursor bind after the patterns.
+    assert store._count_source_error_runs_batched("j.user_id = ?", [store.user_id], batch_size=1) == 3
