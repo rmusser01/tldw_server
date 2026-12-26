@@ -95,8 +95,8 @@ class PostgreSQLBackend(QueueBackend):
             raise
         except Exception as e:
             await self.disconnect()
-            logger.bind(error_type=type(e).__name__).error("Failed to initialize PostgreSQL scheduler")
-            raise BackendError(f"Scheduler connection failed ({type(e).__name__})") from None
+            logger.bind(exception_type=type(e).__name__).error("Failed to connect to PostgreSQL")
+            raise BackendError("PostgreSQL connection failed") from None
 
     async def disconnect(self) -> None:
         """

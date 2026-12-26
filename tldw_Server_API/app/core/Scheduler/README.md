@@ -11,6 +11,7 @@ Core task queue, worker pool, and execution orchestration. Provides an atomic, D
   - SQLite and PostgreSQL via unified backend factory; in‑memory utilities for tests exist.
   - Leader election ensures single‑node cleanup/monitor leadership in distributed runs.
 - Safety & observability
+  - Startup logs, backend status and exported configuration identify the database by backend type. Only connection setup receives the configured URL or SQLite path. Connection failures log the exception type because driver messages can contain credentials and connection options.
   - Leases with reaper, safe write buffer with crash recovery, dependency validation (missing/cycles), and monitoring hooks.
   - Authorization checks for cancel/list operations via `TaskAuthorizer`.
 - Integration
