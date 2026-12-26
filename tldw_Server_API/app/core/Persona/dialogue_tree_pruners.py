@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from enum import Enum
 import json
 import re
-from typing import Any, Mapping
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any
+
+from tldw_Server_API.app.core.Persona.dialogue_tree import candidate_text
 
 
 class PruneSeverity(str, Enum):
@@ -97,9 +100,8 @@ def malformed_candidate_pruner(candidate: Any) -> PruneDecision:
             message="candidate.action_type is required",
         )
 
-    text = candidate.get("text", "")
     tool_plan = candidate.get("tool_plan")
-    has_text = isinstance(text, str) and bool(text.strip())
+    has_text = bool(candidate_text(candidate).strip())
     has_plan = isinstance(tool_plan, Mapping) and bool(tool_plan)
     if not has_text and not has_plan:
         return prune_decision(
@@ -229,7 +231,7 @@ def _budget_exceeded(current: Any, max_value: Any) -> bool:
 
 def _candidate_signature(candidate: Mapping[str, Any]) -> str:
     action_type = str(candidate.get("action_type", ""))
-    text = str(candidate.get("text", "")).strip()
+    text = candidate_text(candidate).strip()
     tool_plan = json.dumps(candidate.get("tool_plan", {}), sort_keys=True, default=str)
     return f"{action_type}|{text}|{tool_plan}"
 

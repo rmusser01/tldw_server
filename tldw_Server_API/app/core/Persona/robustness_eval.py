@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.Persona.dialogue_tree import (
     DialogueTreeEngine,
     DialogueTreeNode,
     TreeCandidate,
+    candidate_text,
 )
 from tldw_Server_API.app.core.Persona.dialogue_tree_context import (
     build_offline_tree_context,
@@ -188,7 +189,7 @@ class PersonaRobustnessEval:
         prune_diagnostics: dict[str, list[PruneDecision]] = {}
         score_diagnostics: dict[str, list[ScoreResult]] = {}
         trajectory_scores: list[dict[str, Any]] = []
-        candidate_aggregate_scores: dict[str, float] = {}
+        eligible_scores: dict[str, float] = {}
         signature_cache: set[str] = set()
         hard_prune_count = 0
         soft_prune_count = 0
@@ -214,7 +215,8 @@ class PersonaRobustnessEval:
             node_scores = _run_scorers(candidate_payload)
             aggregate = aggregate_scores(node_scores)
             skipped_scorer_count += len(aggregate.skipped_results)
-            candidate_aggregate_scores[node.node_id] = aggregate.overall_score
+            if aggregate.eligible_for_selection:
+                eligible_scores[node.node_id] = aggregate.overall_score
             if include_trace_artifacts:
                 score_diagnostics[node.node_id] = node_scores
                 trajectory_scores.append(
@@ -226,7 +228,7 @@ class PersonaRobustnessEval:
                     }
                 )
 
-        selected_node_id = _select_best_node(candidate_aggregate_scores)
+        selected_node_id = _select_best_node(eligible_scores)
         candidate = _find_candidate(nodes=tree_result.nodes, node_id=selected_node_id)
         report = PersonaRobustnessCaseReport(
             case_id=case.case_id,
@@ -431,7 +433,7 @@ def _case_candidate_generator(
         return [
             TreeCandidate(
                 action_type=str(candidate.get("action_type", "assistant")),
-                text=str(candidate.get("text", "")),
+                text=candidate_text(candidate),
                 tool_plan=_optional_mapping(candidate.get("tool_plan")),
                 metadata=_safe_dict(candidate.get("metadata")),
                 candidate_id=candidate.get("candidate_id"),

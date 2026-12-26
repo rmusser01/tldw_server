@@ -65,14 +65,14 @@ class PersonaDialogueTreeRobustnessRecipe(RecipeDefinition):
 
     manifest = RecipeManifest(
         recipe_id="persona_dialogue_tree_robustness",
-        recipe_version="2",
+        recipe_version="4",
         name="Persona Dialogue-Tree Robustness",
         description=(
             "Run deterministic dialogue-tree robustness scenarios against persona and "
             "character targets using the existing Evaluations recipe-run pipeline."
         ),
         supported_modes=["labeled", "unlabeled"],
-        tags=["persona", "character", "dialogue-tree", "robustness", "recipe-v2"],
+        tags=["persona", "character", "dialogue-tree", "robustness", "recipe-v4"],
         capabilities={
             "execution": "offline",
             "trace_artifacts": True,
