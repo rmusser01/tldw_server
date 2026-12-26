@@ -28,7 +28,7 @@ vi.mock("@/services/background-proxy", () => ({
   bgUpload: vi.fn(), bgStream: vi.fn()
 }))
 
-import { TldwApiClient, TldwApiClientBase, type TldwConfig } from "../TldwApiClient"
+import { TldwApiClient, type TldwConfig } from "../TldwApiClient"
 import { characterMethods } from "../domains/characters"
 import { chatRagMethods } from "../domains/chat-rag"
 import { MANUAL_SESSION_KEY } from "../single-user-credential"
@@ -55,7 +55,8 @@ const deferred = () => {
   return { promise, resolve }
 }
 
-const adapters = ["public", "base", "domain"] as const
+// No "base" adapter: getCharacter and listChatMessages exist on the domain mixins only.
+const adapters = ["public", "domain"] as const
 const resources = ["character", "messages"] as const
 describe.each(adapters)("%s domain-cache ownership", adapter => {
   let client: TldwApiClient
@@ -72,12 +73,10 @@ describe.each(adapters)("%s domain-cache ownership", adapter => {
 
   const read = async (resource: typeof resources[number]): Promise<string> => {
     if (resource === "character") {
-      const method = adapter === "base" ? TldwApiClientBase.prototype.getCharacter
-        : adapter === "domain" ? characterMethods.getCharacter : client.getCharacter
+      const method = adapter === "domain" ? characterMethods.getCharacter : client.getCharacter
       return (await method.call(client, 7)).name
     }
-    const method = adapter === "base" ? TldwApiClientBase.prototype.listChatMessages
-      : adapter === "domain" ? chatRagMethods.listChatMessages : client.listChatMessages
+    const method = adapter === "domain" ? chatRagMethods.listChatMessages : client.listChatMessages
     return (await method.call(client, "7"))[0].content
   }
 
@@ -86,8 +85,7 @@ describe.each(adapters)("%s domain-cache ownership", adapter => {
       { id: "root", sender: "user", content: "Question", parent_message_id: null, created_at: "2026-10-31T00:00:00Z" },
       { id: "reply", sender: "assistant", content: "Answer", parent_message_id: "root", created_at: "2026-10-31T00:00:01Z" }
     ])
-    const method = adapter === "base" ? TldwApiClientBase.prototype.listChatMessages
-      : adapter === "domain" ? chatRagMethods.listChatMessages : client.listChatMessages
+    const method = adapter === "domain" ? chatRagMethods.listChatMessages : client.listChatMessages
     expect((await method.call(client, "owned")).map(row => row.parent_message_id)).toEqual([null, "root"])
   })
 
