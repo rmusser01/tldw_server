@@ -106,8 +106,14 @@ def ensure_sqlite_fts(db: Any, conn: sqlite3.Connection) -> None:
     ensure_sqlite_media_keyword_fts(db, conn)
     conn.executescript(db._CLAIMS_FTS_TABLE_SQL)
     repair = "" if _sqlite_claims_fts_repaired(conn) else _SQLITE_CLAIMS_FTS_REPAIR_SQL
-    with conn:  # Rolls back if the script fails part-way.
-        conn.executescript(f"BEGIN IMMEDIATE;{repair}{db._CLAIMS_FTS_TRIGGERS_SQL}COMMIT;")
+    try:
+        with conn:  # Rolls back if the script fails part-way.
+            conn.executescript(f"BEGIN IMMEDIATE;{repair}{db._CLAIMS_FTS_TRIGGERS_SQL}COMMIT;")
+    except sqlite3.DatabaseError as exc:
+        if not repair or isinstance(exc, sqlite3.OperationalError):
+            raise
+        # A broken file must not take the other media down with the claims index. The next open retries.
+        logger.warning("Could not repair the SQLite claims search index (error_type={})", type(exc).__name__)
 
 
 def ensure_postgres_fts(db: Any, conn: Any) -> None:

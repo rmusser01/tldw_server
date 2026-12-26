@@ -297,7 +297,8 @@ def test_failed_claims_index_repair_is_rolled_back_and_retried(tmp_path: Path, m
         with pytest.raises(DatabaseError, match="no_such_table"):
             _make_db(tmp_path, "claims-damaged.sqlite")
 
-    with sqlite3.connect(tmp_path / "claims-damaged.sqlite") as conn:
+    with sqlite3.connect(tmp_path / "claims-damaged.sqlite", timeout=1) as conn:
+        conn.execute("BEGIN IMMEDIATE")  # Fails if the repair left its transaction open.
         stored = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'claims_au'").fetchone()[0]
     conn.close()
     assert stored in _EARLIER_UPDATE_TRIGGER
@@ -306,5 +307,28 @@ def test_failed_claims_index_repair_is_rolled_back_and_retried(tmp_path: Path, m
     try:
         _replace_claims(db, large, "large", 20)
         assert _indexed_ids(db) == _active_ids(db)
+    finally:
+        db.close_connection()
+
+
+def test_unrepairable_claims_index_does_not_block_the_media_database(tmp_path: Path) -> None:
+    db, _ = _make_damaged_db(tmp_path)
+    db.close_connection()
+    reset_schema_verification_cache()
+    path = tmp_path / "claims-damaged.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    root = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'claims_fts_data'").fetchone()[0]
+    conn.close()
+    with path.open("r+b") as file:
+        file.seek((root - 1) * page_size)
+        file.write(b"\xff" * page_size)
+
+    db = _make_db(tmp_path, "claims-damaged.sqlite")
+    try:
+        assert _add_media(db, "later") > 0
+        stored = db.execute_query("SELECT sql FROM sqlite_master WHERE name = 'claims_au'").fetchone()[0]
+        assert stored in _EARLIER_UPDATE_TRIGGER  # Not marked as repaired, so the next open retries.
     finally:
         db.close_connection()
