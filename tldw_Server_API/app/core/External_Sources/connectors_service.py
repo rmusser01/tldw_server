@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.DB_Management.Connectors_DB import (
+    disconnect_account,
     ensure_connectors_tables,
     execute_binding_upsert,
     fetch_owner_source_health,
@@ -112,7 +113,7 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
         return dict(row)
     keys = getattr(row, "keys", None)
     if callable(keys):
-        return {key: row[key] for key in row.keys()}
+        return {key: row[key] for key in keys()}
     return dict(row)
 
 
@@ -2003,13 +2004,8 @@ async def list_accounts(db, user_id: int) -> list[dict[str, Any]]:
 
 
 async def delete_account(db, user_id: int, account_id: int) -> bool:
-    await _ensure_tables(db)
-    is_pg = _is_postgres_connection(db)
-    if is_pg:
-        await db.execute("DELETE FROM external_accounts WHERE id = $1 AND user_id = $2", account_id, user_id)
-        return True
-    await db.execute("DELETE FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
-    await getattr(db, "commit", lambda: None)()
+    """Disconnect an owned account idempotently while keeping ingested media."""
+    await disconnect_account(db, user_id, account_id, is_postgres=_is_postgres_connection(db))
     return True
 
 

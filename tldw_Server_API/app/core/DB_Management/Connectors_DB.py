@@ -133,7 +133,7 @@ async def fetch_owner_source_health(db: Any, user_id: int, *, is_postgres: bool)
     ]
 
 
-_CONNECTOR_VERSION = 1
+_CONNECTOR_VERSION = 2
 _READ_VERSION = "SELECT MAX(version) AS version FROM external_connector_migrations"
 
 
@@ -205,6 +205,73 @@ async def _connector_write(db: Any, *, is_postgres: bool) -> AsyncIterator[None]
             await db.execute("RELEASE connector_write")
 
 
+async def _repair_sqlite_orphans(db: Any) -> None:
+    """Repair disconnected legacy rows once, after all connector tables exist."""
+    if await _sqlite_column_names(db, "external_connector_disconnect_repair_v1"):
+        return
+    async with _connector_write(db, is_postgres=False):
+        await db.execute(
+            "CREATE TABLE IF NOT EXISTS external_connector_disconnect_repair_v1 "
+            "(id INTEGER PRIMARY KEY, repaired_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        )
+        # A second initializer may have waited for the first writer to commit.
+        claim = await db.execute("INSERT OR IGNORE INTO external_connector_disconnect_repair_v1 (id) VALUES (1)")
+        if not claim.rowcount:
+            return
+        await db.execute("DELETE FROM external_sources WHERE account_id NOT IN (SELECT id FROM external_accounts)")
+        await db.execute("DELETE FROM external_items WHERE source_id NOT IN (SELECT id FROM external_sources)")
+        await db.execute(
+            "DELETE FROM external_item_events WHERE external_item_id NOT IN (SELECT id FROM external_items)"
+        )
+        await db.execute(
+            "DELETE FROM external_reference_items WHERE source_id NOT IN (SELECT id FROM external_sources)"
+        )
+        await db.execute(
+            "DELETE FROM external_source_sync_state WHERE source_id NOT IN (SELECT id FROM external_sources)"
+        )
+        await db.execute(
+            "DELETE FROM external_file_sync_page_items WHERE source_id NOT IN (SELECT id FROM external_sources)"
+        )
+        await db.execute(
+            "UPDATE external_webhook_receipts SET source_id = NULL "
+            "WHERE source_id IS NOT NULL AND source_id NOT IN (SELECT id FROM external_sources)"
+        )
+
+
+async def disconnect_account(db: Any, user_id: int, account_id: int, *, is_postgres: bool) -> None:
+    """Disconnect one owned account without scheduling unrelated sources for rescan."""
+    if hasattr(db, "acquire"):
+        async with db.acquire() as connection:
+            await disconnect_account(connection, user_id, account_id, is_postgres=is_postgres)
+        return
+    await ensure_connectors_tables(db, is_postgres=is_postgres)
+    if is_postgres:
+        # The foreign keys perform the cascade and detach retained receipts.
+        await db.execute("DELETE FROM external_accounts WHERE id = $1 AND user_id = $2", account_id, user_id)
+        return
+
+    async with _connector_write(db, is_postgres=False):
+        owner = await db.execute("SELECT 1 FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
+        if not await owner.fetchone():
+            return
+        for statement in (
+            "UPDATE external_webhook_receipts SET source_id = NULL "
+            "WHERE source_id IN (SELECT id FROM external_sources WHERE account_id = ?)",
+            "DELETE FROM external_item_events WHERE external_item_id IN "
+            "(SELECT i.id FROM external_items i JOIN external_sources s ON i.source_id = s.id WHERE s.account_id = ?)",
+            "DELETE FROM external_items WHERE source_id IN (SELECT id FROM external_sources WHERE account_id = ?)",
+            "DELETE FROM external_reference_items "
+            "WHERE source_id IN (SELECT id FROM external_sources WHERE account_id = ?)",
+            "DELETE FROM external_source_sync_state "
+            "WHERE source_id IN (SELECT id FROM external_sources WHERE account_id = ?)",
+            "DELETE FROM external_file_sync_page_items "
+            "WHERE source_id IN (SELECT id FROM external_sources WHERE account_id = ?)",
+            "DELETE FROM external_sources WHERE account_id = ?",
+        ):
+            await db.execute(statement, (account_id,))
+        await db.execute("DELETE FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
+
+
 async def ensure_connectors_tables(db: Any, *, is_postgres: bool) -> None:
     """Apply each connector upgrade once, recording its version in the same transaction."""
     if hasattr(db, "acquire"):
@@ -222,6 +289,10 @@ async def ensure_connectors_tables(db: Any, *, is_postgres: bool) -> None:
             await db.execute("CREATE TABLE IF NOT EXISTS external_connector_migrations (version INTEGER PRIMARY KEY)")
             await _install_version_one(db, is_postgres=is_postgres)
             await db.execute("INSERT INTO external_connector_migrations (version) VALUES (1)")
+        if version < 2:
+            if not is_postgres:
+                await _repair_sqlite_orphans(db)
+            await db.execute("INSERT INTO external_connector_migrations (version) VALUES (2)")
 
 
 async def execute_binding_upsert(
@@ -615,6 +686,7 @@ async def read_file_page_items(db, source_id: int, page_key: str, *, postgres: b
         ready = await probe.fetchone()
     if not ready:
         await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
+    await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
     if postgres:
         rows = await db.fetch(
             "SELECT event_key FROM external_file_sync_page_items WHERE source_id=$1 AND page_key=$2",
