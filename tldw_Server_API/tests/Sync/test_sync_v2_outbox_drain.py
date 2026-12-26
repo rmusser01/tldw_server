@@ -29,6 +29,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -68,6 +69,7 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import (
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
 from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import (
     USER,
     _block_dataset,
@@ -629,6 +631,76 @@ def _not_enrolling(monkeypatch: pytest.MonkeyPatch, service: SyncV2Service, doma
     dataset = service.store.list_datasets_for_user(USER)[0]
     narrowed = replace(dataset, domains=[enrolled for enrolled in dataset.domains if enrolled != domain])
     monkeypatch.setattr(service.store, "list_datasets_for_user", lambda user_id, **_kwargs: [narrowed])
+
+
+@pytest.mark.parametrize("chat_selected", [True, False], ids=["chat-only", "notes-only"])
+def test_only_the_selected_product_drains_even_when_another_product_heads_the_queue(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service, chat_selected: bool
+) -> None:
+    """The home schema has all domains; a device's selection covers only the product it chose."""
+    dataset = sync_service.store.list_datasets_for_user(USER)[0]
+    selected = DOMAINS[:2] if chat_selected else ["notes.note"]
+    metadata = {**dataset.metadata, PRODUCT_SELECTIONS: {"frontend-device": selected}}
+    selected_home = replace(dataset, metadata=metadata)
+    monkeypatch.setattr(sync_service.store, "list_datasets_for_user", lambda *_a, **_kw: [selected_home])
+    if not chat_selected:
+        _save_turn(chacha_db)
+    payload = {"deleted_at": "2026-12-11T10:00:00+00:00", "reason": "user_purged"}
+    _enqueue_tombstone(chacha_db, "notes.note", "purged-note", payload)
+    if chat_selected:
+        _save_turn(chacha_db)
+
+    expected = TURN if chat_selected else ["purged-note"]
+    for _ in expected:
+        assert _drain(chacha_db, sync_service, limit=1) == _result(published=1)
+    assert [item.object_id for item in _envelopes(sync_service)] == expected
+    assert _outbox_ids(chacha_db) == (["purged-note"] if chat_selected else TURN)
+
+
+def test_partial_chat_selections_on_separate_devices_do_not_combine(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    dataset = sync_service.store.list_datasets_for_user(USER)[0]
+    receipts = {"frontend-device": ["chat.conversation"], "offline-device": ["chat.message"]}
+    home = replace(dataset, metadata={**dataset.metadata, PRODUCT_SELECTIONS: receipts})
+    monkeypatch.setattr(sync_service.store, "list_datasets_for_user", lambda *_a, **_kw: [home])
+    _save_turn(chacha_db)
+    assert _drain(chacha_db, sync_service) == _result()
+    assert _outbox_ids(chacha_db) == TURN
+    assert _log(sync_service) == []
+
+
+def test_unavailable_product_selection_does_not_charge_an_unrelated_row(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    def unavailable(_user_id: str) -> None:
+        raise SyncStoreError("device selection unavailable")
+
+    dataset = sync_service.store.list_datasets_for_user(USER)[0]
+    home = replace(dataset, metadata={**dataset.metadata, PRODUCT_SELECTIONS: {"frontend-device": DOMAINS[:2]}})
+    monkeypatch.setattr(sync_service.store, "list_datasets_for_user", lambda *_a, **_kw: [home])
+    monkeypatch.setattr(sync_service.store, "list_devices_for_user", unavailable)
+    _enqueue_tombstone(chacha_db, "notes.note", "deferred-note", {"reason": "user_purged"})
+    _save_turn(chacha_db)
+    before = _outbox(chacha_db)
+    _drain(chacha_db, sync_service)
+    assert _outbox(chacha_db) == before
+
+
+def test_notes_restore_barrier_precedes_dropping_a_tombstone_on_a_replaced_home(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    def mismatched(*_args: Any) -> None:
+        raise SyncStoreError("restored Notes home does not match")
+
+    _not_enrolling(monkeypatch, sync_service, "notes.note")
+    _enqueue_tombstone(chacha_db, "notes.note", "purged-note", {"reason": "user_purged"})
+    _save_turn(chacha_db)
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_service, "notes_deletion_home", SimpleNamespace(require_default_selection=mismatched))
+        _drain(chacha_db, sync_service)
+    assert _outbox_ids(chacha_db) == ["purged-note"]
+    assert [item.object_id for item in _envelopes(sync_service)] == TURN
 
 
 def test_rows_a_client_private_dataset_can_never_take_are_dropped_and_do_not_pile_up(
@@ -1557,8 +1629,6 @@ def test_another_owners_rows_are_not_drained(chacha_db: CharactersRAGDB, sync_se
 
 def test_chat_drain_is_independent_of_notes_home(chacha_db, sync_service, monkeypatch):
     """A Notes ledger problem must neither block Chat nor bypass the Notes guard."""
-    from types import SimpleNamespace
-
     from tldw_Server_API.app.core.Sync.v2.server_origin import default_dataset_object_head, default_dataset_object_state
 
     def unavailable(*args):

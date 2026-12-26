@@ -1479,44 +1479,71 @@ def stable_server_origin_envelope_id(
 
 def get_active_server_origin_sync_service_for_user(user_id: str) -> SyncV2Service | None:
     """Return the active personal service subject to the Notes restore barrier."""
-    return _get_active_server_origin_sync_service(user_id, chat_only=False)
+    return _get_active_server_origin_sync_service(user_id, product="notes")
 
 
 def get_active_chat_server_origin_sync_service_for_user(user_id: str) -> SyncV2Service | None:
     """Return the personal Chat service only when a device has selected both Chat domains."""
-    return _get_active_server_origin_sync_service(user_id, chat_only=True)
+    return _get_active_server_origin_sync_service(user_id, product="chat")
 
 
-def _get_active_server_origin_sync_service(user_id: str, *, chat_only: bool) -> SyncV2Service | None:
+def get_active_outbox_sync_service_for_user(user_id: str) -> SyncV2Service | None:
+    """Discover either product for the sweep. Batches containing Notes still check the restore barrier at publish."""
+    return _get_active_server_origin_sync_service(user_id, product="outbox")
+
+
+def _get_active_server_origin_sync_service(
+    user_id: str, *, product: Literal["notes", "chat", "outbox"]
+) -> SyncV2Service | None:
     """Select the active personal service and enforce the relevant product's enrollment."""
     from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_unconfigured_default
 
-    from .chat_first_link import CHAT_DOMAINS
     from .factory import existing_sync_v2_service_for_user
 
     service = existing_sync_v2_service_for_user(user_id)
     if service is None:
-        if not chat_only:
+        if product != "chat":
             require_unconfigured_default(user_id)
         return None
     default = service._profile_manager()._default_personal_dataset(user_id, check_notes=False)
-    if not chat_only and service.notes_deletion_home is not None:
+    if product == "notes" and service.notes_deletion_home is not None:
         service.notes_deletion_home.require_default_selection(user_id, default.dataset_id if default else None)
     if default is None or default.metadata.get(READING_ONLY_DATASET) is True:
         return None
-    if not chat_only and PRODUCT_SELECTIONS not in default.metadata:
-        return service
-    required_domains = set(CHAT_DOMAINS) if chat_only else {"notes.note"}
-    if not required_domains.issubset(default.domains):
-        return None
+    selected = selected_server_origin_products(service, default, user_id, product=product)
+    return service if selected else None
+
+
+def selected_server_origin_products(
+    service: SyncV2Service,
+    dataset: SyncDataset,
+    user_id: str,
+    *,
+    product: Literal["notes", "chat", "outbox"] = "outbox",
+) -> set[str]:
+    """Return the selected products, keeping pre-selection homes' existing outbox behavior."""
+    from .chat_first_link import CHAT_DOMAINS
+
+    if product != "chat" and PRODUCT_SELECTIONS not in dataset.metadata:
+        return {"notes", "chat"} if product == "outbox" else {"notes"}
+    candidates = {"chat": CHAT_DOMAINS, "notes": ("notes.note",)}
+    eligible = {
+        name: domains
+        for name, domains in candidates.items()
+        if product in (name, "outbox") and set(domains).issubset(dataset.domains)
+    }
+    if not eligible:
+        return set()
     # The dataset's default schema covers all M1 domains even when a device selected only Notes.
     # An offline or paused enrolled device still needs writes that happen while it is away.
-    return service if any(
-        dev.client_type == "chatbook" and dev.status in {"active", "paused"}
-        and required_domains.issubset(dev.capabilities.get("requested_domains", []))
-        and selected_for_device(default.metadata, dev.device_id, tuple(required_domains))
+    return {
+        name
         for dev in service.store.list_devices_for_user(user_id)
-    ) else None
+        if dev.client_type == "chatbook" and dev.status in {"active", "paused"}
+        for name, domains in eligible.items()
+        if set(domains).issubset(dev.capabilities.get("requested_domains", []))
+        and selected_for_device(dataset.metadata, dev.device_id, domains)
+    }
 
 
 def canonical_payload_hash(payload: dict[str, object]) -> tuple[str, int]:
@@ -1598,5 +1625,7 @@ __all__ = [
     "default_dataset_object_state",
     "delete_unenrolled_server_origin_objects",
     "get_active_chat_server_origin_sync_service_for_user",
+    "get_active_outbox_sync_service_for_user",
     "get_active_server_origin_sync_service_for_user",
+    "selected_server_origin_products",
 ]
