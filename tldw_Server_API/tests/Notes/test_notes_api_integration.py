@@ -151,6 +151,12 @@ def reset_db_mock_calls():
             for group in groups
         ]
     )
+    # The facade forwards these to its stores, so both names share one mock.
+    for name in ("get_keywords_for_note", "link_note_to_keyword", "unlink_note_from_keyword"):
+        setattr(mock_chacha_db_instance.note_store, name, getattr(mock_chacha_db_instance, name))
+    mock_chacha_db_instance.keyword_store.get_keyword_collection_by_id = (
+        mock_chacha_db_instance.get_keyword_collection_by_id
+    )
     mock_chacha_db_instance.note_store.note_search_snippets.return_value = {}
     mock_chacha_db_instance.count_notes_matching.side_effect = None
     mock_chacha_db_instance.count_notes_matching.return_value = 0
@@ -1611,6 +1617,7 @@ def test_create_keyword_collection_with_keywords(client: TestClient):
 
     with patch.object(mock_chacha_db_instance, "keyword_store", create=True) as store:
         store.resolve_desired_keywords.return_value = [keyword_row]
+        store.get_keyword_collection_by_id = mock_chacha_db_instance.get_keyword_collection_by_id
         response = client.post(
             "/api/v1/notes/collections",
             json={"name": "Research", "keywords": ["research"]},
@@ -1655,6 +1662,7 @@ def test_update_keyword_collection_with_keywords(client: TestClient):
 
     with patch.object(mock_chacha_db_instance, "keyword_store", create=True) as store:
         store.resolve_desired_keywords.return_value = [keyword_row]
+        store.get_keyword_collection_by_id = mock_chacha_db_instance.get_keyword_collection_by_id
         response = client.patch(
             f"/api/v1/notes/collections/{collection_id}",
             json={"name": "Updated Name", "keywords": ["ml"]},
