@@ -1656,4 +1656,3 @@ async def test_strict_extractive_hard_citations_handle_unpunctuated_multidoc_and
     spans = extract_answer_spans("Fact", many_docs)
     assert len(spans) == 5
     assert [doc_id for doc_id, _ in spans] == [f"doc-{i}" for i in range(5)]
-
