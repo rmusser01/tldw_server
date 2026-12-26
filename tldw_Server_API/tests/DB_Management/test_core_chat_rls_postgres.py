@@ -77,6 +77,11 @@ def seeded(request: pytest.FixtureRequest) -> Iterator[_Fixture]:
             "CREATE TABLE conversations (id TEXT PRIMARY KEY, client_id TEXT NOT NULL)"
         )
         cur.execute(
+            "CREATE TABLE conversation_clusters (client_id TEXT NOT NULL, "
+            "cluster_id TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, "
+            "PRIMARY KEY (client_id, cluster_id))"
+        )
+        cur.execute(
             "CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL "
             "REFERENCES conversations(id), client_id TEXT NOT NULL)"
         )
@@ -86,11 +91,14 @@ def seeded(request: pytest.FixtureRequest) -> Iterator[_Fixture]:
         )
         cur.execute("INSERT INTO conversations VALUES ('c-alice','alice'),('c-bob','bob')")
         cur.execute(
+            "INSERT INTO conversation_clusters VALUES ('alice','unclustered',1),('bob','unclustered',2)"
+        )
+        cur.execute(
             "INSERT INTO messages VALUES ('m-alice','c-alice','alice'),"
             "('m-bob','c-bob','bob')"
         )
         for statement in build_core_chat_rls_sql():
-            if any(t in statement for t in ("conversations", "messages", "sync_log")):
+            if any(t in statement for t in ("conversations", "conversation_clusters", "messages", "sync_log")):
                 cur.execute(statement)
         cur.execute(
             f"CREATE ROLE {role} LOGIN PASSWORD '{ROLE_PASSWORD}' "
@@ -98,7 +106,7 @@ def seeded(request: pytest.FixtureRequest) -> Iterator[_Fixture]:
         )
         cur.execute(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
         cur.execute(
-            f"GRANT SELECT, INSERT ON conversations, messages, sync_log TO {role}"
+            f"GRANT SELECT, INSERT, UPDATE ON conversations, conversation_clusters, messages, sync_log TO {role}"
         )
         cur.execute(f"GRANT USAGE, SELECT ON SEQUENCE sync_log_change_id_seq TO {role}")
 
@@ -166,3 +174,17 @@ def test_sync_log_rows_written_by_triggers_still_pass_the_check(
 
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             cur.execute("INSERT INTO sync_log (entity, client_id) VALUES ('messages','bob')")
+
+
+def test_conversation_clusters_are_isolated_per_tenant(seeded: _Fixture) -> None:
+    """Tenant A cannot read, update, or insert into Tenant B's conversation_clusters rows (#5189)."""
+    with seeded.connect_as("alice") as conn, conn.cursor() as cur:
+        cur.execute("SELECT client_id, cluster_id, size FROM conversation_clusters")
+        assert cur.fetchall() == [("alice", "unclustered", 1)]
+        cur.execute("UPDATE conversation_clusters SET size = 0")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            cur.execute("INSERT INTO conversation_clusters VALUES ('bob','topic-x',1)")
+
+    with seeded.connect_as("bob") as conn, conn.cursor() as cur:
+        cur.execute("SELECT client_id, cluster_id, size FROM conversation_clusters")
+        assert cur.fetchall() == [("bob", "unclustered", 2)]

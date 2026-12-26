@@ -1455,8 +1455,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 104  # Index Sync projections after the Chat catalog upgrade
-    _POSTGRES_SCHEMA_VERSION = 110
+    _CURRENT_SCHEMA_VERSION = 105  # Tenant-scope conversation_clusters by client_id
+    _POSTGRES_SCHEMA_VERSION = 111
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401 -- publish the split schema constants on the legacy database interface
@@ -4841,35 +4841,20 @@ class CharactersRAGDB:
         title: str | None = None,
         centroid: str | None = None,
         size: int = 0,
+        client_id: str | None = None,
+        preserve_existing_metadata: bool = False,
+        conn: Any | None = None,
     ) -> bool:
-        """Insert or update a conversation cluster metadata row."""
-        now = self._get_current_utc_timestamp_iso()
-        try:
-            if self.backend_type == BackendType.SQLITE:
-                query = (
-                    "INSERT INTO conversation_clusters "
-                    "(cluster_id, title, centroid, size, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(cluster_id) DO UPDATE SET "
-                    "title = excluded.title, centroid = excluded.centroid, size = excluded.size, "
-                    "updated_at = excluded.updated_at"
-                )
-                self.execute_query(query, (cluster_id, title, centroid, int(size), now, now), commit=True)
-                return True
-
-            query = (
-                "INSERT INTO conversation_clusters "
-                "(cluster_id, title, centroid, size, created_at, updated_at) "
-                "VALUES (%s, %s, %s, %s, NOW(), NOW()) "
-                "ON CONFLICT (cluster_id) DO UPDATE SET "
-                "title = EXCLUDED.title, centroid = EXCLUDED.centroid, size = EXCLUDED.size, "
-                "updated_at = NOW()"
-            )
-            self.backend.execute(query, (cluster_id, title, centroid, int(size)))
-            return True
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error("Failed to upsert conversation cluster {}: {}", cluster_id, exc)
-            return False
+        """Insert or update a tenant-scoped conversation cluster metadata row."""
+        return self.conversation_store.upsert_conversation_cluster(
+            cluster_id,
+            title=title,
+            centroid=centroid,
+            size=size,
+            client_id=client_id,
+            preserve_existing_metadata=preserve_existing_metadata,
+            conn=conn,
+        )
 
     # Conversation CRUD/search methods are delegated to ConversationStore at module bottom.
 

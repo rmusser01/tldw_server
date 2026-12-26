@@ -158,11 +158,12 @@ def test_membership_query_counts_only_live_global_conversations_for_the_client(e
     db.workspace_store.upsert_workspace("test-space", "Workspace")
     _conversation(db, cluster_id="shared", scope_type="workspace", workspace_id="test-space")
     db.upsert_conversation_cluster("empty", title="Empty", size=1)
+    db.upsert_conversation_cluster("other_empty", title="Other Empty", size=1, client_id="other")
 
     assert db.conversation_store.global_cluster_sizes() == {"shared": 1, "empty": 0}  # nosec B101
     assert db.conversation_store.global_cluster_sizes(client_id="other") == {  # nosec B101
         "shared": 1,
-        "empty": 0,
+        "other_empty": 0,
         "elsewhere": 1,
     }
 
@@ -177,7 +178,7 @@ def test_last_member_leaves_before_next_discovery(enrichment_db: CharactersRAGDB
     db.upsert_conversation_cluster(previous, title="Custom title", centroid="kept", size=1)
     other = enrichment._cluster_id_for_label("Other")
     _conversation(db, cluster_id=other, client_id="other")
-    db.upsert_conversation_cluster(other, title="Other", size=1)
+    db.upsert_conversation_cluster(other, title="Other", size=1, client_id="other")
     if opt_out:
         _edit(db, cid, cluster_id=enrichment.CLUSTER_ID_OPT_OUT)
     else:
@@ -187,5 +188,136 @@ def test_last_member_leaves_before_next_discovery(enrichment_db: CharactersRAGDB
     assert cluster["size"] == 0
     assert cluster["title"] == "Custom title"
     assert cluster["centroid"] == "kept"
-    assert db.get_conversation_cluster(other)["size"] == 1
+    assert db.get_conversation_cluster(other, client_id="other")["size"] == 1
     assert enrichment.cluster_conversations_for_user(db).clusters_written == int(not opt_out)
+
+
+def test_cluster_metadata_isolation_and_concurrent_topic_preservation(
+    enrichment_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Clustering isolates shared cluster IDs per client, preserves custom metadata and concurrent topic edits, and ignores workspace conversations (#5189)."""
+    db = enrichment_db
+    # Tenant isolation on identical cluster_id ("topic-billing-..." and "unclustered")
+    c_main = _conversation(db, topic_label="Billing")
+    _conversation(db, topic_label="Billing", client_id="other")
+    _conversation(db, topic_label="Billing", client_id="other")
+    enrichment.cluster_conversations_for_user(db)
+    enrichment.cluster_conversations_for_user(db, client_id="other")
+    billing = enrichment._cluster_id_for_label("Billing")
+    assert db.get_conversation_cluster(billing)["size"] == 1
+    assert db.get_conversation_cluster(billing, client_id="other")["size"] == 2
+
+    # Custom title & centroid preserved across live cluster reruns
+    db.upsert_conversation_cluster(billing, title="Custom Billing", centroid="vec-1", size=1)
+    enrichment.cluster_conversations_for_user(db)
+    refreshed = db.get_conversation_cluster(billing)
+    assert refreshed["title"] == "Custom Billing"
+    assert refreshed["centroid"] == "vec-1"
+    assert refreshed["size"] == 1
+
+    # Workspace conversation sharing the same cluster_id must not block retiring empty global cluster
+    db.workspace_store.upsert_workspace("ws-cluster-scope", "WS")
+    _conversation(db, cluster_id=billing, scope_type="workspace", workspace_id="ws-cluster-scope")
+    _edit(db, c_main, cluster_id=enrichment.CLUSTER_ID_OPT_OUT)
+    enrichment.cluster_conversations_for_user(db)
+    assert db.get_conversation_cluster(billing)["size"] == 0
+    # Other client's identical cluster_id must remain untouched
+    assert db.get_conversation_cluster(billing, client_id="other")["size"] == 2
+
+    # Concurrent topic_label change between discovery and batched UPDATE must not be overwritten
+    c_race = _conversation(db, topic_label="Support")
+    search = db.search_conversations
+
+    def _discover_with_topic_edit(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = search(*args, **kwargs)
+        monkeypatch.setattr(db, "search_conversations", search)
+        _edit(db, c_race, topic_label="Legal", topic_label_source="manual")
+        return rows
+
+    monkeypatch.setattr(db, "search_conversations", _discover_with_topic_edit)
+    enrichment.cluster_conversations_for_user(db)
+    # Must NOT have been assigned to stale "Support" cluster
+    assert db.get_conversation_by_id(c_race)["cluster_id"] != enrichment._cluster_id_for_label("Support")
+
+
+def test_clustering_handles_whitespace_variants_and_large_batches(enrichment_db: CharactersRAGDB) -> None:
+    """Multi-space/tab-padded topic labels and >500-row batches cluster cleanly within SQLite param limits (#5189)."""
+    db = enrichment_db
+    c_single = _conversation(db, topic_label="Billing Issues")
+    c_double = _conversation(db, topic_label="Billing  Issues")
+    c_tabbed = _conversation(db, topic_label="\tBilling Issues\n")
+    c_blank_tab = _conversation(db, topic_label="\t\n")
+    expected_billing = enrichment._cluster_id_for_label("Billing Issues")
+
+    enrichment.cluster_conversations_for_user(db)
+    for cid in (c_single, c_double, c_tabbed):
+        assert db.get_conversation_by_id(cid)["cluster_id"] == expected_billing
+    assert db.get_conversation_by_id(c_blank_tab)["cluster_id"] == enrichment.CLUSTER_ID_UNCLUSTERED
+    assert db.get_conversation_cluster(expected_billing)["size"] == 3
+
+    # Exercise >500 rows with expected_cluster_ids (default allow_opt_out=True) to stay well under SQLite's 999-param cap.
+    bulk_ids = [_conversation(db, topic_label="BulkTopic", cluster_id=f"prior-{i % 250}") for i in range(520)]
+    bulk_cluster = enrichment._cluster_id_for_label("BulkTopic")
+    result = enrichment.cluster_conversations_for_user(db)
+    assert result.updated_conversations >= 520
+    assert db.get_conversation_cluster(bulk_cluster)["size"] == 520
+    assert db.get_conversation_by_id(bulk_ids[-1])["cluster_id"] == bulk_cluster
+
+
+def test_sqlite_v104_to_v105_migration_splits_clusters_per_client(tmp_path: Path) -> None:
+    """Upgrading a v104 SQLite ChaCha DB splits legacy conversation_clusters by client_id and zeroes orphan sizes (#5189)."""
+    import sqlite3
+
+    db_path = tmp_path / "legacy_v104.db"
+    db = CharactersRAGDB(db_path, client_id="alice")
+    c_alice = _conversation(db, cluster_id="shared-c", client_id="alice")
+    c_bob1 = _conversation(db, cluster_id="shared-c", client_id="bob")
+    c_bob2 = _conversation(db, cluster_id="shared-c", client_id="bob")
+    c_deleted = _conversation(db, cluster_id="shared-c", client_id="alice")
+    db.soft_delete_conversation(c_deleted, db.get_conversation_by_id(c_deleted)["version"])
+    db.workspace_store.upsert_workspace("ws-mig", "WS")
+    _conversation(db, cluster_id="shared-c", client_id="alice", scope_type="workspace", workspace_id="ws-mig")
+    schema_name = db._SCHEMA_NAME
+    db.close_all_connections()
+
+    # Roll back conversation_clusters to the v104 single-column PK schema and set version=104.
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("DROP TABLE conversation_clusters")
+        conn.execute(
+            """
+            CREATE TABLE conversation_clusters(
+              cluster_id TEXT PRIMARY KEY,
+              title TEXT,
+              centroid TEXT,
+              size INTEGER NOT NULL DEFAULT 0,
+              created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO conversation_clusters (cluster_id, title, centroid, size) VALUES (?, ?, ?, ?)",
+            ("shared-c", "Shared Title", "c-vec", 99),
+        )
+        conn.execute(
+            "INSERT INTO conversation_clusters (cluster_id, title, centroid, size) VALUES (?, ?, ?, ?)",
+            ("orphan-c", "Orphan Title", "o-vec", 7),
+        )
+        conn.execute("UPDATE db_schema_version SET version = 104 WHERE schema_name = ?", (schema_name,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    upgraded = CharactersRAGDB(db_path, client_id="alice")
+    try:
+        alice_cluster = upgraded.get_conversation_cluster("shared-c", client_id="alice")
+        bob_cluster = upgraded.get_conversation_cluster("shared-c", client_id="bob")
+        orphan_cluster = upgraded.get_conversation_cluster("orphan-c", client_id="alice")
+        assert alice_cluster is not None and alice_cluster["size"] == 1 and alice_cluster["title"] == "Shared Title"
+        assert bob_cluster is not None and bob_cluster["size"] == 2 and bob_cluster["centroid"] == "c-vec"
+        assert orphan_cluster is not None and orphan_cluster["size"] == 0 and orphan_cluster["title"] == "Orphan Title"
+        assert c_alice and c_bob1 and c_bob2
+    finally:
+        upgraded.close_all_connections()
