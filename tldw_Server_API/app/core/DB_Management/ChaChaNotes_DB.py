@@ -927,16 +927,13 @@ class CharactersRAGDB:
 
         get_character_card_by_id = _store_signature(CharacterStore.get_character_card_by_id)
 
-        count_conversations_grouped = _store_signature(ConversationStore.count_conversations_grouped)
         get_conversation_settings = _store_signature(ConversationStore.get_conversation_settings)
         get_conversations_for_character = _store_signature(ConversationStore.get_conversations_for_character)
         search_conversations_by_title = _store_signature(ConversationStore.search_conversations_by_title)
         search_conversations_page = _store_signature(ConversationStore.search_conversations_page)
         upsert_conversation_settings = _store_signature(ConversationStore.upsert_conversation_settings)
 
-        count_conversation_keyword_links_for_ids = _store_signature(KeywordStore.count_conversation_keyword_links_for_ids)
         get_keywords_for_conversations = _store_signature(KeywordStore.get_keywords_for_conversations)
-        list_conversation_keyword_links_for_ids = _store_signature(KeywordStore.list_conversation_keyword_links_for_ids)
 
         confirm_legacy_history_projection = _store_signature(MessageStore.confirm_legacy_history_projection)
         count_messages_for_conversation = _store_signature(MessageStore.count_messages_for_conversation)
@@ -12240,7 +12237,6 @@ for _conversation_store_method in (
     "_ensure_conversation_settings_table",
     "upsert_conversation_settings",
     "get_conversation_settings",
-    "get_conversation_settings_for_ids",
     "_normalize_conversation_state",
     "_normalize_conversation_character_scope",
     "_conversation_character_scope_clause",
@@ -12258,7 +12254,6 @@ for _conversation_store_method in (
     "get_conversations_for_character",
     "count_conversations_for_user",
     "count_conversations_for_user_by_character",
-    "count_conversations_grouped",
     "get_conversations_for_user",
     "get_conversations_for_user_and_character",
     "get_conversation_cluster",
@@ -12484,8 +12479,6 @@ for _keyword_store_method in (
     "get_keywords_for_conversations",
     "count_conversation_keyword_links",
     "list_conversation_keyword_links",
-    "list_conversation_keyword_links_for_ids",
-    "count_conversation_keyword_links_for_ids",
     "get_conversations_for_keyword",
     "link_collection_to_keyword",
     "unlink_collection_from_keyword",
