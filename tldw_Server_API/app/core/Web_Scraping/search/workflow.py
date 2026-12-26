@@ -9,7 +9,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Generator
+from collections.abc import Callable
 from typing import Any, TypedDict
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
@@ -25,6 +25,12 @@ from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
 from tldw_Server_API.app.core.Web_Scraping.search.dispatch import perform_websearch, process_web_search_results
+from tldw_Server_API.app.core.Web_Scraping.search.llm_helpers import (
+    build_messages as _build_messages,
+)
+from tldw_Server_API.app.core.Web_Scraping.search.llm_helpers import (
+    make_summarizer,
+)
 from tldw_Server_API.app.core.Web_Scraping.search.registry import SEARCH_ENGINE_REGISTRY, normalize_search_engine_name
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
@@ -162,46 +168,7 @@ def _build_result_fallback_content(result: dict[str, Any]) -> str:
     _append("URL", result.get("url"))
     return "\n".join(parts).strip()
 
-def summarize(
-    input_data: str,
-    custom_prompt_arg: str | None = None,
-    api_name: str | None = None,
-    api_key: str | None = None,
-    temp: float = 0.7,
-    system_message: str | None = None,
-    streaming: bool = False,
-    **extra_kwargs: Any,
-) -> str | Generator[str, None, None]:
-    """
-    Backwards-compatible summarization helper to keep monkeypatch-based tests working.
-
-    All parameters map directly onto :func:`analyze`.
-    """
-    extra_kwargs.pop("llm_surface", None)  # R10: no caller-supplied mapping names its surface
-    return analyze(
-        input_data=input_data,
-        custom_prompt_arg=custom_prompt_arg,
-        api_name=api_name,
-        api_key=api_key,
-        temp=temp,
-        system_message=system_message,
-        streaming=streaming,
-        **extra_kwargs,
-        llm_surface="web.search",
-    )
-
-
-def _build_messages(
-    *,
-    system_prompt: str | None,
-    user_prompt: str | None,
-) -> list[dict[str, str]]:
-    messages: list[dict[str, str]] = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    if user_prompt:
-        messages.append({"role": "user", "content": user_prompt})
-    return messages
+summarize = make_summarizer(lambda: analyze)
 
 
 def _call_adapter_text(
@@ -409,7 +376,7 @@ def generate_and_search(question: str, search_params: dict) -> dict:
         # Add a small random delay between sub-queries to avoid rate limiting
         # Skip delay for the very first query
         if idx > 0:
-            sleep_time = random.uniform(1, 1.5)
+            sleep_time = random.uniform(1, 1.5)  # nosec B311 - subquery delay jitter only
             time.sleep(sleep_time)
         call_search_params = search_params
         if (
