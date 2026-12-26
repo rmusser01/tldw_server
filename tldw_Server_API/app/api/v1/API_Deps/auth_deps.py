@@ -2,6 +2,7 @@
 # Description: FastAPI dependency injection for authentication services
 #
 import asyncio
+import collections.abc
 import inspect
 import math
 import os
@@ -14,6 +15,7 @@ from typing import Annotated, Any, Callable, Optional
 
 #
 # 3rd-party imports
+from cachetools import TLRUCache  # type: ignore[import-untyped]  # cachetools 5 and 6 lack bundled types.
 from fastapi import Depends, Header, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from loguru import logger
@@ -127,16 +129,29 @@ _AUTH_DEPS_RG_DIAGNOSTICS_ONLY_LOGGED: set[str] = set()
 
 @dataclass(slots=True)
 class _FallbackRateBucket:
+    """Token bucket retained until both fully replenished and idle for one window."""
+
     tokens: float
     last_refill: float
     limit: int
     burst: int
     window_seconds: float
 
+    @property
+    def expires_at(self) -> float:
+        """A burst above the window allowance may take several windows to refill."""
+        refill_rate = self.limit / self.window_seconds
+        seconds_to_full = max(0.0, self.burst - self.tokens) / refill_rate
+        return self.last_refill + max(self.window_seconds, seconds_to_full)
 
-_AUTH_DEPS_FALLBACK_RATE_WINDOWS: dict[
-    tuple[str, str], _FallbackRateBucket
-] = {}
+
+# Deadline ordering handles different refill rates. Admission below enforces capacity
+# explicitly so a new caller can never evict an active bucket.
+_AUTH_DEPS_FALLBACK_RATE_WINDOWS: collections.abc.MutableMapping[tuple[str, str], _FallbackRateBucket] = TLRUCache(
+    maxsize=math.inf,
+    ttu=lambda _key, bucket, _now: bucket.expires_at,
+    timer=lambda: time.monotonic(),
+)
 # Bound process-local fallback state without evicting active quota buckets.
 _AUTH_DEPS_FALLBACK_RATE_BUCKET_CAPACITY = 10_000
 _AUTH_DEPS_FALLBACK_RATE_WINDOWS_LOCK = threading.Lock()
@@ -834,7 +849,7 @@ def _build_auth_context_from_principal(
     principal: AuthPrincipal,
 ) -> AuthContext:
     try:
-        ip = request.client.host if request.client else None  # type: ignore[union-attr]
+        ip = request.client.host if request.client else None
     except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS:
         ip = None
     try:
@@ -1549,22 +1564,10 @@ def _consume_auth_deps_fallback_rate_token(
     safe_limit = int(limit)
     safe_burst = safe_limit if burst is None else int(burst)
     safe_window = max(1.0, float(window_seconds))
-    now = time.monotonic()
     key = (dependency, identifier)
 
     with _AUTH_DEPS_FALLBACK_RATE_WINDOWS_LOCK:
-        stale_keys = []
-        for candidate_key, candidate in _AUTH_DEPS_FALLBACK_RATE_WINDOWS.items():
-            refill_rate = candidate.limit / candidate.window_seconds
-            seconds_to_full = (
-                max(0.0, candidate.burst - candidate.tokens) / refill_rate
-            )
-            stale_after = max(candidate.window_seconds, seconds_to_full)
-            if now - candidate.last_refill >= stale_after:
-                stale_keys.append(candidate_key)
-        for stale_key in stale_keys:
-            _AUTH_DEPS_FALLBACK_RATE_WINDOWS.pop(stale_key, None)
-
+        now = time.monotonic()
         if safe_limit <= 0 or safe_burst <= 0:
             return False, int(math.ceil(safe_window))
 
@@ -1588,7 +1591,6 @@ def _consume_auth_deps_fallback_rate_token(
                 burst=safe_burst,
                 window_seconds=safe_window,
             )
-            _AUTH_DEPS_FALLBACK_RATE_WINDOWS[key] = bucket
         else:
             elapsed = max(0.0, now - bucket.last_refill)
             bucket.tokens = min(
@@ -1597,13 +1599,13 @@ def _consume_auth_deps_fallback_rate_token(
             )
             bucket.last_refill = now
 
-        if bucket.tokens < 1.0:
-            retry_after = math.ceil(
-                (1.0 - bucket.tokens) * safe_window / safe_limit
-            )
-            return False, retry_after
-
-        bucket.tokens -= 1.0
+        allowed = bucket.tokens >= 1.0
+        if allowed:
+            bucket.tokens -= 1.0
+        # A denial also advances last_refill and must refresh the idle deadline.
+        _AUTH_DEPS_FALLBACK_RATE_WINDOWS[key] = bucket
+        if not allowed:
+            return False, math.ceil((1.0 - bucket.tokens) * safe_window / safe_limit)
         return True, 0
 
 
