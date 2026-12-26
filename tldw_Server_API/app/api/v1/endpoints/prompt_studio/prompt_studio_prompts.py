@@ -59,10 +59,6 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_schemas import ExecuteProm
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
-from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import (
-    parse_stored_prompt_definition,
-    reject_recipe_runtime_values,
-)
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
     ConflictError,
     DatabaseError,
@@ -79,8 +75,13 @@ from tldw_Server_API.app.core.Prompt_Management.structured_prompts import (
     PromptDefinition,
     SingleTextRecipeDefinitionV2,
     StructuredPromptAssemblyError,
-    extract_legacy_prompt_variables,
     render_legacy_snapshot,
+)
+from tldw_Server_API.app.core.Prompt_Management.structured_prompts.authoring import (
+    coerce_structured_definition,
+    parse_stored_prompt_definition,
+    reject_recipe_runtime_values,
+    render_authored_snapshot,
 )
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts.single_text_renderer import (
     SingleTextRecipeRenderResult,
@@ -155,57 +156,10 @@ def _credential_http_exception(exc: ByokResolutionError) -> HTTPException:
     )
 
 
-def _render_definition_legacy_fields(
-    definition: PromptDefinition | SingleTextRecipeDefinitionV2,
-) -> tuple[str, str]:
-    if isinstance(definition, SingleTextRecipeDefinitionV2):
-        legacy = render_single_text_recipe_template(definition).legacy
-        return legacy.system_prompt, legacy.user_prompt
-    messages = [
-        {"role": block.role, "content": block.content}
-        for block in sorted(definition.blocks, key=lambda item: item.order)
-        if block.enabled
-    ]
-    legacy = render_legacy_snapshot(messages, definition)
-    return legacy.system_prompt, legacy.user_prompt
-
-
 def _coerce_security_config(security_config: SecurityConfig | Any) -> SecurityConfig:
     if isinstance(security_config, SecurityConfig):
         return security_config
     return get_security_config()
-
-
-def _coerce_structured_definition(
-    *,
-    prompt_schema_version: int | None,
-    prompt_definition_payload: dict[str, Any] | None,
-) -> tuple[PromptDefinition | SingleTextRecipeDefinitionV2, int]:
-    if prompt_schema_version is None:
-        raise InputError("Structured prompts require prompt_schema_version.")
-    if not isinstance(prompt_definition_payload, dict):
-        raise InputError("Structured prompts require prompt_definition.")
-    try:
-        definition = parse_stored_prompt_definition(
-            prompt_definition_payload,
-            schema_version=prompt_schema_version,
-        )
-    except ValueError as exc:
-        raise InputError(
-            str(exc),
-            safe_message=(
-                "Invalid structured prompt definition. Check schema version, "
-                "block roles, and declared template variables."
-            ),
-        ) from exc
-
-    definition_schema_version = int(definition.schema_version)
-    if int(prompt_schema_version) != definition_schema_version:
-        raise InputError(
-            "prompt_schema_version must match prompt_definition.schema_version."
-        )
-
-    return definition, definition_schema_version
 
 
 def _validate_prompt_lengths(
@@ -328,11 +282,14 @@ def _validate_prompt_content(
     validation_definition = definition.model_copy(
         update={"variables": [variable.model_copy(update={"required": False}) for variable in definition.variables]}
     )
-    assembly = _structured_prompts.assemble_prompt_definition(
-        validation_definition,
-        _validation_variables(validation_definition),
-        extras=extras,
-    )
+    try:
+        assembly = _structured_prompts.assemble_prompt_definition(
+            validation_definition,
+            _validation_variables(validation_definition),
+            extras=extras,
+        )
+    except StructuredPromptAssemblyError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
     messages = assembly.messages
     legacy = assembly.legacy
     if signature is not None:
@@ -359,11 +316,17 @@ def _coerce_preview_definition(
     user_prompt: str | None,
 ) -> tuple[PromptDefinition | SingleTextRecipeDefinitionV2, str, int | None]:
     if prompt_format == "structured":
-        definition, definition_schema_version = _coerce_structured_definition(
-            prompt_schema_version=prompt_schema_version,
-            prompt_definition_payload=prompt_definition_payload,
-        )
-        return definition, "structured", definition_schema_version
+        try:
+            definition = coerce_structured_definition(prompt_definition_payload, schema_version=prompt_schema_version)
+        except ValueError as exc:
+            guidance = None
+            if prompt_schema_version is not None and isinstance(prompt_definition_payload, dict):
+                guidance = (
+                    "Invalid structured prompt definition. Check schema version, "
+                    "block roles, and declared template variables."
+                )
+            raise InputError(str(exc), safe_message=guidance) from exc
+        return definition, "structured", definition.schema_version
 
     definition = _structured_prompts.convert_legacy_prompt_to_definition(
         system_prompt=system_prompt,
@@ -984,15 +947,15 @@ async def convert_prompt(
         system_prompt=payload.system_prompt,
         user_prompt=payload.user_prompt,
     )
-    legacy_system_prompt, legacy_user_prompt = _render_definition_legacy_fields(definition)
+    issues = _structured_prompts.validate_prompt_definition(definition)
+    if issues:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=issues[0].message)
+    snapshot = render_authored_snapshot(definition)
     response = StructuredPromptConvertResponse(
         prompt_definition=definition.model_dump(),
-        extracted_variables=extract_legacy_prompt_variables(
-            payload.system_prompt,
-            payload.user_prompt,
-        ),
-        legacy_system_prompt=legacy_system_prompt,
-        legacy_user_prompt=legacy_user_prompt,
+        extracted_variables=[item.name for item in definition.variables],
+        legacy_system_prompt=snapshot.system_prompt,
+        legacy_user_prompt=snapshot.user_prompt,
     )
     return StandardResponse(success=True, data=response)
 

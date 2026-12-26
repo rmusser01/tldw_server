@@ -14,8 +14,10 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     get_prompt_studio_user,
     get_security_config,
 )
+from tldw_Server_API.app.api.v1.endpoints import prompts
 from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_prompts
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import SecurityConfig
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import InputError, PromptsDatabase
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
 
 pytestmark = pytest.mark.integration
@@ -445,3 +447,143 @@ def test_prompt_studio_route_logs_never_include_prompt_authored_content(
     expected_status = (201 if operation == "create" else 200) if valid else 400
     assert response.status_code == expected_status
     assert marker not in "\n".join(captured)
+
+
+@pytest.fixture
+def library_client(tmp_path) -> Iterator[TestClient]:
+    app = FastAPI()
+    app.include_router(prompts.router, prefix="/api/v1/prompts")
+    database = PromptsDatabase(tmp_path / "library.db", client_id="library-test")
+    app.dependency_overrides[prompts.verify_prompts_user] = lambda: True
+    app.dependency_overrides[prompts.get_prompts_db_for_user] = lambda: database
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        database.close_connection()
+
+
+def test_template_variables_only_extract_ordered_double_brace_names(library_client):
+    response = library_client.post(
+        "/api/v1/prompts/templates/variables",
+        json={"template": "<angle> {{ z }} $dollar {{a}} {single} {{z}} {{ 9_b }}"},
+    )
+    assert response.raise_for_status().json()["variables"] == ["z", "a", "9_b"]
+
+
+def _authored_definition(separator: str) -> dict:
+    return {
+        **_v1_definition(),
+        "variables": [{"name": " topic ", "required": True}],
+        "blocks": [
+            {"id": "a", "name": "First", "role": "assistant", "content": "A", "order": 2},
+            {"id": "b", "name": "Second", "role": "system", "content": "B", "order": 2},
+            {"id": "c", "name": "Before", "role": "system", "content": "C", "order": 1},
+            {"id": "d", "name": "Off", "role": "user", "content": "Off", "order": 1, "enabled": False},
+            {"id": "e", "name": "Task", "role": "developer", "content": "{{topic}}", "order": 3, "is_template": True},
+        ],
+        "assembly_config": {
+            "legacy_system_roles": ["system", "assistant"],
+            "legacy_user_roles": ["user", "developer"],
+            "block_separator": separator,
+        },
+    }
+
+
+def test_authored_snapshots_match_across_create_and_update(route_client, library_client):
+    studio, db, project_id = route_client
+    library_url = "/api/v1/prompts"
+    studio_url = "/api/v1/prompt-studio/prompts"
+    fields = {"prompt_format": "structured", "prompt_schema_version": 1, "prompt_definition": _authored_definition("|")}
+    created = library_client.post(library_url, json={"name": "Library", **fields}).raise_for_status().json()
+    saved = studio.post(f"{studio_url}/create", json={"name": "Studio", "project_id": project_id, **fields})
+    studio_record = saved.raise_for_status().json()["data"]
+    direct = db.create_prompt(project_id=project_id, name="Direct", **fields)
+    for record in (created, studio_record, direct):
+        assert (record["system_prompt"], record["user_prompt"]) == ("C|A|B", "{{topic}}")
+        assert record["prompt_definition"]["variables"][0]["name"] == "topic"
+
+    preview = library_client.post(f"{library_url}/preview", json={**fields, "variables": {"topic": "FTS"}})
+    assert preview.raise_for_status().json()["legacy_user_prompt"] == "FTS"
+
+    revision = {"prompt_definition": _authored_definition(" / ")}
+    library_update = library_client.put(f"{library_url}/{created['id']}", json={"name": "Library", **revision})
+    studio_update = studio.put(
+        f"{studio_url}/update/{studio_record['id']}", json={"change_description": "New separator", **revision}
+    )
+    direct_update = db.create_prompt_version(direct["id"], change_description="New separator", **revision)
+    for record in (
+        library_update.raise_for_status().json(),
+        studio_update.raise_for_status().json()["data"],
+        direct_update,
+    ):
+        assert (record["system_prompt"], record["user_prompt"]) == ("C / A / B", "{{topic}}")
+
+
+@pytest.mark.parametrize(
+    ("case", "detail"),
+    [
+        ("field", "Invalid prompt_definition"),
+        ("version", "must match prompt_definition.schema_version"),
+        ("reference", "Unknown variable reference"),
+        ("name", "Invalid prompt_definition"),
+    ],
+)
+def test_invalid_v1_writes_keep_surface_errors(route_client, library_client, case, detail):
+    studio, db, project_id = route_client
+    definition = _authored_definition("|")
+    if case == "field":
+        definition["blocks"][0].pop("order")
+    elif case == "reference":
+        definition["variables"] = []
+    elif case == "name":
+        definition["variables"][0]["name"] = "bad-name"
+        definition["blocks"][-1]["content"] = "{{bad-name}}"
+    payload = {
+        "name": "Invalid",
+        "prompt_format": "structured",
+        "prompt_schema_version": 2 if case == "version" else 1,
+        "prompt_definition": definition,
+    }
+    library_error = library_client.post("/api/v1/prompts", json=payload)
+    assert library_error.status_code == 400
+    assert detail in library_error.json()["detail"]
+    studio_error = studio.post("/api/v1/prompt-studio/prompts/create", json={"project_id": project_id, **payload})
+    assert studio_error.status_code == 400
+    assert studio_error.json()["detail"] == "Invalid input."
+    with pytest.raises(InputError) as caught:
+        db.create_prompt(project_id=project_id, **payload)
+    assert detail in str(caught.value)
+
+
+@pytest.mark.parametrize("surface", ["library", "studio"])
+def test_conversion_rejects_unrenderable_legacy_reference(route_client, library_client, surface):
+    studio, _db, project_id = route_client
+    payload = {"system_prompt": "{topic}", "user_prompt": "Summarize {{topic.name}}"}
+    if surface == "library":
+        response = library_client.post("/api/v1/prompts/convert", json=payload)
+    else:
+        response = studio.post("/api/v1/prompt-studio/prompts/convert", json={"project_id": project_id, **payload})
+
+    assert response.status_code == 400
+    assert "{{name}}" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_studio_legacy_invalid_reference_returns_input_error_before_write(route_client, operation):
+    studio, db, project_id = route_client
+    base_url = "/api/v1/prompt-studio/prompts"
+    payload = {"user_prompt": "Summarize {{topic.name}}"}
+    if operation == "create":
+        before = _mutation_state(db)
+        response = studio.post(f"{base_url}/create", json={"project_id": project_id, "name": "New", **payload})
+    else:
+        prompt = db.create_prompt(project_id=project_id, name="Existing", system_prompt="Explain {topic}")
+        before = _mutation_state(db)
+        response = studio.put(
+            f"{base_url}/update/{prompt['id']}", json={"change_description": "Change user prompt", **payload}
+        )
+
+    assert response.status_code == 400
+    assert "{{name}}" in response.json()["detail"]
+    assert _mutation_state(db) == before
