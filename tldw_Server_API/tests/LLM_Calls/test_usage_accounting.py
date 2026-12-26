@@ -830,3 +830,14 @@ async def test_eager_stream_close_that_never_returns_is_bounded() -> None:
         assert time.monotonic() - started < 0.5  # nosec B101
     finally:
         release.set()
+
+
+def test_provider_recorder_treats_nested_input_details_as_already_totaled():
+    usage = {
+        "input_tokens": 180,
+        "input_tokens_details": {"cached_tokens": 70, "cache_creation_tokens": 10},
+        "cache_read_input_tokens": 70,
+        "cache_creation_input_tokens": 10,
+        "output_tokens": 25,
+    }
+    assert usage_accounting._usage_tokens(usage) == (180, 25)
