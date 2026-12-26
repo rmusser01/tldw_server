@@ -155,13 +155,13 @@ async def test_non_json_body_skips_model_enforcement_sqlite(tmp_path, fresh_serv
     from tldw_Server_API.app.core.config import settings as app_settings
     app_settings['CSRF_ENABLED'] = False
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(app) as client:
         r = client.post(
             "/api/v1/chat/completions",
             headers={"X-API-KEY": vkey, "Content-Type": "text/plain"},
             data="hello",
         )
-        assert r.status_code not in (403, 402), r.text
+        assert r.status_code < 500 and r.status_code not in (403, 402), r.text
 
 
 @pytest.mark.asyncio
@@ -201,10 +201,10 @@ async def test_invalid_json_body_skips_model_enforcement_sqlite(tmp_path, fresh_
     from tldw_Server_API.app.core.config import settings as app_settings
     app_settings['CSRF_ENABLED'] = False
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(app) as client:
         r = client.post(
             "/api/v1/chat/completions",
             headers={"X-API-KEY": vkey, "Content-Type": "application/json"},
             data="this is not json",
         )
-        assert r.status_code not in (403, 402), r.text
+        assert r.status_code < 500 and r.status_code not in (403, 402), r.text

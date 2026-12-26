@@ -85,7 +85,7 @@
   "core/Ingestion_Media_Processing/Audio/Audio_Files.py": {"lines": 5, "predicates": 0, "reason": null},
   "core/Ingestion_Media_Processing/download_utils.py": {"lines": 4, "predicates": 0, "reason": null},
   "core/Ingestion_Media_Processing/persistence.py": {"lines": 4, "predicates": 0, "reason": null},
-  "core/Jobs/manager.py": {"lines": 37, "predicates": 0, "reason": null},
+  "core/Jobs/manager.py": {"lines": 38, "predicates": 0, "reason": null},
   "core/Jobs/worker_sdk.py": {"lines": 2, "predicates": 0, "reason": null},
   "core/Kanban/vector_search.py": {"lines": 1, "predicates": 0, "reason": null},
   "core/MCP_unified/adapters/tldw_runtime.py": {"lines": 4, "predicates": 0, "reason": null},

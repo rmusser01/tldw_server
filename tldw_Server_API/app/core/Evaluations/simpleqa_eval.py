@@ -206,6 +206,15 @@ EXPLANATION: [brief explanation]"""
             "insufficient information"
         ]
 
+        single_token_non_attempts = frozenset({
+            "unknown",
+            "n/a",
+            "na",
+            "none",
+            "unsure",
+            "idk",
+        })
+
         predicted_lower = (predicted or "").lower().strip()
         expected_lower = (expected or "").lower().strip()
 
@@ -220,8 +229,8 @@ EXPLANATION: [brief explanation]"""
         if not expected_lower:
             return 0.0, "incorrect"
 
-        # Check exact match (and normalized-number match) before any length heuristic so valid
-        # single-token answers like "1945" or "Tokyo" score as correct.
+        # Check exact match (and normalized-number match) before single-word non-attempt
+        # or substring heuristics so valid exact answers like "1945" or "Tokyo" score correct.
         if predicted_lower == expected_lower:
             return 1.0, "correct"
 
@@ -230,11 +239,26 @@ EXPLANATION: [brief explanation]"""
         if pred_norm == exp_norm:
             return 1.0, "correct"
 
-        # Check if expected answer appears as a whole-token span in prediction
-        if re.search(rf"(?<!\w){re.escape(expected_lower)}(?!\w)", predicted_lower):
+        # Check single-word non-attempts after exact match so literally-expected answers still pass.
+        if predicted_lower.strip(" .!?") in single_token_non_attempts:
+            return 0.0, "not_attempted"
+
+        # Check if expected answer appears as a whole-token span in prediction.
+        # When target contains digits, guard against matching inside formatted numbers
+        # such as "2,000" or "3.5" where ',' or '.' is not a word character.
+        def _whole_token_match(target: str, text: str) -> bool:
+            if not target:
+                return False
+            if any(ch.isdigit() for ch in target):
+                pattern = rf"(?<!\w)(?<!\d[.,])(?<!\.){re.escape(target)}(?!(?:\w|[.,]\d))"
+            else:
+                pattern = rf"(?<!\w){re.escape(target)}(?!\w)"
+            return bool(re.search(pattern, text))
+
+        if _whole_token_match(expected_lower, predicted_lower):
             return 1.0, "correct"
 
-        if exp_norm and re.search(rf"(?<!\w){re.escape(exp_norm)}(?!\w)", pred_norm):
+        if exp_norm and _whole_token_match(exp_norm, pred_norm):
             return 1.0, "correct"
 
         # For more complex cases, we'd need LLM grading
@@ -253,8 +277,8 @@ EXPLANATION: [brief explanation]"""
         for word, digit in number_map.items():
             text = re.sub(rf"\b{re.escape(word)}\b", digit, text)
 
-        # Remove commas from numbers
-        text = re.sub(r'(\d),(\d)', r'\1\2', text)
+        # Remove commas from numbers (lookarounds handle multi-comma numbers cleanly)
+        text = re.sub(r'(?<=\d),(?=\d)', '', text)
 
         return text
 

@@ -139,20 +139,6 @@ def _as_context_precision(metric: dict) -> tuple[str, dict]:
     }
 
 
-def _simple_tokens(text: str) -> list[str]:
-    """Lightweight tokenizer with basic stopword filtering for heuristics."""
-    if not isinstance(text, str):
-        text = str(text or "")
-    text = text.lower()
-    stop = {
-        "the", "is", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with",
-        "it", "this", "that", "as", "by", "at", "from", "are", "be"
-    }
-    cleaned = ''.join(ch if ch.isalnum() or ch.isspace() else ' ' for ch in text)
-    tokens = [tok for tok in cleaned.split() if tok and tok not in stop and len(tok) > 2]
-    return tokens
-
-
 # Alias metric keys are recorded alongside their canonical twins (pointing at the
 # same result dict) so the response stays OpenAI-style. They must not be scored as
 # independent metrics, or the aliased metric is weighted twice.

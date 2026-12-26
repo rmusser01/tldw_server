@@ -75,10 +75,11 @@ async def test_eval_runner_default_and_configured_max_tokens(monkeypatch, tmp_pa
         {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "length"}]},
         {"choices": [{"message": {"role": "assistant", "content": None}, "finish_reason": "length"}]},
         {"choices": [{"message": {"role": "assistant", "content": "<think>still thinking..."}, "finish_reason": "length"}]},
+        {"choices": [{"message": {"role": "assistant", "content": "<think>still thinking..."}, "finish_reason": "stop"}]},
         {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}]},
         {"choices": [{"message": {"role": "assistant", "content": None}, "finish_reason": "stop"}]},
     ],
-    ids=["len-empty", "len-null", "len-thinking", "stop-empty", "stop-null"],
+    ids=["len-empty", "len-null", "len-thinking", "stop-thinking", "stop-empty", "stop-null"],
 )
 async def test_eval_runner_truncated_or_empty_response_is_unscored(monkeypatch, tmp_path, eval_type, response_payload):
     route_gateway_adapters(monkeypatch, lambda _provider: SimpleNamespace(chat=lambda _r, timeout=None: response_payload))
@@ -105,6 +106,12 @@ async def test_eval_runner_strips_think_and_uses_word_boundaries(monkeypatch, tm
     assert res["details"]["prediction"] == "B"
     assert res["scores"] == {"accuracy": 0.0}
 
+    # Closing-only </think> (e.g. prompt-primed reasoning models) must take text AFTER last </think>
+    monkeypatch.setattr(eval_runner, "_call_adapter_text", lambda **_kw: "...A seems likely...</think>\nB")
+    res_close = await fn(_LABEL_SAMPLE, _LABEL_SPEC, {"config": {"api_name": "openai", "model": "m"}}, "s1b")
+    assert res_close["details"]["prediction"] == "B"
+    assert res_close["scores"] == {"accuracy": 0.0}
+
     # Structured JSON after <think>...</think>
     monkeypatch.setattr(eval_runner, "_call_adapter_text", lambda **_kw: '<think>reasoning</think>\n{"label": "A"}')
     res_json = await fn(
@@ -116,17 +123,46 @@ async def test_eval_runner_strips_think_and_uses_word_boundaries(monkeypatch, tm
     assert res_json["details"]["prediction"] == "A"
     assert res_json["scores"] == {"accuracy": 1.0}
 
-    # Unclosed <think> must NOT extract A from inside the reasoning block
+    # Unclosed <think> must be unscored (error, no scores/avg_score/passed), never silently 0.0
     monkeypatch.setattr(eval_runner, "_call_adapter_text", lambda **_kw: "<think>The answer is A")
     res_unclosed = await fn(_LABEL_SAMPLE, _LABEL_SPEC, {"config": {"api_name": "openai", "model": "m"}}, "s3")
-    assert res_unclosed.get("details", {}).get("prediction") is None
-    assert res_unclosed.get("scores", {}).get("accuracy", 0.0) == 0.0
+    assert "error" in res_unclosed
+    assert "scores" not in res_unclosed
+    assert "avg_score" not in res_unclosed
+    assert "passed" not in res_unclosed
 
     # Word boundary: "WAIT" contains "A", "NEITHER" contains "NEI" -> must NOT false-match
     monkeypatch.setattr(eval_runner, "_call_adapter_text", lambda **_kw: "WAIT NEITHER")
     res_wb = await fn(_LABEL_SAMPLE, _LABEL_SPEC, {"config": {"api_name": "openai", "model": "m"}}, "s4")
     assert res_wb["details"]["prediction"] is None
     assert res_wb["scores"] == {"accuracy": 0.0}
+
+
+@pytest.mark.parametrize(
+    ("text", "allowed", "expected"),
+    [
+        ("B. A careful reading...", ["A", "B", "NEI"], None),
+        ("The answer is B, not A.", ["A", "B", "NEI"], None),
+        ("NOT SUPPORTED; the evidence REFUTED it", ["SUPPORTED", "REFUTED", "NEI"], None),
+        ("NOT SUPPORTED; the evidence REFUTED it", ["NOT SUPPORTED", "SUPPORTED", "REFUTED"], None),
+        ("...A seems likely...</think>\nB", ["A", "B", "NEI"], "B"),
+        ("B.", ["A", "B", "NEI"], "B"),
+        ("Answer: B", ["A", "B", "NEI"], "B"),
+        ("UNSUPPORTED", ["SUPPORTED", "REFUTED", "NEI"], None),
+    ],
+    ids=[
+        "ambiguous-leading-b-with-a",
+        "ambiguous-b-not-a",
+        "ambiguous-not-supported-and-refuted",
+        "ambiguous-multi-word-and-refuted",
+        "closing-only-think-tag",
+        "exact-with-trailing-period",
+        "single-unique-label-with-prefix",
+        "unsupported-does-not-match-supported",
+    ],
+)
+def test_match_allowed_label_ambiguity_and_closing_think(text, allowed, expected):
+    assert eval_runner._match_allowed_label(text, allowed, structured=False) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -145,8 +181,25 @@ def test_simpleqa_anchored_substring_and_empty_expected_guard():
     ev = SimpleQAEvaluation()
     assert ev.score("not really", "Real") == (0.0, "incorrect")
     assert ev.score("The capital city is Tokyo.", "Tokyo") == (1.0, "correct")
+    assert ev.score("The answer is 1945.", "1945") == (1.0, "correct")
+    assert ev.score("In 1945, the war ended.", "1945") == (1.0, "correct")
     assert ev.score("any answer here", "") == (0.0, "incorrect")
     assert ev.score("any answer here", "   ") == (0.0, "incorrect")
+
+
+def test_simpleqa_number_boundaries_and_single_word_non_attempts():
+    ev = SimpleQAEvaluation()
+    # Commas and decimals inside numbers must NOT act as word boundaries
+    assert ev.score("2,000 people", "2") == (0.0, "incorrect")
+    assert ev.score("3.5 million", "3") == (0.0, "incorrect")
+    assert ev.score("3.5 million", "5") == (0.0, "incorrect")
+    # Single-word non-attempts score not_attempted when they don't match expected
+    assert ev.score("Unknown", "1945") == (0.0, "not_attempted")
+    assert ev.score("N/A", "Tokyo") == (0.0, "not_attempted")
+    assert ev.score("None", "1945") == (0.0, "not_attempted")
+    # Exact matches still win over single-word non-attempt checks
+    assert ev.score("None", "None") == (1.0, "correct")
+    assert ev.score("1945", "1945") == (1.0, "correct")
 
 
 def test_simpleqa_normalize_numbers_respects_word_boundaries():
@@ -285,6 +338,66 @@ async def test_unified_evaluation_service_qa3_forwards_max_tokens(monkeypatch, t
     assert res["results"]["accuracy"] == pytest.approx(1.0)
     assert len(captured) == 1
     assert captured[0]["kwargs"].get("max_tokens") == 320
+
+
+@pytest.mark.asyncio
+async def test_unified_evaluation_service_qa3_rejects_unsupported_substring_and_errors(monkeypatch, tmp_path):
+    import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
+
+    svc = UnifiedEvaluationService(db_path=str(tmp_path / "eval_qa3.db"), enable_webhooks=False)
+
+    # 1. "UNSUPPORTED" must NOT match "SUPPORTED" and must NOT default to "NEI"
+    monkeypatch.setattr(sgl, "analyze", lambda *_a, **_kw: "UNSUPPORTED")
+    res_unsupported = await svc.evaluate_qa3(
+        items=[
+            {"id": "1", "question": "Claim 1", "label": "SUPPORTED"},
+            {"id": "2", "question": "Claim 2", "label": "NEI"},
+        ],
+        generate_predictions=True,
+    )
+    rows = res_unsupported["results"]["results"]
+    assert rows[0]["pred"] is None
+    assert rows[1]["pred"] is None
+    assert res_unsupported["results"]["accuracy"] == pytest.approx(0.0)
+
+    # 2. Provider errors, empty replies, and unclosed <think> must go to error branch (NOT scored as NEI)
+    def _fail_analyze(*_a, **_kw):
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(sgl, "analyze", _fail_analyze)
+    res_err = await svc.evaluate_qa3(
+        items=[{"id": "1", "question": "Claim", "label": "NEI"}],
+        generate_predictions=True,
+    )
+    assert "error" in res_err["results"]["results"][0]
+    assert "pred" not in res_err["results"]["results"][0]
+    assert res_err["results"]["accuracy"] == pytest.approx(0.0)
+
+    monkeypatch.setattr(sgl, "analyze", lambda *_a, **_kw: "   ")
+    res_empty = await svc.evaluate_qa3(
+        items=[{"id": "1", "question": "Claim", "label": "NEI"}],
+        generate_predictions=True,
+    )
+    assert res_empty["results"]["results"][0]["error"] == "empty_response"
+    assert "pred" not in res_empty["results"]["results"][0]
+    assert res_empty["results"]["accuracy"] == pytest.approx(0.0)
+
+    monkeypatch.setattr(sgl, "analyze", lambda *_a, **_kw: "<think>still reasoning...")
+    res_unclosed = await svc.evaluate_qa3(
+        items=[{"id": "1", "question": "Claim", "label": "NEI"}],
+        generate_predictions=True,
+    )
+    assert res_unclosed["results"]["results"][0]["error"] == "unclosed_think"
+    assert "pred" not in res_unclosed["results"]["results"][0]
+
+    # 3. Closing-only </think> strips reasoning cleanly
+    monkeypatch.setattr(sgl, "analyze", lambda *_a, **_kw: "...could be REFUTED...</think>\nSUPPORTED")
+    res_think = await svc.evaluate_qa3(
+        items=[{"id": "1", "question": "Claim", "label": "SUPPORTED"}],
+        generate_predictions=True,
+    )
+    assert res_think["results"]["results"][0]["pred"] == "SUPPORTED"
+    assert res_think["results"]["accuracy"] == pytest.approx(1.0)
 
 
 # ---------------------------------------------------------------------------

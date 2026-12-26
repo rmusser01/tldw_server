@@ -1,4 +1,4 @@
-"""Ratchet: test suites must not swallow AssertionError in broad try/except blocks (TASK-18268).
+"""Ratchet: test suites must not swallow AssertionError in try/except blocks (TASK-18268).
 
 A test structured as::
 
@@ -8,56 +8,62 @@ A test structured as::
     except Exception:
         _ = None  # or pass / assert True
 
-is unfailable: any failing ``assert`` raises ``AssertionError`` (a subclass of ``Exception``),
-which is immediately caught and discarded.
+or::
+
+    try:
+        ...
+        assert something
+    except AssertionError:
+        pass
+
+is unfailable: any failing ``assert`` raises ``AssertionError``, which is immediately caught and
+discarded.
 
 This AST ratchet scans ``tldw_Server_API/tests/`` for any ``try:`` block whose body contains an
-``assert`` statement and has a broad ``except Exception:`` / ``except BaseException:`` / bare
-``except:`` handler that does not:
-  1. Have an earlier ``except AssertionError:`` handler in the same ``try`` statement, OR
-  2. Unconditionally ``raise`` or call ``pytest.fail(...)`` in the handler body.
+``assert`` statement and whose first handler catching ``AssertionError`` (broad ``except:``,
+``except Exception:``, ``except BaseException:``, or explicit ``except AssertionError:`` /
+``except (AssertionError, ...):``) does NOT:
+  1. Unconditionally ``raise`` or call ``pytest.fail(...)`` in the handler body, OR
+  2. Explicitly catch ``AssertionError`` and genuinely collect/store the bound exception for later
+     failure (e.g. ``errors.append(exc)``), rather than discarding or merely logging it.
 
-All suites remediated in TASK-18268 have ceiling 0 (absent from ``SWALLOWED_ASSERTIONS_BASELINE``).
-Remaining legacy files are frozen at their current count so counts can only go down. When a file
-reaches zero, delete its entry from ``SWALLOWED_ASSERTIONS_BASELINE``.
+Remaining legacy files are frozen in ``no_swallowed_assertions_baseline.json`` following the
+shared ``_ceilings.py`` convention. Lock gains in with::
+
+    python -m tldw_Server_API.tests.lint.test_no_swallowed_assertions_ratchet --tighten
 """
 
 from __future__ import annotations
 
 import ast
+import warnings
+from functools import cache
 from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.tests.lint import _ceilings
+
+pytestmark = pytest.mark.unit
+
 TESTS_ROOT = Path(__file__).resolve().parents[1]
 
-# Frozen legacy baseline (TASK-18268). Entries may shrink or be removed, never grow.
-# All remediated suites (AuthNZ_SQLite, Jobs TTL counters, TTS_NEW, Resource_Governance,
-# Character_Chat_NEW property, integration/test_chatbook_integration) have ceiling 0.
-SWALLOWED_ASSERTIONS_BASELINE: dict[str, int] = {
-    "AuthNZ/unit/test_singleton_edge_cases.py": 1,
-    "ChaChaNotesDB/test_workspace_source_saved_views_db.py": 3,
-    "ChaChaNotesDB/test_workspace_source_saved_views_postgres.py": 2,
-    "DB_Management/test_chacha_operation_scope.py": 1,
-    "DB_Management/test_chacha_semantic_migration_postgres.py": 1,
-    "Evaluations/unit/test_connection_pool.py": 1,
-    "Notes_Graph/integration/test_semantic_publication.py": 4,
-    "Sync/test_sync_v2_personal_context_relay_recovery.py": 1,
-    "TTS/adapters/test_elevenlabs_adapter_integration.py": 2,
-    "TTS/test_tts_integration.py": 1,
-    "e2e/fixtures.py": 1,
-    "e2e/test_audio_ws_smoke.py": 1,
-    "e2e/test_custom_benchmark.py": 1,
-    "e2e/test_custom_benchmark_real.py": 3,
-    "e2e/test_full_user_workflow.py": 26,
-    "e2e/test_media_processing.py": 1,
-    "e2e/test_search_features.py": 1,
-    "helpers/moderation_supervisor_probe.py": 2,
-    "sandbox/test_session_upload.py": 2,
-}
+RATCHET = _ceilings.Ratchet(
+    baseline=Path(__file__).resolve().with_name("no_swallowed_assertions_baseline.json"),
+    command="python -m tldw_Server_API.tests.lint.test_no_swallowed_assertions_ratchet",
+    fix=(
+        "Move assertions outside try/except blocks, re-raise AssertionError, call pytest.fail(), "
+        "or collect the bound AssertionError explicitly for a later assertion (TASK-18268)."
+    ),
+    stale="The test file no longer has swallowed-assertion try/except blocks.",
+)
+
+_LOG_OR_PRINT_NAMES = frozenset(
+    {"print", "debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
+)
 
 
-def _catches_assertion_error(handler: ast.ExceptHandler) -> bool:
+def _catches_assertion_error_broadly(handler: ast.ExceptHandler) -> bool:
     if handler.type is None:
         return True
 
@@ -96,6 +102,54 @@ def _handler_always_propagates_or_fails(handler: ast.ExceptHandler) -> bool:
     return False
 
 
+def _is_log_or_print_call(node: ast.Call) -> bool:
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id in _LOG_OR_PRINT_NAMES
+    if isinstance(func, ast.Attribute):
+        return func.attr in _LOG_OR_PRINT_NAMES
+    return False
+
+
+def _references_name(node: ast.AST, name: str) -> bool:
+    return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(node))
+
+
+def _handler_collects_bound_exception(handler: ast.ExceptHandler) -> bool:
+    """Return True if an explicit AssertionError handler genuinely stores/collects its bound exception."""
+    exc_name = handler.name
+    if not exc_name:
+        return False
+    for stmt in handler.body:
+        if isinstance(stmt, ast.Pass):
+            continue
+        if isinstance(stmt, ast.Expr):
+            if (
+                isinstance(stmt.value, ast.Call)
+                and not _is_log_or_print_call(stmt.value)
+                and _references_name(stmt.value, exc_name)
+            ):
+                return True
+            continue
+        if isinstance(stmt, ast.Assign):
+            non_discard_targets = [
+                target
+                for target in stmt.targets
+                if not (isinstance(target, ast.Name) and target.id == "_")
+            ]
+            if non_discard_targets and _references_name(stmt.value, exc_name):
+                return True
+        elif isinstance(stmt, ast.AugAssign) or (isinstance(stmt, ast.AnnAssign) and stmt.value is not None):
+            if not (isinstance(stmt.target, ast.Name) and stmt.target.id == "_") and _references_name(
+                stmt.value, exc_name
+            ):
+                return True
+        elif isinstance(stmt, ast.Return) and stmt.value is not None:
+            if _references_name(stmt.value, exc_name):
+                return True
+    return False
+
+
 def _body_contains_assert(stmts: list[ast.stmt]) -> bool:
     """Walk statements in a try body without descending into nested defs/classes."""
     stack: list[ast.AST] = list(stmts)
@@ -118,12 +172,18 @@ def find_swallowed_assertion_lines(tree: ast.AST) -> list[int]:
         if not _body_contains_assert(node.body):
             continue
         for handler in node.handlers:
-            if _catches_assertion_error_explicitly(handler):
-                # An explicit AssertionError handler earlier in the try statement protects asserts
+            explicit = _catches_assertion_error_explicitly(handler)
+            broad = _catches_assertion_error_broadly(handler)
+            if not explicit and not broad:
+                continue
+            if _handler_always_propagates_or_fails(handler):
+                # First handler catching AssertionError unconditionally raises or calls pytest.fail().
                 break
-            if _catches_assertion_error(handler) and not _handler_always_propagates_or_fails(handler):
-                lines.append(node.lineno)
+            if explicit and _handler_collects_bound_exception(handler):
+                # Explicit AssertionError handler collects/stores the bound exception for later failure.
                 break
+            lines.append(node.lineno)
+            break
     return sorted(lines)
 
 
@@ -141,45 +201,31 @@ def scan_swallowed_assertions(root: Path) -> dict[str, list[int]]:
     return found
 
 
-def check_ratchet(
-    root: Path,
-    baseline: dict[str, int] = SWALLOWED_ASSERTIONS_BASELINE,
-) -> list[str]:
-    """Return human-readable ratchet violations for ``root`` against ``baseline``."""
-    found = scan_swallowed_assertions(root)
-    problems: list[str] = []
-
-    for rel, lines in sorted(found.items()):
-        allowed = baseline.get(rel, 0)
-        if len(lines) > allowed:
-            problems.append(
-                f"{rel}: found {len(lines)} swallowed-assertion try/except block(s) at lines {lines} "
-                f"(ceiling={allowed})"
-            )
-
-    for rel, ceiling in sorted(baseline.items()):
-        actual = len(found.get(rel, []))
-        if actual == 0:
-            problems.append(f"stale baseline entry (now 0): {rel} (was {ceiling})")
-        elif actual < ceiling:
-            problems.append(
-                f"baseline can be tightened: {rel} now has {actual} (ceiling={ceiling})"
-            )
-
-    return problems
+def measure(root: Path = TESTS_ROOT) -> dict[str, dict[str, int]]:
+    """``{tests-relative module: {"blocks": n}}`` for every file with swallowed-assertion blocks."""
+    return {rel: {"blocks": len(lines)} for rel, lines in scan_swallowed_assertions(root).items()}
 
 
-@pytest.mark.unit
+@cache
+def _tests_measurement() -> dict[str, dict[str, int]]:
+    """Scan the real test tree once per session."""
+    return measure()
+
+
 def test_no_new_swallowed_assertions_in_tests() -> None:
-    """No test file may add or grow try/assert/except-Exception blocks."""
-    problems = check_ratchet(TESTS_ROOT)
-    assert not problems, (  # nosec B101
-        "Swallowed-assertion ratchet failed. Move assertions outside try/except blocks or "
-        "re-raise AssertionError:\n  " + "\n  ".join(problems)
-    )
+    """No test file may add or grow swallowed-assertion try/except blocks."""
+    measured, baseline = _tests_measurement(), _ceilings.load(RATCHET.baseline)
+    problems = _ceilings.violations(RATCHET, measured, baseline)
+    assert problems == [], "\n".join(problems)  # nosec B101
+    _ceilings.warn_if_tightenable(RATCHET, measured, baseline)
 
 
-@pytest.mark.unit
+def test_raised_swallowed_assertion_ceilings_carry_a_new_reason() -> None:
+    """Any raised ceiling or new baseline entry must carry a reviewed reason."""
+    problems = _ceilings.reasonless_bumps(RATCHET, _tests_measurement())
+    assert problems == [], "\n".join(problems)  # nosec B101
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -187,16 +233,31 @@ def test_no_new_swallowed_assertions_in_tests() -> None:
         "def test_bad():\n    try:\n        assert 1 == 2\n    except:\n        _ = None\n",
         "def test_bad():\n    try:\n        assert 1 == 2\n    except BaseException:\n        assert True\n",
         "def test_bad():\n    try:\n        assert 1 == 2\n    except Exception as e:\n        if 'x' in str(e):\n            raise\n",
+        "def test_bad():\n    try:\n        assert 1 == 2\n    except AssertionError:\n        pass\n",
+        "def test_bad():\n    try:\n        assert 1 == 2\n    except (AssertionError, ValueError):\n        pass\n",
+        "def test_bad():\n    try:\n        assert 1 == 2\n    except AssertionError:\n        ...\n",
+        "def test_bad():\n    try:\n        assert 1 == 2\n    except AssertionError as e:\n        _ = e\n",
+        "def test_bad():\n    try:\n        assert 1 == 2\n    except AssertionError as e:\n        print(e)\n",
     ],
-    ids=["except-Exception-pass", "bare-except", "except-BaseException", "conditional-reraise"],
+    ids=[
+        "except-Exception-pass",
+        "bare-except",
+        "except-BaseException",
+        "conditional-reraise",
+        "except-AssertionError-pass",
+        "except-AssertionError-ValueError-pass",
+        "except-AssertionError-ellipsis",
+        "except-AssertionError-discard",
+        "except-AssertionError-print-only",
+    ],
 )
 def test_ratchet_flags_swallowed_assertions(tmp_path: Path, source: str) -> None:
     (tmp_path / "test_sample.py").write_text(source, encoding="utf-8")
-    problems = check_ratchet(tmp_path, baseline={})
+    problems = _ceilings.violations(RATCHET, measure(tmp_path), {})
     assert len(problems) == 1
+    assert problems[0].startswith("test_sample.py: blocks 1, and no ceiling")
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize(
     "source",
     [
@@ -205,16 +266,50 @@ def test_ratchet_flags_swallowed_assertions(tmp_path: Path, source: str) -> None
         "def test_ok():\n    try:\n        assert 1 == 1\n    except Exception:\n        raise\n",
         "import pytest\ndef test_ok():\n    try:\n        assert 1 == 1\n    except Exception as e:\n        pytest.fail(str(e))\n",
         "def test_ok():\n    try:\n        assert 1 == 1\n    except ValueError:\n        pass\n",
+        "def test_ok():\n    errors = []\n    try:\n        assert 1 == 1\n    except (AssertionError, RuntimeError) as exc:\n        errors.append(exc)\n    assert errors == []\n",
+        "def test_ok():\n    failed = []\n    try:\n        assert 1 == 1\n    except AssertionError as exc:\n        failed.append(str(exc))\n        print(exc)\n    assert failed == []\n",
     ],
-    ids=["assert-outside-try", "explicit-assertion-error", "unconditional-reraise", "pytest-fail", "narrow-exception"],
+    ids=[
+        "assert-outside-try",
+        "explicit-assertion-error-reraise",
+        "unconditional-reraise",
+        "pytest-fail",
+        "narrow-exception",
+        "explicit-assertion-error-collected",
+        "explicit-assertion-error-collected-and-printed",
+    ],
 )
 def test_ratchet_allows_safe_patterns(tmp_path: Path, source: str) -> None:
     (tmp_path / "test_ok.py").write_text(source, encoding="utf-8")
-    assert check_ratchet(tmp_path, baseline={}) == []
+    assert _ceilings.violations(RATCHET, measure(tmp_path), {}) == []
 
 
-@pytest.mark.unit
-def test_ratchet_flags_stale_baseline_entries(tmp_path: Path) -> None:
+def test_ratchet_flags_stale_baseline_and_warns_on_tightenable(tmp_path: Path) -> None:
     (tmp_path / "test_clean.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
-    problems = check_ratchet(tmp_path, baseline={"test_clean.py": 1})
-    assert problems == ["stale baseline entry (now 0): test_clean.py (was 1)"]
+    (tmp_path / "test_shrunk.py").write_text(
+        "def test_bad():\n    try:\n        assert 1 == 2\n    except Exception:\n        pass\n",
+        encoding="utf-8",
+    )
+    measured = measure(tmp_path)
+    stale_problems = _ceilings.violations(
+        RATCHET,
+        measured,
+        {
+            "test_clean.py": {"blocks": 1, "reason": None},
+            "test_shrunk.py": {"blocks": 2, "reason": None},
+        },
+    )
+    assert len(stale_problems) == 1
+    assert stale_problems[0].startswith("test_clean.py: stale entry")
+
+    baseline_with_slack = {"test_shrunk.py": {"blocks": 2, "reason": None}}
+    assert _ceilings.violations(RATCHET, measured, baseline_with_slack) == []
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _ceilings.warn_if_tightenable(RATCHET, measured, baseline_with_slack)
+    assert len(caught) == 1
+    assert "--tighten" in str(caught[0].message)
+
+
+if __name__ == "__main__":
+    raise SystemExit(_ceilings.main(RATCHET, measure))

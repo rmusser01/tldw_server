@@ -184,13 +184,24 @@ def _call_adapter_text(
     ):
         raise RuntimeError("provider returned a truncated answer (finish_reason=length)")
     content = extract_response_content(response)
-    # Empty content from a call that succeeded is a non-answer (""), not a label hiding in the response's repr (TASK-15491)
+    # Return empty string rather than falling back to response repr; label callers reject empty content as unscored (TASK-15491, TASK-18268).
     return content if isinstance(content, str) else ""
 
 
 _DEFAULT_LABEL_MAX_TOKENS = 256
 _THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
+_THINK_CLOSE_RE = re.compile(r"</think>", re.IGNORECASE)
 _UNCLOSED_THINK_RE = re.compile(r"<think\b", re.IGNORECASE)
+
+
+def _strip_think_tags(txt: str) -> tuple[str, bool]:
+    """Strip <think>...</think> blocks and stray closing </think>; return (cleaned, has_unclosed_think)."""
+    cleaned = _THINK_BLOCK_RE.sub("", txt)
+    close_matches = list(_THINK_CLOSE_RE.finditer(cleaned))
+    if close_matches:
+        cleaned = cleaned[close_matches[-1].end():]
+    has_unclosed = bool(_UNCLOSED_THINK_RE.search(cleaned))
+    return cleaned.strip(), has_unclosed
 
 
 def _resolve_label_max_tokens(eval_spec: dict[str, Any], config: dict[str, Any]) -> int:
@@ -220,47 +231,20 @@ def _resolve_label_max_tokens(eval_spec: dict[str, Any], config: dict[str, Any])
 
 
 def _extract_generated_label_text(resp: Any) -> str:
-    """Extract text from a generated label response, failing closed on truncation or empty content."""
-    if isinstance(resp, dict):
-        choices = resp.get("choices")
-        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-            if choices[0].get("finish_reason") == "length":
-                raise RuntimeError("provider returned a truncated answer (finish_reason=length)")
-            msg = choices[0].get("message") or {}
-            content = msg.get("content") if isinstance(msg, dict) else None
-            if isinstance(content, list):
-                text = "".join(
-                    part.get("text", "") if isinstance(part, dict) else str(part)
-                    for part in content
-                )
-            elif isinstance(content, str):
-                text = content
-            else:
-                text = ""
-        elif "text" in resp:
-            raw_text = resp.get("text")
-            text = raw_text if isinstance(raw_text, str) else ("" if raw_text is None else str(raw_text))
-        else:
-            text = ""
-    elif resp is None:
-        text = ""
-    elif isinstance(resp, str):
-        text = resp
-    else:
-        text = str(resp)
-
-    if not text.strip():
+    """Validate generated label text from ``_call_adapter_text``, failing closed on empty or unclosed ``<think>``."""
+    text = resp if isinstance(resp, str) else ("" if resp is None else str(resp))
+    cleaned, has_unclosed = _strip_think_tags(text)
+    if has_unclosed:
+        raise RuntimeError("provider returned an unclosed <think> block")
+    if not cleaned:
         raise RuntimeError("provider returned empty content")
     return text
 
 
 def _match_allowed_label(txt: str, allowed_up: list[str], *, structured: bool) -> Optional[str]:
-    """Strip <think> blocks, reject unclosed <think>, and extract an allowed label on word boundaries."""
-    cleaned = _THINK_BLOCK_RE.sub("", txt)
-    if _UNCLOSED_THINK_RE.search(cleaned):
-        return None
-    cleaned = cleaned.strip()
-    if not cleaned:
+    """Strip <think> blocks (including closing-only </think>), reject unclosed <think>, and match a unique allowed label."""
+    cleaned, has_unclosed = _strip_think_tags(txt)
+    if has_unclosed or not cleaned:
         return None
     if structured:
         import json as _json
@@ -273,10 +257,21 @@ def _match_allowed_label(txt: str, allowed_up: list[str], *, structured: bool) -
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
             return None
         return None
+    distinct_allowed = list(dict.fromkeys(allowed_up))
+    allowed_set = set(distinct_allowed)
     up = cleaned.upper()
-    for lab in sorted(allowed_up, key=len, reverse=True):
-        if re.search(rf"(?<!\w){re.escape(lab)}(?!\w)", up):
-            return lab
+    if up in allowed_set:
+        return up
+    stripped_up = up.strip(" .:")
+    if stripped_up in allowed_set:
+        return stripped_up
+    matches = [
+        lab
+        for lab in distinct_allowed
+        if re.search(rf"(?<!\w){re.escape(lab)}(?!\w)", up)
+    ]
+    if len(matches) == 1:
+        return matches[0]
     return None
 
 
