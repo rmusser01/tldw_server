@@ -153,12 +153,13 @@ class UnifiedShareAuditWriter:
             self._initialized = True
 
     async def stop(self) -> None:
-        if not self._initialized and not self._service_started:
-            return
-        if self._owns_service:
-            await self._service.stop()
-        self._service_started = False
-        self._initialized = False
+        async with self._get_init_lock():
+            if not self._initialized and not self._service_started:
+                return
+            if self._owns_service:
+                await self._service.stop()
+            self._service_started = False
+            self._initialized = False
 
     async def _open_db(self) -> aiosqlite.Connection:
         db = await aiosqlite.connect(self.db_path)

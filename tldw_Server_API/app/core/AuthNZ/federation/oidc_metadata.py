@@ -70,7 +70,7 @@ class OIDCMetadataCache:
     async def _load(self, key: CacheKey, load: Loader, *, forced: bool) -> Metadata:
         try:
             metadata = await load()
-        except BaseException:
+        except Exception:
             if forced:
                 now = monotonic()
                 existing = self._entries.get(key)

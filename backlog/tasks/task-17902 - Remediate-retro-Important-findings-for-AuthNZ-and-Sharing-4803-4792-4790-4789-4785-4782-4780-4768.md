@@ -31,6 +31,7 @@ Remediate 9 Important retroactive code-review findings across PRs #4803, #4792, 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (36133368) addressed: fixed MembershipReadError() zero-arg construction in test_build_scope_claims_catches_membership_read_error, serialized UnifiedShareAuditWriter.stop() behind _get_init_lock(), narrowed OIDCMetadataCache._load to except Exception with monotonic cooldown recovery test, added DSR schema leader-cancellation recovery test, and exercised real is_key_over_budget(limits={'id': 99}) under AUTH_BUDGET_FAIL_OPEN=1. Verification: pytest 29 passed, ruff/mypy ratchets 0 new, suppression guard pass, Bandit 0 new.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.AuthNZ import reset_admin_password
 from tldw_Server_API.app.core.AuthNZ.auth_governor import AuthGovernor
 from tldw_Server_API.app.core.AuthNZ.data_subject_request_schema import DataSubjectRequestSchema
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.federation import oidc_metadata as oidc_metadata_mod
 from tldw_Server_API.app.core.AuthNZ.federation.oidc_metadata import OIDCMetadataCache
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -33,10 +34,16 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
-async def test_oidc_forced_refresh_failure_preserves_cache_and_throttles_retries() -> None:
+async def test_oidc_forced_refresh_failure_preserves_cache_and_throttles_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 1000.0
+    monkeypatch.setattr(oidc_metadata_mod, "monotonic", lambda: now)
+
     cache = OIDCMetadataCache()
     calls = 0
     initial = {"keys": [{"kty": "RSA", "kid": "k1", "n": "n1", "e": "AQAB"}]}
+    rotated = {"keys": [{"kty": "RSA", "kid": "k2", "n": "n2", "e": "AQAB"}]}
 
     async def _initial_load() -> dict[str, Any]:
         nonlocal calls
@@ -70,6 +77,19 @@ async def test_oidc_forced_refresh_failure_preserves_cache_and_throttles_retries
     assert warm3 is True
     assert calls == 2
 
+    # Once the cooldown expires, a forced refresh retries and updates the cache.
+    now += oidc_metadata_mod._REFRESH_COOLDOWN_SECONDS + 1.0
+
+    async def _recovered_load() -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return rotated
+
+    refreshed, warm4 = await cache.read(("jwks", "https://issuer.example"), _recovered_load, refresh=initial)
+    assert refreshed is rotated
+    assert warm4 is False
+    assert calls == 3
+
 
 # --- #4792: AuthGovernor does not swallow ValueError under fail_open=True ---
 
@@ -90,11 +110,16 @@ async def test_auth_governor_does_not_fail_open_on_value_error(monkeypatch: pyte
         team_ids=[],
     )
 
+    gov = AuthGovernor()
+    # Real is_key_over_budget raises ValueError on mismatched preloaded limits even under AUTH_BUDGET_FAIL_OPEN=1.
+    monkeypatch.setenv("AUTH_BUDGET_FAIL_OPEN", "1")
+    with pytest.raises(ValueError, match="limits"):
+        await gov.check_llm_budget_for_api_key(principal, 42, limits={"id": 99})
+
     async def _mismatch(_api_key_id: int, **_kwargs: Any) -> dict[str, Any]:
         raise ValueError("limits belong to a different api key")
 
     monkeypatch.setattr(auth_governor_mod, "is_key_over_budget", _mismatch)
-    gov = AuthGovernor()
     with pytest.raises(ValueError, match="different api key"):
         await gov.check_llm_budget_for_api_key(principal, 42, fail_open=True, limits={"api_key_id": 99})
 
@@ -169,6 +194,40 @@ async def test_dsr_schema_coalesced_failure_does_not_amplify_retries(monkeypatch
     assert schema._ready is True
 
 
+@pytest.mark.asyncio
+async def test_dsr_schema_recovers_after_leader_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    schema = DataSubjectRequestSchema()
+    started = asyncio.Event()
+    attempts = 0
+
+    class _FakePool:
+        _initialized = True
+        data_subject_requests_schema = schema
+
+    async def _cancellable_prepare(_pool: Any) -> None:
+        nonlocal attempts
+        attempts += 1
+        started.set()
+        if attempts == 1:
+            await asyncio.sleep(10)
+
+    monkeypatch.setattr(DataSubjectRequestSchema, "_prepare", staticmethod(_cancellable_prepare))
+    pool = cast(Any, _FakePool())
+
+    leader = asyncio.create_task(schema.ensure(pool))
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+    waiter = asyncio.create_task(schema.ensure(pool))
+    await asyncio.sleep(0)
+
+    leader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await leader
+    # Surviving waiter automatically takes over and succeeds without raising CancelledError.
+    await asyncio.wait_for(waiter, timeout=1.0)
+    assert attempts == 2
+    assert schema._ready is True
+
+
 # --- #4789: reset_user_password initializes TokenBlacklist before opening write transaction ---
 
 
@@ -239,8 +298,10 @@ def test_generated_passwords_pass_strength_validation() -> None:
 
 @pytest.mark.asyncio
 async def test_build_scope_claims_catches_membership_read_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    err = MembershipReadError()
+
     async def _fail(_user_id: int) -> list[dict[str, Any]]:
-        raise MembershipReadError("db down")
+        raise err
 
     monkeypatch.setattr(auth_endpoints._orgs_teams, "list_active_scope_memberships_for_user", _fail)
     assert await auth_endpoints._build_scope_claims(99) == {}
@@ -315,5 +376,34 @@ async def test_unified_share_audit_writer_initialize_serializes_and_recovers(
         assert compat_calls == 2
     finally:
         await writer.stop()
+    assert writer._initialized is False
+    assert writer._service_started is False
+
+
+@pytest.mark.asyncio
+async def test_unified_share_audit_writer_stop_serializes_with_in_flight_initialize(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writer = UnifiedShareAuditWriter(db_path=str(tmp_path / "share_audit_stop.db"))
+    compat_started = asyncio.Event()
+    release_compat = asyncio.Event()
+    real_ensure_compat = writer._ensure_compatibility_state
+
+    async def _gated_compat() -> None:
+        compat_started.set()
+        await release_compat.wait()
+        await real_ensure_compat()
+
+    monkeypatch.setattr(writer, "_ensure_compatibility_state", _gated_compat)
+
+    init_task = asyncio.create_task(writer.initialize())
+    await asyncio.wait_for(compat_started.wait(), timeout=2.0)
+    stop_task = asyncio.create_task(writer.stop())
+    await asyncio.sleep(0)
+    assert not stop_task.done()
+
+    release_compat.set()
+    await asyncio.wait_for(asyncio.gather(init_task, stop_task), timeout=2.0)
     assert writer._initialized is False
     assert writer._service_started is False
