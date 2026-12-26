@@ -3277,6 +3277,112 @@ def test_blob_upload_endpoint_maps_validation_errors_to_safe_statuses(
     assert quota_response.json()["detail"]["error_code"] == "sync_attachment_too_large"
 
 
+def _inline_upload_body(text: str, *, escaped: bool = False, **changes: Any) -> bytes:
+    """Build a request whose digest and size refer to the decoded ciphertext."""
+    payload = text.encode("utf-8")
+    fields = {
+        "dataset_id": "dataset-1",
+        "domain": "notes.note",
+        "object_id": "note-1",
+        "attachment_id": "inline-1",
+        "content_type": "application/octet-stream",
+        "size_bytes": len(payload),
+        "payload_ciphertext": text,
+        "payload_hash": _sha256(payload),
+    }
+    return json.dumps({**fields, **changes}, ensure_ascii=escaped).encode("utf-8")
+
+
+@pytest.fixture()
+def inline_service(tmp_path: Path) -> SyncV2Service:
+    """Enroll the attachment domain with a 64-byte ciphertext cap."""
+    service = _build_service(tmp_path, supports_attachments=True)
+    service.enroll_dataset(user_id="user-1", dataset_id="dataset-1", domains=["notes.note", "attachment.ref"])
+    return service
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length", [None, "1", "100000"])
+async def test_inline_upload_stops_at_wire_limit(
+    inline_service: SyncV2Service, tmp_path: Path, length: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject oversized metadata before consuming the rest or creating a blob."""
+    from httpx import ASGITransport, AsyncClient
+
+    limit = 6 * inline_service.settings.max_attachment_bytes + 64 * 1024
+    body = _inline_upload_body("ok", metadata={"notes": "n" * limit})
+    reads: list[int] = []
+
+    def unexpected_storage(**kwargs: Any) -> None:
+        pytest.fail("an oversized body reached attachment storage")
+
+    monkeypatch.setattr(inline_service, "store_attachment", unexpected_storage)
+
+    async def stream():
+        for chunk in (body[:limit], body[limit : limit + 1], body[limit + 1 :]):
+            reads.append(len(chunk))
+            yield chunk
+
+    headers = {"content-type": "application/json"}
+    if length is not None:
+        headers["content-length"] = length
+    transport = ASGITransport(app=_client_for_service(inline_service).app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/api/v1/sync/attachments", content=stream(), headers=headers)
+
+    assert response.status_code == 413
+    assert response.json()["detail"]["error_code"] == "sync_attachment_too_large"
+    assert reads == ([] if length == "100000" else [limit, 1])
+    assert inline_service.store.summarize_blob_quota("user-1", dataset_id="dataset-1").used_blob_bytes == 0
+    assert not any(path.is_file() for path in (tmp_path / "sync_blobs").rglob("*"))
+
+
+@pytest.mark.parametrize("length", ["unknown", "-1"])
+def test_inline_upload_rejects_invalid_declared_size(inline_service: SyncV2Service, length: str) -> None:
+    response = _client_for_service(inline_service).post(
+        "/api/v1/sync/attachments",
+        content=_inline_upload_body("ok"),
+        headers={"content-type": "application/json", "content-length": length},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]["error_code"] == "sync_validation_failed"
+
+
+@pytest.mark.parametrize("text, escaped", [("文" * 20 + "🌍", False), ("🌍" * 16, True), ("\x01" * 64, True)])
+def test_inline_upload_preserves_utf8_at_both_limits(
+    inline_service: SyncV2Service, text: str, escaped: bool
+) -> None:
+    body = _inline_upload_body(text, escaped=escaped)
+    body = body.ljust(6 * 64 + 64 * 1024)
+    response = _client_for_service(inline_service).post(
+        "/api/v1/sync/attachments", content=body, headers={"content-type": "application/json"}
+    )
+    assert response.status_code == 200
+    assert response.json()["size_bytes"] == 64
+    assert response.json()["payload_hash"] == _sha256(text.encode("utf-8"))
+    assert inline_service.store.summarize_blob_quota("user-1", dataset_id="dataset-1").used_blob_bytes == 64
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (b"{", 422),
+        (b'{"metadata":"\xff"}', 422),
+        (_inline_upload_body("🌍" * 16, size_bytes=16), 413),
+        (_inline_upload_body("🌍" * 16 + "a"), 413),
+        (_inline_upload_body("文", payload_hash=_sha256(b"different")), 400),
+    ],
+)
+def test_inline_upload_rejects_invalid_content(
+    inline_service: SyncV2Service, body: bytes, expected: int
+) -> None:
+    response = _client_for_service(inline_service).post(
+        "/api/v1/sync/attachments", content=body, headers={"content-type": "application/json"}
+    )
+    assert response.status_code == expected
+    assert inline_service.store.summarize_blob_quota("user-1", dataset_id="dataset-1").used_blob_bytes == 0
+
+
 def test_small_attachment_endpoint_uses_blob_commit_path(
     tmp_path: Path,
 ) -> None:
