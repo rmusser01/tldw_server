@@ -220,11 +220,17 @@ def _audio_chat_max_duration() -> float:
     return 120.0
 
 
+_ESTIMATED_FRAME_FORMATS = frozenset({"MP3"})
+
+
 def _read_mono_blocks(stream: sf.SoundFile) -> tuple[np.ndarray, int]:
     """Check metadata, then enforce both budgets against actual decoder output."""
     rate, channels, declared = stream.samplerate, stream.channels, stream.frames
     if rate <= 0 or not 1 <= channels <= _MAX_AUDIO_CHANNELS:
         raise ValueError("Invalid audio metadata")
+    # libmpg123 estimates MP3 frame counts when Xing/Info headers are absent or
+    # ID3v2 tags are present, so rely on the bounded decoded count for MP3s.
+    exact_frames = (getattr(stream, "format", "") or "").upper() not in _ESTIMATED_FRAME_FORMATS
 
     max_duration = _audio_chat_max_duration()
     # Round up first, then compare in seconds as the API does. Multiplication
@@ -244,7 +250,8 @@ def _read_mono_blocks(stream: sf.SoundFile) -> tuple[np.ndarray, int]:
                 ),
             )
 
-    check_frames(declared)
+    if exact_frames:
+        check_frames(declared)
     # Supplying out bypasses SoundFile's allocation based on the reported
     # remaining frames. Probe one extra frame to distinguish exact fit from excess.
     buffer = np.empty((min(_AUDIO_BLOCK_FRAMES, limit + 1), channels), dtype=np.float32)
@@ -260,7 +267,7 @@ def _read_mono_blocks(stream: sf.SoundFile) -> tuple[np.ndarray, int]:
 
     if not total:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty audio input")
-    if total < declared:
+    if exact_frames and total < declared:
         raise ValueError("Truncated audio")
     return np.concatenate(blocks), rate
 

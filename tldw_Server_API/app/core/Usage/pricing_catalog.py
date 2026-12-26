@@ -245,9 +245,20 @@ DEFAULT_PRICING: dict[str, dict[str, dict[str, float]]] = {
 }
 
 
+_MODEL_TOKEN_SEP = r"[-_/:@]"
+_NON_DECIMAL_DOT = r"(?<!\d)\.|\.(?!\d)"
+
+
 def _contains_model(alias: str, key: str) -> bool:
     """Match a whole catalog ID in a deployment name, keeping decimal versions intact."""
-    return key in alias and re.search(rf"(?:^|[-_/:@.]){re.escape(key)}(?=$|[-_/:@]|\.(?!\d))", alias) is not None
+    return (
+        key in alias
+        and re.search(
+            rf"(?:^|{_MODEL_TOKEN_SEP}|{_NON_DECIMAL_DOT}){re.escape(key)}(?=$|{_MODEL_TOKEN_SEP}|{_NON_DECIMAL_DOT})",
+            alias,
+        )
+        is not None
+    )
 
 
 def _base_rates(entry: dict, *, partial: bool = False) -> tuple[float, float, bool] | None:
