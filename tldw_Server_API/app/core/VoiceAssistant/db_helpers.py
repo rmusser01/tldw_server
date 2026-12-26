@@ -925,11 +925,11 @@ def get_voice_command_counts(
         """
         SELECT
             COUNT(*) AS total_commands,
-            SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS enabled_commands
+            SUM(CASE WHEN enabled = ? THEN 1 ELSE 0 END) AS enabled_commands
         FROM voice_commands
-        WHERE user_id = ? AND deleted = 0
+        WHERE user_id = ? AND deleted = ?
         """,
-        (user_id,),
+        (1, user_id, 0),
     )
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
     if not rows:

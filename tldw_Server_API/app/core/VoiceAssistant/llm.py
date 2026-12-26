@@ -31,7 +31,12 @@ def chat_messages(
 
 
 async def request_reply(
-    messages: list[dict[str, str]], system_prompt: str, *, temperature: float, max_tokens: int
+    messages: list[dict[str, str]],
+    system_prompt: str,
+    *,
+    temperature: float,
+    max_tokens: int,
+    user_id: int | None = None,
 ) -> str | None:
     """Use ordinary chat's provider selection and keep provider diagnostics out of voice responses."""
     from tldw_Server_API.app.core.config_llm_providers import get_default_provider
@@ -42,18 +47,24 @@ async def request_reply(
         normalize_provider_stream_error,
         raise_if_content_filtered,
     )
+    from tldw_Server_API.app.core.Usage.llm_call_context import llm_call_context
+
+    context_overrides: dict[str, Any] = {"endpoint": "voice.assistant"}
+    if user_id:
+        context_overrides["user_id"] = user_id
 
     try:
-        response = await llm_gateway.perform_chat_api_call_async(
-            messages_payload=messages,
-            system_message=system_prompt,
-            api_endpoint=get_default_provider(),
-            api_key=None,
-            temp=temperature,
-            max_tokens=max_tokens,
-            streaming=False,
-            llm_surface="voice.assistant",
-        )
+        with llm_call_context(**context_overrides):
+            response = await llm_gateway.perform_chat_api_call_async(
+                messages_payload=messages,
+                system_message=system_prompt,
+                api_endpoint=get_default_provider(),
+                api_key=None,
+                temp=temperature,
+                max_tokens=max_tokens,
+                streaming=False,
+                llm_surface="voice.assistant",
+            )
         raise_if_content_filtered(response)
     except LLMPolicyRefusal as exc:
         raise VoiceProviderError(exc.failure_code, "I can't respond to that request.") from None

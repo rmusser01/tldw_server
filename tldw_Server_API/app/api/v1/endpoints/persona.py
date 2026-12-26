@@ -6770,15 +6770,7 @@ async def delete_persona_voice_command(
     user_id = _require_current_user_id(_current_user)
     try:
         await _get_persona_profile_or_404(db, persona_id=persona_id, user_id=user_id, include_deleted=False)
-        existing = get_voice_command_db(
-            db,
-            command_id,
-            int(user_id),
-            persona_id=persona_id,
-        )
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Voice command not found")
-        deleted = delete_voice_command_db(db, command_id, int(user_id))
+        deleted = delete_voice_command_db(db, command_id, int(user_id), persona_id=persona_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Voice command not found")
         registry = get_voice_command_registry()
