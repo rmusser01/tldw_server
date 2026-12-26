@@ -10132,11 +10132,11 @@ class ChatbookService:
             await await_owned_worker(
                 asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
             )
-        except asyncio.CancelledError:
+        except BaseException:
             try:
                 await await_owned_worker(asyncio.to_thread(output_path.unlink, missing_ok=True))
             except OSError as exc:
-                logger.warning("Cancelled Chatbook export cleanup failed ({})", type(exc).__name__)
+                logger.warning("Chatbook export failure cleanup failed ({})", type(exc).__name__)
             raise
 
     @staticmethod
