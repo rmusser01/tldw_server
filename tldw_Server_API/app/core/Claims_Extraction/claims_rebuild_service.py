@@ -119,18 +119,18 @@ def rebuild_claims_for_media(*, db_path: str, media_id: int) -> dict[str, Any]:
             meta = (ch or {}).get("metadata", {}) or {}
             idx = int(meta.get("chunk_index") or meta.get("index") or 0)
             chunk_text_map[idx] = (ch or {}).get("text") or (ch or {}).get("content") or ""
-        # Replace old claims atomically so failed writes keep the previous claim set active.
-        with db.transaction():
-            deleted = db.soft_delete_claims_for_media(media_id)
-            inserted = store_claims(
-                db,
-                media_id=media_id,
-                chunk_texts_by_index=chunk_text_map,
-                claims=claims,
-                extractor=mode,
-            )
-            if inserted <= 0:
-                raise RuntimeError(f"Claims rebuild stored zero replacement claims for media_id={media_id}")
+        # store_claims replaces atomically and notifies reviewers after its commit, so no transaction here.
+        counts: dict[str, int] = {}
+        inserted = store_claims(
+            db,
+            media_id=media_id,
+            chunk_texts_by_index=chunk_text_map,
+            claims=claims,
+            extractor=mode,
+            replace=True,
+            counts=counts,
+        )
+        deleted = counts["deleted"]
         logger.info(f"Claims rebuild: media_id={media_id} deleted={deleted} inserted={inserted}")
         return {
             "outcome": "ok",

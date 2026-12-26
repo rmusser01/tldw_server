@@ -9,6 +9,7 @@ import pytest
 from tldw_Server_API.app.core.Claims_Extraction import (
     claims_jobs,
     claims_notifications,
+    claims_rebuild_service,
     claims_utils,
     ingestion_claims,
 )
@@ -445,3 +446,88 @@ async def test_overlapping_replacements_leave_only_the_last_claims(reprocessing)
         assert not second.done()
     assert (await second)["claims_details"]["stored_in_db"] == 1
     assert reprocessing.active() == ["Second"]
+
+
+@pytest.fixture
+def rebuild(reprocessing, monkeypatch):
+    """Run a background rebuild of the media item that finds the given claims."""
+    monkeypatch.setattr(claims_rebuild_service, "managed_media_database", claims_utils.managed_media_database)
+
+    def run(*texts):
+        claims = [{"claim_text": text, "chunk_index": 0} for text in texts]
+        monkeypatch.setattr(claims_rebuild_service, "extract_claims_for_chunks", lambda *_args, **_kwargs: claims)
+        return claims_rebuild_service.rebuild_claims_for_media(
+            db_path=reprocessing.db.db_path_str, media_id=reprocessing.media_id
+        )
+
+    return run
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_replaces_the_claims_and_counts_both_sets(reprocessing, rebuild):
+    await reprocessing.save("Old one", "Old two")
+    assert rebuild("New") == {"outcome": "ok", "media_id": reprocessing.media_id, "deleted": 2, "inserted": 1}
+    assert reprocessing.active() == ["New"]
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_that_finds_no_claims_clears_the_old_ones(reprocessing, rebuild):
+    await reprocessing.save("Old one", "Old two")
+    result = rebuild()
+    assert (result["outcome"], result["deleted"], result["inserted"]) == ("ok", 2, 0)
+    assert reprocessing.active() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failing_save", "error"),
+    [
+        (_raise(sqlite3.OperationalError), sqlite3.OperationalError),
+        (_raise(DatabaseError), DatabaseError),
+        (_raise(BackendDatabaseError), BackendDatabaseError),
+        (lambda *_args: 0, RuntimeError),
+    ],
+    ids=["driver error", "media database error", "backend error", "nothing stored"],
+)
+async def test_a_failed_rebuild_raises_and_keeps_the_old_claims(
+    reprocessing, rebuild, monkeypatch, failing_save, error
+):
+    await reprocessing.save("Old")
+    monkeypatch.setattr(MediaDatabase, "upsert_claims", failing_save)
+    with pytest.raises(error):
+        rebuild("New")
+    assert reprocessing.active() == ["Old"]
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_notifies_reviewers_only_after_the_commit(reprocessing, rebuild, monkeypatch):
+    db = reprocessing.db
+    await reprocessing.save("Old")
+    db.create_claim_review_rule(
+        user_id="1", priority=1, predicate_json="{}", reviewer_id=42, review_group=None, active=True
+    )
+    delivered = []
+
+    def deliver(*, notification_ids, **_kwargs):
+        # Real delivery reads through its own connection, so it sees only committed rows.
+        delivered.append((len(db.get_claim_notifications_by_ids(notification_ids)), reprocessing.active()))
+
+    monkeypatch.setattr(claims_notifications, "dispatch_claim_review_notifications", deliver)
+    rebuild("New")
+    assert delivered == [(1, ["New"])]
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_keeps_its_claims_when_the_notification_write_fails(reprocessing, rebuild, monkeypatch):
+    await reprocessing.save("Old")
+    reprocessing.db.create_claim_review_rule(
+        user_id="1", priority=1, predicate_json="{}", reviewer_id=42, review_group=None, active=True
+    )
+
+    def refused_by_the_database(self, **_kwargs):
+        # A real SQL error: PostgreSQL would abort any transaction still open around it.
+        self.execute_query("INSERT INTO claims_notifications (no_such_column) VALUES (1)")
+
+    monkeypatch.setattr(MediaDatabase, "insert_claim_assignment_notifications", refused_by_the_database)
+    assert rebuild("New")["inserted"] == 1
+    assert reprocessing.active() == ["New"]

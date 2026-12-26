@@ -186,7 +186,9 @@ def test_claims_rebuild_service_process_task_uses_managed_media_database(monkeyp
         ],
     )
 
-    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims, extractor="heuristic"):
+    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims, extractor="heuristic", *, replace, counts):
+        assert replace is True
+        counts["deleted"] = db.soft_delete_claims_for_media(media_id)
         store_calls.append(
             {
                 "db": db,
@@ -280,7 +282,9 @@ def test_rebuild_claims_for_media_returns_success_result(monkeypatch, tmp_path):
         ],
     )
 
-    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims, extractor="heuristic"):
+    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims, extractor="heuristic", *, replace, counts):
+        assert replace is True
+        counts["deleted"] = db.soft_delete_claims_for_media(media_id)
         store_calls.append(
             {
                 "db": db,
@@ -434,10 +438,10 @@ def test_claims_rebuild_process_task_rolls_back_soft_delete_when_store_returns_z
             }
         ],
     )
-    monkeypatch.setattr(claims_rebuild_service, "store_claims", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(MediaDatabase, "upsert_claims", lambda *args, **kwargs: 0)
 
     svc = ClaimsRebuildService(worker_threads=1)
-    with pytest.raises(RuntimeError, match="zero replacement claims"):
+    with pytest.raises(RuntimeError, match="No replacement claims were stored"):
         svc._process_task(ClaimsRebuildTask(media_id=media_id, db_path=db_path))
 
     verify_db = MediaDatabase(db_path=db_path, client_id="1")

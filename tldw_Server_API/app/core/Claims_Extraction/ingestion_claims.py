@@ -573,11 +573,14 @@ def store_claims(
     extractor: str = "heuristic",
     extractor_version: str = "v1",
     replace: bool = False,
+    counts: dict[str, int] | None = None,
 ) -> int:
     """
     Store extracted claims into Claims table via MediaDatabase.upsert_claims.
     With replace, the media item's old claims are deleted in the same
     transaction as the save. A failed replacement raises and leaves them active.
+    A successful one sets counts["deleted"] to the number of old claims it removed.
+    Do not call this inside a transaction: it also sends review notifications.
     Resolve each row's extractor before review assignment. The dispatcher
     reports successful named providers as "llm" and fallbacks by actual mode.
     Legacy rows without a mode retain the caller's extractor. Chunk digests
@@ -585,7 +588,9 @@ def store_claims(
     """
     if not claims:
         if replace:
-            db.soft_delete_claims_for_media(int(media_id))
+            deleted = db.soft_delete_claims_for_media(int(media_id))
+            if counts is not None:
+                counts["deleted"] = int(deleted)
         return 0
     rows: list[dict[str, Any]] = []
     assignments: list[dict[str, Any]] = []
@@ -667,7 +672,9 @@ def store_claims(
         # failed notification must not undo the claims.
         with db.transaction() if replace else contextlib.nullcontext():
             if replace:
-                db.soft_delete_claims_for_media(int(media_id))
+                deleted = db.soft_delete_claims_for_media(int(media_id))
+                if counts is not None:
+                    counts["deleted"] = int(deleted)
             saved = db.upsert_claims(rows)
             if replace and not saved:
                 raise RuntimeError("No replacement claims were stored.")
