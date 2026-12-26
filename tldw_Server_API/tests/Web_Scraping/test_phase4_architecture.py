@@ -533,7 +533,7 @@ def test_phase4b_crawl_bound_article_helper_forwards_guarded_html_to_canonical_e
     def extract(html: str, url: str, **kwargs: bool) -> dict[str, Any]:
         extraction_threads.append(threading.get_ident())
         calls.append((html, url, kwargs))
-        return {"title": "N/A", "content": "Body", "extraction_successful": True}
+        return {"title": "N/A", "content": "Body", "content_type": "text/html", "extraction_successful": True}
 
     monkeypatch.setattr(article, "extract_article_with_pipeline", extract)
     monkeypatch.setattr(article, "convert_html_to_markdown", lambda content: f"markdown:{content}")
@@ -549,7 +549,12 @@ def test_phase4b_crawl_bound_article_helper_forwards_guarded_html_to_canonical_e
         )
     ]
     assert extraction_threads and extraction_threads[0] != event_loop_thread
-    assert result == {"title": "Browser title", "content": "markdown:Body", "extraction_successful": True}
+    assert result == {
+        "title": "Browser title",
+        "content": "markdown:Body",
+        "content_type": "text/plain",
+        "extraction_successful": True,
+    }
     acquire.assert_awaited_once()
 
 
@@ -1105,7 +1110,18 @@ def test_watchlists_endpoint_imports_validation_from_canonical_facade() -> None:
     facade_module = "tldw_Server_API.app.core.Web_Scraping.selectors"
     fetchers_module = "tldw_Server_API.app.core.Watchlists.fetchers"
 
-    assert _imported_names(ENDPOINT_PATH, facade_module) == {"validate_selector_rules"}
+    # TASK-16073 moved selector validation from the endpoint into shared Watchlists code.
+    preview_module = "tldw_Server_API.app.core.Watchlists.source_preview"
+    validation_module = "tldw_Server_API.app.core.Watchlists.source_validation"
+    preview_path = FETCHERS_PATH.with_name("source_preview.py")
+    validation_path = FETCHERS_PATH.with_name("source_validation.py")
+    assert _imported_names(ENDPOINT_PATH, facade_module) == set()
+    assert "build_source_preview" in _imported_names(ENDPOINT_PATH, preview_module)
+    assert "validate_source_settings" in _imported_names(preview_path, validation_module)
+    assert "validate_selector_rules" in _imported_names(preview_path, fetchers_module)
+    assert _imported_names(validation_path, fetchers_module) == {"validate_selector_rules"}
+    assert "validate_selector_rules" in _imported_names(FETCHERS_PATH, facade_module)
+
     # TASK-13950.20 E3 reads collaborators through a module alias (`_fetchers.fetch_site_items_with_rules`).
     assert _names_taken_from(ENDPOINT_PATH, fetchers_module) == {
         "fetch_rss_feed",
