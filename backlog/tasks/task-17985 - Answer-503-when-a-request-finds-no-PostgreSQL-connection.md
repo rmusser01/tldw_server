@@ -8,6 +8,7 @@ labels:
 - api
 dependencies:
 - TASK-17920
+updated_date: 2026-12-26 07:20
 ---
 
 ## Description
@@ -40,6 +41,7 @@ Known limits: endpoints that catch the database error and answer 500 themselves 
 Stacked on PR 6031 (TASK-17920).
 Renumbered from TASK-17921, which PR 6038 also used.
 Verification: each behaviour test failed before its change (15, then 6 after the review). On the final code 787 focused tests pass and 4 fail; the 4, in test_acp_schedules.py, also fail on the base commit. The CI lint suite, commit hooks, Bandit and the ruff and mypy ratchets report nothing new. Not run: run_local_ci.py and the full test suite.
+Live check on 9554ab9eed0 found a gap: PostgreSQL can drop a pooled connection while it is idle. Its next use failed as a plain DatabaseError, so the schedule list answered 200 [], a lookup 404, and a create that had been saved 500. The pool now discards such a connection at checkout and takes another one, limited by the pool size and the checkout timeout; only when none can be had does it raise ConnectionUnavailableError.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

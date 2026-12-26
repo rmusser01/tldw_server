@@ -179,3 +179,47 @@ def test_schedule_requests_on_an_exhausted_pool_answer_503_and_then_recover(
         assert (client.get(ACP).status_code, client.get(f"{WORKFLOWS}/s1").status_code) == (200, 404)
     finally:
         backend.get_pool().close_all()
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+def test_a_pooled_connection_that_died_while_idle_does_not_change_the_answer(
+    client, monkeypatch, tmp_path, pg_database_config
+):
+    """A restarted PostgreSQL leaves such connections: they read as "no schedules", "not found" or "not saved"."""
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", f"sqlite:///{tmp_path / 'unused.db'}")
+    backend = DatabaseBackendFactory.create_backend(replace(pg_database_config, pool_size=1, pool_timeout=30.0))
+    admin = DatabaseBackendFactory.create_backend(replace(pg_database_config, pool_size=1, pool_timeout=30.0))
+    svc = workflows_scheduler._WFRecurringScheduler()
+    svc._db = WorkflowsSchedulerDB(backend=backend)
+    monkeypatch.setattr(workflows_scheduler, "get_workflows_scheduler", lambda: svc)
+    save = svc._db.create_schedule
+
+    def drop_idle_connection():
+        with backend.get_pool().connection() as connection:
+            pid = int(connection.info.backend_pid)
+        # The timeout makes PostgreSQL wait until the session is gone.
+        assert admin.execute(f"SELECT pg_terminate_backend({pid}, 30000) AS gone").rows[0]["gone"]
+
+    def save_then_drop(**kwargs):
+        save(**kwargs)
+        drop_idle_connection()
+
+    try:
+        with monkeypatch.context() as outage:
+            outage.setattr(svc._db, "create_schedule", save_then_drop)
+            created = client.post(WORKFLOWS, json={"cron": "0 9 * * *", "timezone": "UTC"})
+        assert created.status_code == 201, created.text
+        sid = created.json()["id"]
+        for url in (WORKFLOWS, f"{WORKFLOWS}/{sid}"):
+            drop_idle_connection()
+            response = client.get(url)
+            assert response.status_code == 200, url
+            rows = response.json() if url == WORKFLOWS else [response.json()]
+            assert [row["id"] for row in rows] == [sid]
+        drop_idle_connection()
+        assert client.delete(f"{WORKFLOWS}/{sid}").status_code == 200
+        assert client.get(WORKFLOWS).json() == []
+    finally:
+        backend.get_pool().close_all()
+        admin.get_pool().close_all()
