@@ -1338,6 +1338,7 @@ shards:
       - tldw_Server_API/tests/Workflows/test_workflows_config_defaults.py
       - tldw_Server_API/tests/Workflows/test_manual_retry.py
       - tldw_Server_API/tests/Workflows/test_workflow_response_timestamps.py
+      - tldw_Server_API/tests/Workflows/test_bundled_template_metadata.py
   product-workflows-storage:
     paths:
       - tldw_Server_API/tests/Workflows/test_workflow_event_sequence_recovery.py
