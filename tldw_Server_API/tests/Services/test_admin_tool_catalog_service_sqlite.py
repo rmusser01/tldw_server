@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import os
 import time
+
 import pytest
 
-from tldw_Server_API.app.services import admin_tool_catalog_service as svc
 from tldw_Server_API.app.core.exceptions import ToolCatalogConflictError
+from tldw_Server_API.app.services import admin_tool_catalog_service as svc
 
 
 def _setup_sqlite_env(tmp_name: str = "tool_catalog_service_test.db") -> None:
@@ -18,7 +19,7 @@ def _setup_sqlite_env(tmp_name: str = "tool_catalog_service_test.db") -> None:
 async def test_admin_tool_catalog_sqlite_roundtrip():
     _setup_sqlite_env(tmp_name=f"users_tool_catalog_{int(time.time())}.db")
 
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
 
     # Fresh pool to pick up env overrides and ensure migrations (including tool catalogs) run
     await reset_db_pool()
@@ -79,7 +80,7 @@ async def test_admin_tool_catalog_sqlite_roundtrip():
 async def test_admin_tool_catalog_sqlite_duplicate_guard():
     _setup_sqlite_env(tmp_name=f"users_tool_catalog_dupe_{int(time.time())}.db")
 
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
 
     await reset_db_pool()
     pool = await get_db_pool()
@@ -87,14 +88,19 @@ async def test_admin_tool_catalog_sqlite_duplicate_guard():
     async with pool.transaction() as db:
         _ = await svc.create_tool_catalog(db, name="uniquecat", description=None, org_id=None, team_id=None, is_active=True)
         with pytest.raises(ToolCatalogConflictError):
-            await svc.create_tool_catalog(db, name="uniquecat", description=None, org_id=None, team_id=None, is_active=True)
+            await svc.create_tool_catalog(db, name="UniqueCat", description=None, org_id=None, team_id=None, is_active=True)
+        await db.execute("INSERT INTO organizations (id, name, slug) VALUES (13, 'Docs', 'docs')")
+        scoped = await svc.create_tool_catalog(
+            db, name="uniquecat", description="separate", org_id=13, team_id=None, is_active=True
+        )
+        assert scoped["org_id"] == 13 and scoped["description"] == "separate"
 
 
 @pytest.mark.asyncio
 async def test_list_visible_tool_catalogs_sqlite_scope_filters():
     _setup_sqlite_env(tmp_name=f"users_tool_catalog_visible_{int(time.time())}.db")
 
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
 
     await reset_db_pool()
     pool = await get_db_pool()

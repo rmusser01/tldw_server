@@ -82,6 +82,7 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     MembershipTargetNotFound,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.exceptions import ToolCatalogScopeInUse
 from tldw_Server_API.app.services.admin_budgets_service import (
     list_org_budgets as svc_list_org_budgets,
 )
@@ -349,6 +350,11 @@ async def delete_org(
             org_id=ctx.org_id,
             context=_membership_context(principal, ctx),
         )
+    except ToolCatalogScopeInUse as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Remove the scope's MCP tool catalogs, including those of any child teams, before deletion.",
+        ) from exc
     except _MEMBERSHIP_CONTROL_ERRORS as exc:
         raise _membership_control_http_exception(exc) from exc
 
@@ -734,6 +740,11 @@ async def delete_team(
             team_id=team_id,
             context=_membership_context(principal, ctx),
         )
+    except ToolCatalogScopeInUse as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Remove the scope's MCP tool catalogs, including those of any child teams, before deletion.",
+        ) from exc
     except _MEMBERSHIP_CONTROL_ERRORS as exc:
         raise _membership_control_http_exception(exc) from exc
 

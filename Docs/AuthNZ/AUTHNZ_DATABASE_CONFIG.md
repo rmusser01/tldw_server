@@ -391,6 +391,29 @@ SELECT pg_database_size('tldw_users');
 SELECT query, state FROM pg_stat_activity WHERE state != 'idle';
 ```
 
+## Tool catalog scope upgrade
+
+Catalog names are unique within the exact pair of `org_id` and `team_id`. Each missing ID is part of the scope, so a global, organization and team catalog can share a name. Disabled catalogs still reserve their names. Comparison uses the database's native `lower(name)`, so Unicode case conversion can vary with the backend and PostgreSQL locale.
+
+Before upgrading, pause catalog and scope changes and back up AuthNZ. Run this read-only query on the target database to identify conflicting IDs.
+
+```sql
+SELECT id, org_id, team_id, name
+FROM (
+    SELECT id, org_id, team_id, name,
+           count(*) OVER (PARTITION BY lower(name), org_id, team_id) AS copies
+    FROM tool_catalogs
+) AS existing
+WHERE copies > 1
+ORDER BY org_id, team_id, lower(name), id;
+```
+
+For each group, review the owners, tool entries and callers that select catalogs by name. Choose a distinct name for each conflicting catalog with its owner's approval. Have the database administrator update only the selected names by ID in a transaction, preserving IDs, entries and ownership. Update any references to the old names. Rerun the query and retry the upgrade once it returns no rows. The migration reports an example pair of conflicting IDs and rolls back without merging, deleting or renaming catalogs. Restore missing parent tables from backup if an incomplete SQLite installation has retained catalogs without their hierarchy.
+
+Apply the SQLite AuthNZ migration or run the PostgreSQL owner startup migration before deploying writers. PostgreSQL administrators can also apply [tool_catalogs.sql](../../tldw_Server_API/Databases/Postgres/Schema/tool_catalogs.sql) after the core AuthNZ schema. Allow a maintenance window for index creation and foreign key validation. A PostgreSQL serving role checks existing catalog constraints without altering them. If startup reports `AUTHNZ_PG_TOOL_CATALOGS_NOT_READY`, have the migration owner resolve the failure and rerun the upgrade. New writers require the exact-scope index to create catalogs.
+
+Creating a duplicate returns HTTP 409. Deleting an organization or team with dependent catalogs also returns HTTP 409, including when an organization's child team owns a catalog. Review and save any entries that must be retained before explicitly removing each dependent catalog through the authorized catalog management API, then retry the scope deletion. Removing a catalog deletes its entries. See [ADR-335](../ADR/335-tool-catalog-scope-ownership.md).
+
 ## Backup and Recovery
 
 ### SQLite Backup
