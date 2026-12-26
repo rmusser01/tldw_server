@@ -150,6 +150,22 @@ The client receives all indexed choices. Only choice zero supplies the saved ass
 
 ---
 
+## Chat loop event retention
+
+Workers on the same host must share the same persistent `USER_DB_BASE_DIR`. The
+loop routes store each user's runs and events in `chat_loop.db` there. SQLite
+serializes writes and commits the run owner and first event together. Restarting
+a worker preserves acknowledged events. Hosts with separate disks cannot share replay.
+
+`GET /api/v1/chat/loop/{run_id}/events?after_seq=N` returns at most 200 events.
+Continue with the last returned sequence until the page is empty. A run keeps its
+latest 4,096 events, so an older cursor can see a gap before the first retained
+sequence. The server retains at most 256 runs per user, evicting the least
+recently written first. A run expires 24 hours after its last write. Reads do
+not extend that deadline. Writes clear expired runs and their events, and reading
+an expired run clears it too. Unknown, expired, evicted and other-owner runs
+all return HTTP 404.
+
 ## Metrics & Logging
 - `chat_metrics.ChatMetricsCollector` continues to emit OpenTelemetry meters (`chat_requests_total`, streaming stats, tokens, DB operations, moderation outcomes).
 - `/api/v1/metrics/chat` serves a small in-process summary maintained alongside those emissions so registry-style fields such as `sum` remain available.
