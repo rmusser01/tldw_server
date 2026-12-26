@@ -1005,7 +1005,6 @@ def get_configured_providers(
         invalid_configured_providers: set[str] = set()
 
         # MLX and custom OpenAI providers can be configured without API sections.
-        mlx_env_model = os.getenv("MLX_MODEL_PATH", "").strip()
         has_env_custom_openai = any(
             has_custom_openai_env_configuration(provider_name)
             for provider_name in iter_custom_openai_provider_names()
@@ -1014,7 +1013,6 @@ def get_configured_providers(
             not config_parser.has_section("API")
             and not config_parser.has_section("Local-API")
             and not has_env_custom_openai
-            and not mlx_env_model
             and not resolve_provider_model_value("mlx", config_parser, "MLX", "mlx_model_path")
             and not provider_overrides
         ):
@@ -1369,9 +1367,6 @@ def get_configured_providers(
             )
             if model_value:
                 models = parse_model_string(model_value)
-            # Env-based model path for MLX when no config section is present
-            if provider_name == "mlx" and not models and mlx_env_model:
-                models = parse_model_string(mlx_env_model)
             if provider_name == "mlx" and models and not is_configured:
                 is_configured = True
             configured_model_names = {str(m).strip() for m in models if str(m).strip()}

@@ -84,3 +84,54 @@ def test_segment_diagnostics_do_not_format_payloads(messages):
     output = "".join(messages)
     assert "list length=1" in output
     assert "private-" not in output
+
+
+@pytest.mark.asyncio
+async def test_persistence_service_redacts_all_raw_error_branches(messages, monkeypatch):
+    from tldw_Server_API.app.core.Chat import persistence_service
+
+    class _BadPartModel:
+        def model_dump(self, **_kw):
+            raise ValueError("private-part-dump-secret")
+
+        def __str__(self):
+            return "fallback-part"
+
+    class _BadImageUrlObj:
+        url = "https://private-url-secret.example/img.png"
+
+        def model_dump(self, **_kw):
+            raise RuntimeError("private-image-obj-secret")
+
+    class _ImagePartAttr:
+        type = "image_url"
+        image_url = _BadImageUrlObj()
+
+    class _FailingChunkedProcessor:
+        async def process_image_url(self, _url, _max_bytes):
+            return False, None, None, "private-chunked-error-secret"
+
+    monkeypatch.setattr(
+        persistence_service._chunked_image_processor,
+        "get_image_processor",
+        lambda: _FailingChunkedProcessor(),
+    )
+
+    large_data_url = "data:image/png;base64," + ("A" * 100020)
+    text, images = await chat._process_content_for_db_sync(
+        [
+            _BadPartModel(),
+            _ImagePartAttr(),
+            {"type": "image_url", "image_url": {"url": large_data_url}},
+        ],
+        "conv-redaction",
+    )
+    assert images == []
+    assert any("fallback-part" in t for t in text)
+    assert any("private-chunked-error-secret" in t for t in text)
+    output = "".join(messages)
+    assert "conv-redaction" in output
+    assert "model_dump failed for part type=_BadPartModel" in output
+    assert "model_dump failed for image_url_obj" in output
+    assert "Large image processing failed for conv=conv-redaction" in output
+    assert "private-" not in output

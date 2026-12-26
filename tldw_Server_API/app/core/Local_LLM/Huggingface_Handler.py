@@ -296,8 +296,13 @@ class HuggingFaceHandler(BaseLLMHandler):
                 return {directory}
             # Files may have been moved since loading. Only use these fallback
             # paths for eviction, never to open an unverified installation.
-            local = self.models_dir / Path(model_name_or_path).expanduser()
-            return {local.resolve(), default_directory(self.models_dir, str(model_name_or_path)).resolve()}
+            candidate = Path(model_name_or_path).expanduser()
+            local = self.models_dir / candidate
+            return {
+                candidate.resolve(),
+                local.resolve(),
+                default_directory(self.models_dir, str(model_name_or_path)).resolve(),
+            }
 
         paths = await asyncio.to_thread(cache_paths)
         for key in list(self._loading_models):

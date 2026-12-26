@@ -256,31 +256,109 @@ def _apply_openai(
     )
 
 
+def _anthropic_cache_ttl(cache_control: Any) -> str:
+    if isinstance(cache_control, Mapping) and cache_control.get("ttl") == "1h":
+        return "1h"
+    return "5m"
+
+
+def _iter_anthropic_cache_controls(items: Any) -> list[str]:
+    ttls: list[str] = []
+    if not isinstance(items, list):
+        return ttls
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        if isinstance(item.get("cache_control"), Mapping):
+            ttls.append(_anthropic_cache_ttl(item["cache_control"]))
+        nested = item.get("content")
+        if isinstance(nested, list):
+            ttls.extend(_iter_anthropic_cache_controls(nested))
+    return ttls
+
+
+def _compatible_anthropic_control(
+    desired: Mapping[str, str],
+    *,
+    earlier_ttls: Sequence[str],
+    later_ttls: Sequence[str],
+) -> dict[str, str] | None:
+    """Ensure monotonic Anthropic cache TTL ordering (1h breakpoints must precede 5m breakpoints)."""
+    has_earlier_5m = any(ttl == "5m" for ttl in earlier_ttls)
+    has_later_1h = any(ttl == "1h" for ttl in later_ttls)
+    desired_ttl = _anthropic_cache_ttl(desired)
+    if has_earlier_5m and has_later_1h:
+        return None
+    if desired_ttl == "1h":
+        if has_earlier_5m:
+            # Downgrade to 5m so we never place 1h after an earlier 5m breakpoint.
+            return {"type": "ephemeral"}
+        return dict(desired)
+    if has_later_1h:
+        # Never place a 5m breakpoint before an existing 1h breakpoint (or silently upgrade to 1h).
+        return None
+    return dict(desired)
+
+
 def _mark_content_block(
     content: Any,
     cache_control: Mapping[str, str],
     *,
     max_breakpoints: int = 1,
+    earlier_ttls: Sequence[str] = (),
+    later_ttls: Sequence[str] = (),
 ) -> tuple[Any, bool]:
+    if max_breakpoints <= 0:
+        return content, False
     if isinstance(content, str):
         if not content:
             return content, False
-        return [{"type": "text", "text": content, "cache_control": dict(cache_control)}], True
+        effective = _compatible_anthropic_control(
+            cache_control,
+            earlier_ttls=earlier_ttls,
+            later_ttls=later_ttls,
+        )
+        if effective is None:
+            return content, False
+        return [{"type": "text", "text": content, "cache_control": effective}], True
     if not isinstance(content, list):
         return content, False
 
     copied = content
     marked = 0
-    breakpoint_limit = max(1, min(max_breakpoints, _ANTHROPIC_MAX_CACHE_BREAKPOINTS))
+    breakpoint_limit = min(max_breakpoints, _ANTHROPIC_MAX_CACHE_BREAKPOINTS)
+    existing_by_index: dict[int, str] = {
+        idx: _anthropic_cache_ttl(item["cache_control"])
+        for idx, item in enumerate(content)
+        if isinstance(item, Mapping) and isinstance(item.get("cache_control"), Mapping)
+    }
+    added_by_index: dict[int, str] = {}
     for index in range(len(content) - 1, -1, -1):
         item = content[index]
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or index in existing_by_index:
             continue
         if item.get("type") != "text" or not isinstance(item.get("text"), str) or not item.get("text"):
             continue
+        preceding = [
+            *earlier_ttls,
+            *(ttl for idx, ttl in existing_by_index.items() if idx < index),
+        ]
+        following = [
+            *(ttl for idx, ttl in existing_by_index.items() if idx > index),
+            *(ttl for idx, ttl in added_by_index.items() if idx > index),
+            *later_ttls,
+        ]
+        effective = _compatible_anthropic_control(
+            cache_control,
+            earlier_ttls=preceding,
+            later_ttls=following,
+        )
+        if effective is None:
+            continue
         if copied is content:
             copied = list(content)
-        copied[index] = {**item, "cache_control": dict(cache_control)}
+        copied[index] = {**item, "cache_control": effective}
+        added_by_index[index] = _anthropic_cache_ttl(effective)
         marked += 1
         if marked >= breakpoint_limit:
             break
@@ -297,10 +375,17 @@ def _apply_anthropic(
     if payload.get("system") is not None and (
         not intent.scope or any(scope in intent.scope for scope in ("system", "static", "world_book"))
     ):
+        tools_ttls = _iter_anthropic_cache_controls(payload.get("tools"))
+        system_ttls = _iter_anthropic_cache_controls(payload.get("system"))
+        messages_ttls = _iter_anthropic_cache_controls(payload.get("messages"))
+        existing_total = len(tools_ttls) + len(system_ttls) + len(messages_ttls)
+        remaining = min(_anthropic_cache_breakpoint_limit(intent), _ANTHROPIC_MAX_CACHE_BREAKPOINTS) - existing_total
         system_content, applied = _mark_content_block(
             payload.get("system"),
             control,
-            max_breakpoints=_anthropic_cache_breakpoint_limit(intent),
+            max_breakpoints=remaining,
+            earlier_ttls=tools_ttls,
+            later_ttls=messages_ttls,
         )
         payload["system"] = system_content
         if applied:

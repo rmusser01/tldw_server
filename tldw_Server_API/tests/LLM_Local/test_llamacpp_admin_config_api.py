@@ -711,10 +711,24 @@ def test_llamacpp_validate_probe_empty_success_output_is_valid(monkeypatch):
         lambda: _llamacpp_parser(executable_path=sys.executable),
     )
 
-    def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args=args[0], returncode=0, stdout="", stderr="")
+    def fake_popen(*args: Any, **kwargs: Any) -> Any:
+        from io import BytesIO
 
-    monkeypatch.setattr(llamacpp_config_service.subprocess, "run", fake_run)
+        class _FakeProc:
+            pid = 0
+            returncode = 0
+            stdout = BytesIO(b"")
+            stderr = BytesIO(b"")
+
+            def wait(self, timeout: float | None = None) -> int:
+                return 0
+
+            def kill(self) -> None:
+                return None
+
+        return _FakeProc()
+
+    monkeypatch.setattr(llamacpp_config_service.subprocess, "Popen", fake_popen)
 
     result = llamacpp_config_service.validate_binary(sys.executable, run_probe=True)
 
@@ -798,7 +812,7 @@ def test_llamacpp_validate_rejects_directory(tmp_path: Path, monkeypatch, run_pr
     from tldw_Server_API.app.core.Local_LLM import llamacpp_config_service as service
 
     monkeypatch.setattr(service, "load_comprehensive_config", lambda: _llamacpp_parser(executable_path=str(tmp_path)))
-    monkeypatch.setattr(service.subprocess, "run", lambda *a, **kw: pytest.fail("probed a directory"))
+    monkeypatch.setattr(service.subprocess, "Popen", lambda *a, **kw: pytest.fail("probed a directory"))
     result = service.validate_binary(str(tmp_path), run_probe=run_probe)
     assert result["exists"]
     assert not result["valid"]
@@ -813,17 +827,37 @@ def test_llamacpp_validate_uses_probe_exit_status(monkeypatch, help_status: int 
 
     calls = []
 
-    def probe(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def probe(args: list[str], **kwargs: Any) -> Any:
+        from io import BytesIO
+
         calls.append(args[1])
+
+        class _FakeProc:
+            pid = 0
+
+            def __init__(self, rc: int, out: bytes, err: bytes, *, timeout_on_wait: bool = False) -> None:
+                self.returncode = rc
+                self.stdout = BytesIO(out)
+                self.stderr = BytesIO(err)
+                self._timeout = timeout_on_wait
+
+            def wait(self, timeout: float | None = None) -> int:
+                if self._timeout:
+                    raise subprocess.TimeoutExpired(args, timeout or 1.0)
+                return self.returncode
+
+            def kill(self) -> None:
+                return None
+
         if args[1] == "--help":
             if help_status is None:
-                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+                return _FakeProc(1, b"", b"", timeout_on_wait=True)
             if help_status == 0:
-                return subprocess.CompletedProcess(args, 0, stdout="Usage", stderr="")
-        return subprocess.CompletedProcess(args, 2, stdout="", stderr="broken" + "!" * 5000 + "omitted")
+                return _FakeProc(0, b"Usage", b"")
+        return _FakeProc(2, b"", ("broken" + "!" * 5000 + "omitted").encode("utf-8"))
 
     monkeypatch.setattr(service, "load_comprehensive_config", lambda: _llamacpp_parser(executable_path=sys.executable))
-    monkeypatch.setattr(service.subprocess, "run", probe)
+    monkeypatch.setattr(service.subprocess, "Popen", probe)
     with TestClient(_make_app_with_manager(_ManagerWithoutHandler())) as client:
         response = client.post("/api/v1/llamacpp/validate", json={"binary_path": sys.executable, "run_probe": True})
     assert response.status_code == 200, response.text
