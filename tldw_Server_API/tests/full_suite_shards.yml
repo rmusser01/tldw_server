@@ -997,6 +997,7 @@ shards:
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_session_create_schema.py
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_session_error_mapping.py
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_settings_merge.py
+      - tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_turn_participants.py
       - tldw_Server_API/tests/Character_Chat_NEW/unit/test_group_chat_scope_resolution.py
   chat-character-unit-persona:
     paths:
