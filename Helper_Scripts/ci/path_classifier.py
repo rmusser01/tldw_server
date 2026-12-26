@@ -140,6 +140,7 @@ _RAG_NEW_UNIT = [
     "test_pipeline_generation_controls",
     "test_pipeline_post_verification_metadata",
     "test_pipeline_state_release",
+    "test_pipeline_telemetry",
     "test_pipeline_two_tier_gate",
     "test_post_retrieval_coordinator",
     "test_post_verifier",
