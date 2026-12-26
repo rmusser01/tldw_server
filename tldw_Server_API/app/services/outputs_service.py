@@ -46,6 +46,7 @@ _OUTPUTS_DB_FALLBACK_EXCEPTIONS = (
 _OUTPUTS_TEMPLATE_EXCEPTIONS = (
     ArithmeticError,
     LookupError,
+    RuntimeError,
     TemplateError,
     TypeError,
     ValueError,
@@ -89,6 +90,7 @@ def render_output_template(template_str: str, context: dict[str, Any]) -> str:
         template = _OUTPUT_TEMPLATE_ENV.from_string(normalized)
         return template.render(**context)
     except _OUTPUTS_TEMPLATE_EXCEPTIONS as exc:
+        logger.warning("outputs: template render failed ({})", type(exc).__name__)
         raise OutputTemplateError("Template rendering failed") from exc
 
 
