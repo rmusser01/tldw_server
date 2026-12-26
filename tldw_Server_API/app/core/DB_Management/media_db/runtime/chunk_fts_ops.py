@@ -23,11 +23,12 @@ _INDEX_NEW = """
     INSERT INTO unvectorized_chunks_fts(rowid, chunk_text)
     SELECT NEW.id, NEW.chunk_text WHERE NEW.deleted = 0;
 """
+# SQLite keeps this comment in the stored trigger, committed together with the check it records.
+# From then on the triggers keep the index complete, so later starts need not compare every chunk.
+_CHECKED = "/* every live chunk indexed */"
 _CHUNK_DDL = (
     """CREATE VIRTUAL TABLE IF NOT EXISTS unvectorized_chunks_fts
        USING fts5(chunk_text, content='UnvectorizedMediaChunks', content_rowid='id')""",
-    f"""CREATE TRIGGER IF NOT EXISTS unvectorized_chunks_ai AFTER INSERT ON UnvectorizedMediaChunks
-        BEGIN {_INDEX_NEW} END""",
     f"""CREATE TRIGGER IF NOT EXISTS unvectorized_chunks_ad AFTER DELETE ON UnvectorizedMediaChunks
         BEGIN {_REMOVE_OLD} END""",
     f"""CREATE TRIGGER IF NOT EXISTS unvectorized_chunks_au
@@ -35,36 +36,51 @@ _CHUNK_DDL = (
         WHEN NEW.id IS NOT OLD.id OR NEW.chunk_text IS NOT OLD.chunk_text OR NEW.deleted IS NOT OLD.deleted
         BEGIN {_REMOVE_OLD} {_INDEX_NEW} END""",
 )
+_INSERT_TRIGGER = f"""CREATE TRIGGER unvectorized_chunks_ai AFTER INSERT ON UnvectorizedMediaChunks
+    BEGIN {_CHECKED} {_INDEX_NEW} END"""
 
 
-def _needs_rebuild(conn: sqlite3.Connection) -> bool:
-    """Probe indexed documents, since external-content reads see all source rows."""
-    # This single-column FTS5 index keeps the default columnsize setting.
-    # A zero token count is encoded as one zero byte in the docsize table.
-    posting = conn.execute(
-        """SELECT 1 FROM unvectorized_chunks_fts_docsize AS d
-           WHERE d.sz <> X'00' AND EXISTS (
-               SELECT 1 FROM UnvectorizedMediaChunks WHERE id = d.id AND deleted = 0
-           ) LIMIT 1"""
-    ).fetchone()
-    if posting:
-        return False
-    # Already indexed punctuation-only rows should not cause another rebuild.
+def _needs_rebuild(conn: sqlite3.Connection, *, compare_all: bool) -> bool:
+    """Probe indexed documents, since external-content reads see all source rows.
+
+    Args:
+        conn: Connection to a database with the source table and index installed.
+        compare_all: Compare every live chunk. Otherwise one indexed live chunk
+            is enough, which only holds once the index is known to be complete.
+            Either way this checks that an entry exists, not that its text matches.
+    """
+    if not compare_all:
+        # This single-column FTS5 index keeps the default columnsize setting.
+        # A zero token count is encoded as one zero byte in the docsize table.
+        posting = conn.execute(
+            """SELECT 1 FROM unvectorized_chunks_fts_docsize AS d
+               WHERE d.sz <> X'00' AND EXISTS (
+                   SELECT 1 FROM UnvectorizedMediaChunks WHERE id = d.id AND deleted = 0
+               ) LIMIT 1"""
+        ).fetchone()
+        if posting:
+            return False
+    # Leaving chunk_text out lets the index on deleted answer this without reading the text.
+    # A rebuild also records blank and punctuation-only rows, so they cannot cause another one.
     missing = conn.execute(
         """SELECT 1 FROM UnvectorizedMediaChunks AS c
-           WHERE c.deleted = 0 AND trim(c.chunk_text) <> ''
+           WHERE c.deleted = 0
              AND NOT EXISTS (SELECT 1 FROM unvectorized_chunks_fts_docsize WHERE id = c.id)
            LIMIT 1"""
     ).fetchone()
     return missing is not None
 
 
-def ensure_sqlite_chunk_fts(db: Any, conn: sqlite3.Connection) -> None:
-    """Install write-through triggers and repair missing postings during schema setup."""
+def ensure_sqlite_chunk_fts(db: Any, conn: sqlite3.Connection, *, compare_all: bool = False) -> None:
+    """Install write-through triggers and repair missing postings during schema setup.
+
+    Every live chunk is compared with the index once per database, or whenever
+    ``compare_all`` is set. Other starts only probe for an unprimed index.
+    """
     objects = {
-        row[0]
+        row[0]: row[1]
         for row in conn.execute(
-            """SELECT lower(name) FROM sqlite_master
+            """SELECT lower(name), sql FROM sqlite_master
                WHERE lower(name) IN ('unvectorizedmediachunks', 'unvectorized_chunks_fts',
                                      'unvectorized_chunks_ai', 'unvectorized_chunks_ad',
                                      'unvectorized_chunks_au')"""
@@ -73,17 +89,21 @@ def ensure_sqlite_chunk_fts(db: Any, conn: sqlite3.Connection) -> None:
     if "unvectorizedmediachunks" not in objects:
         # Supported older stores can omit the source table entirely.
         return
-    installed = len(objects) == len(_CHUNK_DDL) + 1
-    if installed and not _needs_rebuild(conn):
+    checked = len(objects) == len(_CHUNK_DDL) + 2 and _CHECKED in objects["unvectorized_chunks_ai"]
+    if checked and not _needs_rebuild(conn, compare_all=compare_all):
         return
 
     with db.backend.transaction(connection=conn):
-        if not installed:
+        if not checked:
+            # Clear the marker first and restore it last, since a caller may commit after a failed repair.
+            conn.execute("DROP TRIGGER IF EXISTS unvectorized_chunks_ai")
             for statement in _CHUNK_DDL:
                 conn.execute(statement)
         # A competing opener can populate the index while we wait for the writer.
-        if _needs_rebuild(conn):
+        if _needs_rebuild(conn, compare_all=compare_all or not checked):
             conn.execute("INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('rebuild')")
+        if not checked:
+            conn.execute(_INSERT_TRIGGER)
 
 
 def ensure_chunk_fts(self: Any) -> None:
@@ -91,7 +111,7 @@ def ensure_chunk_fts(self: Any) -> None:
     if self.backend_type != BackendType.SQLITE:
         return
     try:
-        ensure_sqlite_chunk_fts(self, self.get_connection())
+        ensure_sqlite_chunk_fts(self, self.get_connection(), compare_all=True)
     except MEDIA_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning("Could not repair the SQLite chunk index: {}", exc)
 
