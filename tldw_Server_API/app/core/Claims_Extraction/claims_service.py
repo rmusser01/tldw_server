@@ -326,8 +326,17 @@ def _parse_email_recipients(raw_value: str | None) -> list[str]:
     return [item.strip() for item in text.split(",") if item.strip()]
 
 
+def _isoformat_timestamps(row: dict[str, Any], *fields: str) -> None:
+    """Convert PostgreSQL datetimes to the text the response models declare; SQLite text is kept."""
+    for field in fields:
+        timestamp = row.get(field)
+        if isinstance(timestamp, datetime):
+            row[field] = timestamp.isoformat()
+
+
 def _normalize_alert_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
+    _isoformat_timestamps(normalized, "created_at", "updated_at")
     normalized["email_recipients"] = _parse_email_recipients(row.get("email_recipients"))
     normalized["channels"] = _normalize_channels(
         row.get("channels_json") or row.get("channels")
@@ -352,10 +361,7 @@ def _normalize_review_rule(row: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize_notification_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
-    for field in ("created_at", "delivered_at"):
-        timestamp = normalized.get(field)
-        if isinstance(timestamp, datetime):
-            normalized[field] = timestamp.isoformat()
+    _isoformat_timestamps(normalized, "created_at", "delivered_at")
     raw = normalized.get("payload_json")
     try:
         normalized["payload"] = json.loads(raw) if raw else {}
@@ -2070,6 +2076,7 @@ def update_claims_settings(
 
 def _normalize_monitoring_config_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
+    _isoformat_timestamps(normalized, "created_at", "updated_at")
     if normalized.get("threshold_ratio") is None:
         normalized["threshold_ratio"] = float(settings.get("CLAIMS_ALERT_THRESHOLD_DEFAULT", 0.2))
     normalized["email_recipients"] = _parse_email_recipients(row.get("email_recipients"))

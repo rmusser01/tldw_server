@@ -1,14 +1,21 @@
 import os
 import tempfile
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Any
 
+import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
-from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal, AuthContext
+from tldw_Server_API.app.api.v1.endpoints import claims
 from tldw_Server_API.app.core.AuthNZ.permissions import CLAIMS_ADMIN
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 
@@ -134,3 +141,71 @@ def test_claims_monitoring_config_and_alerts():
         fastapi_app.dependency_overrides.pop(get_auth_principal, None)
         fastapi_app.dependency_overrides.pop(get_request_user, None)
         fastapi_app.dependency_overrides.pop(get_media_db_for_user, None)
+
+
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def monitoring_db(request, tmp_path) -> Iterator[MediaDatabase]:
+    """Media database on each supported backend."""
+    if request.param == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        db = MediaDatabase(db_path=":memory:", client_id="1", backend=backend)
+    else:
+        db = MediaDatabase(db_path=str(tmp_path / "monitoring.db"), client_id="1")
+    try:
+        yield db
+    finally:
+        db.close_connection()
+
+
+@pytest.fixture
+def monitoring_client(monitoring_db) -> Iterator[TestClient]:
+    """Claims router that answers 500 for a response it cannot validate, as the server does."""
+    app = FastAPI()
+    app.include_router(claims.router)
+    app.dependency_overrides[get_auth_principal] = _principal_override_admin()
+    app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1, username="tester", is_admin=True)
+    app.dependency_overrides[get_media_db_for_user] = lambda: monitoring_db
+    with TestClient(app, raise_server_exceptions=False) as client:
+        yield client
+
+
+def _assert_stored_timestamps(body: dict[str, Any], stored: dict[str, Any]) -> None:
+    """SQLite text passes through unchanged; a PostgreSQL datetime becomes lossless ISO 8601."""
+    for field in ("created_at", "updated_at"):
+        if isinstance(stored[field], datetime):
+            assert datetime.fromisoformat(body[field]) == stored[field]
+        else:
+            assert body[field] == stored[field]
+
+
+def test_monitoring_config_responses_carry_stored_timestamps(monitoring_client, monitoring_db):
+    url = "/claims/monitoring/config"
+    responses = [
+        monitoring_client.get(url),  # Creates the row from the defaults.
+        monitoring_client.patch(url, json={"threshold_ratio": 0.4, "baseline_ratio": 0.1}),
+        monitoring_client.get(url),
+    ]
+    assert [r.status_code for r in responses] == [200, 200, 200]
+    assert responses[1].json() == responses[2].json()
+    assert responses[1].json()["threshold_ratio"] == pytest.approx(0.4)
+    _assert_stored_timestamps(responses[2].json(), monitoring_db.get_claims_monitoring_settings("1"))
+
+
+def test_alert_responses_carry_stored_timestamps(monitoring_client, monitoring_db):
+    url = "/claims/alerts"
+    created = monitoring_client.post(
+        url,
+        json={
+            "name": "Threshold breach",
+            "alert_type": "threshold_breach",
+            "channels": {"webhook": True},
+            "webhook_url": "https://example.com/webhook",
+        },
+    )
+    alert_id = monitoring_db.list_claims_monitoring_alerts("1")[0]["id"]
+    updated = monitoring_client.patch(f"{url}/{alert_id}", json={"enabled": False})
+    listed = monitoring_client.get(url)
+    assert [r.status_code for r in (created, updated, listed)] == [200, 200, 200]
+    assert created.json()["id"] == alert_id
+    assert listed.json() == [updated.json()]
+    _assert_stored_timestamps(updated.json(), monitoring_db.get_claims_monitoring_alert(alert_id))
