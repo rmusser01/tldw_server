@@ -326,10 +326,28 @@ class TestResponseQualityEndpoint:
 class TestBatchEvaluationEndpoint:
     """Integration tests for batch evaluation."""
 
+    @staticmethod
+    def _geval_batch(size: int) -> dict[str, Any]:
+        """The API expects one type per batch and flat arguments per item."""
+        return {
+            "evaluation_type": "geval",
+            "items": [
+                {
+                    "source_text": f"Ferry {index} leaves at noon.",
+                    "summary": f"Ferry {index} departs at noon.",
+                    "metrics": ["coherence"],
+                    "api_name": "openai",
+                    "model": "judge",
+                }
+                for index in range(size)
+            ],
+            "continue_on_error": True,
+        }
+
     @pytest.mark.asyncio
-    async def test_batch_evaluation_mixed_types(self, async_api_client, auth_headers):
-        """Test batch evaluation with different evaluation types."""
-        batch_data = SampleDataGenerator.generate_batch_evaluation_request(size=3)
+    async def test_batch_evaluation_returns_each_result(self, async_api_client, auth_headers):
+        """Each valid input must produce one completed evaluation."""
+        batch_data = self._geval_batch(size=3)
 
         response = await async_api_client.post(
             "/api/v1/evaluations/batch",
@@ -344,15 +362,15 @@ class TestBatchEvaluationEndpoint:
         assert "results" in result
         assert len(result["results"]) == len(batch_data["items"])
 
-        # Each result should have status
+        assert result["successful"] == len(batch_data["items"])
         for eval_result in result["results"]:
-            assert "status" in eval_result
-            assert "evaluation_id" in eval_result
+            assert eval_result["status"] == "completed"
+            assert eval_result["evaluation_id"]
 
     @pytest.mark.asyncio
     async def test_batch_evaluation_rate_limit_headers(self, async_api_client, auth_headers):
         """Headers X-RateLimit-* should be present on batch response."""
-        batch_data = SampleDataGenerator.generate_batch_evaluation_request(size=2)
+        batch_data = self._geval_batch(size=2)
         batch_data["parallel_workers"] = 1
         response = await async_api_client.post(
             "/api/v1/evaluations/batch",
@@ -378,7 +396,7 @@ class TestBatchEvaluationEndpoint:
     @pytest.mark.asyncio
     async def test_batch_parallel_processing(self, async_api_client, auth_headers):
         """Test that batch evaluations are processed in parallel."""
-        batch_data = SampleDataGenerator.generate_batch_evaluation_request(size=5)
+        batch_data = self._geval_batch(size=5)
         batch_data["parallel_workers"] = 3
 
         import time
@@ -568,40 +586,43 @@ class TestWebhookEndpoints:
     async def test_webhook_delivery_on_evaluation(
         self, async_api_client, auth_headers, webhook_receiver_server, local_webhook_target
     ):
-        """Test webhook delivery to a real local receiver with a fixture-only target."""
-        from tldw_Server_API.app.core.Evaluations.webhook_manager import webhook_manager, WebhookEvent
-        import asyncio
+        """Verify one signed completion for the stored evaluation at a real loopback receiver."""
+        import hmac
 
-        # Register webhook directly with manager (skip validation for localhost)
-        user_id = "user_1"  # single-user mode webhook id
-        url = webhook_receiver_server["url"]
-        await webhook_manager.register_webhook(
-            user_id=user_id,
-            url=url,
-            events=[WebhookEvent.EVALUATION_COMPLETED],
-            skip_validation=True
+        from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+        from tldw_Server_API.app.core.Evaluations import webhook_manager as wm
+        from tldw_Server_API.app.core.http_client import shutdown_http_client
+
+        registration = await wm.webhook_manager.register_webhook(
+            user_id=f"user_{DatabasePaths.get_single_user_id()}",
+            url=webhook_receiver_server["url"],
+            events=[wm.WebhookEvent.EVALUATION_COMPLETED],
+            skip_validation=True,
         )
 
-        # Trigger an evaluation which should send the webhook asynchronously
         eval_data = SampleDataGenerator.generate_geval_data()
-        response = await async_api_client.post(
-            "/api/v1/evaluations/geval",
-            json={
-                "source_text": eval_data["source_text"],
-                "summary": eval_data["summary"],
-                "metrics": ["coherence"]
-            },
-            headers=auth_headers
-        )
-        assert response.status_code == 200
+        try:
+            # TEST_MODE awaits deliveries, so the response is the completion boundary.
+            response = await async_api_client.post(
+                "/api/v1/evaluations/geval",
+                json={
+                    "source_text": eval_data["source_text"],
+                    "summary": eval_data["summary"],
+                    "metrics": ["coherence"],
+                },
+                headers=auth_headers,
+            )
+        finally:
+            # The ASGI test client does not run lifespan shutdown for shared HTTP clients.
+            await shutdown_http_client()
 
-        # Allow async webhook delivery to complete
-        await asyncio.sleep(0.3)
-        received = webhook_receiver_server["received"]
-        assert len(received) >= 1
-        # Validate signature header is present
-        headers = received[0]["headers"]
-        assert any(h.lower() == "x-webhook-signature" for h in headers)
+        assert response.status_code == 200
+        [callback] = webhook_receiver_server["received"]
+        assert callback["json"]["event"] == wm.WebhookEvent.EVALUATION_COMPLETED.value
+        assert callback["json"]["evaluation_id"] == response.json()["metadata"]["evaluation_id"]
+        headers = {name.lower(): value for name, value in callback["headers"].items()}
+        signature = hmac.digest(registration["secret"].encode(), callback["body"].encode(), "sha256")
+        assert headers["x-webhook-signature"] == f"sha256={signature.hex()}"
 
 
 @pytest.mark.integration
