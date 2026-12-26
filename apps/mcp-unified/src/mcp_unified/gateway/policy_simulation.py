@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_unified.policy_grants import PolicyGrantStore
+from mcp_unified.profiles.decisions import ToolRuleIndex
 from mcp_unified.profiles.models import MCPProfile
 from mcp_unified.profiles.permission_rules import (
     compile_permission_rules,
@@ -35,6 +36,7 @@ def simulate_tool_call_policy(
     arguments: dict[str, Any],
     *,
     capability: str | None = None,
+    _tool_rules: ToolRuleIndex | None = None,
     policy_grant_store: PolicyGrantStore | None = None,
     session_id: str | None = None,
 ) -> dict[str, Any]:
@@ -55,6 +57,7 @@ def simulate_tool_call_policy(
         profile,
         tool_name=tool_name,
         capability=capability,
+        _tool_rules=_tool_rules,
     )
     result["legacy_policy"] = {
         "status": legacy_result.status,
