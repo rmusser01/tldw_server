@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import fnmatch
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -23,7 +22,6 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.Usage.pricing_catalog import compute_token_cost, find_model_token_rates
-
 
 # ---------------------------------------------------------------------------
 # Data structures
@@ -713,6 +711,18 @@ class ACPSessionStore:
         db_messages = self._db.get_messages(session_id)
         messages = self._db_messages_to_record_messages(db_messages)
         return self._dict_to_record(d, messages)
+
+    @_storage_worker()
+    def get_run_sessions(self, session_ids: list[str], user_id: int) -> dict[str, SessionRecord]:
+        """Load owned run sessions and their ordered messages on the storage worker."""
+        rows = self._db.get_owned_sessions(session_ids, user_id)
+        messages = self._db.get_messages_for_sessions([row["session_id"] for row in rows])
+        return {
+            row["session_id"]: self._dict_to_record(
+                row, self._db_messages_to_record_messages(messages.get(row["session_id"], []))
+            )
+            for row in rows
+        }
 
     @_storage_worker()
     def get_fork_lineage(self, session_id: str, *, max_depth: int = 50) -> list[str]:
