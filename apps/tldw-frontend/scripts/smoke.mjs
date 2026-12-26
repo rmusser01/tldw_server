@@ -86,4 +86,3 @@ function logStep(name, result) {
     process.exit(0);
   }
 })();
-

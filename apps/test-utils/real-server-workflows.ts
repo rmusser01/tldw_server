@@ -3606,13 +3606,13 @@ test.describe("Real server end-to-end workflows", () => {
         )
         return
       }
-  
+
       const unique = Date.now()
       const characterName = `E2E Notes Character ${unique}`
       logStep("generated test identifiers", { unique, characterName })
       let createdCharacter = false
       let characterRecord: any | null = null
-  
+
       const driver = await step("launch driver", async () =>
         createDriverForTest({
           serverUrl: normalizedServerUrl,
@@ -3654,7 +3654,7 @@ test.describe("Real server end-to-end workflows", () => {
         })
       }
       attachPageLogging(page, "options")
-  
+
       try {
         const granted = await step("grant host permission", async () => {
           const result = await driver.ensureHostPermission()
@@ -3671,7 +3671,7 @@ test.describe("Real server end-to-end workflows", () => {
           )
           return
         }
-  
+
         const characterListResponse = await step(
           "preflight: characters list",
           async () => {
@@ -3751,7 +3751,7 @@ test.describe("Real server end-to-end workflows", () => {
         await step("ensure server persistence", async () => {
           await ensureServerPersistence(chatPage)
         })
-  
+
         const userMessage = `E2E notes flow ${unique}`
         logStep("sending chat message", { userMessage })
         await step("send chat message", async () => {
@@ -3881,7 +3881,7 @@ test.describe("Real server end-to-end workflows", () => {
         await step("seed last note id", async () => {
           await setLastNoteId(page, String(savedNoteId))
         })
-  
+
         await step("open notes page", async () => {
           await driver.goto(page, "/notes", {
             waitUntil: "domcontentloaded"
@@ -3890,7 +3890,7 @@ test.describe("Real server end-to-end workflows", () => {
         await step("wait for notes connected", async () => {
           await waitForConnected(page, "workflow-notes-view", driver.kind)
         })
-  
+
         const noteTitle = String(savedNote?.title || "").trim()
         const query =
           noteTitle.length > 0 ? noteTitle.slice(0, 40) : snippet.slice(0, 40)
@@ -3913,7 +3913,7 @@ test.describe("Real server end-to-end workflows", () => {
             await searchInput.fill("")
             await searchInput.press("Enter")
           })
-  
+
           const resultRow = await step("find note row", async () =>
             findNoteRowInList(page, backlink.conversation_id, query, 6)
           )
@@ -3926,11 +3926,11 @@ test.describe("Real server end-to-end workflows", () => {
           })
           await expect(linkedConversationLabel).toBeVisible({ timeout: 15000 })
         }
-  
+
       await step("verify linked conversation", async () => {
         await expect(linkedConversationLabel).toBeVisible({ timeout: 10000 })
       })
-  
+
       await step("open linked conversation", async () => {
         const overflowMenu = page.getByTestId("notes-overflow-menu-button")
         await expect(overflowMenu).toBeVisible({ timeout: 10000 })

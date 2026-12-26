@@ -23,10 +23,12 @@ from tldw_Server_API.app.services.workflows_scheduler import (
     build_schedule_payload,
     ensure_schedule_queue_worker,
     resolve_schedule_submission_target,
-    schedule_tenant_id as _tenant_id_for_user,
 )
 from tldw_Server_API.app.services.workflows_scheduler import (
     get_workflows_scheduler as get_workflows_scheduler,
+)
+from tldw_Server_API.app.services.workflows_scheduler import (
+    schedule_tenant_id as _tenant_id_for_user,
 )
 
 router = APIRouter(prefix="/api/v1/scheduler/workflows", tags=["scheduler", "workflows"])
@@ -280,7 +282,7 @@ async def get_schedule(
             nxt = trigger.get_next_fire_time(None, now)
             if nxt is not None:
                 try:
-                    svc._get_db(int(s.user_id)).set_history(s.id, expected=s, next_run_at=nxt.isoformat())  # type: ignore[attr-defined]
+                    svc._get_db(int(s.user_id)).set_history(s.id, expected=s, next_run_at=nxt.isoformat())
                 except Exception:
                     logger.debug("Failed to persist computed next_run_at")
                 # Refresh s to reflect persisted value

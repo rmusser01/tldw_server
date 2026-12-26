@@ -65,7 +65,7 @@
     "@testing-library/user-event": "^14.6.1",
     "baseline-browser-mapping": "^2.11.46",
     "eslint": "9.39.2",
-    "eslint-config-next": "16.5.3",
+    "eslint-config-next": "16.1.0",
     "jsdom": "^27.4.0",
     "vitest": "^4.1.11"
   }
