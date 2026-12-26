@@ -446,6 +446,8 @@ class LiveMeetingInsights:
         async with self._lock:
             while self._live_requested and not self._closed:
                 self._live_requested = False
+                if not self._segments or not self._should_emit_live(self._segments[-1]):
+                    break
                 segments = self._select_segments(stage="live")
                 if segments:
                     await self._generate_and_send(segments, stage="live")

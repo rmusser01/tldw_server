@@ -1,8 +1,8 @@
-import threading
+from unittest.mock import MagicMock
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
     BackendPromptStudioDatabaseBase,
@@ -103,75 +103,52 @@ def test_prompt_studio_pool_return_rolls_back_implicit_read_transaction(
 def test_prompt_studio_pool_return_survives_driver_rollback_failure() -> None:
     """A broken rollback must discard, not recycle, the poisoned checkout."""
 
-    raw_connection = object()
-    returned: list[object] = []
-    discarded: list[object] = []
-
-    class _Pool:
-        def return_connection(self, connection: object) -> None:
-            returned.append(connection)
-
-        def discard_connection(self, connection: object) -> None:
-            discarded.append(connection)
-
-    class _Backend:
-        def get_pool(self) -> _Pool:
-            return _Pool()
-
-    class _Wrapper:
-        def __init__(self) -> None:
-            self.raw_connection = raw_connection
-
-        def rollback(self) -> None:
-            raise Exception("driver rollback failed")
-
-    db = object.__new__(BackendPromptStudioDatabaseBase)
-    db.backend = _Backend()  # type: ignore[assignment]
-    db._local = threading.local()
-    db._local.conn = _Wrapper()
+    db, pool = _database_with_pool()
+    raw_connection = db.get_connection().raw_connection
+    raw_connection.rollback.side_effect = RuntimeError("driver rollback failed")
 
     db.close_connection()
+    db.close_connection()
 
-    assert returned == []
-    assert discarded == [raw_connection]
-    assert getattr(db._local, "conn", None) is None
+    pool.return_connection.assert_not_called()
+    pool.discard_connection.assert_called_once_with(raw_connection)
 
 
 def test_prompt_studio_pool_return_reuses_connection_after_successful_rollback() -> None:
     """A successfully reset checkout must return once and never be discarded."""
 
-    raw_connection = object()
-    returned: list[object] = []
-    discarded: list[object] = []
-
-    class _Pool:
-        def return_connection(self, connection: object) -> None:
-            returned.append(connection)
-
-        def discard_connection(self, connection: object) -> None:
-            discarded.append(connection)
-
-    class _Backend:
-        def get_pool(self) -> _Pool:
-            return _Pool()
-
-    class _Wrapper:
-        def __init__(self) -> None:
-            self.raw_connection = raw_connection
-
-        def rollback(self) -> None:
-            return None
-
-    db = object.__new__(BackendPromptStudioDatabaseBase)
-    db.backend = _Backend()  # type: ignore[assignment]
-    db._local = threading.local()
-    db._local.conn = _Wrapper()
+    db, pool = _database_with_pool()
+    raw_connection = db.get_connection().raw_connection
 
     db.close_connection()
+    db.close_connection()
 
-    assert returned == [raw_connection]
-    assert discarded == []
-    assert getattr(db._local, "conn", None) is None
+    raw_connection.rollback.assert_called_once_with()
+    pool.return_connection.assert_called_once_with(raw_connection)
+    pool.discard_connection.assert_not_called()
+
+
+def test_replacing_closed_reader_discards_previous_checkout_once() -> None:
+    """An unusable connection must leave the pool's checkout accounting."""
+    db, pool = _database_with_pool()
+    previous = db.get_connection().raw_connection
+    previous.closed = True
+    replacement = MagicMock(closed=False)
+    pool.get_connection.return_value = replacement
+
+    assert db.get_connection().raw_connection is replacement
+    db.close_connection()
+
+    pool.discard_connection.assert_called_once_with(previous)
+    pool.return_connection.assert_called_once_with(replacement)
+
+
+def _database_with_pool() -> tuple[BackendPromptStudioDatabaseBase, MagicMock]:
+    """Use real connection acquisition and cleanup with a recording driver."""
+    backend = MagicMock(backend_type=BackendType.POSTGRESQL)
+    pool = backend.get_pool.return_value
+    pool.get_connection.return_value.closed = False
+    return BackendPromptStudioDatabaseBase("unused", "reader", backend=backend), pool
 
 
 def test_worker_scope_releases_postgres_reads_between_tenants(

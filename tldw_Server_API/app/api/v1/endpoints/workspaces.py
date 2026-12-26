@@ -174,7 +174,9 @@ from tldw_Server_API.app.core.Workspaces.runtime_bindings import (
     runtime_binding_response_payload,
 )
 from tldw_Server_API.app.core.Workspaces.sandbox_root_provisioning import (
+    WORKSPACE_SANDBOX_ROOT_COMMAND,
     provision_and_attach_sandbox_root,
+    reconcile_sandbox_root_operation,
 )
 from tldw_Server_API.app.core.Workspaces.source_jobs import (
     enqueue_workspace_source_ingest_job,
@@ -843,12 +845,18 @@ def _list_workspace_runtime_bindings_sync(
     include_archived: bool,
     limit: int,
 ) -> list[dict[str, Any]]:
-    """List runtime bindings with synchronous DB work isolated for threadpool use."""
+    """Check workspace visibility before rejecting unsupported binding filters."""
     _require_workspace(db, workspace_id)
+    normalized_kind = _validate_runtime_binding_query_filter(
+        binding_kind, "binding_kind", WORKSPACE_RUNTIME_BINDING_KINDS
+    )
+    normalized_owner = _validate_runtime_binding_query_filter(
+        owner_domain, "owner_domain", WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS
+    )
     return db.workspace_store.list_workspace_runtime_bindings(
         workspace_id,
-        binding_kind=binding_kind,
-        owner_domain=owner_domain,
+        binding_kind=normalized_kind,
+        owner_domain=normalized_owner,
         include_deleted=include_archived,
         limit=limit,
     )
@@ -1488,23 +1496,12 @@ async def list_workspace_runtime_bindings(
     """List descriptor-only runtime bindings for a workspace."""
     _ = current_user
     try:
-        _require_workspace(db, workspace_id)
-        normalized_kind = _validate_runtime_binding_query_filter(
-            binding_kind,
-            "binding_kind",
-            WORKSPACE_RUNTIME_BINDING_KINDS,
-        )
-        normalized_owner = _validate_runtime_binding_query_filter(
-            owner_domain,
-            "owner_domain",
-            WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS,
-        )
         bindings = await run_in_threadpool(
             _list_workspace_runtime_bindings_sync,
             db,
             workspace_id,
-            binding_kind=normalized_kind,
-            owner_domain=normalized_owner,
+            binding_kind=binding_kind,
+            owner_domain=owner_domain,
             include_archived=include_archived,
             limit=limit,
         )
@@ -2214,13 +2211,20 @@ async def get_workspace_operation_status(
     workspace_id: str,
     operation_id: str,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    sandbox_volume_service: SandboxWorkspaceVolumeService = Depends(get_workspace_sandbox_volume_service),
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceOperationResponse:
     """Return a Workspace operation envelope for polling command progress."""
-    _ = current_user
     try:
         _require_workspace(db, workspace_id)
         operation = db.workspace_store.get_workspace_operation(workspace_id, operation_id)
+        if operation and operation["command"] == WORKSPACE_SANDBOX_ROOT_COMMAND:
+            if operation["user_id"] != _user_id_for_workspace_scope(current_user):
+                operation = None
+            else:
+                operation, _ = reconcile_sandbox_root_operation(
+                    db=db, sandbox_volume_service=sandbox_volume_service, operation=operation,
+                )
     except HTTPException:
         raise
     except (ConflictError, InputError, CharactersRAGDBError) as exc:

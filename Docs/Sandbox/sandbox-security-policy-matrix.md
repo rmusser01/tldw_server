@@ -117,6 +117,21 @@ stay false even when environment flags or test preflights report readiness.
 | `seatbelt` | Host process runs under the API user's macOS account with seatbelt restrictions. Treat as trusted/standard only. |
 | `worktree` | Host process runs under the API user's account. Treat as trusted/standard only. |
 
+### Worktree command environment
+
+Commands inherit only the host search path, temporary directory settings
+(`TMPDIR`, `TMP`, `TEMP`), time zone and standard POSIX locale settings.
+The runner uses the platform default search path if the host path is empty
+or absent. It sets a local Git author and committer for the initial commit
+in a temporary repository. Commands do not inherit the server's Git identity.
+
+Pass required tool settings explicitly in the trusted run or session `env`.
+These values can override platform settings. The runner ignores `HOME` and
+the protected agent and credential names in `_PROTECTED_RUN_ENV_KEYS`,
+regardless of case. Treat all other supplied values as visible to the
+command. Keep secrets out of these settings. The command still runs as the
+host service account.
+
 ## Artifact And Output Exposure
 
 Artifact handling is a trusted-control-plane responsibility. Runtime-specific

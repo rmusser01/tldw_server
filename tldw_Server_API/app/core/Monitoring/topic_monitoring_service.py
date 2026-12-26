@@ -289,7 +289,14 @@ class TopicMonitoringService:
             raw = os.getenv("TOPIC_MONITOR_MAX_SCAN_CHARS", str(default))
         return self._coerce_int(raw, default)
 
-    def _resolve_paths(self, monitoring_cfg: dict[str, Any]) -> tuple[str, str]:
+    @staticmethod
+    def open_alerts_db() -> TopicMonitoringDB:
+        """Open monitoring storage without starting watchlist evaluation."""
+        _, db_path = TopicMonitoringService._resolve_paths({})
+        return TopicMonitoringDB(db_path=db_path)
+
+    @staticmethod
+    def _resolve_paths(monitoring_cfg: dict[str, Any]) -> tuple[str, str]:
         configured_watchlists = monitoring_cfg.get("watchlists_file") if isinstance(monitoring_cfg, dict) else None
         if configured_watchlists:
             raw_watchlists = configured_watchlists

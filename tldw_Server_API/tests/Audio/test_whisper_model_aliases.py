@@ -182,6 +182,7 @@ def test_custom_live_catalog_is_authoritative(
 
 @pytest.mark.unit
 def test_default_sizes_and_empty_catalog_preserve_direct_identifiers() -> None:
-    assert normalize_whisper_model("  Tiny.en ") == "Tiny.en"
+    assert normalize_whisper_model("  Tiny.en ") == "tiny.en"
+    assert normalize_whisper_model("custommodel", ["CustomModel"]) == "CustomModel"
     assert normalize_whisper_model("whisper-distil-large-v2-ct2", []) == "distil-large-v2"
     assert normalize_whisper_model("turbo") == "large-v3"

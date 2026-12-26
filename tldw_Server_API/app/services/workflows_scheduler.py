@@ -884,6 +884,7 @@ class _WFRecurringScheduler:
             if self._core_scheduler is None:
                 logger.warning("Core Scheduler not initialized; skipping ACP schedule run")
                 return False
+            await ensure_schedule_queue_worker(self._core_scheduler, "acp")
             if expected_cron is not None and not await self._may_submit_cron():
                 return False
             task_id = await self._core_scheduler.submit(
@@ -976,9 +977,15 @@ class _WFRecurringScheduler:
             if handler_name == "watchlist_run":
                 target_id = payload["inputs"]["watchlist_job_id"]
                 try:
-                    job, academic = watchlist_submission_job(owner_user_id, int(target_id))
+                    job_id = int(target_id)
                 except ValueError:
-                    return None
+                    # No Watchlist can match, so the worker reports the invalid id.
+                    job, academic = None, False
+                else:
+                    try:
+                        job, academic = watchlist_submission_job(owner_user_id, job_id)
+                    except ValueError:
+                        return None
                 if academic and (
                     expected_cron is None or s.workflow_id is not None or s.managed_watchlist_job_id != target_id
                     or scheduled_for is None or scheduled_for.tzinfo is None

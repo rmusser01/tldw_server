@@ -297,14 +297,16 @@ async def test_execute_non_stream_call_attaches_prompt_guardrail_warnings(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_tools", [False, True])
 async def test_execute_non_stream_call_blocks_before_provider_dispatch(
     monkeypatch: pytest.MonkeyPatch,
+    with_tools: bool,
 ) -> None:
     called = False
     monkeypatch.setattr(
         chat_service,
         "load_prompt_cost_guardrail_config",
-        lambda: PromptCostGuardrailConfig(enabled=True, block_total_estimated_tokens=1),
+        lambda: PromptCostGuardrailConfig(enabled=True, block_total_estimated_tokens=100 if with_tools else 1),
     )
 
     def llm_call_func() -> dict[str, object]:
@@ -321,6 +323,9 @@ async def test_execute_non_stream_call_blocks_before_provider_dispatch(
                 "messages_payload": [{"role": "user", "content": "hi"}],
                 "model": "gpt-4o-mini",
                 "streaming": False,
+                "tools": [{"type": "function", "function": {"name": "lookup", "description": "private" * 100}}]
+                if with_tools
+                else [],
             },
             selected_provider="openai",
             provider="openai",
@@ -349,6 +354,7 @@ async def test_execute_non_stream_call_blocks_before_provider_dispatch(
     assert exc_info.value.status_code == 413
     assert exc_info.value.detail["code"] == "prompt_cost_guardrail_block"
     assert exc_info.value.detail["type"] == "prompt_cost_guardrail_block"
+    assert "private" not in str(exc_info.value.detail)
 
 
 @pytest.mark.asyncio

@@ -229,7 +229,7 @@ class AuthnzByokValidationRunsRepo:
                 SET status = 'running',
                     job_id = ?,
                     started_at = COALESCE(started_at, ?)
-                WHERE id = ?
+                WHERE id = ? AND status <> 'complete'
                 """,
                 (job_id, started_at, run_id),
             )
@@ -261,7 +261,7 @@ class AuthnzByokValidationRunsRepo:
                     invalid_count = ?,
                     error_count = ?,
                     completed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'running'
                 """,
                 (keys_checked, valid_count, invalid_count, error_count, completed_at, run_id),
             )
@@ -282,7 +282,7 @@ class AuthnzByokValidationRunsRepo:
                 SET status = 'failed',
                     error_message = ?,
                     completed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status IN ('queued', 'running')
                 """,
                 (error_message, completed_at, run_id),
             )
@@ -292,6 +292,18 @@ class AuthnzByokValidationRunsRepo:
         except Exception:
             logger.error("AuthnzByokValidationRunsRepo.mark_failed failed")
             raise
+
+    async def get_queued_run(self) -> dict[str, Any] | None:
+        """Read the single pending publication allowed by the active-run index."""
+        row = await self.db_pool.fetchone(
+            """
+            SELECT id, requested_by_user_id
+            FROM byok_validation_runs
+            WHERE status = 'queued'
+            LIMIT 1
+            """
+        )
+        return self._row_to_dict(row) if row else None
 
     async def has_active_run(self) -> bool:
         """Return True when any BYOK validation run is queued or running."""
