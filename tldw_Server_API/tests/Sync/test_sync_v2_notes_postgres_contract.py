@@ -574,9 +574,12 @@ def _push(service: SyncV2Service, envelope: SyncEnvelopeCreate):
     )
 
 
+@pytest.mark.parametrize("lost_checkpoint", [False, True])
 def test_postgresql_notes_sync_contract_round_trip(
     tmp_path,
     pg_database_config: DatabaseConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    lost_checkpoint: bool,
 ) -> None:
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     note_db = CharactersRAGDB(
@@ -650,9 +653,20 @@ def test_postgresql_notes_sync_contract_round_trip(
             },
             payload_hash="sha256:pg-note-v2",
         )
-        assert [item.client_envelope_id for item in _push(service, update).accepted] == [
-            "env-update"
-        ]
+
+        def interrupt(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("Sync checkpoint unavailable")
+
+        with monkeypatch.context() as fault:
+            if lost_checkpoint:
+                fault.setattr(service.store.db, "upsert_object_state", interrupt)
+            assert [item.client_envelope_id for item in _push(service, update).accepted] == ["env-update"]
+        if lost_checkpoint:
+            projected = note_db.get_note_by_id("note-postgres")
+            assert projected is not None and projected["version"] == 2
+            repair = service.repair(user_id="user-postgres", dataset_id="dataset-postgres", failed_only=True)
+            assert repair.applied_count == 1
+            assert note_db.get_note_by_id("note-postgres") == projected
         updated = service.store.get_object_state(
             "dataset-postgres", "notes.note", "note-postgres"
         )

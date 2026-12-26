@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -10,11 +12,11 @@ from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2.adapters import StaticSyncAdapter, SyncAdapterRegistry
 from tldw_Server_API.app.core.Sync.v2.domain_adapters.notes import NotesDomainAdapter
 from tldw_Server_API.app.core.Sync.v2.materializers.notes import NotesMaterializer
-from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelopeCreate, SyncOperation
+from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelope, SyncEnvelopeCreate, SyncObjectState, SyncOperation
 from tldw_Server_API.app.core.Sync.v2.security import (
     server_trusted_encryption_status_from_config,
 )
-from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service, SyncV2Settings
+from tldw_Server_API.app.core.Sync.v2.service import SyncPushResult, SyncV2Service, SyncV2Settings
 from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
 
 
@@ -1117,3 +1119,164 @@ def test_direct_product_projection_rejects_corrupt_stored_note_id(
     with pytest.raises(ValueError, match="^Stored notes.note envelope requires a non-empty string object ID$"):
         NotesMaterializer(chacha_db).project_product(envelope, object_revision=2, conn=None)
     assert chacha_db.get_note_by_id("note-1") == before
+
+
+def _successor(base: SyncObjectState, body: str, device: str = "device-1") -> SyncEnvelopeCreate:
+    return replace(
+        _note_envelope(
+            client_envelope_id=f"edit-{body}",
+            client_sequence=base.object_revision + 1,
+            base_server_cursor=base.latest_server_cursor,
+            base_object_revision=base.object_revision,
+            base_object_hash=base.object_hash,
+            object_revision=base.object_revision + 1,
+            payload={"title": "Trip notes", "content": body},
+            payload_hash=f"sha256:{body}",
+        ),
+        device_id=device,
+    )
+
+
+def _second_worker(tmp_path: Path, first: SyncV2Service) -> SyncV2Service:
+    product = CharactersRAGDB(db_path=str(tmp_path / "ChaChaNotes.db"), client_id="server-user-1")
+    return SyncV2Service(
+        store=SyncV2Store(SyncDatabase(sqlite_path=tmp_path / "Sync_v2.db")),
+        adapters=first.adapters,
+        materializers={"notes.note": NotesMaterializer(product)},
+        settings=first.settings,
+    )
+
+
+def test_competing_note_workers_record_one_winner_and_one_conflict(
+    sync_service: SyncV2Service, chacha_db: CharactersRAGDB, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _push_one(sync_service, _note_envelope())
+    store = sync_service.store
+    base = store.get_object_state("dataset-1", "notes.note", "note-1")
+    assert base is not None
+    second = _second_worker(tmp_path, sync_service)
+    second.register_device(user_id="user-1", display_name="Phone", client_type="chatbook", device_id="device-2")
+    ready = Barrier(2)
+    insert = SyncV2Store.insert_envelope
+
+    def synchronized_insert(worker_store: SyncV2Store, envelope: SyncEnvelopeCreate) -> SyncEnvelope:
+        if envelope.status == "accepted":
+            ready.wait(timeout=10)
+        return insert(worker_store, envelope)
+
+    monkeypatch.setattr(SyncV2Store, "insert_envelope", synchronized_insert)
+
+    def push(worker: SyncV2Service, edit: SyncEnvelopeCreate) -> SyncPushResult:
+        assert edit.device_id is not None
+        return worker.push(user_id="user-1", dataset_id="dataset-1", device_id=edit.device_id, envelopes=[edit])
+
+    edits = [_successor(base, "left"), _successor(base, "right", "device-2")]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(push, [sync_service, second], edits))
+
+    assert all(not result.rejected for result in results)
+    (winner,) = [item for result in results for item in result.accepted]
+    (loser,) = [item for result in results for item in result.conflicts]
+    assert winner.apply_status == "applied"
+    assert {winner.client_envelope_id, loser.client_envelope_id} == {"edit-left", "edit-right"}
+    (conflict,) = store.list_conflicts("dataset-1")
+    assert conflict.conflict_type == "whole_object_conflict"
+    stored = store.get_envelope_by_server_cursor(winner.server_sequence)
+    assert stored is not None and stored.apply_status == "applied"
+    state = store.get_object_state("dataset-1", "notes.note", "note-1")
+    note = chacha_db.get_note_by_id("note-1")
+    assert state is not None and note is not None
+    assert note["content"] == stored.payload["content"]
+    assert state.object_hash == stored.payload_hash == f"sha256:{note['content']}"
+    assert state.object_revision == note["version"] == 2
+    assert state.latest_server_cursor == winner.server_sequence
+
+
+@pytest.mark.parametrize("interrupt", ["product", "checkpoint"])
+def test_note_worker_repair_recovers_one_projection_and_ignores_late_snapshot(
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interrupt: str,
+) -> None:
+    _push_one(sync_service, _note_envelope())
+    store = sync_service.store
+    base = store.get_object_state("dataset-1", "notes.note", "note-1")
+    assert base is not None
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as fault:
+        if interrupt == "product":
+            fault.setattr(chacha_db, "upsert_note_from_sync", fail)
+        else:
+            fault.setattr(store.db, "upsert_object_state", fail)
+        _push_one(sync_service, _successor(base, "winner"))
+    (snapshot,) = store.list_failed_applies("dataset-1")
+    assert store.get_object_state("dataset-1", "notes.note", "note-1") == base
+    before = chacha_db.get_note_by_id("note-1")
+    assert before is not None and before["version"] == (1 if interrupt == "product" else 2)
+
+    second = _second_worker(tmp_path, sync_service)
+    result = second.repair(user_id="user-1", dataset_id="dataset-1", failed_only=True)
+    assert result.applied_count == 1
+    after = chacha_db.get_note_by_id("note-1")
+    assert after is not None and after["content"] == "winner"
+    if interrupt == "checkpoint":
+        assert after["last_modified"] == before["last_modified"]
+    state = store.get_object_state("dataset-1", "notes.note", "note-1")
+    assert state is not None and state.latest_server_cursor == snapshot.server_cursor
+    assert state.object_hash == "sha256:winner"
+    assert state.object_revision == after["version"] == 2
+
+    _push_one(second, _successor(state, "later"))
+    sync_service._materialize_envelope(snapshot)
+    latest = chacha_db.get_note_by_id("note-1")
+    assert latest is not None and latest["content"] == "later"
+    assert snapshot.server_cursor is not None
+    prior = store.get_envelope_by_server_cursor(snapshot.server_cursor)
+    assert prior is not None and prior.apply_status == "applied"
+    assert store.list_conflicts("dataset-1") == []
+
+
+def test_note_worker_repair_does_not_revert_intervening_native_edit(
+    sync_service: SyncV2Service, chacha_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _push_one(sync_service, _note_envelope())
+    store = sync_service.store
+    base = store.get_object_state("dataset-1", "notes.note", "note-1")
+    assert base is not None
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("checkpoint unavailable")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store.db, "upsert_object_state", fail)
+        _push_one(sync_service, _successor(base, "winner"))
+    chacha_db.update_note(note_id="note-1", update_data={"content": "newer"}, expected_version=2)
+    result = sync_service.repair(user_id="user-1", dataset_id="dataset-1", failed_only=True)
+    latest = chacha_db.get_note_by_id("note-1")
+    assert latest is not None and latest["content"] == "newer"
+    assert result.conflict_count == 1
+    assert store.get_object_state("dataset-1", "notes.note", "note-1") == base
+    assert [item.conflict_type for item in store.list_conflicts("dataset-1")] == ["whole_object_conflict"]
+
+
+def test_same_version_trash_with_changed_content_cannot_accept_a_peer_edit(
+    sync_service: SyncV2Service, chacha_db: CharactersRAGDB,
+) -> None:
+    _push_one(sync_service, _note_envelope())
+    base = sync_service.store.get_object_state("dataset-1", "notes.note", "note-1")
+    assert base is not None
+    chacha_db.soft_delete_note(note_id="note-1", expected_version=base.object_revision)
+    with chacha_db.transaction() as conn:
+        conn.execute("UPDATE notes SET content = ? WHERE id = ?", ("replacement", "note-1"))
+
+    _push_one(sync_service, _successor(base, "peer"))
+
+    row = chacha_db.get_note_by_id("note-1", include_deleted=True)
+    assert row is not None and row["deleted"] and row["content"] == "replacement"
+    assert sync_service.store.get_object_state("dataset-1", "notes.note", "note-1") == base
+    assert [item.conflict_type for item in sync_service.store.list_conflicts("dataset-1")] == ["whole_object_conflict"]
