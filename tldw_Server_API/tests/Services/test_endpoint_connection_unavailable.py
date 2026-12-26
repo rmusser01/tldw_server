@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.errors import wrapper_type
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunking_templates import ChunkingTemplateStore
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
 pytestmark = pytest.mark.unit
@@ -220,19 +221,19 @@ def test_media_search_in_a_collection(app, client, tmp_path, monkeypatch, error)
     _assert_answer(response, error, "An unexpected internal server error occurred.")
 
 
-@pytest.mark.parametrize("read_back", ["create", "learn"])
-def test_chunking_template_saved_but_not_read_back(app, client, tmp_path, monkeypatch, error, read_back):
+@pytest.mark.parametrize("route", ["create", "learn"])
+def test_chunking_template_save(app, client, tmp_path, monkeypatch, error, route):
     _use_media_db(app, tmp_path)
-    monkeypatch.setattr(chunking_templates.ChunkingTemplateStore, "create", _raiser(wrapper_type(error)(DRIVER_TEXT)))
+    monkeypatch.setattr(ChunkingTemplateStore, "create", _raiser(wrapper_type(error)(DRIVER_TEXT)))
     template = {"chunking": {"method": "words", "config": {}}}
     body = {"name": "t", "template": template}
-    if read_back == "learn":
+    if route == "learn":
         body = {"name": "t", "example_text": "One. Two.", "save": True}
 
-    response = client.post(TEMPLATES if read_back == "create" else f"{TEMPLATES}/learn", json=body)
+    response = client.post(TEMPLATES if route == "create" else f"{TEMPLATES}/learn", json=body)
 
     detail = "Failed to learn chunking template"
-    if read_back == "create":
+    if route == "create":
         detail = {"success": False, "error": "Failed to create template", "error_code": "SERVER_ERROR"}
     _assert_answer(response, error, detail)
 

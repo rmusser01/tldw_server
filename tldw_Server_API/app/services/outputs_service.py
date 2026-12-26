@@ -15,8 +15,8 @@ from jinja2 import TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http, no_connection_was_available
 from tldw_Server_API.app.core.Collections.output_files import resolve_output_path_for_user
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     normalize_output_storage_filename,
@@ -422,9 +422,9 @@ async def _ingest_output_to_media_db(
                 overwrite=False,
             ),
         )
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as exc:
-        if no_connection_was_available(exc):
-            raise map_db_error_to_http(exc) from exc
         logger.error(f"output media ingest failed for {output_id}: {exc}")
         raise HTTPException(status_code=500, detail="media_ingest_failed") from exc
     if not media_id:

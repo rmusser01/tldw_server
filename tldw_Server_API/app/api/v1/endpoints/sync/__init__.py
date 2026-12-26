@@ -607,9 +607,7 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
                 "message": "Internal sync storage error while processing request.",
             },
         )
-    if no_connection_was_available(exc):
-        return map_db_error_to_http(exc)
-    return HTTPException(
+    return map_db_error_to_http(exc) if no_connection_was_available(exc) else HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail={
             "error_code": "sync_internal_error",
