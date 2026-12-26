@@ -2702,35 +2702,48 @@ async def test_persist_streamed_assistant_message_maps_conflict_error_to_409() -
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["eager", "legacy", "unified"])
 @pytest.mark.parametrize(
-    ("failure", "expected_code", "expected_message"),
+    ("failure", "expected_status", "expected_code", "expected_message"),
     [
         (
             ChatAuthenticationError("sk-private upstream https://private.invalid"),
+            401,
             "provider_authentication_failed",
             "The selected provider credentials could not be authenticated.",
         ),
         (
             ChatConfigurationError("sk-private upstream https://private.invalid"),
+            500,
             "provider_configuration_invalid",
             "The selected provider configuration is invalid.",
         ),
         (
+            ChatConfigurationError("sk-private", error_code="provider_model_inventory_unavailable"),
+            503,
+            "provider_model_inventory_unavailable",
+            "The provider's model list could not be checked right now, so the model could not be confirmed. "
+            "Try again shortly.",
+        ),
+        (
             ChatConfigurationError("sk-private", error_code="missing_provider_credentials"),
+            500,
             "missing_provider_credentials",
             "The selected provider credentials are not configured.",
         ),
         (
             ChatBadRequestError("model_not_found sk-private"),
+            400,
             "provider_unavailable",
             "The chat service provider is currently unavailable.",
         ),
         (
             ChatRateLimitError("sk-private"),
+            429,
             "provider_rate_limited",
             "The selected provider reached a rate limit or quota.",
         ),
         (
             ChatAPIError("provider_not_configured sk-private", status_code=503),
+            503,
             "provider_unavailable",
             "The chat service provider is currently unavailable.",
         ),
@@ -2740,6 +2753,7 @@ async def test_complete_v2_preserves_safe_provider_failure_classification(
     monkeypatch: pytest.MonkeyPatch,
     transport: str,
     failure: ChatAPIError,
+    expected_status: int,
     expected_code: str,
     expected_message: str,
 ) -> None:
@@ -2777,7 +2791,7 @@ async def test_complete_v2_preserves_safe_provider_failure_classification(
         with pytest.raises(HTTPException) as caught:
             await call
         payload = caught.value.detail
-        assert caught.value.status_code == failure.status_code
+        assert caught.value.status_code == expected_status
         assert caught.value.__context__ is None
     else:
         response = await call
