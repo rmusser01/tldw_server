@@ -5,7 +5,9 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.chacha.study_dsr import json_safe_value
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 
 
@@ -60,3 +62,38 @@ def erase_workspace_chat_startup_chats(path: Path, owner_id: str) -> int:
             (owner_id, owner_id),
         ).rowcount
     return messages + conversations
+
+
+def export_workspace_chat_startup_chats(path: Path, owner_id: str) -> dict[str, list[dict[str, Any]]]:
+    """Export live chats/messages attributed to the writer or immutable receipt owner."""
+    if not path.exists():
+        raise FileNotFoundError(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.row_factory = sqlite3.Row
+        conv_rows = conn.execute(
+            """
+            SELECT c.*
+            FROM conversations c
+            WHERE (c.client_id = ? OR EXISTS (
+                SELECT 1 FROM workspace_chat_startup_receipts r
+                WHERE r.conversation_id = c.id AND r.owner_user_id = ?
+            )) AND c.deleted = 0
+            """,
+            (owner_id, owner_id),
+        ).fetchall()
+        msg_rows = conn.execute(
+            """
+            SELECT m.*
+            FROM messages m
+            JOIN conversations c ON m.conversation_id = c.id
+            WHERE (c.client_id = ? OR EXISTS (
+                SELECT 1 FROM workspace_chat_startup_receipts r
+                WHERE r.conversation_id = c.id AND r.owner_user_id = ?
+            )) AND c.deleted = 0 AND m.deleted = 0
+            """,
+            (owner_id, owner_id),
+        ).fetchall()
+    return {
+        "conversations": [{k: json_safe_value(v) for k, v in dict(row).items()} for row in conv_rows],
+        "messages": [{k: json_safe_value(v) for k, v in dict(row).items()} for row in msg_rows],
+    }
