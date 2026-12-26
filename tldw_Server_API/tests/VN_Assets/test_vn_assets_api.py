@@ -1529,6 +1529,11 @@ def test_cast_pack_manifest_reports_each_missing_actor(
     manifest = client.get(f"{url}/{response.json()['id']}/manifest", headers=auth_headers)
     assert manifest.status_code == 200
     assert manifest.json()["member_keys"] == ["lead", "guest"]
-    assert {row["slot_key"] for row in manifest.json()["missing_required"]} == {
-        "sprite.lead.neutral", "sprite.guest.neutral",
+    missing = manifest.json()["missing_required"]
+    assert {(row.get("member_key"), row["slot_key"]) for row in missing} == {
+        ("lead", "sprite.lead.neutral"), ("guest", "sprite.guest.neutral"),
+        # Backgrounds and the opening CG are shared, so they name no cast member.
+        *((None, f"{kind}.{character_id}.{name}") for kind, name in (
+            ("background", "interior"), ("background", "exterior"), ("cg", "opening"),
+        )),
     }
