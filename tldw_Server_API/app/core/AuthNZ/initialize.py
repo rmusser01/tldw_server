@@ -44,7 +44,7 @@ from tldw_Server_API.app.core.AuthNZ.api_key_manager import (
 )
 from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
-from tldw_Server_API.app.core.AuthNZ.db_config import get_configured_user_database
+from tldw_Server_API.app.core.AuthNZ.db_config import get_configured_user_database, is_postgresql
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 from tldw_Server_API.app.core.AuthNZ.migrations import check_migration_status, ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.monitoring import get_authnz_monitor
@@ -61,7 +61,6 @@ from tldw_Server_API.app.core.config_sections.auth import (
     single_user_api_key_env,
 )
 from tldw_Server_API.app.core.config_sections.database import database_url_env
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.connection_diagnostics import database_url_backend_label
 from tldw_Server_API.app.core.DB_Management.Users_DB import ensure_user_directories, get_users_db
@@ -534,6 +533,10 @@ async def setup_database():
         # Basic Postgres bootstrap: ensure required tables exist
         print("⚙️  Non-SQLite database detected - attempting basic schema bootstrap (users, sessions, api_keys, RBAC)...")
         try:
+            # Before anything is opened: the store would use the URL, password included, as a file name.
+            if not is_postgresql():
+                raise RuntimeError("TLDW_USER_DB_BACKEND selects another database than DATABASE_URL")
+
             # Ensure connection pool and users table
             users_db = await get_users_db()
             await users_db.initialize()
@@ -668,9 +671,7 @@ async def setup_database():
 
             # Only this store creates registration_code_usage and auth_audit_log, which a
             # serving role without the CREATE right requires at startup.
-            user_store = await asyncio.to_thread(get_configured_user_database)
-            if user_store.backend.backend_type != BackendType.POSTGRESQL:
-                raise RuntimeError("TLDW_USER_DB_BACKEND selects another database than DATABASE_URL")
+            await asyncio.to_thread(get_configured_user_database)
 
             print(
                 "✅ Basic schema ensured for Postgres (users, api keys, sessions, "
