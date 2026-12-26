@@ -41,6 +41,10 @@ def test_sqlite_store_migrations_add_new_columns(tmp_path) -> None:
         );
         """
     )
+    con.execute(
+        "CREATE TABLE sandbox_acp_sessions (id TEXT PRIMARY KEY, user_id TEXT, created_at REAL, updated_at REAL)"
+    )
+    con.execute("INSERT INTO sandbox_acp_sessions (id, user_id) VALUES ('legacy', 'user')")
     con.commit()
     con.close()
 
@@ -70,6 +74,8 @@ def test_sqlite_store_migrations_add_new_columns(tmp_path) -> None:
     assert "sandbox_session_id" in acp_cols
     assert "run_id" in acp_cols
     assert "ssh_private_key" in acp_cols
+    assert "ssh_host_public_key" in acp_cols
+    assert con2.execute("SELECT ssh_host_public_key FROM sandbox_acp_sessions WHERE id='legacy'").fetchone() == (None,)
     assert "persona_id" in acp_cols
     assert "workspace_id" in acp_cols
     assert "workspace_group_id" in acp_cols

@@ -68,7 +68,8 @@ New Dockerfile builds an ACP runtime image:
 
 ### SSH Proxy Endpoint
 - WebSocket endpoint `/api/v1/acp/sessions/{id}/ssh`.
-- Uses `asyncssh` to open a PTY channel in the container.
+- AsyncSSH or the OpenSSH fallback verifies the [provisioned host identity](../ADR/340-acp-sandbox-ssh-host-identity.md) before opening a PTY.
+- With `ACP_SSH_REPORT_HOST_KEY=1`, the trusted entrypoint emits `TLDW_ACP_SSH_HOST_KEY ssh-ed25519 <base64>` as its first stdout line before launching the agent. The runner consumes that line once and stores the public key with the run. A missing or invalid key disables SSH. Recreate the session after host key rotation.
 - Emits raw bytes to client; receives bytes from client.
 
 ## APIs
@@ -104,4 +105,3 @@ Closes ACP session and destroys sandbox session/run.
 2. Integrate ACP bridge and SSH proxy.
 3. Add UI terminal.
 4. Extend to Firecracker/Lima.
-
