@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import closing
 from threading import Barrier
 from types import SimpleNamespace
 from typing import Any
@@ -1407,8 +1408,8 @@ async def test_task_completion_signal_rejects_too_many_artifacts():
 async def test_task_completion_signal_rejects_oversized_direct_dict_payload():
     """Direct dict signals should be size bounded like marker JSON strings."""
     from tldw_Server_API.app.core.Agent_Orchestration.completion_signals import (
-        CompletionSignalValidationError,
         MAX_COMPLETION_SIGNAL_JSON_CHARS,
+        CompletionSignalValidationError,
         validate_task_completion_signal,
     )
 
@@ -1428,8 +1429,8 @@ async def test_task_completion_signal_rejects_oversized_direct_dict_payload():
 async def test_task_completion_signal_rejects_oversized_summary():
     """Completion summaries should have an explicit bound below full JSON size."""
     from tldw_Server_API.app.core.Agent_Orchestration.completion_signals import (
-        CompletionSignalValidationError,
         MAX_COMPLETION_SUMMARY_CHARS,
+        CompletionSignalValidationError,
         validate_task_completion_signal,
     )
 
@@ -2555,3 +2556,209 @@ async def test_cancelled_dispatch_never_completes_task(monkeypatch, tmp_path):
         assert db.list_runs(task.id)[0].status.value == "failed"  # nosec B101  # Pytest no false completion.
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("review", [False, True])
+@pytest.mark.parametrize("interruption", ["cancel", "expire"])
+async def test_interrupted_prompt_releases_only_its_attempt(mounted_orchestration, monkeypatch, review, interruption):
+    """An interrupted producer or reviewer cannot claim a newer attempt's result."""
+    db, http = mounted_orchestration
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Dispatch", reviewer_agent_type="reviewer" if review else None)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockingClient(_ReviewerDecisionClient):
+        async def prompt(self, *args, **kwargs):
+            if len(self.prompt_calls) == int(review):
+                entered.set()
+                await release.wait()
+            return await super().prompt(*args, **kwargs)
+
+    client = BlockingClient({"approved": True, "feedback": "stale"})
+
+    async def get_client():
+        return client
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client)
+    url = f"/agent-orchestration/tasks/{task.id}/run"
+    request = asyncio.create_task(http.post(url, json={}))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        original = db.list_runs(task.id)[0]
+        assert original.status.value == "running" and original.session_id
+        if interruption == "cancel":
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        else:
+            # Simulate the interval after a process stopped renewing its lease.
+            monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: 10**11, raising=False)
+
+        with closing(OrchestrationDB(1, db._db_dir)) as restored:
+            history = restored.list_runs(task.id)
+            assert history[0].status.value == "failed"
+            assert history[0].session_id == original.session_id
+            assert restored.get_task(task.id).review_count == 0
+            if review:
+                assert history[1].status.value == "completed" and history[1].session_id == "session-1"
+            if interruption == "cancel" and review:
+                assert restored.submit_review(task.id, True).status == TaskStatus.COMPLETE
+                return
+            assert restored.get_task(task.id).status == TaskStatus.TRIAGE
+
+        client = _ReviewerDecisionClient({"approved": True, "feedback": "current"})
+        winner = await http.post(url, json={})
+        assert winner.status_code == 200 and winner.json()["status"] == "complete"
+        if interruption == "expire":
+            release.set()
+            assert (await request).status_code == 409
+        assert db.get_task(task.id).status == TaskStatus.COMPLETE
+        assert [r["feedback"] for r in db.list_reviews(task.id)] == (["current"] if review else [])
+    finally:
+        if not request.done():
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+
+
+async def test_live_dispatch_renews_while_waiting_for_acp(mounted_orchestration, monkeypatch):
+    """While the runner is busy, another worker still sees one active claim."""
+    db, http = mounted_orchestration
+    task = db.create_task(db.create_project("Project").id, "Task")
+    now = 100
+    monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: now)
+    monkeypatch.setattr(Orchestration_DB, "DISPATCH_HEARTBEAT_SECONDS", 0.01)
+    loop = asyncio.get_running_loop()
+    renewed = asyncio.Event()
+    original = db.renew_dispatch
+
+    def renew(run_id):
+        active = original(run_id)
+        if active and now > 100:
+            loop.call_soon_threadsafe(renewed.set)
+        return active
+
+    class DelayedClient(_ReviewerDecisionClient):
+        async def prompt(self, *args, **kwargs):
+            nonlocal now
+            now += Orchestration_DB.DISPATCH_LEASE_SECONDS - 1
+            await asyncio.wait_for(renewed.wait(), 5)
+            now += 2
+            with closing(OrchestrationDB(1, db._db_dir)) as reader:
+                assert reader.has_running_run(task.id)
+            return await super().prompt(*args, **kwargs)
+
+    async def get_client():
+        return DelayedClient({})
+
+    monkeypatch.setattr(db, "renew_dispatch", renew)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client)
+    result = await http.post(f"/agent-orchestration/tasks/{task.id}/run", json={})
+    assert result.status_code == 200 and result.json()["status"] == "complete"
+
+
+@pytest.mark.parametrize("reclaimed", [False, True])
+async def test_cancel_during_handoff_settles_already_reserved_reviewer(mounted_orchestration, monkeypatch, reclaimed):
+    """Cancellation while the executor returns a commit must retain a manual review path."""
+    from threading import Event
+
+    db, http = mounted_orchestration
+    task = db.create_task(db.create_project("Project").id, "Task", reviewer_agent_type="reviewer")
+    loop = asyncio.get_running_loop()
+    committed = asyncio.Event()
+    release = Event()
+    advance = db.advance_dispatch
+
+    def hold_after_commit(*args, **kwargs):
+        result = advance(*args, **kwargs)
+        loop.call_soon_threadsafe(committed.set)
+        if not release.wait(5):
+            pytest.fail("The cancelled request did not release the executor")
+        return result
+
+    async def get_client():
+        return _ReviewerDecisionClient({})
+
+    monkeypatch.setattr(db, "advance_dispatch", hold_after_commit)
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client)
+    request = asyncio.create_task(http.post(f"/agent-orchestration/tasks/{task.id}/run", json={}))
+    try:
+        await asyncio.wait_for(committed.wait(), 5)
+        assert db.has_running_run(task.id)
+        if reclaimed:
+            monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: 10**11)
+            _, retry = db.begin_dispatch(task.id)
+            _, successor = advance(retry.id, result_summary="new")
+    finally:
+        request.cancel()
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    if reclaimed:
+        active, _, expired, producer = db.list_runs(task.id)
+        assert active.id == successor.id and active.status.value == "running"
+        assert expired.error == "dispatch_lease_expired" and producer.status.value == "completed"
+        with pytest.raises(Orchestration_DB.InvalidTransitionError):
+            db.submit_review(task.id, True, "old", run_id=expired.id, expected_review_count=0)
+        db.submit_review(task.id, True, "new", run_id=active.id, expected_review_count=0)
+        assert [row["feedback"] for row in db.list_reviews(task.id)] == ["new"]
+        return
+    review, producer = db.list_runs(task.id)
+    assert review.error == "reviewer_cancelled" and producer.status.value == "completed"
+    assert db.submit_review(task.id, True).status == TaskStatus.COMPLETE
+
+
+@pytest.mark.parametrize("outcome", ["approved", "invalid", "error"])
+@pytest.mark.parametrize("close_fails", [False, True])
+async def test_late_reviewer_retires_its_session(mounted_orchestration, monkeypatch, tmp_path, outcome, close_fails):
+    """A late vote releases only the old reviewer quota after the runner confirms closure."""
+    from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+    from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
+
+    db, http = mounted_orchestration
+    task = db.create_task(db.create_project("Project").id, "Dispatch", reviewer_agent_type="reviewer")
+    closed = []
+
+    class LateClient(_ReviewerDecisionClient):
+        async def prompt(self, session_id, *args, **kwargs):
+            if session_id == "session-2":
+                monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: 10**11)
+                _, retry = db.begin_dispatch(task.id)
+                db.update_run_session_id(retry.id, "retry")
+                sessions.register_session("retry", 1)
+                if outcome == "error":
+                    raise RuntimeError("late failure")
+            return await super().prompt(session_id, *args, **kwargs)
+
+        async def close_session(self, session_id):
+            closed.append(session_id)
+            if close_fails:
+                raise RuntimeError("runner still owns this session")
+
+    async def get_client():
+        return LateClient({} if outcome == "invalid" else {"approved": True, "feedback": "late"})
+
+    with closing(ACPSessionsDB(str(tmp_path / "sessions.db"))) as sessions:
+        store = ACPSessionStore(db=sessions)
+
+        async def get_store():
+            return store
+
+        monkeypatch.setattr("tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store", get_store)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client
+        )
+        response = await http.post(f"/agent-orchestration/tasks/{task.id}/run", json={})
+        assert response.status_code == 409
+        assert db.list_reviews(task.id) == []
+        active, expired, producer = db.list_runs(task.id)
+        assert active.session_id == "retry" and active.status.value == "running"
+        assert expired.error == "dispatch_lease_expired" and producer.status.value == "completed"
+        retry = await store.get_session("retry")
+        original = await store.get_session("session-1")
+        reviewer = await store.get_session("session-2")
+        assert retry is not None and retry.status == "active"
+        assert original is not None and original.status == "active"
+        assert reviewer is not None and reviewer.status == ("active" if close_fails else "closed")
+        assert closed == ["session-2"]
+        assert (await store.get_quota_status(1))["concurrent_sessions"]["current"] == 2 + int(close_fails)

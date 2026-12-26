@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -61,7 +62,10 @@ class CanonicalWorkspaceBridgeConflictError(ValueError):
     """Raised when a canonical workspace bridge would create an ambiguous link."""
 
 
-_SCHEMA_VERSION = 5
+_SCHEMA_VERSION = 6
+DISPATCH_LEASE_SECONDS = 90
+DISPATCH_HEARTBEAT_SECONDS = DISPATCH_LEASE_SECONDS / 3
+_DISPATCH_RECOVERY_PAGE_SIZE = 64
 CANONICAL_WORKSPACE_ID_METADATA_KEY = "canonical_workspace_id"
 CANONICAL_WORKSPACE_SOURCE_METADATA_KEY = "canonical_workspace_source"
 CANONICAL_WORKSPACE_LINK_STATUS_METADATA_KEY = "link_status"
@@ -299,6 +303,11 @@ CREATE INDEX IF NOT EXISTS idx_agent_lessons_user_status
 """
 
 
+def _dispatch_now() -> int:
+    """Use wall-clock seconds so the next process can recover a stopped owner."""
+    return int(time.time())
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -429,6 +438,19 @@ class OrchestrationDB:
             if current_version < 5:
                 execute_sqlite_schema(conn, _SCHEMA_V5_SQL)
                 current_version = 5
+
+            if current_version < 6:
+                conn.execute("ALTER TABLE runs ADD COLUMN dispatch_expires_at INTEGER")
+                # Pre-upgrade requests had no heartbeat. Give them one full grace period.
+                conn.execute(
+                    "UPDATE runs SET dispatch_expires_at = ? WHERE status = 'running' "
+                    "AND task_id IN (SELECT id FROM tasks WHERE status IN ('inprogress', 'review'))",
+                    (_dispatch_now() + DISPATCH_LEASE_SECONDS,),
+                )
+                conn.execute(
+                    "CREATE INDEX idx_dispatch_expiry ON runs(dispatch_expires_at, task_id) "
+                    "WHERE status = 'running' AND dispatch_expires_at IS NOT NULL"
+                )
 
     def _migrate_v1_to_v2(self, conn: sqlite3.Connection) -> None:
         """Apply v2 schema additions: workspace tables + projects.workspace_id."""
@@ -1247,6 +1269,7 @@ class OrchestrationDB:
 
     def get_task(self, task_id: int) -> AgentTask | None:
         self._ensure_schema()
+        self._recover_dispatches(task_id=task_id)
         conn = self._get_conn()
         row: sqlite3.Row | None = conn.execute(
             "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
@@ -1262,6 +1285,7 @@ class OrchestrationDB:
         status: TaskStatus | None = None,
     ) -> list[AgentTask]:
         self._ensure_schema()
+        self._recover_dispatches(project_id=project_id)
         conn = self._get_conn()
         if status is not None:
             rows = conn.execute(
@@ -1373,9 +1397,65 @@ class OrchestrationDB:
         if not is_valid_run_transition(current, target):
             raise InvalidTransitionError(f"Invalid run transition from {current.value} to {target.value}")
 
+    def _recover_dispatches(self, *, task_id: int | None = None, project_id: int | None = None) -> None:
+        """Recover expired requests for one owned task or project on first access.
+
+        Candidate selection is read-only. The conditional update rechecks the
+        deadline after taking the write lock, so a concurrent renewal or another
+        recovery cannot lose a live run. No ACP history or reviews are removed.
+        """
+        conn = self._get_conn()
+        now = _dispatch_now()
+        # The index loses each settled row. Keep the original cutoff between
+        # pages so a listing never chases newly expired work.
+        while True:
+            candidates = conn.execute(
+                "SELECT r.id FROM runs r JOIN tasks t ON t.id = r.task_id "
+                "WHERE r.status = 'running' AND r.dispatch_expires_at <= ? AND t.user_id = ? "
+                "AND (t.id = ? OR t.project_id = ?) "
+                "ORDER BY r.dispatch_expires_at, r.task_id LIMIT ?",
+                (now, self._user_id, task_id, project_id, _DISPATCH_RECOVERY_PAGE_SIZE),
+            ).fetchall()
+            if not candidates:
+                return
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                for candidate in candidates:
+                    expired = conn.execute(
+                        "UPDATE runs SET status = 'failed', error = 'dispatch_lease_expired', completed_at = ? "
+                        "WHERE id = ? AND status = 'running' AND dispatch_expires_at <= ? "
+                        "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?) "
+                        "RETURNING task_id",
+                        (_now_iso(), candidate["id"], now, self._user_id),
+                    ).fetchone()
+                    if expired is not None:
+                        task = self._owned_task_row(conn, expired["task_id"])
+                        if task["status"] in (TaskStatus.IN_PROGRESS.value, TaskStatus.REVIEW.value):
+                            self._update_task_status(conn, task, TaskStatus.TRIAGE)
+            if len(candidates) < _DISPATCH_RECOVERY_PAGE_SIZE:
+                return
+
+    def renew_dispatch(self, run_id: int) -> bool:
+        """Extend just this live attempt. A late heartbeat cannot resurrect an expired lease."""
+        self._ensure_schema()
+        conn = self._get_conn()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = _dispatch_now()
+            return (
+                conn.execute(
+                    "UPDATE runs SET dispatch_expires_at = ? WHERE id = ? AND status = 'running' "
+                    "AND dispatch_expires_at > ? "
+                    "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?)",
+                    (now + DISPATCH_LEASE_SECONDS, run_id, now, self._user_id),
+                ).rowcount
+                == 1
+            )
+
     def has_running_run(self, task_id: int) -> bool:
         """Return whether the current user's task already has an active run."""
         self._ensure_schema()
+        self._recover_dispatches(task_id=task_id)
         conn = self._get_conn()
         self._owned_task_row(conn, task_id)
         return self._has_active_run(conn, task_id)
@@ -1392,6 +1472,7 @@ class OrchestrationDB:
     ) -> tuple[AgentTask, AgentRun]:
         """Claim one dispatch and its task transition before opening the runner session."""
         self._ensure_schema()
+        self._recover_dispatches(task_id=task_id)
         conn = self._get_conn()
         with conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1413,7 +1494,7 @@ class OrchestrationDB:
                     raise OrchestrationConflictError("Task has no reviewed revision ready for dispatch")
             else:
                 task = self._update_task_status(conn, task, TaskStatus.IN_PROGRESS)
-            run = self._insert_run(conn, task_id, agent_type or task["agent_type"], None)
+            run = self._insert_run(conn, task_id, agent_type or task["agent_type"], None, leased=True)
             return self._row_to_task(task), run
 
     def release_dispatch_claim(self, run_id: int, previous: AgentTask) -> None:
@@ -1421,10 +1502,12 @@ class OrchestrationDB:
         self._ensure_schema()
         conn = self._get_conn()
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
             removed = conn.execute(
                 "DELETE FROM runs WHERE id = ? AND task_id = ? AND status = ? AND session_id IS NULL "
+                "AND (dispatch_expires_at IS NULL OR dispatch_expires_at > ?) "
                 "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?)",
-                (run_id, previous.id, RunStatus.RUNNING.value, self._user_id),
+                (run_id, previous.id, RunStatus.RUNNING.value, _dispatch_now(), self._user_id),
             )
             if removed.rowcount:
                 # Never rewind a concurrent review or triage decision.
@@ -1438,13 +1521,14 @@ class OrchestrationDB:
     def begin_review(self, task_id: int, *, review_count: int, agent_type: str) -> AgentRun:
         """Claim the current review before opening its automated reviewer session."""
         self._ensure_schema()
+        self._recover_dispatches(task_id=task_id)
         conn = self._get_conn()
         with conn:
             conn.execute("BEGIN IMMEDIATE")
             row = self._owned_task_row(conn, task_id)
             if row["status"] != TaskStatus.REVIEW.value or row["review_count"] != review_count:
                 raise OrchestrationConflictError(f"Task {task_id} no longer has that review pending")
-            return self._insert_run(conn, task_id, agent_type, None)
+            return self._insert_run(conn, task_id, agent_type, None, leased=True)
 
     def create_run(
         self,
@@ -1463,13 +1547,26 @@ class OrchestrationDB:
 
     @staticmethod
     def _insert_run(
-        conn: sqlite3.Connection, task_id: int, agent_type: str | None, session_id: str | None
+        conn: sqlite3.Connection,
+        task_id: int,
+        agent_type: str | None,
+        session_id: str | None,
+        *,
+        leased: bool = False,
     ) -> AgentRun:
         now = _now_iso()
         try:
             cur = conn.execute(
-                "INSERT INTO runs (task_id, session_id, status, agent_type, started_at) VALUES (?, ?, ?, ?, ?)",
-                (task_id, session_id, RunStatus.RUNNING.value, agent_type, now),
+                "INSERT INTO runs (task_id, session_id, status, agent_type, started_at, dispatch_expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    session_id,
+                    RunStatus.RUNNING.value,
+                    agent_type,
+                    now,
+                    _dispatch_now() + DISPATCH_LEASE_SECONDS if leased else None,
+                ),
             )
         except sqlite3.IntegrityError as exc:
             if "unique" in str(exc).lower():
@@ -1489,21 +1586,17 @@ class OrchestrationDB:
         self._ensure_schema()
         conn = self._get_conn()
         with conn:
-            cur = conn.execute(
-                "UPDATE runs "
-                "SET session_id = ? "
-                "WHERE id = ? "
-                "AND EXISTS ("
-                "    SELECT 1 FROM tasks t "
-                "    WHERE t.id = runs.task_id AND t.user_id = ?"
-                ")",
-                (session_id, run_id, self._user_id),
-            )
-            if cur.rowcount == 0:
-                raise OrchestrationNotFoundError(f"Run {run_id} not found")
-        updated = self._get_owned_run_row(conn, run_id)
-        if updated is None:
-            raise OrchestrationNotFoundError(f"Run {run_id} not found")
+            conn.execute("BEGIN IMMEDIATE")
+            updated = conn.execute(
+                "UPDATE runs SET session_id = ? WHERE id = ? AND status = 'running' "
+                "AND (dispatch_expires_at IS NULL OR dispatch_expires_at > ?) "
+                "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?) RETURNING *",
+                (session_id, run_id, _dispatch_now(), self._user_id),
+            ).fetchone()
+            if updated is None:
+                if self._get_owned_run_row(conn, run_id) is None:
+                    raise OrchestrationNotFoundError(f"Run {run_id} not found")
+                raise OrchestrationConflictError(f"Run {run_id} is no longer active")
         return self._row_to_run(updated)
 
     def complete_run(
@@ -1527,6 +1620,24 @@ class OrchestrationDB:
             updated = self._settle_run(conn, run_id, RunStatus.FAILED, error=error)
         return self._row_to_run(updated)
 
+    def advance_dispatch(
+        self, run_id: int, *, result_summary: str, token_usage: dict[str, Any] | None = None
+    ) -> tuple[AgentTask, AgentRun | None]:
+        """Commit producer output with its required reviewer claim or final task status."""
+        self._ensure_schema()
+        conn = self._get_conn()
+        with conn:
+            run = self._settle_run(
+                conn, run_id, RunStatus.COMPLETED, result_summary=result_summary, token_usage=token_usage
+            )
+            task = self._owned_task_row(conn, run["task_id"])
+            task = self._update_task_status(conn, task, TaskStatus.REVIEW)
+            reviewer = task["reviewer_agent_type"]
+            if reviewer:
+                review = self._insert_run(conn, task["id"], reviewer, None, leased=True)
+                return self._row_to_task(task), review
+            return self._row_to_task(self._update_task_status(conn, task, TaskStatus.COMPLETE)), None
+
     def finish_dispatch(
         self, run_id: int, *,
         result_summary: str = "", token_usage: dict[str, Any] | None = None, error: str | None = None,
@@ -1544,12 +1655,14 @@ class OrchestrationDB:
             else:
                 run = None
                 if discard_unbound:
-                    # An unsuccessful session opening only held a provisional claim.
+                    # Only the live owner may discard an unsuccessful provisional claim.
+                    conn.execute("BEGIN IMMEDIATE")
                     run = conn.execute(
                         "DELETE FROM runs WHERE id = ? AND status = ? AND session_id IS NULL "
+                        "AND (dispatch_expires_at IS NULL OR dispatch_expires_at > ?) "
                         "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?) "
                         "RETURNING task_id",
-                        (run_id, RunStatus.RUNNING.value, self._user_id),
+                        (run_id, RunStatus.RUNNING.value, _dispatch_now(), self._user_id),
                     ).fetchone()
                 if run is None:
                     run = self._settle_run(conn, run_id, RunStatus.FAILED, error=error)
@@ -1564,10 +1677,14 @@ class OrchestrationDB:
         self, conn: sqlite3.Connection, run_id: int, target: RunStatus, *,
         result_summary: str = "", token_usage: dict[str, Any] | None = None, error: str = "",
     ) -> sqlite3.Row:
-        """Write the terminal state under the caller's transaction."""
+        """Validate the immutable run ID and lease under the same write lock as settlement."""
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         row = self._get_owned_run_row(conn, run_id)
         if row is None:
             raise OrchestrationNotFoundError(f"Run {run_id} not found")
+        if row["dispatch_expires_at"] is not None and row["dispatch_expires_at"] <= _dispatch_now():
+            raise OrchestrationConflictError(f"Run {run_id} lease has expired")
         self._validate_run_transition(RunStatus(row["status"]), target)
         identity = (run_id, row["status"], self._user_id)
         updated: sqlite3.Row | None
@@ -1593,6 +1710,7 @@ class OrchestrationDB:
 
     def list_runs(self, task_id: int) -> list[AgentRun]:
         self._ensure_schema()
+        self._recover_dispatches(task_id=task_id)
         conn = self._get_conn()
         rows = conn.execute(
             "SELECT r.* FROM runs r "
@@ -1615,8 +1733,12 @@ class OrchestrationDB:
         reviewer: str | None = None,
         *,
         expected_review_count: int | None = None,
+        run_id: int | None = None,
+        run_error: str | None = None,
+        token_usage: dict[str, Any] | None = None,
     ) -> AgentTask:
         self._ensure_schema()
+        self._recover_dispatches(task_id=task_id)
         conn = self._get_conn()
         row = self._owned_task_row(conn, task_id)
         if expected_review_count is not None and (
@@ -1638,6 +1760,17 @@ class OrchestrationDB:
             new_status = TaskStatus.IN_PROGRESS
 
         with conn:
+            if run_id is not None:
+                run = self._settle_run(
+                    conn,
+                    run_id,
+                    RunStatus.FAILED if run_error else RunStatus.COMPLETED,
+                    result_summary=feedback,
+                    token_usage=token_usage,
+                    error=run_error or "",
+                )
+                if run["task_id"] != task_id:
+                    raise OrchestrationConflictError("Reviewer no longer owns this task")
             updated = conn.execute(
                 "UPDATE tasks SET status = ?, review_count = ?, updated_at = ? "
                 "WHERE id = ? AND user_id = ? AND status = ? AND review_count = ? "

@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
@@ -34,6 +35,7 @@ from tldw_Server_API.app.core.Agent_Orchestration.models import ACPWorkspace, Ag
 from tldw_Server_API.app.core.Agent_Orchestration.orchestration_service import (
     CycleDependencyError,
 )
+from tldw_Server_API.app.core.DB_Management import Orchestration_DB as _orchestration_db_module
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import (
     CANONICAL_WORKSPACE_ID_METADATA_KEY,
@@ -212,12 +214,40 @@ def _record_orchestration_audit_event(
         logger.warning("Failed to record ACP orchestration audit event {}", action)
 
 
+@asynccontextmanager
+async def _dispatch_heartbeat(db: OrchestrationDB, run_id: int) -> AsyncIterator[None]:
+    """Keep a live request's claim across slow ACP calls, including session creation."""
+
+    async def renew() -> None:
+        while True:
+            await asyncio.sleep(_orchestration_db_module.DISPATCH_HEARTBEAT_SECONDS)
+            try:
+                if not await _run_sync(lambda: db.renew_dispatch(run_id)):
+                    return
+            except Exception:
+                # An unavailable DB may recover before the next heartbeat. The
+                # terminal transaction still requires a live lease in all cases.
+                logger.warning("Could not renew orchestration run {}", run_id)
+
+    heartbeat = asyncio.create_task(renew())
+    try:
+        yield
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+
+
 async def _finish_failed_dispatch(
     db: OrchestrationDB, user: User, run_id: int, session_id: str | None, reason: str,
     *, completion_signal_reason: str | None = None,
 ) -> None:
     """Settle a failed production attempt before reporting its task state."""
-    task = await _run_sync(lambda: db.finish_dispatch(run_id, error=reason, discard_unbound=session_id is None))
+    try:
+        task = await _run_sync(lambda: db.finish_dispatch(run_id, error=reason, discard_unbound=session_id is None))
+    except OrchestrationConflictError as exc:
+        if reason in (SESSION_CREATE_CANCELLED, PROMPT_CANCELLED):
+            return  # Preserve cancellation after another worker reclaimed this attempt.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     details = {"reason_code": reason}
     if completion_signal_reason is not None:
         details["completion_signal_reason"] = completion_signal_reason
@@ -232,17 +262,36 @@ async def _finish_failed_dispatch(
 
 
 async def _apply_review_attempt(
-    db: OrchestrationDB, task: AgentTask, approved: bool, feedback: str, reviewer: str | None,
+    db: OrchestrationDB,
+    task: AgentTask,
+    approved: bool,
+    feedback: str,
+    reviewer: str | None,
+    *,
+    client: Any = None,
+    session_id: str | None = None,
+    run_id: int | None = None,
+    run_error: str | None = None,
+    token_usage: dict[str, Any] | None = None,
 ) -> AgentTask:
     """Commit a decision to the review generation observed by the route."""
     try:
         reviewed: AgentTask = await _run_sync(
             lambda: db.submit_review(
-                task.id, approved, feedback, reviewer=reviewer, expected_review_count=task.review_count
+                task.id,
+                approved,
+                feedback,
+                reviewer=reviewer,
+                expected_review_count=task.review_count,
+                run_id=run_id,
+                run_error=run_error,
+                token_usage=token_usage,
             )
         )
         return reviewed
     except OrchestrationConflictError as exc:
+        # A stale reviewer owns only its own runtime. Keep the producer and any retry alive.
+        await _close_acp_session_safely(client, session_id)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
@@ -1851,6 +1900,183 @@ async def get_task(
 # ---------------------------------------------------------------------------
 
 
+async def _run_automated_review(
+    *,
+    db: OrchestrationDB,
+    user: User,
+    task: AgentTask,
+    task_id: int,
+    session_id: str,
+    review_run: Any,
+    client: Any,
+    store: Any,
+    effective_cwd: str,
+    mcp_servers_param: list[dict[str, Any]] | None,
+    session_env_param: dict[str, str] | None,
+    completion_summary: str,
+) -> tuple[AgentTask, Any, Any]:
+    """Execute the automated reviewer session and apply its decision."""
+    review_decision_for_promotion = None
+    review_run_for_promotion = None
+    review_session_id: str | None = None
+    reviewer = task.reviewer_agent_type
+    try:
+        async with _dispatch_heartbeat(db, review_run.id):
+            review_session_id = await client.create_session(
+                effective_cwd,
+                mcp_servers=mcp_servers_param,
+                agent_type=reviewer,
+                user_id=user.id,
+                session_env=session_env_param,
+            )
+            review_run = await _run_sync(lambda: db.update_run_session_id(review_run.id, review_session_id))
+            try:
+                await store.register_session(
+                    session_id=review_session_id,
+                    user_id=_user_id_int(user),
+                    agent_type=task.reviewer_agent_type,
+                    name=f"orchestration-task-{task_id}-review",
+                    cwd=effective_cwd,
+                )
+            except Exception:
+                logger.warning("Failed to register orchestration ACP review session")
+
+            _record_orchestration_audit_event(
+                action="orchestration_review_started",
+                user=user,
+                task=task,
+                session_id=review_session_id,
+                run_id=review_run.id,
+                metadata={"reviewer": task.reviewer_agent_type},
+            )
+            review_result = await _prompt_with_history(
+                client,
+                review_session_id,
+                [{"role": "user", "content": _build_review_prompt(task, completion_summary)}],
+            )
+            review_decision = validate_review_decision_signal(review_result)
+    except asyncio.CancelledError:
+        try:
+            await _run_sync(lambda: db.fail_run(review_run.id, error=REVIEWER_CANCELLED))
+        except (OrchestrationNotFoundError, InvalidTransitionError):
+            pass
+        finally:
+            await _close_acp_session_safely(client, review_session_id)
+        raise
+    except OrchestrationConflictError as exc:
+        await _close_acp_session_safely(client, review_session_id)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ReviewDecisionValidationError as exc:
+        if review_run is None:
+            raise
+        review_error = REVIEW_DECISION_INVALID
+        logger.warning("ACP review decision invalid for task {}: {}", task_id, exc)
+        task = await _apply_review_attempt(
+            db,
+            task,
+            False,
+            review_error,
+            reviewer,
+            client=client,
+            session_id=review_session_id,
+            run_id=review_run.id,
+            run_error=review_error,
+        )
+        _record_orchestration_audit_event(
+            action="orchestration_review_decision",
+            user=user,
+            task=task,
+            session_id=review_session_id,
+            run_id=review_run.id,
+            metadata={
+                "approved": False,
+                "reviewer": task.reviewer_agent_type,
+                "reason_code": REVIEW_DECISION_INVALID,
+                "review_decision_reason": exc.reason,
+                "feedback_present": True,
+            },
+        )
+    except Exception:
+        review_error = REVIEWER_FAILED
+        logger.exception("ACP reviewer failed")
+        task = await _apply_review_attempt(
+            db,
+            task,
+            False,
+            review_error,
+            reviewer,
+            client=client,
+            session_id=review_session_id,
+            run_id=review_run.id,
+            run_error=review_error,
+        )
+        _record_orchestration_audit_event(
+            action="orchestration_review_decision",
+            user=user,
+            task=task,
+            session_id=review_session_id,
+            run_id=review_run.id,
+            metadata={
+                "approved": False,
+                "reviewer": task.reviewer_agent_type,
+                "reason_code": REVIEWER_FAILED,
+                "feedback_present": True,
+            },
+        )
+    else:
+        review_decision_for_promotion = review_decision
+        review_run_for_promotion = review_run
+        task = await _apply_review_attempt(
+            db,
+            task,
+            review_decision.approved,
+            review_decision.feedback,
+            reviewer,
+            client=client,
+            session_id=review_session_id,
+            run_id=review_run.id,
+            token_usage=review_result.get("usage", {}),
+        )
+        _record_orchestration_audit_event(
+            action="orchestration_review_decision",
+            user=user,
+            task=task,
+            session_id=review_session_id,
+            run_id=review_run.id,
+            metadata={
+                "approved": review_decision.approved,
+                "reviewer": task.reviewer_agent_type,
+                "reason_code": "reviewer_approved" if review_decision.approved else "reviewer_rejected",
+                "feedback_present": bool(review_decision.feedback),
+            },
+        )
+    if task.status == TaskStatus.COMPLETE:
+        _record_orchestration_audit_event(
+            action="orchestration_task_finalized",
+            user=user,
+            task=task,
+            session_id=review_session_id or session_id,
+            metadata={"reason_code": "review_approved"},
+        )
+    elif task.status == TaskStatus.IN_PROGRESS:
+        _record_orchestration_audit_event(
+            action="orchestration_task_requeued",
+            user=user,
+            task=task,
+            session_id=review_session_id or session_id,
+            metadata={"reason_code": "review_rejected_retry"},
+        )
+    elif task.status == TaskStatus.TRIAGE:
+        _record_orchestration_audit_event(
+            action="orchestration_task_triaged",
+            user=user,
+            task=task,
+            session_id=review_session_id or session_id,
+            metadata={"reason_code": "review_rejected_max_attempts"},
+        )
+    return task, review_decision_for_promotion, review_run_for_promotion
+
+
 @router.post(
     "/tasks/{task_id}/run",
     dependencies=[
@@ -1946,36 +2172,37 @@ async def dispatch_run(
         task, run = await asyncio.shield(admission)
         agent_type = run.agent_type
 
-        client = await get_runner_client()
-        session_id = await client.create_session(
-            effective_cwd,
-            mcp_servers=mcp_servers_param,
-            agent_type=agent_type,
-            user_id=user.id,
-            session_env=session_env_param,
-        )
-        # Keep the run provisional until the active-session slot is granted.
-        try:
-            await store.register_session(
-                session_id=session_id,
-                user_id=_user_id_int(user),
-                agent_type=agent_type or "custom",
-                name=f"orchestration-task-{task_id}",
-                cwd=effective_cwd,
-                enforce_quota=True,
+        async with _dispatch_heartbeat(db, run.id):
+            client = await get_runner_client()
+            session_id = await client.create_session(
+                effective_cwd,
+                mcp_servers=mcp_servers_param,
+                agent_type=agent_type,
+                user_id=user.id,
+                session_env=session_env_param,
             )
-        except SessionQuotaExceeded as exc:
-            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail=exc.detail) from exc
-        except HTTPException:
-            raise
-        except Exception:
-            logger.warning("Failed to register orchestration ACP session")
+            # Keep the run provisional until the active-session slot is granted.
+            try:
+                await store.register_session(
+                    session_id=session_id,
+                    user_id=_user_id_int(user),
+                    agent_type=agent_type or "custom",
+                    name=f"orchestration-task-{task_id}",
+                    cwd=effective_cwd,
+                    enforce_quota=True,
+                )
+            except SessionQuotaExceeded as exc:
+                raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail=exc.detail) from exc
+            except HTTPException:
+                raise
+            except Exception:
+                logger.warning("Failed to register orchestration ACP session")
 
-        try:
-            run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
-        except (InvalidTransitionError, OrchestrationNotFoundError):
-            await _close_acp_session_safely(client, session_id)
-            raise
+            try:
+                run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
+            except (InvalidTransitionError, OrchestrationNotFoundError):
+                await _close_acp_session_safely(client, session_id)
+                raise
 
     except asyncio.CancelledError:
         # The SQLite write may have committed while the awaiting request was cancelled.
@@ -2027,10 +2254,12 @@ async def dispatch_run(
     # Send initial prompt with task description and required completion contract
     prompt_text = _build_dispatch_prompt(task)
     try:
-        result = await _prompt_with_history(
-            client, session_id,
-            [{"role": "user", "content": prompt_text}],
-        )
+        async with _dispatch_heartbeat(db, run.id):
+            result = await _prompt_with_history(
+                client,
+                session_id,
+                [{"role": "user", "content": prompt_text}],
+            )
 
     except asyncio.CancelledError:
         try:
@@ -2040,8 +2269,10 @@ async def dispatch_run(
         raise
     except Exception as exc:
         logger.exception("ACP prompt failed")
-        await _finish_failed_dispatch(db, user, run.id, session_id, PROMPT_FAILED)
-        await _close_acp_session_safely(client, session_id)
+        try:
+            await _finish_failed_dispatch(db, user, run.id, session_id, PROMPT_FAILED)
+        finally:
+            await _close_acp_session_safely(client, session_id)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="ACP prompt failed",
@@ -2051,22 +2282,38 @@ async def dispatch_run(
         completion_signal = validate_task_completion_signal(result)
     except CompletionSignalValidationError as exc:
         logger.warning("ACP completion signal invalid for task {} run {}: {}", task_id, run.id, exc)
-        await _finish_failed_dispatch(
-            db, user, run.id, session_id, COMPLETION_SIGNAL_INVALID, completion_signal_reason=exc.reason
-        )
-        await _close_acp_session_safely(client, session_id)
+        try:
+            await _finish_failed_dispatch(
+                db, user, run.id, session_id, COMPLETION_SIGNAL_INVALID, completion_signal_reason=exc.reason
+            )
+        finally:
+            await _close_acp_session_safely(client, session_id)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="ACP completion signal invalid",
         ) from exc
 
-    task = await _run_sync(
-        lambda: db.finish_dispatch(
-            run.id,
-            result_summary=completion_signal.summary,
-            token_usage=result.get("usage", {}),
+    handoff = asyncio.create_task(
+        _run_sync(
+            lambda: db.advance_dispatch(
+                run.id, result_summary=completion_signal.summary, token_usage=result.get("usage", {})
+            )
         )
     )
+    try:
+        task, review_run = await asyncio.shield(handoff)
+    except asyncio.CancelledError:
+        # The executor may already have committed the next claim.
+        try:
+            _, reserved = await handoff
+            if reserved is not None:
+                await _run_sync(lambda: db.fail_run(reserved.id, error=REVIEWER_CANCELLED))
+        except (OrchestrationNotFoundError, InvalidTransitionError):
+            pass
+        raise
+    except OrchestrationConflictError as exc:
+        await _close_acp_session_safely(client, session_id)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     _record_orchestration_audit_event(
         action="orchestration_task_completed",
         user=user,
@@ -2081,151 +2328,22 @@ async def dispatch_run(
     artifact_promotion_result: ACPArtifactPromotionResult | None = None
     review_decision_for_promotion = None
     review_run_for_promotion = None
-    if task.reviewer_agent_type:
-        review_session_id: str | None = None
-        review_run = None
-        reviewer = task.reviewer_agent_type
-        review_admission = asyncio.create_task(
-            _run_sync(lambda: db.begin_review(task_id, review_count=task.review_count, agent_type=reviewer))
+    if review_run is not None:
+        task, review_decision_for_promotion, review_run_for_promotion = await _run_automated_review(
+            db=db,
+            user=user,
+            task=task,
+            task_id=task_id,
+            session_id=session_id,
+            review_run=review_run,
+            client=client,
+            store=store,
+            effective_cwd=effective_cwd,
+            mcp_servers_param=mcp_servers_param,
+            session_env_param=session_env_param,
+            completion_summary=completion_signal.summary,
         )
-        try:
-            review_run = await asyncio.shield(review_admission)
-            review_session_id = await client.create_session(
-                effective_cwd,
-                mcp_servers=mcp_servers_param,
-                agent_type=reviewer,
-                user_id=user.id,
-                session_env=session_env_param,
-            )
-            review_run = await _run_sync(lambda: db.update_run_session_id(review_run.id, review_session_id))
-            try:
-                await store.register_session(
-                    session_id=review_session_id,
-                    user_id=_user_id_int(user),
-                    agent_type=task.reviewer_agent_type,
-                    name=f"orchestration-task-{task_id}-review",
-                    cwd=effective_cwd,
-                )
-            except Exception:
-                logger.warning("Failed to register orchestration ACP review session")
-
-            _record_orchestration_audit_event(
-                action="orchestration_review_started",
-                user=user,
-                task=task,
-                session_id=review_session_id,
-                run_id=review_run.id,
-                metadata={"reviewer": task.reviewer_agent_type},
-            )
-            review_result = await _prompt_with_history(
-                client, review_session_id,
-                [{"role": "user", "content": _build_review_prompt(task, completion_signal.summary)}],
-            )
-            review_decision = validate_review_decision_signal(review_result)
-        except asyncio.CancelledError:
-            try:
-                reserved = await review_admission
-                await _run_sync(lambda: db.fail_run(reserved.id, error=REVIEWER_CANCELLED))
-            except (OrchestrationNotFoundError, InvalidTransitionError):
-                pass
-            finally:
-                await _close_acp_session_safely(client, review_session_id)
-            raise
-        except OrchestrationConflictError as exc:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-        except ReviewDecisionValidationError as exc:
-            if review_run is None:
-                raise
-            review_error = REVIEW_DECISION_INVALID
-            logger.warning("ACP review decision invalid for task {}: {}", task_id, exc)
-            await _run_sync(lambda: db.fail_run(review_run.id, error=review_error))
-            task = await _apply_review_attempt(db, task, False, review_error, task.reviewer_agent_type)
-            _record_orchestration_audit_event(
-                action="orchestration_review_decision",
-                user=user,
-                task=task,
-                session_id=review_session_id,
-                run_id=review_run.id,
-                metadata={
-                    "approved": False,
-                    "reviewer": task.reviewer_agent_type,
-                    "reason_code": REVIEW_DECISION_INVALID,
-                    "review_decision_reason": exc.reason,
-                    "feedback_present": True,
-                },
-            )
-        except Exception:
-            review_error = REVIEWER_FAILED
-            logger.exception("ACP reviewer failed")
-            if review_run is None:
-                raise
-            await _run_sync(lambda: db.fail_run(review_run.id, error=review_error))
-            task = await _apply_review_attempt(db, task, False, review_error, task.reviewer_agent_type)
-            _record_orchestration_audit_event(
-                action="orchestration_review_decision",
-                user=user,
-                task=task,
-                session_id=review_session_id,
-                run_id=review_run.id,
-                metadata={
-                    "approved": False,
-                    "reviewer": task.reviewer_agent_type,
-                    "reason_code": REVIEWER_FAILED,
-                    "feedback_present": True,
-                },
-            )
-        else:
-            await _run_sync(
-                lambda: db.complete_run(
-                    review_run.id,
-                    result_summary=review_decision.feedback,
-                    token_usage=review_result.get("usage", {}),
-                )
-            )
-            review_decision_for_promotion = review_decision
-            review_run_for_promotion = review_run
-            task = await _apply_review_attempt(
-                db, task, review_decision.approved, review_decision.feedback, task.reviewer_agent_type
-            )
-            _record_orchestration_audit_event(
-                action="orchestration_review_decision",
-                user=user,
-                task=task,
-                session_id=review_session_id,
-                run_id=review_run.id,
-                metadata={
-                    "approved": review_decision.approved,
-                    "reviewer": task.reviewer_agent_type,
-                    "reason_code": "reviewer_approved" if review_decision.approved else "reviewer_rejected",
-                    "feedback_present": bool(review_decision.feedback),
-                },
-            )
-        if task.status == TaskStatus.COMPLETE:
-            _record_orchestration_audit_event(
-                action="orchestration_task_finalized",
-                user=user,
-                task=task,
-                session_id=review_session_id or session_id,
-                metadata={"reason_code": "review_approved"},
-            )
-        elif task.status == TaskStatus.IN_PROGRESS:
-            _record_orchestration_audit_event(
-                action="orchestration_task_requeued",
-                user=user,
-                task=task,
-                session_id=review_session_id or session_id,
-                metadata={"reason_code": "review_rejected_retry"},
-            )
-        elif task.status == TaskStatus.TRIAGE:
-            _record_orchestration_audit_event(
-                action="orchestration_task_triaged",
-                user=user,
-                task=task,
-                session_id=review_session_id or session_id,
-                metadata={"reason_code": "review_rejected_max_attempts"},
-            )
     else:
-        task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.COMPLETE))
         _record_orchestration_audit_event(
             action="orchestration_task_finalized",
             user=user,

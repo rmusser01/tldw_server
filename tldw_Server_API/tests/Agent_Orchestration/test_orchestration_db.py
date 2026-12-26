@@ -397,6 +397,147 @@ class TestUserScoping:
                 db2.close()
 
 
+def test_dispatch_lease_expiry_fences_retries_and_attachment(db, monkeypatch):
+    """A renewable run ID cannot mutate state after recovery on another connection."""
+    now = 100
+    monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: now, raising=False)
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Dispatch")
+    _, old = db.begin_dispatch(task.id)
+    db.update_run_session_id(old.id, "original")
+    now += Orchestration_DB.DISPATCH_LEASE_SECONDS - 1
+    assert db.renew_dispatch(old.id)
+    now += 2
+    assert db.has_running_run(task.id)
+    now += Orchestration_DB.DISPATCH_LEASE_SECONDS
+    assert not db.renew_dispatch(old.id)
+    with pytest.raises(InvalidTransitionError):
+        db.finish_dispatch(old.id, result_summary="late")
+
+    def claim():
+        with closing(OrchestrationDB(1, db._db_dir)) as worker:
+            try:
+                return worker.begin_dispatch(task.id)[1].id
+            except InvalidTransitionError:
+                return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _: claim(), range(2)))
+    assert outcomes.count(None) == 1
+    with pytest.raises(InvalidTransitionError):
+        db.update_run_session_id(old.id, "late")
+    with pytest.raises(InvalidTransitionError):
+        db.finish_dispatch(old.id, error="stale")
+    current, previous = db.list_runs(task.id)
+    assert previous.session_id == "original" and previous.status == RunStatus.FAILED
+    assert current.status == RunStatus.RUNNING and current.id != old.id
+
+
+def test_expired_review_does_not_count_as_a_vote(db, monkeypatch):
+    """Project reads reconcile abandoned automated reviews, preserving prior completed runs."""
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Dispatch", reviewer_agent_type="reviewer")
+    _, producer = db.begin_dispatch(task.id)
+    db.finish_dispatch(producer.id, result_summary="complete")
+    db.begin_review(task.id, review_count=0, agent_type="reviewer")
+    monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: 10**11, raising=False)
+    with closing(OrchestrationDB(1, db._db_dir)) as worker:
+        assert worker.list_tasks(project.id, status=TaskStatus.TRIAGE)[0].id == task.id
+        assert worker.get_task(task.id).review_count == 0
+        assert not worker.has_running_run(task.id)
+        assert worker.list_reviews(task.id) == []
+        assert [r.status for r in worker.list_runs(task.id)] == [RunStatus.FAILED, RunStatus.COMPLETED]
+
+
+def test_automatic_handoff_and_vote_have_no_partial_commits(db):
+    """If a handoff or vote fails, the original attempt remains recoverable."""
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Dispatch", reviewer_agent_type="reviewer")
+    _, producer = db.begin_dispatch(task.id)
+    with closing(sqlite3.connect(db._db_path)) as conn:
+        conn.execute("CREATE TRIGGER reject_run BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT, 'no run'); END")
+        with pytest.raises(sqlite3.IntegrityError, match="no run"):
+            db.advance_dispatch(producer.id, result_summary="done")
+        assert db.get_task(task.id).status == TaskStatus.IN_PROGRESS
+        assert db.list_runs(task.id)[0].status == RunStatus.RUNNING
+        conn.execute("DROP TRIGGER reject_run")
+        pending, reviewer = db.advance_dispatch(producer.id, result_summary="done")
+        assert pending.status == TaskStatus.REVIEW
+        conn.execute("CREATE TRIGGER reject_vote BEFORE INSERT ON reviews BEGIN SELECT RAISE(ABORT, 'no vote'); END")
+        with pytest.raises(sqlite3.IntegrityError, match="no vote"):
+            db.submit_review(task.id, True, run_id=reviewer.id, expected_review_count=0)
+        assert db.get_task(task.id).status == TaskStatus.REVIEW
+        assert db.list_runs(task.id)[0].status == RunStatus.RUNNING
+        assert db.list_reviews(task.id) == []
+
+
+def test_unleased_direct_runs_are_not_reclaimed_by_request_recovery(db, monkeypatch):
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "External run")
+    run = db.create_run(task.id)
+    monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: 10**11, raising=False)
+    assert db.list_runs(task.id)[0].id == run.id
+    assert db.has_running_run(task.id)
+
+
+def test_expired_unbound_run_cannot_be_discarded_by_a_late_setup_failure(db, monkeypatch):
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Dispatch")
+    _, run = db.begin_dispatch(task.id)
+    monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: 10**11)
+    with pytest.raises(InvalidTransitionError):
+        db.finish_dispatch(run.id, error="late setup failure", discard_unbound=True)
+    assert db.get_task(task.id).status == TaskStatus.TRIAGE
+    assert db.list_runs(task.id)[0].error == "dispatch_lease_expired"
+
+
+def test_v5_upgrade_grants_a_single_grace_period_to_unowned_dispatches(tmp_path, monkeypatch):
+    """Reopening an upgraded file cannot keep a pre-upgrade attempt alive forever."""
+    with closing(OrchestrationDB(1, tmp_path)) as legacy:
+        project = legacy.create_project("Project")
+        task = legacy.create_task(project.id, "Old request")
+        legacy.transition_task(task.id, TaskStatus.IN_PROGRESS)
+        legacy.create_run(task.id, session_id="old-session")
+    with closing(sqlite3.connect(tmp_path / "orchestration.db")) as conn:
+        conn.executescript("""
+            DROP INDEX idx_dispatch_expiry;
+            ALTER TABLE runs DROP COLUMN dispatch_expires_at;
+            PRAGMA user_version = 5;
+        """)
+
+    now = 100
+    monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: now)
+    with closing(OrchestrationDB(1, tmp_path)) as upgraded:
+        assert upgraded.has_running_run(task.id)
+    now += Orchestration_DB.DISPATCH_LEASE_SECONDS
+    with closing(OrchestrationDB(2, tmp_path)) as other:
+        assert other.get_task(task.id) is None
+    with closing(OrchestrationDB(1, tmp_path)) as reopened:
+        assert reopened.get_task(task.id).status == TaskStatus.TRIAGE
+        assert reopened.list_runs(task.id)[0].session_id == "old-session"
+
+
+def test_project_recovery_commits_bounded_pages(db, monkeypatch):
+    """An interrupted second page cannot roll back the first page or strand its own claim."""
+    project = db.create_project("Project")
+    for i in range(65):
+        task = db.create_task(project.id, f"Dispatch {i}")
+        _, last = db.begin_dispatch(task.id)
+    monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: 10**11)
+    with closing(sqlite3.connect(db._db_path)) as conn:
+        conn.execute("""
+            CREATE TRIGGER interrupt_last BEFORE UPDATE OF status ON runs
+            WHEN OLD.id = (SELECT MAX(id) FROM runs)
+            BEGIN SELECT RAISE(ABORT, 'interrupted'); END
+        """)
+        with pytest.raises(sqlite3.IntegrityError, match="interrupted"):
+            db.list_tasks(project.id)
+        assert conn.execute("SELECT COUNT(*) FROM tasks WHERE status = 'triage'").fetchone()[0] == 64
+        assert conn.execute("SELECT id FROM runs WHERE status = 'running'").fetchall() == [(last.id,)]
+        conn.execute("DROP TRIGGER interrupt_last")
+    assert len(db.list_tasks(project.id, TaskStatus.TRIAGE)) == 65
+
+
 def test_refusal_releases_only_the_current_owned_unbound_claim(db):
     project = db.create_project("Project")
     original = db.create_task(project.id, "Task")
@@ -432,3 +573,19 @@ def test_dispatch_refusal_preserves_revision_and_nonmatching_task_state(db):
     db.release_dispatch_claim(retry.id, revision)
     assert db.get_task(task.id).status == TaskStatus.TRIAGE
     assert not db.has_running_run(task.id)
+
+
+def test_release_dispatch_claim_ignores_expired_lease(db, monkeypatch):
+    """An expired admission claim must not rewind a task after its lease lapses."""
+    from tldw_Server_API.app.core.DB_Management import Orchestration_DB as orch_mod
+
+    now = 100
+    monkeypatch.setattr(orch_mod, "_dispatch_now", lambda: now)
+    original = db.create_task(db.create_project("Project").id, "Task")
+    _, claim = db.begin_dispatch(original.id)
+    now += orch_mod.DISPATCH_LEASE_SECONDS + 1
+    db.release_dispatch_claim(claim.id, original)
+    # The expired row was not deleted/rewound to READY; recovery marks it expired and triages the task.
+    assert db.get_task(original.id).status == TaskStatus.TRIAGE
+    runs = db.list_runs(original.id)
+    assert len(runs) == 1 and runs[0].id == claim.id and runs[0].error == "dispatch_lease_expired"
