@@ -76,6 +76,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
 )
 from tldw_Server_API.app.core.AuthNZ.interactive_session import InteractiveSession
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import resolve_client_ip
+from tldw_Server_API.app.core.AuthNZ.password_change import required_change_id
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, fetch_password_hash
 from tldw_Server_API.app.core.AuthNZ.permissions import NOTIFICATIONS_READ, SYSTEM_LOGS, TASKS_READ
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -84,7 +85,11 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo as AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
-from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
+from tldw_Server_API.app.core.DB_Management.user_profile_writes import (
+    clear_required_password_change,
+    fetch_user_metadata,
+    update_user_email,
+)
 from tldw_Server_API.app.core.exceptions import APIKeyRotationRejected, APIKeySuspendedError
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.UserProfiles.contracts import (
@@ -773,10 +778,12 @@ async def change_password(
     try:
         user_context = await _require_principal_active_verified(principal)
         user_id = int(user_context["id"])
-        await account_lock.assert_identity_write_allowed(db, user_id, is_postgres=await _database.is_postgres_backend())
+        is_pg = await _database.is_postgres_backend()
+        await account_lock.assert_identity_write_allowed(db, user_id, is_postgres=is_pg)
         # Prefer the request-scoped DB transaction for compatibility with legacy
         # tests that override get_db_transaction.
         password_hash = await _fetch_password_hash_for_user(db, user_id)
+        raw_metadata = await fetch_user_metadata(db, user_id, is_postgres=is_pg)
         user_row: dict[str, Any] = {}
         try:
             users_repo = await _users_repo.AuthnzUsersRepo.from_pool()
@@ -785,6 +792,8 @@ async def change_password(
                 user_row = dict(fetched_row)
                 if not password_hash and user_row.get("password_hash"):
                     password_hash = str(user_row.get("password_hash"))
+                if raw_metadata is None:
+                    raw_metadata = user_row.get("metadata")
         except _USERS_ENDPOINT_EXCEPTIONS:
             logger.debug("User repo lookup skipped for password change")
 
@@ -814,6 +823,13 @@ async def change_password(
                 status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": "Current password is incorrect"}
             )
 
+        change_id = required_change_id(raw_metadata)
+        if change_id and (
+            request.new_password == request.current_password
+            or password_service.verify_password(request.new_password, password_hash)[0]
+        ):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose a different password")
+
         # Validate new password strength
         try:
             password_service.validate_password_strength(request.new_password, username)
@@ -824,7 +840,9 @@ async def change_password(
         new_hash = password_service.hash_password(request.new_password)
 
         # Update password in database
-        await password_service.set_password(user_id, new_hash, db, is_postgres=await _database.is_postgres_backend())
+        await password_service.set_password(user_id, new_hash, db, is_postgres=is_pg)
+        if change_id:
+            await clear_required_password_change(db, user_id, is_postgres=is_pg)
 
         logger.info(f"Password changed for user {username} (ID: {user_id})")
 
