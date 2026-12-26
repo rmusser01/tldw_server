@@ -2,13 +2,13 @@
 id: TASK-18006
 title: Endpoints that catch database errors themselves answer 503 when no PostgreSQL
   connection was available
-status: In Progress
+status: Done
 labels:
 - api
 - database
 dependencies:
 - TASK-17985
-updated_date: 2026-12-26 06:59
+updated_date: 2026-12-26 12:02
 ---
 
 ## Description
@@ -33,6 +33,10 @@ Tests: tests/Services/test_endpoint_connection_unavailable.py, 175 cases. Unfixe
 On real PostgreSQL, failing every pool checkout of 40 Media and data-table request types in turn gave 56 answers of 500 before and none after.
 Left alone on purpose: watchlists retry_run_audio (the audio job is already submitted, a 503 invites a second paid one), ingest_web_content and process_web_scraping (the crawl already ran), navigation fallbacks.
 Follow-up: handlers that catch only CharactersRAGDBError need the mapper.
+The 562 existing test files that touch this code were run on the merged code. 14 files still fail, and also fail on PR 6053's commit without this change; the PR lists each cause.
+Both 503 test files were in no CI shard, so the full suite would have skipped them. One glob in full_suite_shards.yml now covers both.
+test_configured_store_outages.py now expects 503 during an outage. Its last line still fails, as on dev, until PR 5969 (TASK-17032) fixes GET /watchlists/sources on PostgreSQL.
+Not run: the full test suite.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -44,7 +48,7 @@ Endpoints that catch database errors themselves now answer 503 database_unavaila
 ## Definition of Done
 <!-- DOD:BEGIN -->
 - [x] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
+- [x] #2 Tests or verification recorded
 - [x] #3 Documentation updated when relevant
 - [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
 - [x] #5 Final summary added
