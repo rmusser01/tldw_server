@@ -71,7 +71,7 @@ class GenerateDocumentRequest(BaseModel):
     document_type: DocumentType = Field(..., description="Type of document to generate")
     provider: str = Field(..., min_length=1, description="LLM provider name")
     model: str = Field(..., min_length=1, description="Model name")
-    api_key: Optional[str] = Field(None, description="Explicit API key override for the provider")
+    api_key: Optional[str] = Field(None, description="Ignored for compatibility. Configure credentials through the provider settings.")
     specific_message: Optional[str] = Field(None, max_length=10000, description="Specific message to focus on")
     custom_prompt: Optional[str] = Field(None, max_length=5000, description="Custom prompt override")
     stream: bool = Field(False, description="Whether to stream the response")
@@ -114,6 +114,7 @@ class JobStatusResponse(BaseModel):
     created_at: datetime = Field(..., description="Job creation time")
     started_at: Optional[datetime] = Field(None, description="Job start time")
     completed_at: Optional[datetime] = Field(None, description="Job completion time")
+    document_id: int | None = Field(None, description="Published document ID on successful completion")
     progress_percentage: Optional[int] = Field(None, ge=0, le=100, description="Progress percentage")
 
 
@@ -169,11 +170,31 @@ class BulkGenerateRequest(BaseModel):
     conversation_ids: list[_DocumentConversationId] = Field(
         ..., min_length=1, max_length=50, description="List of conversation IDs"
     )
-    document_types: list[DocumentType] = Field(..., min_length=1, description="Types of documents to generate")
+    document_types: list[DocumentType] = Field(
+        ..., min_length=1, max_length=len(DocumentType), description="Distinct document types, up to 300 jobs per request"
+    )
     provider: str = Field(..., min_length=1, description="LLM provider name")
     model: str = Field(..., min_length=1, description="Model name")
-    api_key: str = Field(..., min_length=1, description="API key for the provider")
-    async_generation: bool = Field(True, description="Generate asynchronously (recommended)")
+    api_key: str | None = Field(
+        None, description="Ignored for compatibility. Configure credentials through the provider settings."
+    )
+    async_generation: bool = Field(True, description="Bulk generation is asynchronous only")
+
+    @field_validator("async_generation")
+    @classmethod
+    def require_async(cls, value: bool) -> bool:
+        """Reject an unsupported synchronous request before creating any rows."""
+        if not value:
+            raise ValueError("Bulk document generation requires async_generation=true")
+        return value
+
+    @field_validator("conversation_ids", "document_types")
+    @classmethod
+    def distinct_items(cls, values: list[Any]) -> list[Any]:
+        """The Cartesian product of unique inputs admits each requested pair once."""
+        if len(set(values)) != len(values):
+            raise ValueError("Duplicate conversation IDs or document types are not allowed")
+        return values
 
     @field_validator("conversation_ids", mode="before")
     @classmethod
