@@ -41,6 +41,33 @@ links have no expiry and are excluded from this maintenance.
 - For webhook or command behavior, start in `app/api/v1/endpoints/telegram.py`; this core package only owns identity mapping.
 - For approval or delivery changes, inspect the AuthNZ Telegram repos and `app/services/telegram_delivery_service.py`.
 
+## Telegram ask worker
+
+For a linked actor, the webhook queues each accepted `/ask` under the linked
+user on the Jobs `telegram` domain, `default` queue and `telegram.ask` type.
+The API starts the worker when the Telegram route is enabled. Set
+`TELEGRAM_ASK_JOBS_WORKER_ENABLED=false` to disable in-process handling. For
+sidecar deployments run `python -m tldw_Server_API.app.services.telegram_ask_worker`
+with the same Jobs and AuthNZ databases, Chat storage, provider configuration
+and bot encryption settings as the API.
+
+The worker verifies the issued identity and current link before generation
+and again before delivery. It uses the default Chat provider with the linked
+user's credentials and gateway moderation under `telegram.ask`. The last 20
+messages in that user's mapped conversation supply context. The worker saves
+one exchange and replies to the originating message in its thread. Replies
+are limited to one plain text message of 4,096 characters.
+
+Inspect the job for the delivery correlation ID and Telegram message ID.
+A Telegram rejection with `ok=false` and a 429 or 5xx code retries through
+Jobs with the saved answer. The normal Jobs retry limit applies. A permanent
+rejection fails the job. Reclaimed jobs with a sent receipt complete without
+sending again. Telegram sendMessage has no idempotency key. If a worker dies
+after recording its send intent or loses the response, a retry cannot know
+whether Telegram received the message. The job fails with
+`telegram_delivery_unknown`. Check the original thread before resubmitting.
+A process interruption before the local exchange commits can repeat inference.
+
 ## Testing
 
 - `tests/Telegram/test_telegram_session_mapper.py`
@@ -49,6 +76,7 @@ links have no expiry and are excluded from this maintenance.
 - `tests/Telegram/test_telegram_linking_and_policy.py`
 - `tests/Telegram/test_telegram_approvals.py`
 - `tests/Telegram/test_telegram_jobs_and_delivery.py`
+- `tests/Telegram/test_telegram_ask_worker.py`
 - `tests/Telegram/test_telegram_admin_api.py`
 - `tests/Telegram/test_telegram_admin_link_inventory.py`
 - `tests/Telegram/test_telegram_schemas.py`
