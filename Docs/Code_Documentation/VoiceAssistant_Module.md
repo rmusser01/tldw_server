@@ -130,7 +130,11 @@ Built-in custom handlers include:
 
 Action routing:
 
-- `MCP_TOOL`: uses `MCPProtocol._handle_tools_call(...)`
+- `MCP_TOOL` uses `ToolExecutor` for both dry-run permission checks and execution
+  on the configured MCP server. System commands use the authenticated caller for
+  validation. The spoken reply summarizes the first JSON object in MCP content,
+  reading up to three search titles. The complete response stays in `result_data`.
+  An `isError` response reports failure without reading internal details aloud.
 - `WORKFLOW`: delegates to `VoiceWorkflowHandler.execute_workflow(...)`
 - `CUSTOM`: dispatches to registered handlers
 - `LLM_CHAT`: uses `chat_api_call_async(...)` with a voice-specific system prompt

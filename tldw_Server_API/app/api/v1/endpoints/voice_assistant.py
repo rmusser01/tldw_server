@@ -603,6 +603,11 @@ async def validate_voice_command(
             detail="Not authorized to validate this command",
         )
 
+    # System definitions belong to user zero. Check tool availability as the caller
+    # without changing the shared command registered for other users.
+    if command.action_type == ActionType.MCP_TOOL and command.user_id == 0:
+        command = command.model_copy(update={"user_id": current_user.id})
+
     router_instance = _VoiceAssistant.get_voice_command_router()
     raw_steps = await router_instance.validate_command_config(
         command,
