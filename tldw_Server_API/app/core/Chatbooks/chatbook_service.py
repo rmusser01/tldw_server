@@ -8589,11 +8589,11 @@ class ChatbookService:
                                 pf = max(0.0, min(1.0, pf / 100.0))
                         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
                             pf = 1.0
-                        max_rep_raw = entry.get("max_replacements", 1)
+                        max_rep_raw = entry.get("max_replacements", 0)
                         try:
                             max_rep_val = int(max_rep_raw)
                         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                            max_rep_val = 1
+                            max_rep_val = 0
                         group = entry.get("group") or entry.get("group_name")
                         timed_effects = entry.get("timed_effects")
                         if not isinstance(timed_effects, dict):
