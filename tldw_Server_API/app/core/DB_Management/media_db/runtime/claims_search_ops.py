@@ -115,7 +115,7 @@ def search_claims(
             # also fail the end of the transaction, so the text match below needs a transaction of its own.
             logger.warning(
                 "Claims index search failed, matching text instead (error_type={}). "
-                "If this repeats, rebuild the index with POST /api/v1/claims/rebuild_fts.",
+                "If valid queries keep failing, try rebuilding the index with POST /api/v1/claims/rebuild_fts.",
                 type(exc).__name__,
             )
             results, total_matches = [], 0
