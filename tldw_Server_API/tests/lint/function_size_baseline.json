@@ -534,11 +534,6 @@
     "params": 2,
     "reason": "TASK-15880 threads the caller-owned bootstrap connection through ensure_jobs_rls_policies_pg so full startup and standalone calls share one advisory-lock session"
   },
-  "tldw_Server_API.app.core.LLM_Calls.providers.cohere_adapter:_cohere_request": {
-    "lines": 367,
-    "params": 22,
-    "reason": null
-  },
   "tldw_Server_API.app.core.MCP_unified.modules.implementations.filesystem_module:FilesystemModule.execute_tool": {
     "lines": 324,
     "params": 4,

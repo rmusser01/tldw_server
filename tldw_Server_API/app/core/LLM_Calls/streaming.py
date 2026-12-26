@@ -8,7 +8,6 @@ final sentinel using sse_done()/finalize_stream to avoid duplicates.
 """
 
 import asyncio
-import concurrent.futures
 import os
 import threading
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Iterator
@@ -17,7 +16,6 @@ from typing import Any, Callable, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.http_client import RetryPolicy, astream_sse
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
     DaemonCapacityError,
     await_owned_worker,
@@ -32,7 +30,6 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import (
 from .sse import finalize_stream, is_done_line, normalize_provider_line, sse_data, sse_done
 
 _DEFAULT_SYNC_STREAM_QUEUE_SIZE = 16
-_SYNC_STREAM_QUEUE_TIMEOUT_SECONDS = 0.05
 _PROVIDER_STREAM_ERROR_CODE = "provider_unavailable"
 _PROVIDER_STREAM_ERROR_MESSAGE = "The chat service provider is currently unavailable."
 
@@ -226,10 +223,15 @@ async def wrap_sync_stream(
     *,
     max_queue_size: int = _DEFAULT_SYNC_STREAM_QUEUE_SIZE,
 ) -> AsyncGenerator[str, None]:
-    """Bridge a sync generator into an async iterator without blocking the event loop."""
+    """Bound unread chunks across the worker, scheduled callbacks and async queue.
+
+    Reserve one slot before pulling from the source. Only consumption returns a
+    slot, so even a paused event loop cannot accumulate unbounded callbacks.
+    """
     max_queue_size = max(1, int(max_queue_size or _DEFAULT_SYNC_STREAM_QUEUE_SIZE))
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=max_queue_size)
+    slots = threading.Semaphore(max_queue_size)
     sentinel = object()
     stop_event = threading.Event()
     close_lock = threading.Lock()
@@ -252,53 +254,34 @@ async def wrap_sync_stream(
                 type(close_error).__name__,
             )
 
-    def _put_item(item: Any) -> bool:
-        if stop_event.is_set():
-            return False
-        try:
-            put_future = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
-        except RuntimeError as queue_error:
-            if not stop_event.is_set():
-                logger.debug(
-                    "Sync stream queue put failed before scheduling error_type={}",
-                    type(queue_error).__name__,
-                )
-            return False
-
-        while True:
-            if stop_event.is_set():
-                put_future.cancel()
-                return False
-            try:
-                put_future.result(timeout=_SYNC_STREAM_QUEUE_TIMEOUT_SECONDS)
-                return True
-            except concurrent.futures.TimeoutError:
-                continue
-            except concurrent.futures.CancelledError:
-                return False
-            except Exception as put_error:
-                if not stop_event.is_set():
-                    logger.debug(
-                        "Sync stream queue put failed error_type={}",
-                        type(put_error).__name__,
-                    )
-                return False
-        return False
-
-    def _put_sentinel() -> None:
-        _put_item(sentinel)
-
     def _worker() -> None:
+        iterator: Iterator[str] | None = None
         try:
-            for item in sync_iter:
+            while True:
+                slots.acquire()
                 if stop_event.is_set():
-                    break
-                if not _put_item(item):
-                    break
-        except Exception as exc:
-            _put_item(exc)
+                    return
+                try:
+                    if iterator is None:
+                        iterator = iter(sync_iter)
+                    item = next(iterator, sentinel)
+                except BaseException as exc:  # Every worker outcome must reach the reader.
+                    item = exc
+                if stop_event.is_set():
+                    return
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, item)
+                except RuntimeError as error:
+                    logger.debug("Sync stream dispatch failed error_type={}", type(error).__name__)
+                    return
+                if item is sentinel or isinstance(item, BaseException):
+                    return
         finally:
-            _put_sentinel()
+            if iterator is not None and iterator is not sync_iter:
+                close = getattr(iterator, "close", None)
+                if callable(close):
+                    with suppress(Exception):
+                        close()
             _close_sync_iter()
 
     def _close_unstarted_sync_stream_bounded() -> None:
@@ -329,11 +312,14 @@ async def wrap_sync_stream(
             item = await queue.get()
             if item is sentinel:
                 break
-            if isinstance(item, Exception):
+            if isinstance(item, BaseException):
                 raise item
+            slots.release()
             yield item
     finally:
         stop_event.set()
+        # Wake the producer even if the consumer left a full queue behind.
+        slots.release()
 
         async def _await_worker_release() -> None:
             while not worker_released.is_set():
