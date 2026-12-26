@@ -931,12 +931,13 @@ class BaseModule(ABC):
         """
         try:
             if tool_def is not None:
-                return self.is_write_tool_def(tool_def)
-        except Exception as exc:  # noqa: BLE001 -- fall back to name heuristic if subclass classifier raises
+                return bool(self.is_write_tool_def(tool_def))
+        except Exception as exc:  # noqa: BLE001 -- fail closed when subclass definition classifier raises
             logger.warning(
-                "Falling back to tool-name write heuristic after tool definition classification failure ({})",
+                "MCP write-tool definition classification failed closed ({})",
                 type(exc).__name__,
             )
+            return True
         try:
             import re as _re
 

@@ -14,7 +14,7 @@ import os
 import re
 import socket
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
 from urllib.parse import ParseResult, urlparse
@@ -53,7 +53,6 @@ ACP_MCP_DNS_CACHE_TTL_SECONDS = max(0.0, _float_env("ACP_MCP_DNS_CACHE_TTL_SECON
 ACP_MCP_DNS_CACHE_MAX_ENTRIES = max(1, _int_env("ACP_MCP_DNS_CACHE_MAX_ENTRIES", 2048))
 
 _BLOCKED_SPECIAL_NETWORKS = (
-    ipaddress.ip_network("100.64.0.0/10"),  # carrier-grade NAT
     ipaddress.ip_network("100.100.100.200/32"),  # Alibaba Cloud metadata
     ipaddress.ip_network("168.63.129.16/32"),  # Azure WireServer / IMDS
     ipaddress.ip_network("::/96"),  # deprecated IPv4-compatible IPv6
@@ -76,7 +75,7 @@ _KEY_VALUE_SECRET_RE = re.compile(
     r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password)\s*[:=]\s*['\"]?[^'\"\s,;]+"
 )
 _OPENAI_STYLE_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
-_DNS_RESOLUTION_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
+_DNS_RESOLUTION_CACHE: OrderedDict[str, tuple[float, tuple[str, ...]]] = OrderedDict()
 
 
 def make_session_update_queue() -> deque[dict[str, Any]]:
@@ -164,24 +163,17 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 
 def _evict_dns_cache_if_needed(now: float) -> None:
-    """Evict expired entries and enforce ACP_MCP_DNS_CACHE_MAX_ENTRIES."""
+    """Evict expired entries and enforce ACP_MCP_DNS_CACHE_MAX_ENTRIES in O(1) amortized time."""
     if len(_DNS_RESOLUTION_CACHE) < ACP_MCP_DNS_CACHE_MAX_ENTRIES:
         return
-    expired_keys = [
-        key
-        for key, (ts, _addrs) in _DNS_RESOLUTION_CACHE.items()
-        if now - ts > ACP_MCP_DNS_CACHE_TTL_SECONDS
-    ]
-    for key in expired_keys:
-        _DNS_RESOLUTION_CACHE.pop(key, None)
-    if len(_DNS_RESOLUTION_CACHE) >= ACP_MCP_DNS_CACHE_MAX_ENTRIES:
-        overflow = len(_DNS_RESOLUTION_CACHE) - ACP_MCP_DNS_CACHE_MAX_ENTRIES + 1
-        oldest_keys = sorted(
-            _DNS_RESOLUTION_CACHE.items(),
-            key=lambda item: item[1][0],
-        )[:overflow]
-        for key, _ in oldest_keys:
-            _DNS_RESOLUTION_CACHE.pop(key, None)
+    while _DNS_RESOLUTION_CACHE:
+        oldest_key, (oldest_ts, _addrs) = next(iter(_DNS_RESOLUTION_CACHE.items()))
+        if now - oldest_ts > ACP_MCP_DNS_CACHE_TTL_SECONDS:
+            _DNS_RESOLUTION_CACHE.pop(oldest_key, None)
+        else:
+            break
+    while len(_DNS_RESOLUTION_CACHE) >= ACP_MCP_DNS_CACHE_MAX_ENTRIES:
+        _DNS_RESOLUTION_CACHE.popitem(last=False)
 
 
 def _resolved_hostname_addresses(host: str) -> tuple[str, ...]:
@@ -203,6 +195,7 @@ def _resolved_hostname_addresses(host: str) -> tuple[str, ...]:
         if host not in _DNS_RESOLUTION_CACHE:
             _evict_dns_cache_if_needed(now)
         _DNS_RESOLUTION_CACHE[host] = (now, addresses)
+        _DNS_RESOLUTION_CACHE.move_to_end(host)
     return addresses
 
 

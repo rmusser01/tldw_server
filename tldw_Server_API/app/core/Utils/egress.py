@@ -584,9 +584,6 @@ def _is_private_ip(ip: str) -> bool:
         addr = ipaddress.ip_address(ip)
         if addr in _METADATA_ADDRESSES:
             return True
-        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-            if addr.ipv4_mapped in _METADATA_ADDRESSES or any(addr.ipv4_mapped in net for net in PRIVATE_RANGES):
-                return True
         return any(addr in net for net in PRIVATE_RANGES)
     except ValueError:
         # Treat parsing failures as private for safety

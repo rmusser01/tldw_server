@@ -296,7 +296,8 @@ Workflows webhook adapter auth fallbacks
 - When an HTTP step omits explicit Authorization or X-API-KEY headers, the adapter will:
   1) Use `secrets.jwt` as `Authorization: Bearer ...`, or
   2) Use `secrets.api_key` as `X-API-KEY: ...`, or
-  3) Fall back to `WORKFLOWS_DEFAULT_BEARER_TOKEN` or `WORKFLOWS_DEFAULT_API_KEY` if provided.
+  3) Fall back to `WORKFLOWS_DEFAULT_BEARER_TOKEN` or `WORKFLOWS_DEFAULT_API_KEY` **only** when the target URL origin is allowed by `WORKFLOWS_DEFAULT_AUTH_ALLOWED_ORIGINS` (comma-separated origins) or `WORKFLOWS_INTERNAL_BASE_URL` (defaulting to `http://127.0.0.1:8000` when neither is set). External origins never receive server-default credentials.
+- HMAC signing secrets referenced via `signing.secret_ref` are resolved strictly from the workflow run's `context["secrets"]` map (never from arbitrary process environment variables).
 - Optionally validate fallback auth once per run by setting `WORKFLOWS_VALIDATE_DEFAULT_AUTH=true` (Base URL: `WORKFLOWS_INTERNAL_BASE_URL`).
 
 ## Self-service Virtual API Keys (X-API-KEY)

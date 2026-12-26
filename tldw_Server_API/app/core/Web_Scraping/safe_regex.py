@@ -20,6 +20,12 @@ from typing import Any, Literal
 import regex
 
 from .safe_regex_worker import (
+    MAX_FINDITER_MATCHES as _MAX_FINDITER_MATCHES,
+)
+from .safe_regex_worker import (
+    MAX_FINDITER_RESPONSE_BYTES as _MAX_WORKER_FINDITER_RESPONSE_BYTES,
+)
+from .safe_regex_worker import (
     MAX_INPUT_CHARS as _MAX_INPUT_CHARS,
 )
 from .safe_regex_worker import (
@@ -165,6 +171,12 @@ class SafeRegexLimits:
 class SafeRegexResult:
     matched: bool
     match: Any | None = None
+    code: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SafeRegexFindIterResult:
+    matches: tuple[Any, ...] = ()
     code: str | None = None
 
 
@@ -516,6 +528,56 @@ def _search_stdlib_in_worker(
     return SafeRegexResult(matched=True, match=match)
 
 
+def _finditer_stdlib_in_worker(
+    pattern: str,
+    value: str,
+    flags: int,
+    timeout_s: float,
+    max_matches: int,
+    stdlib_compiled: Any,
+) -> SafeRegexFindIterResult:
+    response, code = _run_stdlib_worker(
+        {
+            "flags": flags,
+            "max_matches": max_matches,
+            "operation": "finditer",
+            "pattern": pattern,
+            "value": value,
+        },
+        timeout_s=timeout_s,
+        max_response_bytes=_MAX_WORKER_FINDITER_RESPONSE_BYTES,
+    )
+    if code is not None or response is None:
+        return SafeRegexFindIterResult(code=code or "regex_invalid")
+    if set(response) != {"status", "matches"} or response.get("status") != "finditer":
+        return SafeRegexFindIterResult(code="regex_invalid")
+
+    raw_matches = response["matches"]
+    if not isinstance(raw_matches, list) or len(raw_matches) > max_matches:
+        return SafeRegexFindIterResult(code="regex_invalid")
+
+    expected_count = stdlib_compiled.groups + 1
+    value_length = len(value)
+    groupindex = MappingProxyType(dict(stdlib_compiled.groupindex))
+    snapshots: list[_MatchSnapshot] = []
+    for raw_spans in raw_matches:
+        spans = _validated_worker_spans(
+            raw_spans,
+            expected_count=expected_count,
+            value_length=value_length,
+        )
+        if spans is None:
+            return SafeRegexFindIterResult(code="regex_invalid")
+        snapshots.append(
+            _MatchSnapshot(
+                _value=value,
+                _spans=spans,
+                _groupindex=groupindex,
+            )
+        )
+    return SafeRegexFindIterResult(matches=tuple(snapshots))
+
+
 def _prepare_stdlib_substitution(
     pattern: str,
     value: str,
@@ -650,6 +712,60 @@ def search_untrusted(
     return SafeRegexResult(matched=match is not None, match=match)
 
 
+def finditer_untrusted(
+    pattern: str,
+    value: str,
+    *,
+    flags: int = 0,
+    max_matches: int = 1_000,
+    limits: SafeRegexLimits | None = None,
+    dialect: _RegexDialect = "stdlib",
+) -> SafeRegexFindIterResult:
+    """Iterate matches on the full input with fixed size, match-count, and time bounds."""
+    if isinstance(max_matches, bool) or not isinstance(max_matches, int) or max_matches < 0:
+        return SafeRegexFindIterResult(code="regex_invalid")
+    capped_matches = min(max_matches, _MAX_FINDITER_MATCHES)
+    effective_limits = SafeRegexLimits() if limits is None else limits
+
+    prepared = _prepare_untrusted_pattern(
+        pattern,
+        value,
+        flags,
+        effective_limits,
+        dialect,
+        defer_stdlib_search=True,
+    )
+    if isinstance(prepared, str):
+        return SafeRegexFindIterResult(code=prepared)
+    compiled, timeout_s = prepared
+
+    if capped_matches == 0:
+        return SafeRegexFindIterResult(matches=())
+
+    if dialect == "stdlib" and _stdlib_search_needs_worker(pattern, value):
+        return _finditer_stdlib_in_worker(
+            pattern,
+            value,
+            int(flags),
+            timeout_s,
+            capped_matches,
+            compiled,
+        )
+
+    matches: list[Any] = []
+    try:
+        for match in compiled.finditer(value, timeout=timeout_s):
+            matches.append(match)
+            if len(matches) >= capped_matches:
+                break
+    except TimeoutError:
+        return SafeRegexFindIterResult(code="regex_timeout")
+    except _REGEX_ERRORS:
+        return SafeRegexFindIterResult(code="regex_invalid")
+
+    return SafeRegexFindIterResult(matches=tuple(matches))
+
+
 def _parse_replacement_template(
     pattern: str,
     repl: str,
@@ -757,9 +873,11 @@ def sub_untrusted(
 
 
 __all__ = [
+    "SafeRegexFindIterResult",
     "SafeRegexLimits",
     "SafeRegexResult",
     "SafeRegexSubResult",
+    "finditer_untrusted",
     "search_untrusted",
     "sub_untrusted",
 ]

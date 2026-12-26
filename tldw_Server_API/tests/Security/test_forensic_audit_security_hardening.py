@@ -146,6 +146,15 @@ async def test_webhook_default_auth_not_sent_to_external_origins(monkeypatch):
     assert "authorization" not in lower_headers
     assert "x-api-key" not in lower_headers
 
+    # Local default API origin (http://127.0.0.1:8000) still receives fallback auth when unset
+    recorded.clear()
+    local_result = await webhook_mod.run_webhook_adapter(
+        {"url": "http://127.0.0.1:8000/api/v1/workflows/runs", "method": "POST", "body": {"k": "v"}},
+        {"tenant_id": "default", "user_id": "1"},
+    )
+    assert local_result.get("dispatched") is True
+    assert recorded[0]["headers"].get("Authorization") == "Bearer server-default-bearer"
+
     # Explicitly allowlisted origin receives fallback auth
     recorded.clear()
     monkeypatch.setenv("WORKFLOWS_DEFAULT_AUTH_ALLOWED_ORIGINS", "https://internal.example.test:8443")
@@ -195,6 +204,49 @@ def test_discord_and_slack_webhooks_reject_oversized_bodies_with_413(monkeypatch
 
         resp_stream = client.post("/discord/interactions", content=_chunk_gen())
         assert resp_stream.status_code == 413
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_telegram_webhook_rejects_oversized_body_with_413(monkeypatch):
+    from starlette.requests import Request as StarletteRequest
+
+    from tldw_Server_API.app.api.v1.utils.chatops import telegram_support
+
+    monkeypatch.setenv("CHATOPS_WEBHOOK_MAX_BODY_BYTES", "64")
+
+    async def _fake_resolve_scope(*, repo, webhook_secret):
+        return SimpleNamespace(
+            scope=SimpleNamespace(scope_type="org", scope_id=1),
+            bot_username="testbot",
+        )
+
+    async def _fake_repo():
+        return SimpleNamespace()
+
+    monkeypatch.setattr(telegram_support, "_resolve_webhook_scope_from_secret", _fake_resolve_scope)
+
+    oversized = b"{" + b"a" * 128 + b"}"
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/telegram/webhook",
+        "query_string": b"",
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"x-telegram-bot-api-secret-token", b"valid-secret-token-12345"),
+        ],
+    }
+
+    async def _receive():
+        return {"type": "http.request", "body": oversized, "more_body": False}
+
+    resp = await telegram_support.telegram_webhook_impl(
+        request=StarletteRequest(scope, _receive),
+        get_org_secret_repo=_fake_repo,
+        get_telegram_runtime_repo=_fake_repo,
+    )
+    assert resp.status_code == 413
 
 
 # =============================================================================
@@ -260,12 +312,16 @@ async def test_playwright_scraper_installs_egress_route_guard(monkeypatch):
 
     registered_routes: list[tuple[str, object]] = []
     registered_ws_routes: list[tuple[str, object]] = []
+    context_kwargs_seen: list[dict] = []
 
     class _FakeRoute:
-        def __init__(self, url: str) -> None:
+        def __init__(self, url: str, *, fetch_response: object | None = None) -> None:
             self.request = SimpleNamespace(url=url)
             self.aborted_reason: str | None = None
             self.continued = False
+            self.fetch_calls: list[dict] = []
+            self.fulfilled_response: object | None = None
+            self._fetch_response = fetch_response
 
         async def abort(self, reason: str = "failed") -> None:
             self.aborted_reason = reason
@@ -273,9 +329,19 @@ async def test_playwright_scraper_installs_egress_route_guard(monkeypatch):
         async def continue_(self) -> None:
             self.continued = True
 
+        async def fetch(self, **kwargs):
+            self.fetch_calls.append(kwargs)
+            return self._fetch_response
+
+        async def fulfill(self, *, response=None, **kwargs) -> None:
+            self.fulfilled_response = response
+
     class _FakePage:
+        def __init__(self, final_url: str = "https://example.com/article") -> None:
+            self._final_url = final_url
+
         async def goto(self, url: str, **kwargs):
-            return SimpleNamespace(status=200)
+            return SimpleNamespace(status=200, url=self._final_url)
 
         async def wait_for_load_state(self, state: str) -> None:
             return None
@@ -287,6 +353,9 @@ async def test_playwright_scraper_installs_egress_route_guard(monkeypatch):
             return None
 
     class _FakeContext:
+        def __init__(self, final_url: str = "https://example.com/article") -> None:
+            self._final_url = final_url
+
         async def route(self, pattern: str, handler) -> None:
             registered_routes.append((pattern, handler))
 
@@ -300,14 +369,18 @@ async def test_playwright_scraper_installs_egress_route_guard(monkeypatch):
             return None
 
         async def new_page(self):
-            return _FakePage()
+            return _FakePage(final_url=self._final_url)
 
         async def close(self) -> None:
             return None
 
     class _FakeBrowser:
+        def __init__(self, final_url: str = "https://example.com/article") -> None:
+            self._final_url = final_url
+
         async def new_context(self, **kwargs):
-            return _FakeContext()
+            context_kwargs_seen.append(kwargs)
+            return _FakeContext(final_url=self._final_url)
 
     scraper = ews.EnhancedWebScraper(config={})
     scraper._browser = _FakeBrowser()
@@ -333,6 +406,7 @@ async def test_playwright_scraper_installs_egress_route_guard(monkeypatch):
 
     res = await scraper._scrape_with_playwright("https://example.com/article")
     assert res["extraction_successful"] is True
+    assert context_kwargs_seen and context_kwargs_seen[0].get("service_workers") == "block"
     assert len(registered_routes) >= 1
     pattern, handler = registered_routes[0]
     assert pattern == "**/*"
@@ -344,11 +418,30 @@ async def test_playwright_scraper_installs_egress_route_guard(monkeypatch):
     assert blocked_route.aborted_reason == "blockedbyclient"
     assert blocked_route.continued is False
 
-    # Allowed public URL continues
-    allowed_route = _FakeRoute("https://example.com/subresource.js")
+    # Allowed public URL fetches with max_redirects=0 and fulfills
+    ok_resp = SimpleNamespace(status=200, headers={"content-type": "application/javascript"})
+    allowed_route = _FakeRoute("https://example.com/subresource.js", fetch_response=ok_resp)
     await handler(allowed_route)
-    assert allowed_route.continued is True
+    assert allowed_route.fetch_calls == [{"max_redirects": 0}]
+    assert allowed_route.fulfilled_response is ok_resp
     assert allowed_route.aborted_reason is None
+
+    # 302 redirect from allowed public URL to loopback MUST be aborted
+    redirect_resp = SimpleNamespace(
+        status=302,
+        headers={"Location": "http://127.0.0.1/admin"},
+    )
+    redirect_route = _FakeRoute("https://example.com/redirect", fetch_response=redirect_resp)
+    await handler(redirect_route)
+    assert redirect_route.fetch_calls == [{"max_redirects": 0}]
+    assert redirect_route.aborted_reason == "blockedbyclient"
+    assert redirect_route.fulfilled_response is None
+
+    # Post-goto backstop blocks navigation that landed on a disallowed final response.url
+    scraper._browser = _FakeBrowser(final_url="http://127.0.0.1/internal")
+    blocked_nav = await scraper._scrape_with_playwright("https://example.com/article")
+    assert blocked_nav["extraction_successful"] is False
+    assert "egress policy" in str(blocked_nav.get("error") or "")
 
 
 # =============================================================================
@@ -386,13 +479,52 @@ def test_mcp_write_tool_classifier_fails_closed_on_malformed_metadata():
     # Valid read-only tool still classifies as False
     assert mod.is_write_tool_def({"name": "list_notes", "metadata": {"category": "read"}}) is False
 
-    # Fallback heuristic in is_write_tool_call must be reachable if is_write_tool_def raises
+    # Raising is_write_tool_def in BaseModule.is_write_tool_call fails closed even for read-like names
     class _RaisingDefModule(_DummyModule):
         def is_write_tool_def(self, tool_def):
             raise RuntimeError("boom")
 
     raising_mod = _RaisingDefModule(ModuleConfig(name="raising", description="raising"))
     assert raising_mod.is_write_tool_call("delete_item", {}, tool_def={"name": "delete_item"}) is True
+    assert raising_mod.is_write_tool_call("get_status", {}, tool_def={"name": "get_status"}) is True
+
+    # Enforcement layer (ToolExecutionSecurity) fails closed when custom is_write_tool_call raises
+    import re as _re
+
+    from tldw_Server_API.app.core.MCP_unified.tool_execution.security import ToolExecutionSecurity
+
+    class _RaisingCallModule(_DummyModule):
+        def is_write_tool_call(self, tool_name, arguments, tool_def=None):
+            raise RuntimeError("classifier crashed")
+
+    sec = ToolExecutionSecurity(
+        dependencies=SimpleNamespace(module_registry=None, rbac_policy=None, metrics=None),
+        tool_name_re=_re.compile(r"^[a-zA-Z0-9_.:-]+$"),
+        prepared_call_secret=b"test-secret",
+        noncritical_exceptions=(RuntimeError, ValueError, TypeError, AttributeError),
+    )
+    crashing_mod = _RaisingCallModule(ModuleConfig(name="crashing", description="crashing"))
+    assert sec.classify_write_tool_call(crashing_mod, "get_status", {}, {"name": "get_status"}) is True
+    assert (
+        sec.resolve_write_classification(
+            crashing_mod,
+            "get_status",
+            {},
+            {"name": "get_status"},
+            fallback_to_name_heuristic=True,
+        )
+        is True
+    )
+    assert (
+        sec.resolve_write_classification(
+            crashing_mod,
+            "get_status",
+            {},
+            {"name": "get_status"},
+            fallback_to_name_heuristic=False,
+        )
+        is True
+    )
 
 
 @pytest.mark.unit
@@ -537,12 +669,25 @@ async def test_scheduler_leader_election_fails_closed_on_tz_and_corrupt_timestam
         assert await backend.acquire_leader("svc-a", "node-2", ttl=60) is False
 
         # Replace acquired_at with a corrupt/unparseable timestamp -> must fail closed (NOT steal)
+        # AND heal acquired_at to a valid ISO timestamp while preserving leader_id so TTL expiry recovers.
         await backend._connection.execute(
             "UPDATE service_leaders SET acquired_at = ? WHERE service_name = ?",
             ("not-a-timestamp", "svc-a"),
         )
         await backend._connection.commit()
         assert await backend.acquire_leader("svc-a", "node-2", ttl=60) is False
+
+        cursor = await backend._connection.execute(
+            "SELECT leader_id, acquired_at FROM service_leaders WHERE service_name = ?",
+            ("svc-a",),
+        )
+        healed_leader, healed_ts = await cursor.fetchone()
+        assert healed_leader == "node-1"
+        assert healed_ts != "not-a-timestamp"
+        datetime.fromisoformat(healed_ts)  # Must now parse cleanly
+
+        # Once TTL elapses on the healed timestamp, node-2 CAN acquire leadership
+        assert await backend.acquire_leader("svc-a", "node-2", ttl=0) is True
 
         # LeaderElection.is_leader logs error instead of silent swallow
         class _BrokenBackend:
@@ -580,8 +725,13 @@ def test_egress_and_acp_block_azure_imds_and_special_ipv6_and_bound_dns_cache(mo
         )
 
     assert acp_hardening._is_blocked_ip(ipaddress.ip_address("::ffff:168.63.129.16")) is True
+    # CGNAT / Tailscale (100.64.0.0/10) must NOT be blocked in ACP hardening
+    assert acp_hardening._is_blocked_ip(ipaddress.ip_address("100.64.0.1")) is False
 
-    # DNS cache bounding in ACP hardening
+    # DNS cache bounding in ACP hardening uses OrderedDict FIFO eviction
+    from collections import OrderedDict
+
+    assert isinstance(acp_hardening._DNS_RESOLUTION_CACHE, OrderedDict)
     acp_hardening._DNS_RESOLUTION_CACHE.clear()
     monkeypatch.setattr(acp_hardening, "ACP_MCP_DNS_CACHE_MAX_ENTRIES", 5)
     monkeypatch.setattr(acp_hardening, "ACP_MCP_DNS_CACHE_TTL_SECONDS", 60.0)
@@ -594,6 +744,9 @@ def test_egress_and_acp_block_azure_imds_and_special_ipv6_and_bound_dns_cache(mo
         addrs = acp_hardening._resolved_hostname_addresses(f"host-{i}.example.test")
         assert addrs == ("93.184.216.34",)
     assert len(acp_hardening._DNS_RESOLUTION_CACHE) <= 5
+    assert list(acp_hardening._DNS_RESOLUTION_CACHE.keys()) == [
+        f"host-{i}.example.test" for i in range(15, 20)
+    ]
     acp_hardening._DNS_RESOLUTION_CACHE.clear()
 
 
@@ -604,7 +757,7 @@ def test_egress_and_acp_block_azure_imds_and_special_ipv6_and_bound_dns_cache(mo
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_xml_transform_rejects_doctype_and_entities():
+async def test_xml_transform_rejects_entities_and_allows_harmless_doctype():
     from tldw_Server_API.app.core.Workflows.adapters.text.transform import run_xml_transform_adapter
 
     dtd_xml = '<!DOCTYPE root [<!ENTITY a "hello">]><root>&a;</root>'
@@ -612,9 +765,18 @@ async def test_xml_transform_rejects_doctype_and_entities():
     assert res.get("error") == "xml_dtd_forbidden"
     assert res.get("results") == []
 
-    # Lowercase doctype also rejected
-    res_lower = await run_xml_transform_adapter({"xml": "<!doctype x><x>1</x>", "xpath": "//x"}, {})
+    # Lowercase entity declaration also rejected
+    res_lower = await run_xml_transform_adapter(
+        {"xml": '<!doctype x [<!entity e "1">]><x>&e;</x>', "xpath": "//x"},
+        {},
+    )
     assert res_lower.get("error") == "xml_dtd_forbidden"
+
+    # Harmless XHTML/SVG DOCTYPE without entities parses cleanly (with resolve_entities=False, load_dtd=False)
+    harmless_doctype = '<!DOCTYPE html><html><body><p>ok</p></body></html>'
+    res_doctype = await run_xml_transform_adapter({"xml": harmless_doctype, "xpath": "//p"}, {})
+    assert res_doctype.get("count") == 1
+    assert res_doctype["results"][0]["text"] == "ok"
 
     # Safe XML still succeeds
     ok = await run_xml_transform_adapter({"xml": "<root><item>ok</item></root>", "xpath": "//item"}, {})
@@ -624,8 +786,36 @@ async def test_xml_transform_rejects_doctype_and_entities():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_regex_extract_matches_stdlib_finditer_and_handles_non_ascii():
+    import re as _re
+
+    from tldw_Server_API.app.core.Workflows.adapters.text.transform import run_regex_extract_adapter
+
+    cases = [
+        (r"\b\w", "ab cd", 2),
+        (r"(?<!\d)\d", "12 34", 2),
+        (r"\A\w", "abc", 1),
+        (r"\w+", " ".join(["café\u00e9"] * 24), 24),  # 143 chars of accented non-ASCII text
+    ]
+    for pattern, text, expected_count in cases:
+        res = await run_regex_extract_adapter({"text": text, "pattern": pattern}, {})
+        assert "error" not in res, f"Unexpected error for {pattern!r}: {res}"
+        expected = [
+            {"full": m.group(0), "start": m.start(), "end": m.end()}
+            for m in _re.finditer(pattern, text)
+        ]
+        assert len(expected) == expected_count
+        assert res["count"] == expected_count
+        assert res["matches"] == expected
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_regex_extract_and_chat_dictionaries_guard_against_redos(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints.chat_dictionaries import _detect_pair_conflict
+    from tldw_Server_API.app.api.v1.endpoints.chat_dictionaries import (
+        _analyze_pattern_conflicts,
+        _detect_pair_conflict,
+    )
     from tldw_Server_API.app.core.Web_Scraping import safe_regex as safe_regex_mod
     from tldw_Server_API.app.core.Workflows.adapters.text.transform import run_regex_extract_adapter
 
@@ -651,24 +841,39 @@ async def test_regex_extract_and_chat_dictionaries_guard_against_redos(monkeypat
     elapsed_dict = time.monotonic() - t1
     assert elapsed_dict < 2.0, f"_detect_pair_conflict took too long: {elapsed_dict:.2f}s"
 
+    # _analyze_pattern_conflicts skips timed-out entries on subsequent pairs and respects budget
+    t2 = time.monotonic()
+    entries = [{"id": 1, "type": "regex", "pattern": evil_pattern}] + [
+        {"id": idx, "type": "literal", "pattern": evil_input} for idx in range(2, 25)
+    ]
+    _analyze_pattern_conflicts(entries, max_duration_s=1.0)
+    assert time.monotonic() - t2 < 1.5
+
     # Verify timeout result from safe_regex maps cleanly to regex_timeout
     monkeypatch.setattr(
         safe_regex_mod,
-        "search_untrusted",
-        lambda *a, **kw: safe_regex_mod.SafeRegexResult(matched=False, code="regex_timeout"),
+        "finditer_untrusted",
+        lambda *a, **kw: safe_regex_mod.SafeRegexFindIterResult(code="regex_timeout"),
     )
     timeout_res = await run_regex_extract_adapter({"text": "abc", "pattern": r"a+"}, {})
     assert timeout_res == {"error": "regex_timeout", "matches": [], "count": 0}
 
 
 @pytest.mark.unit
-def test_program_evaluator_rejects_pow_in_constraints():
+def test_program_evaluator_rejects_pow_and_string_memory_dos_in_constraints():
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio.program_evaluator import ProgramEvaluator
 
     evaluator = ProgramEvaluator()
     assert evaluator._safe_eval_constraint("x + y > 5", {"x": 3, "y": 4}) is True
+    assert evaluator._safe_eval_constraint("0 <= x <= 10 and x // 2 == 1", {"x": 3}) is True
+    assert evaluator._safe_eval_constraint("status == 'ok'", {"status": "ok"}) is True
     assert evaluator._safe_eval_constraint("9 ** 9 ** 9 > 0", {}) is False
     assert evaluator._safe_eval_constraint("x ** 2 > 0", {"x": 3}) is False
+    # String multiply and % formatting memory DoS must be rejected immediately
+    assert evaluator._safe_eval_constraint("'a' * 9999999999 == ''", {}) is False
+    assert evaluator._safe_eval_constraint("'%999999999d' % 1 == ''", {}) is False
+    assert evaluator._safe_eval_constraint("1e15 > 0", {}) is False
+    assert evaluator._safe_eval_constraint("True + 1 == 2", {}) is False
 
 
 # =============================================================================
@@ -857,16 +1062,53 @@ def test_subprocess_calls_specify_explicit_timeouts(monkeypatch):
     assert parakeet_mlx.install_parakeet_mlx() is True
     assert isinstance(seen_timeouts.get("parakeet_mlx"), (int, float)) and seen_timeouts["parakeet_mlx"] > 0
 
-    # 3. DB_Backups._run_postgres_tool with timeout_seconds=None
+    # 3. DB_Backups._run_postgres_tool with timeout_seconds=None (default, custom env, and 0=unlimited)
     from tldw_Server_API.app.core.DB_Management import DB_Backups as db_backups
 
     def _fake_pg_run(cmd, **kwargs):
         seen_timeouts["db_backups"] = kwargs.get("timeout")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
+    monkeypatch.delenv("DB_BACKUP_SUBPROCESS_TIMEOUT_SECONDS", raising=False)
     monkeypatch.setattr(db_backups.subprocess, "run", _fake_pg_run)
     db_backups._run_postgres_tool(["/usr/bin/pg_dump"], env={}, timeout_seconds=None)
     assert isinstance(seen_timeouts.get("db_backups"), (int, float)) and seen_timeouts["db_backups"] > 0
+
+    monkeypatch.setenv("DB_BACKUP_SUBPROCESS_TIMEOUT_SECONDS", "120")
+    db_backups._run_postgres_tool(["/usr/bin/pg_dump"], env={}, timeout_seconds=None)
+    assert seen_timeouts["db_backups"] == 120.0
+
+    monkeypatch.setenv("DB_BACKUP_SUBPROCESS_TIMEOUT_SECONDS", "0")
+    db_backups._run_postgres_tool(["/usr/bin/pg_dump"], env={}, timeout_seconds=None)
+    assert seen_timeouts["db_backups"] is None
+
+    # Distinct timeout error message in create_postgres_backup
+    monkeypatch.setenv("DB_BACKUP_SUBPROCESS_TIMEOUT_SECONDS", "5")
+    monkeypatch.setattr(db_backups, "_pg_dump_path", lambda: "/usr/bin/pg_dump")
+    monkeypatch.setattr(db_backups, "_resolve_backup_dir", lambda d: str(d))
+    monkeypatch.setattr(
+        db_backups,
+        "_run_postgres_tool",
+        lambda *a, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(["pg_dump"], 5)),
+    )
+    fake_backend = SimpleNamespace(
+        backend_type=db_backups.BackendType.POSTGRESQL,
+        config=SimpleNamespace(
+            connection_string=None,
+            pg_host="localhost",
+            pg_port=5432,
+            pg_user="postgres",
+            pg_database="testdb",
+            pg_password=None,
+            pg_sslmode=None,
+            connect_timeout=5,
+        ),
+    )
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp_backup_dir:
+        timeout_msg = db_backups.create_postgres_backup(fake_backend, tmp_backup_dir)
+    assert "timed out" in timeout_msg.lower()
 
     # 4. DockerRunner.start_run image inspect & docker cp subprocess calls include timeout=
     import textwrap

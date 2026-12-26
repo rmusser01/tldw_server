@@ -1836,8 +1836,14 @@ class MCPProtocol:
                         )
                     else:
                         is_write = bool(re.search(r"(ingest|update|delete|create|import)", resource_id.lower()))
-                except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
-                    is_write = None
+                except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as exc:
+                    context.logger.warning(
+                        "MCP write-tool classification failed closed for tool permission check: "
+                        "tool_name={} ({})",
+                        resource_id,
+                        type(exc).__name__,
+                    )
+                    is_write = True
                 return await self._has_tool_permission(context, resource_id, is_write=is_write)
             trusted_compat_allowed = False
             if _has_trusted_compat_claims(context):
@@ -2202,12 +2208,21 @@ class MCPProtocol:
                             exempt = isinstance(meta, dict) and bool(meta.get("catalog_exempt"))
                             if name not in catalog_filter and not exempt:
                                 continue
-                        is_write = None
+                        is_write: bool | None = None
                         try:
                             if isinstance(tool_copy, dict):
-                                is_write = module.is_write_tool_def(tool_copy)
-                        except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
-                            is_write = None
+                                def_classifier = getattr(module, "is_write_tool_def", None)
+                                if callable(def_classifier):
+                                    is_write = bool(def_classifier(tool_copy))
+                        except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as exc:
+                            context.logger.warning(
+                                "MCP write-tool classification failed closed for listed tool: "
+                                "module_id={} tool_name={} ({})",
+                                module_id,
+                                name,
+                                type(exc).__name__,
+                            )
+                            is_write = True
                         can_execute = (
                             await self._has_tool_permission(context, name, is_write=is_write)
                             if name

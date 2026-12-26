@@ -126,7 +126,7 @@ Example (abridged):
 - llm: Calls `LLM_Calls` with prompt/messages; supports streaming in sync mode; limits via `max_tokens` and `max_output_bytes`.
 - rag_search: Uses `RAG` to fetch contexts; configurable top_k, rerank.
 - mcp_tool: Calls MCP tool by `tool_name` with JSON args; returns result payload. Sensitive tools may require explicit allowlisting per workflow.
-- webhook: POST to external HTTP endpoint with payload; records response. Enforce HTTPS, allowlist, HMAC signing, timeouts, no redirects by default.
+- webhook: POST to external HTTP endpoint with payload; records response. Enforce HTTPS, allowlist, HMAC signing (with `signing.secret_ref` resolved strictly from workflow run `context["secrets"]`, never arbitrary process environment variables), timeouts, no redirects by default. Server-default auth fallbacks (`WORKFLOWS_DEFAULT_BEARER_TOKEN` / `WORKFLOWS_DEFAULT_API_KEY`) are only sent to origins allowed by `WORKFLOWS_DEFAULT_AUTH_ALLOWED_ORIGINS` or `WORKFLOWS_INTERNAL_BASE_URL` (default `http://127.0.0.1:8000`).
 - wait_for_human: Blocks until approval/reject with optional edited payload. Supports `form_schema`, `assigned_to_user_id`, and `on_timeout`. Default behavior in v0.1 is to wait indefinitely until action, unless a `timeout_seconds` is configured.
 - wait_for_approval: Blocks until approve/reject with minimal payload (approval-only UX).
 - branch: Evaluate a templated condition and route to `true_next`/`false_next`.

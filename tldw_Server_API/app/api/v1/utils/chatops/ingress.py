@@ -60,20 +60,14 @@ async def read_bounded_body(request: Request, max_bytes: int | None = None) -> b
             # Invalid Content-Length header; enforce limit while streaming chunks below.
             pass
 
-    if hasattr(request, "stream"):
-        buf = bytearray()
-        async for chunk in request.stream():
-            if not chunk:
-                continue
-            if len(buf) + len(chunk) > limit:
-                raise PayloadTooLargeError("Streamed body exceeds limit")
-            buf.extend(chunk)
-        return bytes(buf)
-
-    raw = await request.body()
-    if len(raw) > limit:
-        raise PayloadTooLargeError("Body exceeds limit")
-    return raw
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > limit:
+            raise PayloadTooLargeError("Streamed body exceeds limit")
+        buf.extend(chunk)
+    return bytes(buf)
 
 
 def rate_limited_response(retry_after: int) -> JSONResponse:

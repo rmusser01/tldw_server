@@ -907,6 +907,7 @@ class SQLiteBackend(QueueBackend):
                 # Existing leader; check TTL expiry or same leader
                 current_leader, acquired_at = row[0], row[1]
                 expired = False
+                corrupt_timestamp = False
                 try:
                     if isinstance(acquired_at, datetime):
                         acquired_dt = acquired_at
@@ -922,11 +923,12 @@ class SQLiteBackend(QueueBackend):
                     expired = (now - acquired_dt).total_seconds() >= ttl
                 except Exception as exc:  # noqa: BLE001 -- fail closed on invalid/unparseable leader timestamp
                     logger.warning(
-                        "Failed to parse leader acquired_at for resource={}; failing closed ({})",
+                        "Failed to parse leader acquired_at for resource={}; failing closed and healing timestamp ({})",
                         resource,
                         type(exc).__name__,
                     )
                     expired = False
+                    corrupt_timestamp = True
                 if expired or current_leader == leader_id:
                     await conn.execute(
                         "UPDATE service_leaders SET leader_id = ?, acquired_at = ? WHERE service_name = ?",
@@ -934,6 +936,15 @@ class SQLiteBackend(QueueBackend):
                     )
                     await conn.commit()
                     return True
+                if corrupt_timestamp:
+                    # Heal the unparseable timestamp while keeping current_leader unchanged so
+                    # leadership expires normally after one TTL instead of locking permanently.
+                    await conn.execute(
+                        "UPDATE service_leaders SET acquired_at = ? WHERE service_name = ?",
+                        (now.isoformat(), resource),
+                    )
+                    await conn.commit()
+                    return False
                 # Another valid leader holds it
                 await conn.rollback()
                 return False

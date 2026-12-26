@@ -178,7 +178,7 @@ async def run_xml_transform_adapter(config: dict[str, Any], context: dict[str, A
 
         xml_bytes = xml_data.encode("utf-8") if isinstance(xml_data, str) else bytes(xml_data)
         xml_lower = xml_bytes.lower()
-        if b"<!doctype" in xml_lower or b"<!entity" in xml_lower:
+        if b"<!entity" in xml_lower:
             return {"error": "xml_dtd_forbidden", "results": []}
 
         parser = etree.XMLParser(
@@ -301,9 +301,11 @@ async def run_regex_extract_adapter(config: dict[str, Any], context: dict[str, A
 
     try:
         import asyncio
-        import time
 
-        from tldw_Server_API.app.core.Web_Scraping.safe_regex import SafeRegexLimits, search_untrusted
+        from tldw_Server_API.app.core.Web_Scraping.safe_regex import (
+            SafeRegexLimits,
+            finditer_untrusted,
+        )
 
         max_pattern_chars = 4_096
         max_input_chars = 65_536
@@ -321,34 +323,27 @@ async def run_regex_extract_adapter(config: dict[str, Any], context: dict[str, A
         )
 
         def _extract_bounded() -> dict[str, Any]:
+            res = finditer_untrusted(
+                pattern,
+                text,
+                flags=flags,
+                max_matches=max_matches,
+                limits=limits,
+            )
+            if res.code == "regex_timeout":
+                return {"error": "regex_timeout", "matches": [], "count": 0}
+            if res.code == "regex_too_large":
+                return {"error": "regex_too_large", "matches": [], "count": 0}
+            if res.code == "regex_invalid":
+                return {"error": "invalid_pattern", "matches": [], "count": 0}
+
             matches: list[dict[str, Any]] = []
-            offset = 0
-            text_len = len(text)
-            deadline = time.monotonic() + 0.500
-            anchored_start = pattern.startswith("^") and not (flags & re.MULTILINE)
-            while offset <= text_len and len(matches) < max_matches:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return {"error": "regex_timeout", "matches": [], "count": 0}
-                step_limits = SafeRegexLimits(
-                    max_pattern_chars=max_pattern_chars,
-                    max_input_chars=max_input_chars,
-                    timeout_s=min(limits.timeout_s, max(0.01, remaining)),
-                )
-                sub_text = text[offset:]
-                res = search_untrusted(pattern, sub_text, flags=flags, limits=step_limits)
-                if res.code == "regex_timeout":
-                    return {"error": "regex_timeout", "matches": [], "count": 0}
-                if res.code == "regex_too_large":
-                    return {"error": "regex_too_large", "matches": [], "count": 0}
-                if res.code == "regex_invalid":
-                    return {"error": "invalid_pattern", "matches": [], "count": 0}
-                if not res.matched or res.match is None:
-                    break
-                match = res.match
-                abs_start = offset + match.start()
-                abs_end = offset + match.end()
-                m: dict[str, Any] = {"full": match.group(0), "start": abs_start, "end": abs_end}
+            for match in res.matches:
+                m: dict[str, Any] = {
+                    "full": match.group(0),
+                    "start": match.start(),
+                    "end": match.end(),
+                }
                 groupdict = match.groupdict()
                 groups = match.groups()
                 if groupdict:
@@ -356,12 +351,6 @@ async def run_regex_extract_adapter(config: dict[str, Any], context: dict[str, A
                 elif groups:
                     m["groups"] = list(groups)
                 matches.append(m)
-                if anchored_start:
-                    break
-                if abs_end == abs_start:
-                    offset = abs_end + 1
-                else:
-                    offset = abs_end
             return {"matches": matches, "count": len(matches), "pattern": pattern}
 
         return await asyncio.to_thread(_extract_bounded)

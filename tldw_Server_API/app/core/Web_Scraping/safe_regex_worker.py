@@ -17,8 +17,14 @@ MAX_REPLACEMENT_CHARS = 4_096
 MAX_SUB_OUTPUT_CHARS = 1_000_000
 MAX_REQUEST_BYTES = 12 * (MAX_PATTERN_CHARS + MAX_INPUT_CHARS + MAX_REPLACEMENT_CHARS) + 512
 MAX_SEARCH_RESPONSE_BYTES = 131_072
+MAX_FINDITER_MATCHES = 10_000
+MAX_FINDITER_RESPONSE_BYTES = 2_097_152
 MAX_SUB_RESPONSE_BYTES = 12 * MAX_SUB_OUTPUT_CHARS + 128
-MAX_RESPONSE_BYTES = max(MAX_SEARCH_RESPONSE_BYTES, MAX_SUB_RESPONSE_BYTES)
+MAX_RESPONSE_BYTES = max(
+    MAX_SEARCH_RESPONSE_BYTES,
+    MAX_FINDITER_RESPONSE_BYTES,
+    MAX_SUB_RESPONSE_BYTES,
+)
 MAX_WORKER_ADDRESS_SPACE_BYTES = 512 * 1024 * 1024
 MAX_WORKER_CPU_SECONDS = 1
 SUPPORTED_FLAGS = int(re.IGNORECASE | re.MULTILINE | re.DOTALL | re.UNICODE | re.VERBOSE | re.ASCII)
@@ -225,10 +231,12 @@ def _validated_request() -> dict[str, object]:
     if not isinstance(request, dict):
         raise ValueError
     operation = request.get("operation", "search")
-    expected_keys = (
-        {"pattern", "value", "flags"}
-        if operation == "search"
-        else {
+    if operation == "search":
+        expected_keys = {"pattern", "value", "flags"}
+    elif operation == "finditer":
+        expected_keys = {"operation", "pattern", "value", "flags", "max_matches"}
+    elif operation == "sub":
+        expected_keys = {
             "operation",
             "pattern",
             "repl",
@@ -237,8 +245,9 @@ def _validated_request() -> dict[str, object]:
             "legacy_numeric_group_ids",
             "max_output_chars",
         }
-    )
-    if operation not in {"search", "sub"} or set(request) != expected_keys:
+    else:
+        raise ValueError
+    if set(request) != expected_keys:
         raise ValueError
     pattern = request["pattern"]
     value = request["value"]
@@ -273,6 +282,33 @@ def _run_search(request: dict[str, object]) -> None:
             "spans": [match.span(index) for index in range(match.re.groups + 1)],
         }
     )
+
+
+def _run_finditer(request: dict[str, object]) -> None:
+    pattern = request["pattern"]
+    value = request["value"]
+    flags = request["flags"]
+    max_matches = request["max_matches"]
+    if (
+        not isinstance(pattern, str)
+        or not isinstance(value, str)
+        or isinstance(flags, bool)
+        or not isinstance(flags, int)
+        or isinstance(max_matches, bool)
+        or not isinstance(max_matches, int)
+        or max_matches < 0
+        or max_matches > MAX_FINDITER_MATCHES
+    ):
+        raise ValueError
+    compiled = re.compile(pattern, flags)
+    group_range = range(compiled.groups + 1)
+    matches: list[list[tuple[int, int]]] = []
+    if max_matches > 0:
+        for match in compiled.finditer(value):
+            matches.append([match.span(index) for index in group_range])
+            if len(matches) >= max_matches:
+                break
+    _emit({"status": "finditer", "matches": matches})
 
 
 def _run_substitution(request: dict[str, object]) -> None:
@@ -341,8 +377,11 @@ def main() -> int:
     _emit({"status": "ready", "resource_limits": resource_limits})
     try:
         request = _validated_request()
-        if request.get("operation", "search") == "search":
+        operation = request.get("operation", "search")
+        if operation == "search":
             _run_search(request)
+        elif operation == "finditer":
+            _run_finditer(request)
         else:
             _run_substitution(request)
     except _OutputTooLarge:

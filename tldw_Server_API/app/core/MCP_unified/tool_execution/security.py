@@ -598,12 +598,21 @@ class ToolExecutionSecurity:
         tool_args: Any,
         tool_def: dict[str, Any] | None,
     ) -> bool | None:
-        """Best-effort write classification using per-call module hook."""
+        """Fail-closed write classification using per-call module hook."""
         try:
+            classifier = getattr(module, "is_write_tool_call", None)
+            if not callable(classifier):
+                return None
             normalized_args = tool_args if isinstance(tool_args, dict) else {}
-            return module.is_write_tool_call(tool_name, normalized_args, tool_def=tool_def)
-        except self._noncritical_exceptions:
-            return None
+            result = classifier(tool_name, normalized_args, tool_def=tool_def)
+            return None if result is None else bool(result)
+        except self._noncritical_exceptions as exc:
+            logger.warning(
+                "MCP write-tool classification failed closed for tool_name={} ({})",
+                tool_name,
+                _safe_exception_family(exc),
+            )
+            return True
 
     def resolve_write_classification(
         self,
@@ -614,13 +623,13 @@ class ToolExecutionSecurity:
         *,
         fallback_to_name_heuristic: bool,
     ) -> bool:
-        """Resolve write classification with optional legacy fallback."""
+        """Resolve write classification with optional legacy fallback, failing closed on error."""
         is_write = self.classify_write_tool_call(module, tool_name, tool_args, tool_def)
         if is_write is not None:
             return bool(is_write)
         if fallback_to_name_heuristic:
             return bool(re.search(r"(ingest|update|delete|create|import)", str(tool_name).lower()))
-        return False
+        return True
 
     @staticmethod
     def strip_forbidden_tool_argument_overrides(tool_args: dict[str, Any]) -> dict[str, Any]:

@@ -301,6 +301,9 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
         internal_base = os.getenv("WORKFLOWS_INTERNAL_BASE_URL", "").strip()
         if internal_base:
             allowed_raw.append(internal_base)
+        elif not raw_origins.strip():
+            # Preserve local API scheduled-workflow calls while never sending default creds externally.
+            allowed_raw.append("http://127.0.0.1:8000")
         for entry in allowed_raw:
             origin = _canonical_origin(entry)
             if origin is not None and origin == target_origin:
