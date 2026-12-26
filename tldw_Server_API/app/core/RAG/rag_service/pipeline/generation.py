@@ -152,6 +152,8 @@ async def synthesize_multi_turn(rcfg: RagRunConfig, state: "PipelineState") -> N
                 api_name="openai",
                 input_data=crit_prompt,
                 custom_prompt_arg=None,
+                input_is_literal_text=True,
+                system_message="Critique the draft against the supplied evidence.",
                 model_override=None,
                 api_key=(
                     critique_handle.api_key
@@ -165,7 +167,7 @@ async def synthesize_multi_turn(rcfg: RagRunConfig, state: "PipelineState") -> N
                 ),
                 credentials_resolved=critique_handle is not None,
                 provider_credentials=critique_handle,
-                raise_on_error=critique_handle is not None,
+                raise_on_error=True,
                 llm_surface="rag.auxiliary",
             )
             return up._consume_bound_sgl_response(
@@ -175,7 +177,7 @@ async def synthesize_multi_turn(rcfg: RagRunConfig, state: "PipelineState") -> N
                     "content",
                     True,
                 ),
-                fail_closed=critique_handle is not None,
+                fail_closed=True,
             )
 
         async def _run_critique() -> Any:

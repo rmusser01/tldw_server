@@ -56,6 +56,7 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import (
     _extract_text_from_upstream_sse,
     content_filter_refusal,
     extract_response_content,
+    provider_result_contains_error,
     raise_if_content_filtered,
     sse_line_is_content_filtered,
 )
@@ -465,7 +466,8 @@ def _summarize_via_adapter(
                         "Try a shorter source or a higher output limit."
                     ),
                 )
-        answer = extract_response_content(response)
+        # A failed adapter call can still carry a plausible partial answer.
+        answer = None if provider_result_contains_error(response) else extract_response_content(response)
         if isinstance(answer, str):
             # Strip only well-formed flat blocks. Remaining delimiters (including
             # nested or unclosed blocks) make the final answer ambiguous.
