@@ -22,6 +22,10 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response
 def select_questions(rows: Iterable[dict], recipe: QARecipe | SimpleQARecipe, limit: int | None) -> list[dict]:
     """Stream ordered sampling and retain full-dataset semantics for shuffle and stratification."""
     sampling = recipe.sampling
+    limits = [v for v in (sampling.max_questions, limit) if v is not None]
+    count = min(limits) if limits else None
+    if count is not None and count <= 0:
+        return []
     if isinstance(recipe, QARecipe):
         group = "category"
         allowed_groups = recipe.categories_to_test
@@ -38,8 +42,6 @@ def select_questions(rows: Iterable[dict], recipe: QARecipe | SimpleQARecipe, li
         shuffled = list(rows)
         Random(sampling.random_seed).shuffle(shuffled)  # nosec B311 -- reproducible dataset sampling
         rows = shuffled
-    limits = [v for v in (sampling.max_questions, limit) if v is not None]
-    count = min(limits) if limits else None
     selected = []
     counts: Counter[str | None] = Counter()
     groups: defaultdict[str | None, deque[dict]] = defaultdict(deque)
