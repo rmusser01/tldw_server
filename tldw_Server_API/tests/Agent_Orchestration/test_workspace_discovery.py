@@ -244,3 +244,35 @@ async def test_git_metadata_does_not_return_partial_values(excess):
     result = await discovery._read_git_output(stream, status=False)
     assert result == (None if excess else "x" * limit)
     assert stream.at_eof()
+
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [
+        ("https://reader:fixture-only@host.test/org/repo.git", "https://host.test/org/repo.git"),
+        ("https://fixture-only@host.test:9443/org/repo.git?ref=fixture-only#x", "https://host.test:9443/org/repo.git"),
+        ("https://a%40b:fixture-only@[::1]:8443/a.git", "https://[::1]:8443/a.git"),
+        ("https://host.test/org/repo.git", "https://host.test/org/repo.git"),
+        ("https://reader:fixture-only@[broken/path", None),
+        ("ssh://git@host.test:2222/org/repo.git", "ssh://git@host.test:2222/org/repo.git"),
+        ("ssh://git:fixture-only@host.test/a.git", "ssh://host.test/a.git"),
+        ("git@host.test:org/repo.git", "git@host.test:org/repo.git"),
+        ("file:///mirror/a.git", "file:///mirror/a.git"),
+        ("../user@host/a.git", "../user@host/a.git"),
+        ("/local/mirror/a.git", "/local/mirror/a.git"),
+        (None, None),
+    ],
+)
+async def test_discovery_returns_only_public_remote_identity(svc, tmp_path, monkeypatch, origin, expected):
+    """Exercise the public workspace object with fixture Git command output."""
+    from tldw_Server_API.app.services import workspace_discovery_service
+
+    async def run_git(cwd, *args):
+        return origin if args == ("remote", "get-url", "origin") else None
+
+    monkeypatch.setattr(workspace_discovery_service, "_run_git_command", run_git)
+    (tmp_path / "project" / ".git").mkdir(parents=True)
+    [candidate] = await svc.discover(str(tmp_path))
+    assert candidate.git_remote_url == expected
+    assert candidate.to_dict()["git_remote_url"] == expected
