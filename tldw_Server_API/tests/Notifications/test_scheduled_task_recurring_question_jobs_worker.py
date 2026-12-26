@@ -76,6 +76,45 @@ def _job(definition_id: str, run_id: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("job_owner", "payload_owner"),
+    [(None, None), ("0", None), (None, "0"), ("-1", "-1"), (str(OWNER_ID + 1), str(OWNER_ID)), ("x", str(OWNER_ID))],
+)
+async def test_worker_refuses_a_missing_or_conflicting_owner(tmp_path, job_owner, payload_owner):
+    """The owner decides whose library is searched, so a wrong one must stop the job for good."""
+    repo, definition, run = _create_definition_and_run(tmp_path)
+    job = _job(definition.id, run.id)
+    job["owner_user_id"] = job_owner
+    job["payload"]["owner_user_id"] = payload_owner
+
+    async def _rag_executor(_request):
+        raise AssertionError("searched without a valid owner")
+
+    with pytest.raises(RecurringQuestionRAGError, match="owner_missing|owner_mismatch") as caught:
+        await handle_recurring_question_run_job(job, repository=repo, rag_executor=_rag_executor)
+
+    assert caught.value.retryable is False  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_worker_says_which_stored_limit_to_remove(tmp_path):
+    repo, definition, run = _create_definition_and_run(tmp_path)
+    repo.update_run(
+        owner_id=OWNER_ID,
+        run_id=run.id,
+        patch={"scope_snapshot": {"mode": "sources", "sources": ["media_db"], "collection_ids": [7]}},
+    )
+
+    outcome = await handle_recurring_question_run_job(_job(definition.id, run.id), repository=repo)
+
+    results, _total = repo.list_results(owner_id=OWNER_ID, definition_id=definition.id, limit=10, offset=0)
+    assert outcome["failure_reason"] == {"code": "scope_unsupported"}  # nosec B101
+    assert results[0].summary == (  # nosec B101
+        "Scheduled questions cannot be limited by collection_ids yet. Edit the question and remove that limit."
+    )
+
+
+@pytest.mark.asyncio
 async def test_worker_persists_synthesized_finding(tmp_path):
     repo, definition, run = _create_definition_and_run(tmp_path)
 

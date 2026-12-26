@@ -70,6 +70,7 @@ async def handle_recurring_question_run_job(
         )
         adapter_result = await execute_recurring_question_rag(
             rag_request,
+            owner_user_id=owner_id,
             rag_executor=rag_executor,
             generation_mode=generation_mode,
             finding_policy=running.finding_policy_snapshot,
@@ -247,6 +248,10 @@ def _persist_failure(
 ) -> None:
     failure_reason = {"code": code, "retryable": retryable, **(details or {})}
     should_finalize = surface_result or not retryable
+    summary = adapter_result.summary if adapter_result is not None else f"Run failed with {code}."
+    if code == "scope_unsupported":
+        limits = ", ".join((details or {}).get("fields", []))
+        summary = f"Scheduled questions cannot be limited by {limits} yet. Edit the question and remove that limit."
     repo.update_run(
         owner_id=owner_id,
         run_id=run.id,
@@ -272,7 +277,7 @@ def _persist_failure(
         run_id=run.id,
         kind="failure",
         title=adapter_result.title if adapter_result is not None else "Recurring Question run failed",
-        summary=adapter_result.summary if adapter_result is not None else f"Run failed with {code}.",
+        summary=summary,
         answer=None,
         answer_mode="none",
         confidence={"label": "none"},
@@ -336,11 +341,17 @@ def _definition_config(*, repo: ScheduledTasksDatabase, definition: DefinitionRo
 
 
 def _owner_id_from_payload(*, job: dict[str, Any], payload: dict[str, Any]) -> int:
-    raw_owner = payload.get("owner_user_id") or job.get("owner_user_id")
+    """Return the owner that both the job and its payload name: their library is searched."""
+    named = {str(value) for value in (payload.get("owner_user_id"), job.get("owner_user_id")) if value}
+    if len(named) > 1:
+        raise RecurringQuestionRAGError("owner_mismatch", retryable=False)
     try:
-        return int(str(raw_owner))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("missing recurring question owner_user_id") from exc
+        owner_id = int(named.pop()) if named else 0
+    except ValueError:
+        owner_id = 0
+    if owner_id <= 0:
+        raise RecurringQuestionRAGError("owner_missing", retryable=False)
+    return owner_id
 
 
 def _job_cancelled(job: dict[str, Any]) -> bool:

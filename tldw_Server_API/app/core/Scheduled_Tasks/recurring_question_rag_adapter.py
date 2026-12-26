@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import inspect
+import re
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, Callable
 
-from tldw_Server_API.app.core.exceptions import RecurringQuestionRAGError
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, RecurringQuestionRAGError
 from tldw_Server_API.app.core.RAG.rag_schemas_unified import UnifiedRAGRequest, UnifiedRAGResponse
+from tldw_Server_API.app.core.Scheduled_Tasks.recurring_question_scope import unsupported_scope_limits
 
+_NO_ANSWER = "no generated answer was produced"
+_NO_ANSWER_REASONS = {
+    "llm_quota_exceeded": "the usage limit was reached, so no answer was generated",
+    "llm_policy_refused": "the content policy refused an answer",
+    "llm_unavailable": "the language model gave no answer",
+}
 _PRIVATE_KEY_PARTS = (
     "api_key",
     "apikey",
@@ -51,6 +61,9 @@ def build_rag_request_from_definition(
     sources = _sources_from_scope(scope_snapshot)
     if not sources:
         raise RecurringQuestionRAGError("scope_empty", retryable=False)
+    limits = unsupported_scope_limits(scope_snapshot)
+    if limits:
+        raise RecurringQuestionRAGError("scope_unsupported", retryable=False, details={"fields": limits})
     question = str(getattr(definition, "input", {}).get("question") or "").strip()
     if not question:
         raise RecurringQuestionRAGError("question_empty", retryable=False)
@@ -66,34 +79,45 @@ def build_rag_request_from_definition(
         "min_score": min_score,
         "enable_generation": enable_generation,
         "enable_chunk_citations": True,
+        # Each run must see what was added since the last one, not that run's cached result.
+        "enable_cache": False,
     }
-    if scope_snapshot.get("workspace_id"):
-        request_payload["workspace_id"] = str(scope_snapshot["workspace_id"])
-    collection_ids = scope_snapshot.get("collection_ids")
-    if isinstance(collection_ids, list) and collection_ids:
-        with_context = collection_ids[0]
-        try:
-            request_payload["collection_id"] = int(with_context)
-        except (TypeError, ValueError):
-            pass
     return UnifiedRAGRequest(**request_payload)
 
 
 async def execute_recurring_question_rag(
     request: UnifiedRAGRequest,
     *,
+    owner_user_id: int | None = None,
     rag_executor: Callable[[UnifiedRAGRequest], Any] | None = None,
     generation_mode: str = "optional",
     finding_policy: dict[str, Any] | None = None,
 ) -> RecurringQuestionRAGResult:
-    """Execute RAG with an injectable executor and classify the response."""
-    executor = rag_executor or _default_rag_executor
+    """Execute RAG and classify the response.
+
+    Without an injected ``rag_executor`` the search runs on the databases of ``owner_user_id``.
+    """
+
+    async def _search(search_request: UnifiedRAGRequest) -> Any:
+        if rag_executor is None:
+            return await _search_owner_library(search_request, owner_user_id)
+        found = rag_executor(search_request)
+        return await found if inspect.isawaitable(found) else found
+
+    refusal_code: str | None = None
     try:
-        response = executor(request)
-        if inspect.isawaitable(response):
-            response = await response
+        try:
+            response = await _search(request)
+        except (LLMQuotaExceededError, LLMPolicyRefusal) as exc:
+            if generation_mode == "required" or not request.enable_generation:
+                raise
+            # An optional answer was refused: report the evidence without one.
+            refusal_code = exc.failure_code
+            response = await _search(request.model_copy(update={"enable_generation": False}))
     except RecurringQuestionRAGError:
         raise
+    except (LLMQuotaExceededError, LLMPolicyRefusal) as exc:
+        raise RecurringQuestionRAGError(exc.failure_code, retryable=exc.retryable) from exc
     except Exception as exc:
         from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
 
@@ -113,6 +137,7 @@ async def execute_recurring_question_rag(
         response,
         generation_mode=generation_mode,
         finding_policy=finding_policy or {},
+        refusal_code=refusal_code,
     )
 
 
@@ -121,10 +146,20 @@ def classify_rag_response(
     *,
     generation_mode: str,
     finding_policy: dict[str, Any],
+    refusal_code: str | None = None,
 ) -> RecurringQuestionRAGResult:
-    """Classify a Unified RAG response into run/result semantics."""
+    """Classify a Unified RAG response into run/result semantics.
+
+    ``refusal_code`` says why an optional answer was refused before this search ran without one.
+    """
+    if response.generated_answer and response.metadata.get("provider") == "fallback":
+        # The model call failed and the pipeline filled in a canned text. That is not an answer.
+        response = response.model_copy(update={"generated_answer": None})
+        refusal_code = "llm_unavailable"
     evidence_summary = summarize_rag_response(response)
-    source_refs = _source_refs(response.documents)
+    if refusal_code:
+        evidence_summary["answer_unavailable"] = refusal_code
+    source_refs = _source_refs(response.documents, response.query)
     if response.errors:
         return RecurringQuestionRAGResult(
             outcome="degraded",
@@ -173,7 +208,7 @@ def classify_rag_response(
     return RecurringQuestionRAGResult(
         outcome="finding",
         title="Relevant evidence found",
-        summary="Matching evidence was found, but no generated answer was produced.",
+        summary=f"Matching evidence was found, but {_NO_ANSWER_REASONS.get(refusal_code or '', _NO_ANSWER)}.",
         answer=None,
         answer_mode="evidence_only",
         confidence=confidence,
@@ -216,10 +251,35 @@ def safe_rag_request_snapshot(
     return _sanitize_snapshot(snapshot)
 
 
-async def _default_rag_executor(request: UnifiedRAGRequest) -> UnifiedRAGResponse:
+@owns_chacha_checkouts
+async def _search_owner_library(request: UnifiedRAGRequest, owner_user_id: int | None) -> UnifiedRAGResponse:
+    """Run the search on the owner's databases; without a valid owner, fail instead of using another library."""
+    if type(owner_user_id) is not int or owner_user_id <= 0:
+        raise RecurringQuestionRAGError("owner_missing", retryable=False)
+    from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_db_for_owner
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
     from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 
-    return await run_rag_pipeline(RagRunConfig.from_kwargs(**request.model_dump()))
+    owner = str(owner_user_id)
+    media_db_path = str(DatabasePaths.get_media_db_path(owner_user_id))
+    with (
+        scoped_context(user_id=owner_user_id, is_admin=False),
+        managed_media_database(owner, db_path=media_db_path, initialize=False) as media_db,
+    ):
+        chacha_db = await get_chacha_db_for_owner(owner_user_id)
+        return await run_rag_pipeline(
+            RagRunConfig.from_kwargs(
+                **{
+                    **request.model_dump(),
+                    "user_id": owner,
+                    "feedback_user_id": owner,
+                    "media_db": media_db,
+                    "chacha_db": chacha_db,
+                }
+            )
+        )
 
 
 def _sources_from_scope(scope: dict[str, Any]) -> list[str]:
@@ -252,21 +312,64 @@ def _confidence_from_documents(documents: list[dict[str, Any]], finding_policy: 
     return {"label": label, "best_score": best}
 
 
-def _source_refs(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _matching_passage(text: str, question: str) -> str:
+    """Return up to 300 characters of ``text`` where the question's most telling words meet.
+
+    A word tells more the longer it is and the rarer it is in ``text``. Both counts are capped, so a
+    very long document or question stays cheap.
+    """
+    from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import _MEDIA_FALLBACK_STOP_WORDS
+
+    # "İ" is the only letter whose lower case is longer, which would shift every position after it.
+    lowered, asked = (value.replace("İ", "i").lower() for value in (text, question))
+    words = {word.removesuffix("s") if len(word) > 4 else word for word in re.findall(r"\w{3,}", asked)}
+    words |= set(re.findall(r"(?=([\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{2}))", asked))  # no spaces between words
+    weights = {
+        word: len(word) / count
+        for word in sorted(words - _MEDIA_FALLBACK_STOP_WORDS, key=len, reverse=True)[:32]
+        if (count := lowered.count(word))
+    }
+    starts = {0}
+    for word in weights:
+        starts.update(max(hit.start() - 100, 0) for hit in islice(re.finditer(re.escape(word), lowered), 50))
+    start = max(
+        sorted(starts),
+        key=lambda index: sum(weight for word, weight in weights.items() if word in lowered[index : index + 300]),
+    )
+    if start:
+        start = text.find(" ", start, start + 30) + 1 or start  # do not open in the middle of a word
+    return text[start : start + 300]
+
+
+def _source_refs(documents: list[dict[str, Any]], question: str) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
     for index, document in enumerate(documents[:5]):
+        # The pipeline keeps the title and the source's own ID in the metadata and the text in "content".
+        metadata = document.get("metadata") or {}
         refs.append(
             {
                 "source_id": str(
                     document.get("source_id")
+                    or metadata.get("source_id")
                     or document.get("media_id")
                     or document.get("id")
                     or f"source-{index + 1}"
                 ),
-                "title": _short_text(str(document.get("title") or document.get("source") or "Untitled"), limit=160),
+                "source_type": metadata.get("source_type") or document.get("source"),
+                "title": _short_text(
+                    str(
+                        document.get("title") or metadata.get("title") or document.get("source") or "Untitled"
+                    ),
+                    limit=160,
+                ),
                 "score": document.get("score"),
                 "snippet": _short_text(
-                    str(document.get("snippet") or document.get("excerpt") or document.get("summary") or ""),
+                    str(
+                        document.get("snippet")
+                        or document.get("excerpt")
+                        or document.get("summary")
+                        or _matching_passage(str(document.get("content") or ""), question)
+                    ),
                     limit=300,
                 ),
             }

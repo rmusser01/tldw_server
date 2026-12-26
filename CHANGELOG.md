@@ -46,6 +46,7 @@ and this project adheres to Some kind of Versioning
 
 ### Fixed
 
+- **Scheduled Recurring Questions search the owner's library.** A run searched no database at all and always reported "No matching sources found". It now searches the owner's own documents, notes and chats as they are at that moment, and fails with `owner_missing` when the run has no valid owner. Findings show the source's title and the matching passage. When an optional answer cannot be generated, the run reports the evidence and the reason. A scope limit the search cannot apply, such as a collection or a date range, is refused instead of ignored (TASK-17848).
 - **Windows server startup with workspace terminals.** Registering workspace routes no longer requires Unix-only PTY modules. Host terminals remain POSIX-only and report an unsupported-platform error on Windows, even when enabled (TASK-16146).
 - **Admin configuration edits reject bare carriage returns.** Import and section update reject those values without changing the INI file or its rollback snapshot; normal multiline values still work (TASK-16182).
 - **On PostgreSQL two administrators who change each other's role, reset each other's password, require MFA of each other or deactivate each other at the same moment no longer deadlock (one request answered 500)** (TASK-16076).
