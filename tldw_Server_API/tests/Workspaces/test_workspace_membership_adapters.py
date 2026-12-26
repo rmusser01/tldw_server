@@ -430,13 +430,13 @@ class FakeChaChaDB:
             return None
         return dict(row)
 
-    def add_workspace_resource_membership(
+    def add_workspace_resource_membership_with_transition(
         self,
         workspace_id: str,
         data: dict[str, object],
         *,
         user_id: str | None = None,
-    ) -> dict[str, object]:
+    ) -> tuple[dict[str, object], str | None]:
         self.last_add_data = dict(data)
         key = (workspace_id, str(data["resource_type"]), str(data["resource_id"]))
         existing = self.memberships.get(key)
@@ -454,7 +454,8 @@ class FakeChaChaDB:
                         "version": int(existing.get("version", 1)) + 1,
                     }
                 )
-            return dict(existing)
+                return dict(existing), "restored"
+            return dict(existing), None
 
         now = self._timestamp()
         row = {
@@ -475,7 +476,7 @@ class FakeChaChaDB:
             "updated_by_user_id": user_id,
         }
         self.memberships[key] = row
-        return dict(row)
+        return dict(row), "created"
 
     def get_workspace_resource_membership(
         self,

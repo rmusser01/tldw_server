@@ -78,14 +78,7 @@ class WorkspaceMembershipService:
             request_metadata=request_metadata,
         )
         ref = self._validate_access(adapter, data["resource_id"], context)
-        existing = self.chacha_db.workspace_store.get_workspace_resource_membership(
-            workspace_id,
-            ref.resource_type,
-            ref.resource_id,
-            include_deleted=True,
-        )
-        restore_deleted = existing is not None and self._row_is_deleted(existing)
-        row = self.chacha_db.workspace_store.add_workspace_resource_membership(
+        row, transition = self.chacha_db.workspace_store.add_workspace_resource_membership_with_transition(
             workspace_id,
             {
                 "resource_type": ref.resource_type,
@@ -95,14 +88,14 @@ class WorkspaceMembershipService:
                 "transfer_policy": data["transfer_policy"],
                 "provenance": data["provenance"],
                 "metadata": data["metadata"],
-                "restore_deleted": restore_deleted,
+                "restore_deleted": True,
             },
             user_id=user_id,
         )
-        if existing is None or restore_deleted:
+        if transition is not None:
             self._record_membership_activity_event(
                 workspace_id,
-                "membership.restored" if restore_deleted else "membership.linked",
+                "membership.restored" if transition == "restored" else "membership.linked",
                 row,
                 user_id=user_id,
             )
