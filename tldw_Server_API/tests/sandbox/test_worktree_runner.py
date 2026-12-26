@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import stat
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
+from typing import BinaryIO, cast
 from unittest import mock
 
 import pytest
@@ -521,14 +523,23 @@ def test_start_run_applies_artifact_and_log_caps(
 
         def __init__(self, *args: object, **kwargs: object) -> None:
             cwd = kwargs.get("cwd")
-            stdout = kwargs.get("stdout")
+            stdout = cast(BinaryIO, kwargs["stdout"])
             assert cwd == str(created_worktree)
             assert stdout is not None
             (created_worktree / "small.txt").write_bytes(b"1234")
             (created_worktree / "too-large.txt").write_bytes(b"123456")
             (created_worktree / "would-exceed-total.txt").write_bytes(b"56789")
+            stderr = cast(BinaryIO, kwargs["stderr"])
+            assert stderr is not None
+            for _ in range(32):
+                stdout.write(b"x" * 65536)
+                stderr.write(b"y" * 65536)
             stdout.write(b"abcdef")
             stdout.flush()
+            stderr.flush()
+            # Check storage before runner cleanup, while both streams are open.
+            assert stat.S_ISFIFO(os.fstat(stdout.fileno()).st_mode)
+            assert stat.S_ISFIFO(os.fstat(stderr.fileno()).st_mode)
 
         def wait(self, timeout: int | None = None) -> int:
             del timeout
