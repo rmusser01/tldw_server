@@ -186,7 +186,12 @@ def test_build_agent_uses_overlay_and_retains_build_evidence(
     else:
         injection = (drill.FIXTURES / "withhold-ready.go.txt").read_bytes()
         assert overlay.count(injection) == 1
-        assert overlay.replace(injection, b"") == production
+        assert (
+            overlay.replace(injection, b"").replace(
+                b"defaultHandshakeTimeout = 3 * time.Minute", b"defaultHandshakeTimeout = 5 * time.Second"
+            )
+            == production
+        )
 
 
 @pytest.mark.unit

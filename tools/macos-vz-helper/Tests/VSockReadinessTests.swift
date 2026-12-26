@@ -6,6 +6,14 @@ import Testing
 // section, without sleeps or assumptions about the order of scheduled threads.
 private final class ReadinessLock: NSLock, @unchecked Sendable {
     var afterUnlock: (() -> Void)?
+    var beforeLock: (() -> Void)?
+
+    override func lock() {
+        let action = beforeLock
+        beforeLock = nil
+        action?()
+        super.lock()
+    }
 
     override func unlock() {
         let action = afterUnlock
@@ -118,8 +126,13 @@ func vsockTimeoutLeavesOtherReadinessWaitersIntact(succeed: Bool) {
         #expect(session.readinessWaiterCount == 1)
         fixture.lock.afterUnlock = {
             #expect(session.readinessWaiterCount == 2)
-            #expect(throws: VSockSessionError.self) {
+            do {
                 try session.waitUntilReady(timeoutSeconds: 0)
+                Issue.record("expected timeout for third waiter")
+            } catch VSockSessionError.requestTimedOut(let vmID) {
+                #expect(vmID == session.vmID)
+            } catch {
+                Issue.record(error)
             }
             #expect(session.readinessWaiterCount == 2)
             if succeed {
@@ -134,4 +147,34 @@ func vsockTimeoutLeavesOtherReadinessWaitersIntact(succeed: Bool) {
     #expect(elapsed < .seconds(4))
     #expect(session.readinessWaiterCount == 0)
     waitForTransition()
+}
+
+@Test(arguments: [true, false])
+func vsockClaimedWaiterReceivesPublishedResultOnTimeoutAndConcurrentAttach(succeed: Bool) {
+    let fixture = ReadinessFixture()
+    let session = fixture.session
+
+    // Arm beforeLock right after waiter registration unlocks, so the publisher
+    // claims the waiter and attach(channel:) resets session readiness before
+    // waitUntilReady reacquires the lock after its semaphore timeout.
+    fixture.lock.afterUnlock = {
+        fixture.lock.beforeLock = {
+            if succeed {
+                fixture.ready()
+            } else {
+                fixture.channel.fail(VSockSessionError.closed)
+            }
+            session.attach(channel: InMemoryVSockChannel())
+        }
+    }
+
+    do {
+        try session.waitUntilReady(timeoutSeconds: 0)
+        #expect(succeed)
+    } catch VSockSessionError.closed {
+        #expect(!succeed)
+    } catch {
+        Issue.record(error)
+    }
+    #expect(session.readinessWaiterCount == 0)
 }

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/tldw/tldw-agent/internal/config"
 	"github.com/tldw/tldw-agent/internal/mcp/tools"
@@ -138,9 +139,11 @@ func (m *TerminalManager) Create(command string, args []string, cwd string, outp
 	cmd.Dir = absCwd
 	cmd.Env = append(os.Environ(), cmdDef.Env...)
 
-	// Let os/exec drain the combined stream before Wait publishes exit status.
+	// Let os/exec drain the combined stream before Wait publishes exit status,
+	// with a bounded WaitDelay so escaped descendants cannot hang Wait().
 	buffer := &cappedBuffer{limit: limit}
 	cmd.Stdout, cmd.Stderr = buffer, buffer
+	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return "", fmt.Errorf("start command: %w", err)
@@ -160,11 +163,13 @@ func (m *TerminalManager) Create(command string, args []string, cwd string, outp
 		if err != nil {
 			_ = err
 		}
-		code := cmd.ProcessState.ExitCode()
-		proc.exitCode = &code
-		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			s := status.Signal().String()
-			proc.signal = &s
+		if cmd.ProcessState != nil {
+			code := cmd.ProcessState.ExitCode()
+			proc.exitCode = &code
+			if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				s := status.Signal().String()
+				proc.signal = &s
+			}
 		}
 		close(proc.done)
 	}()
