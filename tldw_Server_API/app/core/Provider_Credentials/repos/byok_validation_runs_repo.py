@@ -8,6 +8,7 @@ from uuid import uuid4
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_postgres_repository, ensure_repository_ready
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
 
 
@@ -53,6 +54,10 @@ class AuthnzByokValidationRunsRepo:
         return bool(getattr(self.db_pool, "pool", None))
 
     async def ensure_schema(self) -> None:
+        """Verify storage once per pool generation."""
+        await ensure_repository_ready(self.db_pool, "byok_validation_runs", self._check_schema)
+
+    async def _check_schema(self) -> None:
         """Ensure BYOK validation run tables exist for the active backend."""
         try:
             if self._is_postgres_backend():
@@ -60,9 +65,16 @@ class AuthnzByokValidationRunsRepo:
                     ensure_byok_validation_runs_table_pg,
                 )
 
-                ok = await ensure_byok_validation_runs_table_pg(self.db_pool)
-                if not ok:
-                    raise RuntimeError("PostgreSQL BYOK validation runs schema ensure failed")
+                await ensure_postgres_repository(
+                    self.db_pool,
+                    ensure_byok_validation_runs_table_pg,
+                    (
+                        """SELECT id, status, org_id, provider, keys_checked, valid_count, invalid_count, error_count,
+                           requested_by_user_id, requested_by_label, job_id, scope_summary,
+                           error_message, created_at, started_at, completed_at
+                    FROM public.byok_validation_runs LIMIT 0""",
+                    ),
+                )
                 return
 
             for statement in _SQLITE_BYOK_VALIDATION_RUNS_DDL:
@@ -217,7 +229,7 @@ class AuthnzByokValidationRunsRepo:
                 SET status = 'running',
                     job_id = ?,
                     started_at = COALESCE(started_at, ?)
-                WHERE id = ?
+                WHERE id = ? AND status <> 'complete'
                 """,
                 (job_id, started_at, run_id),
             )
@@ -249,7 +261,7 @@ class AuthnzByokValidationRunsRepo:
                     invalid_count = ?,
                     error_count = ?,
                     completed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'running'
                 """,
                 (keys_checked, valid_count, invalid_count, error_count, completed_at, run_id),
             )
@@ -270,7 +282,7 @@ class AuthnzByokValidationRunsRepo:
                 SET status = 'failed',
                     error_message = ?,
                     completed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status IN ('queued', 'running')
                 """,
                 (error_message, completed_at, run_id),
             )
@@ -280,6 +292,18 @@ class AuthnzByokValidationRunsRepo:
         except Exception:
             logger.error("AuthnzByokValidationRunsRepo.mark_failed failed")
             raise
+
+    async def get_queued_run(self) -> dict[str, Any] | None:
+        """Read the single pending publication allowed by the active-run index."""
+        row = await self.db_pool.fetchone(
+            """
+            SELECT id, requested_by_user_id
+            FROM byok_validation_runs
+            WHERE status = 'queued'
+            LIMIT 1
+            """
+        )
+        return self._row_to_dict(row) if row else None
 
     async def has_active_run(self) -> bool:
         """Return True when any BYOK validation run is queued or running."""

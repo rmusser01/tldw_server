@@ -22,6 +22,25 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from starlette import status
 
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
+import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
+import tldw_Server_API.app.core.Audio.quota_helpers as _quota_helpers
+import tldw_Server_API.app.core.Audio.streaming_service as _streaming_service
+import tldw_Server_API.app.core.Audio.tts_service as _tts_service
+import tldw_Server_API.app.core.AuthNZ.settings as _settings
+import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
+import tldw_Server_API.app.core.Chat.chat_helpers as _chat_helpers
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
+import tldw_Server_API.app.core.Metrics.stt_metrics as _stt_metrics
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
+import tldw_Server_API.app.core.Usage.audio_quota as _audio_quota
+import tldw_Server_API.app.services.app_lifecycle as _app_lifecycle
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     TokenScopeGuard,
@@ -33,6 +52,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
 )
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import UsageEventLogger, get_usage_event_logger
+from tldw_Server_API.app.api.v1.endpoints.audio import audio_tts
 from tldw_Server_API.app.api.v1.endpoints.audio.audio_tts import get_tts_service
 from tldw_Server_API.app.api.v1.schemas.audio_schemas import (
     OpenAISpeechRequest,
@@ -57,10 +77,6 @@ from tldw_Server_API.app.core.Billing.enforcement import (
 )
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     INTERNAL_CHAT_SETTINGS_KEYS,
-)
-from tldw_Server_API.app.core.Chat.bounded_daemon import (
-    await_bounded_daemon_with_timeout,
-    await_owned_worker,
 )
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     PROVIDER_STREAM_ERROR_MESSAGES,
@@ -129,26 +145,6 @@ from tldw_Server_API.app.core.TTS.tts_request_resolution import (
     resolve_tts_request_defaults,
 )
 from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
-import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
-import tldw_Server_API.app.core.Audio.streaming_service as _streaming_service
-import tldw_Server_API.app.core.Chat.chat_helpers as _chat_helpers
-import tldw_Server_API.app.core.Chat.chat_service as _chat_service
-import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
-import tldw_Server_API.app.core.Usage.audio_quota as _audio_quota
-from tldw_Server_API.app.api.v1.endpoints.audio import audio_tts
-import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
-import tldw_Server_API.app.core.Audio.quota_helpers as _quota_helpers
-import tldw_Server_API.app.core.Audio.tts_service as _tts_service
-import tldw_Server_API.app.core.AuthNZ.settings as _settings
-import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
-import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
-import tldw_Server_API.app.core.Metrics.stt_metrics as _stt_metrics
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
-import tldw_Server_API.app.core.config as _config
-import tldw_Server_API.app.services.app_lifecycle as _app_lifecycle
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified import (
@@ -366,7 +362,32 @@ async def _guard_audio_ws_work_start(
             await websocket.close(code=1013, reason="shutdown_draining")
         except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
             pass
+        if outer_stream:
+            with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                await outer_stream.stop()
         return False
+
+
+async def _stream_stt_context(
+    websocket: WebSocket, jwt_user_id: int | None, outer_stream: Any, request_id: str
+) -> tuple[int, _stt_policy.STTPolicy] | None:
+    """Bind quota identity and policy once, closing before accepting audio on a lookup failure."""
+    user_id = _stt_policy.stream_policy_user_id(jwt_user_id)
+    try:
+        policy = await _stt_policy.resolve_effective_stt_policy(
+            principal=get_websocket_auth_principal(websocket), user_id=user_id, db=None,
+        )
+    except _stt_policy.STTPolicyUnavailable as exc:
+        payload = _audio_ws_error_payload(code="stt_policy_unavailable", message=str(exc), request_id=request_id)
+        with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+            await (outer_stream or websocket).send_json(payload)
+        with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+            await websocket.close(code=1013, reason="stt_policy_unavailable")
+        if outer_stream:
+            with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                await outer_stream.stop()
+        return None
+    return user_id, policy
 
 
 def _coerce_bool(value: Any, default: bool = False) -> bool:
@@ -1150,6 +1171,11 @@ async def websocket_transcribe(
     _billing_minutes_accumulator = 0.0
     # Billing: check transcription minutes quota before streaming begins
     _ws_billing_org_id: int | None = None
+    context = await _stream_stt_context(websocket, jwt_user_id, _outer_stream, request_id)
+    if context is None:
+        return
+    user_id_for_usage, effective_stt_policy = context
+
     if await billing_checks_active():
         try:
             _ws_principal = get_websocket_auth_principal(websocket)
@@ -1204,22 +1230,6 @@ async def websocket_transcribe(
 
         logger.info(
             f"WebSocket authenticated, calling handle_unified_websocket with default config: model={config.model}, variant={config.model_variant}"
-        )
-
-        # Enforce per-user streaming quotas and daily minutes during streaming
-        # Resolve user id for quotas (JWT in multi-user; fixed id in single-user)
-        if _settings.is_multi_user_mode() and jwt_user_id is not None:
-            user_id_for_usage = int(jwt_user_id)
-        else:
-            from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_settings
-
-            _s = _get_settings()
-            user_id_for_usage = getattr(_s, "SINGLE_USER_FIXED_ID", 1)
-
-        effective_stt_policy = await _stt_policy.resolve_effective_stt_policy(
-            principal=get_websocket_auth_principal(websocket),
-            user_id=int(user_id_for_usage) if user_id_for_usage is not None else None,
-            db=None,
         )
 
         pending_snapshot: tuple[dict[str, Any], str, bool] | None = None
@@ -1630,7 +1640,7 @@ async def websocket_transcribe(
                         f"user_id={user_id_for_usage}, error={e}"
                     )
             if persistence_db is not None:
-                with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                     if hasattr(persistence_db, "release_context_connection"):
                         persistence_db.release_context_connection()
 
@@ -1776,6 +1786,20 @@ def _resolve_voice_chat_session_id(
     return session_id, persistence_session_id
 
 
+def _reset_chat_stream_turn_state(transcriber: Any | None, turn_detector: Any | None) -> None:
+    """Reset streaming STT and Silero VAD turn state without propagating noncritical errors."""
+    if transcriber is not None:
+        try:
+            transcriber.reset()
+        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - best-effort reset on control frame
+            logger.debug(f"audio.chat.stream transcriber.reset() failed on reset message: {exc}")
+    if turn_detector is not None and hasattr(turn_detector, "reset"):
+        try:
+            turn_detector.reset()
+        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - best-effort reset on control frame
+            logger.debug(f"audio.chat.stream turn_detector.reset() failed: {exc}")
+
+
 @ws_router.websocket("/chat/stream")
 async def websocket_audio_chat_stream(
     websocket: WebSocket,
@@ -1855,29 +1879,7 @@ async def websocket_audio_chat_stream(
         flag = str(os.getenv("AUDIO_WS_QUOTA_CLOSE_1008", "0")).strip().lower()
         return 1008 if is_truthy(flag) else 4003
 
-    if not await _guard_audio_ws_work_start(
-        websocket,
-        kind="audio.chat.stream",
-        outer_stream=_outer_stream,
-        request_id=request_id,
-    ):
-        return
-
-    # Determine quota user id
-    if _settings.is_multi_user_mode() and jwt_user_id is not None:
-        user_id_for_usage = int(jwt_user_id)
-    else:
-        from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_settings
-
-        _s = _get_settings()
-        user_id_for_usage = getattr(_s, "SINGLE_USER_FIXED_ID", 1)
-
-    effective_stt_policy = await _stt_policy.resolve_effective_stt_policy(
-        principal=get_websocket_auth_principal(websocket),
-        user_id=int(user_id_for_usage) if user_id_for_usage is not None else None,
-        db=None,
-    )
-
+    user_id_for_usage: Optional[int] = None
     processing_turn = False
     active_turn_id: Optional[str] = None
     active_turn_cancelled = False
@@ -1887,6 +1889,19 @@ async def websocket_audio_chat_stream(
     acquired_stream = False
 
     try:
+        if not await _guard_audio_ws_work_start(
+            websocket,
+            kind="audio.chat.stream",
+            outer_stream=_outer_stream,
+            request_id=request_id,
+        ):
+            return
+
+        context = await _stream_stt_context(websocket, jwt_user_id, _outer_stream, request_id)
+        if context is None:
+            return
+        user_id_for_usage, effective_stt_policy = context
+
         # Concurrency guard
         try:
             ok_stream, msg_stream = await _can_start_stream(user_id_for_usage)
@@ -3157,7 +3172,7 @@ async def websocket_audio_chat_stream(
                     moderation_failed = True
                     stt_request_status = "internal_error"
                     stt_session_close_reason = "error"
-                    with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                         transcriber.reset()
                     if _outer_stream:
                         await _outer_stream.send_json(
@@ -3199,9 +3214,9 @@ async def websocket_audio_chat_stream(
                 active_tts_sender_task = None
             if had_active_turn:
                 if partial_text:
-                    with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                         chat_history.append({"role": "assistant", "content": partial_text})
-                with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                     transcriber.reset()
             if emit_interrupted:
                 interrupted_payload: dict[str, Any] = {
@@ -3414,11 +3429,9 @@ async def websocket_audio_chat_stream(
                     elif decision.should_reset:
                         paused_audio_chunks.clear()
                         control_session.release_paused_audio()
-                        try:
-                            transcriber.reset()
-                        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
-                            logger.debug(f"audio.chat.stream transcriber.reset() failed on reset message: {exc}")
+                        _reset_chat_stream_turn_state(transcriber, turn_detector)
                     elif decision.intent == "commit":
+                        _reset_chat_stream_turn_state(None, turn_detector)
                         await _start_turn(time.time(), auto=False, commit_source="manual_commit")
                     elif decision.intent == "stop":
                         if not moderation_failed:
@@ -3440,7 +3453,7 @@ async def websocket_audio_chat_stream(
             moderation_failed = True
             stt_request_status = "internal_error"
             stt_session_close_reason = "error"
-            with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                 transcriber.reset()
             if _outer_stream:
                 await _outer_stream.send_json(
@@ -3492,7 +3505,7 @@ async def websocket_audio_chat_stream(
                 model=stt_metrics_model,
                 status=stt_request_status,
             )
-        if acquired_stream:
+        if acquired_stream and user_id_for_usage is not None:
             try:
                 await _finish_stream(user_id_for_usage)
             except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
@@ -3742,7 +3755,7 @@ async def websocket_tts(
                 ):
                     await websocket.close(code=1011)
     finally:
-        if acquired_stream:
+        if acquired_stream and user_id_for_usage is not None:
             try:
                 await _finish_stream(user_id_for_usage)
             except EXPECTED_DB_EXC as e:
@@ -3875,7 +3888,7 @@ async def websocket_tts_realtime(
                     close_code = _outer_stream._map_close_code(code) if _outer_stream else 1011
                 except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
                     close_code = 1011
-        with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
             await websocket.close(code=close_code)
 
     if not await _guard_audio_ws_work_start(
@@ -4019,7 +4032,7 @@ async def websocket_tts_realtime(
                     close=True,
                     close_code=4400,
                 )
-                with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                     await session.finish()
                 return
 
@@ -4117,7 +4130,7 @@ async def websocket_tts_realtime(
                 last_input_ts = None
             elif msg_type == "interrupt":
                 reason = str(data.get("reason") or "client_cancel")
-                with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                     await session.finish()
                 if sender_task and not sender_task.done():
                     sender_task.cancel()
@@ -4141,7 +4154,7 @@ async def websocket_tts_realtime(
                                 close=True,
                                 close_code=4400,
                             )
-                            with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                            with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                                 await session.finish()
                             return
                     sender_task = create_task(_audio_sender(session))
@@ -4194,7 +4207,7 @@ async def websocket_tts_realtime(
             "TTS realtime WS error error_type={}",
             type(exc).__name__,
         )
-        with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
             await _send_error("internal_error", "Internal error", close=True)
     finally:
         # Re-raise the caught cancellation itself: a new bare CancelledError is not the host's
@@ -4224,7 +4237,7 @@ async def websocket_tts_realtime(
                 "audio.stream.tts.realtime cleanup failed error_type={}",
                 type(cleanup_exc).__name__,
             )
-        if acquired_stream:
+        if acquired_stream and user_id_for_usage is not None:
             try:
                 await _finish_stream(user_id_for_usage)
             except EXPECTED_DB_EXC as e:

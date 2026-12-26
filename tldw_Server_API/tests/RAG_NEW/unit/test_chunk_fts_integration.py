@@ -1,3 +1,7 @@
+import sqlite3
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -65,3 +69,126 @@ async def test_chunk_fts_integration_retrieves_matches():
     assert "Gamma" in docs[0].content
     assert docs[0].metadata.get("chunk_type") == "text"
     assert docs[0].start_char == s2
+
+
+def _add_chunk(db: MediaDatabase, word: str) -> None:
+    db.add_media_with_keywords(
+        title="Chunk " + word,
+        media_type="web_document",
+        content=word,
+        chunks=[{"text": word, "start_char": 0, "end_char": len(word), "chunk_type": "text"}],
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("state", ["unindexed", "empty", "primed", "deleted", "stale"])
+def test_sqlite_chunk_index_repair_before_repeated_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """External-content counts mirror the source even when MATCH has no results."""
+    # Trace both pooled bootstrap connections and per-query reader connections.
+    statements: list[str] = []
+    connect = sqlite3.connect
+
+    def traced_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", traced_connect)
+    path = str(tmp_path / "chunks.db")
+    db = MediaDatabase(path, client_id="test")
+    try:
+        if state != "empty":
+            _add_chunk(db, "Retired" if state == "stale" else "Gamma")
+        conn = db.get_connection()
+        conn.execute(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS unvectorized_chunks_fts "
+            "USING fts5(chunk_text, content='UnvectorizedMediaChunks', content_rowid='id')"
+        )
+        # A legacy schema has the virtual table but lacks write-through triggers.
+        conn.executescript("""
+            DROP TRIGGER IF EXISTS unvectorized_chunks_ai;
+            DROP TRIGGER IF EXISTS unvectorized_chunks_au;
+            DROP TRIGGER IF EXISTS unvectorized_chunks_ad;
+        """)
+        if state in {"deleted", "stale"}:
+            conn.execute("UPDATE UnvectorizedMediaChunks SET deleted=1, version=version+1")
+        if state in {"primed", "stale"}:
+            conn.execute("INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('rebuild')")
+        else:
+            conn.execute("INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('delete-all')")
+        if state == "stale":
+            _add_chunk(db, "Gamma")
+        if state == "unindexed":
+            assert conn.execute("SELECT count(*) FROM unvectorized_chunks_fts").fetchone()[0] == 1
+            assert (
+                conn.execute(
+                    "SELECT rowid FROM unvectorized_chunks_fts WHERE unvectorized_chunks_fts MATCH 'Gamma'"
+                ).fetchone()
+                is None
+            )
+        conn.commit()
+    finally:
+        db.close_connection()
+
+    statements.clear()
+    db = MediaDatabase(path, client_id="test")
+    try:
+        retriever = MediaDBRetriever(
+            db_path=path,
+            config=RetrievalConfig(max_results=5, use_fts=True, fts_level="chunk"),
+            media_db=db,
+            user_id="unit",
+        )
+        query_start = len(statements)
+        for _ in range(3):
+            docs = retriever._retrieve_chunk_fts("Gamma", "web_document")
+            assert [doc.content for doc in docs] == (["Gamma"] if state in {"unindexed", "primed", "stale"} else [])
+
+        queries = [sql.lower().strip() for sql in statements[query_start:]]
+        assert sum("match" in sql and "bm25(unvectorized_chunks_fts)" in sql for sql in queries) == 3
+        assert not any(sql.startswith(("create", "drop", "alter", "insert", "update", "delete")) for sql in queries)
+        # A hit also looks up DocumentStructureIndex in a separate read transaction.
+        if state in {"empty", "deleted"}:
+            assert not any(sql.startswith(("begin", "commit")) for sql in queries)
+        assert not any("count(" in sql.lower() and "unvectorized_chunks_fts" in sql.lower() for sql in statements)
+        assert sum("'rebuild'" in sql and "unvectorized_chunks_fts" in sql for sql in statements) == int(
+            state in {"unindexed", "stale"}
+        )
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.integration
+def test_sqlite_chunk_index_tracks_writes_after_initialization() -> None:
+    """Index later inserts, text changes and removals without a query-time rebuild."""
+    db = MediaDatabase(":memory:", client_id="test")
+    try:
+        _add_chunk(db, "Alpha")
+        retriever = MediaDBRetriever(
+            db_path=None,
+            config=RetrievalConfig(max_results=5, use_fts=True, fts_level="chunk"),
+            media_db=db,
+            user_id="unit",
+        )
+        assert retriever._retrieve_chunk_fts("Alpha", None)
+        _add_chunk(db, "Beta")
+        assert retriever._retrieve_chunk_fts("Beta", None)
+        conn = db.get_connection()
+        conn.execute("UPDATE UnvectorizedMediaChunks SET chunk_text='Delta', version=version+1 WHERE chunk_text='Beta'")
+        assert retriever._retrieve_chunk_fts("Delta", None)
+        assert not retriever._retrieve_chunk_fts("Beta", None)
+        conn.execute("UPDATE UnvectorizedMediaChunks SET deleted=1, version=version+1 WHERE chunk_text='Delta'")
+        assert not retriever._retrieve_chunk_fts("Delta", None)
+        conn.execute("UPDATE UnvectorizedMediaChunks SET deleted=0, version=version+1 WHERE chunk_text='Delta'")
+        assert retriever._retrieve_chunk_fts("Delta", None)
+        conn.execute("DELETE FROM UnvectorizedMediaChunks WHERE chunk_text='Delta'")
+        assert (
+            conn.execute(
+                "SELECT rowid FROM unvectorized_chunks_fts WHERE unvectorized_chunks_fts MATCH 'Delta'"
+            ).fetchone()
+            is None
+        )
+    finally:
+        db.close_connection()

@@ -1,3 +1,4 @@
+import json
 from collections.abc import Generator, Mapping
 from typing import Any
 
@@ -8,6 +9,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.VNPlay_DB import VNPlayRepository
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNProfileSnapshotRepository
 from tldw_Server_API.app.core.VN_Play.adapters import (
+    ScriptedVNGenerationAdapter,
     VNGenerationAdapterError,
     VNGenerationCallRequest,
     VNGenerationCallResult,
@@ -54,6 +56,7 @@ def _profile_snapshot(
     chacha_db: CharactersRAGDB,
     *,
     batch_cap: int = 1,
+    provider: str = "fake",
     supported_output_schemas: list[str] | None = None,
 ) -> dict[str, Any]:
     return VNProfileSnapshotRepository.initialized(chacha_db).create_profile_snapshot(
@@ -64,7 +67,7 @@ def _profile_snapshot(
         resource_type="script_version",
         resource_id=200,
         definition={
-            "provider": "fake",
+            "provider": provider,
             "model": "fake-model",
             "moderation_required": False,
             "automatic_generation_batch_cap": batch_cap,
@@ -125,6 +128,73 @@ def _program_with_generates(*opcodes: Mapping[str, Any]) -> dict[str, Any]:
         "variables": {},
         "labels": {"start": [dict(opcode) for opcode in opcodes]},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("schema", "field", "cap", "item"),
+    [
+        ("narrative_dialogue", "narrative", 12, {"text": "The archive opens."}),
+        ("choice_set", "choices", 8, {"id": "enter", "text": "Step inside."}),
+        ("scene_update", "visual_directives", 12, {"asset_type": "background"}),
+    ],
+)
+async def test_generation_provider_contract(
+    chacha_db: CharactersRAGDB,
+    vn_transport: Any,
+    schema: str,
+    field: str,
+    cap: int,
+    item: dict[str, str],
+) -> None:
+    program = _program_with_generates({"op": "generate", "id": "intro", "prompt": "Continue", "output_schema": schema})
+    if schema == "choice_set":
+        program["labels"]["start"][0]["on_generated_choice"] = "branch"
+        program["labels"]["branch"] = [{"op": "end"}]
+    service, session, _, _ = _scripted_service(
+        chacha_db, program=program, profile_snapshot=_profile_snapshot(chacha_db, provider="openai")
+    )
+    service.generation_adapter = ScriptedVNGenerationAdapter()
+    vn_transport.replies.append({"schema": schema, field: [item]})
+    response = await service.advance_script(session.id, client_scene_version=0, idempotency_key="first")
+
+    event = next(e for e in response["events"] if e["event_type"] == "model_turn")
+    output = event["event_payload"]["generation_results"][0]["public_output"]
+    assert output[field] == [item]
+    (payload,) = vn_transport.payloads
+    assert payload["response_format"] == {"type": "json_object"}
+    system, user = payload["messages"]
+    assert user == {"role": "user", "content": "Continue"}
+    assert system["role"] == "system"
+    content = system["content"]
+    contract = json.loads(content[content.index("{") :])
+    assert contract["properties"]["schema"]["const"] == schema
+    assert "schema" in contract["required"]
+    assert contract["properties"][field]["maxItems"] == cap
+    assert contract["additionalProperties"] is False
+
+
+@pytest.mark.asyncio
+async def test_generation_provider_contract_mismatch_cannot_advance(
+    chacha_db: CharactersRAGDB, vn_transport: Any
+) -> None:
+    service, session, _, _ = _scripted_service(
+        chacha_db,
+        program=_program_with_generates(
+            {"op": "generate", "id": "intro", "prompt": "Continue", "output_schema": "scene_update"}
+        ),
+        profile_snapshot=_profile_snapshot(chacha_db, provider="openai"),
+    )
+    service.generation_adapter = ScriptedVNGenerationAdapter()
+    vn_transport.replies.append({"schema": "narrative_dialogue", "dialogue": [{"text": "Hi!"}]})
+    with pytest.raises(VNPlayTurnError, match="schema_mismatch"):
+        await service.advance_script(session.id, client_scene_version=0, idempotency_key="first")
+    assert service.get_session(session.id).scene_version == 0
+    generation = service.repo.get_generation_by_point(
+        session_id=session.id, owner_user_id=42, generation_point_key="start:0:intro"
+    )
+    assert generation is not None
+    assert generation["active_revision_id"] is None
 
 
 @pytest.mark.asyncio
@@ -311,6 +381,7 @@ async def test_cancel_generation_confirmation_with_on_cancel_runs_authored_branc
                     }
                 ],
                 "cancelled": [
+                    {"op": "stop_bgm"},
                     {"op": "narrate", "text": "The generation was cancelled."},
                     {"op": "end"},
                 ],
@@ -324,7 +395,7 @@ async def test_cancel_generation_confirmation_with_on_cancel_runs_authored_branc
     )
     request_id = _waiting_generation_request_id(service, session.id)
 
-    response = service.cancel_script_generation_request(
+    response = await service.cancel_script_generation_request(
         session.id,
         generation_request_id=request_id,
         client_scene_version=int(first["scene_version"]),
@@ -336,6 +407,8 @@ async def test_cancel_generation_confirmation_with_on_cancel_runs_authored_branc
     assert response["script_state"]["ended"] is True
     model_event = next(event for event in response["events"] if event["event_type"] == "model_turn")
     assert model_event["event_payload"]["narrative_text"] == "The generation was cancelled."
+    stop = next(event for event in response["events"] if event["event_type"] == "audio_directive_applied")
+    assert stop["event_payload"]["directive"]["op"] == "stop_bgm"
     request = service.repo.get_generation_request(request_id, owner_user_id=42)
     assert request is not None
     assert request["status"] == "canceled"
@@ -364,7 +437,7 @@ async def test_cancel_generation_confirmation_without_on_cancel_leaves_stable_st
     )
     request_id = _waiting_generation_request_id(service, session.id)
 
-    response = service.cancel_script_generation_request(
+    response = await service.cancel_script_generation_request(
         session.id,
         generation_request_id=request_id,
         client_scene_version=int(first["scene_version"]),
@@ -490,7 +563,7 @@ async def test_cancel_generation_invalid_on_cancel_does_not_mutate_request(
     request_id = _waiting_generation_request_id(service, session.id)
 
     with pytest.raises(VNPlayTurnError):
-        service.cancel_script_generation_request(
+        await service.cancel_script_generation_request(
             session.id,
             generation_request_id=request_id,
             client_scene_version=1,
@@ -1327,3 +1400,38 @@ async def test_generated_choice_target_must_match_generation_opcode(
             client_scene_version=1,
             idempotency_key="tampered-target-select",
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("literal", [False, True])
+async def test_cues_obey_conditions_and_generation_boundaries(
+    chacha_db: CharactersRAGDB,
+    literal: bool,
+) -> None:
+    service, session, adapter, _ = _scripted_service(
+        chacha_db,
+        program=_program_with_generates(
+            {"op": "set_background", "slot_key": "unknown"},
+            {"op": "play_sfx", "media_ref": "missing"},
+            {"op": "stop_bgm", "if": {"var": "missing", "value": True}},
+            {"op": "clear_visuals"},
+            {"op": "generate", "id": "line", "prompt": "Read", "text": "Loud." if literal else ""},
+            {"op": "stop_bgm"},
+            {"op": "end"},
+        ),
+    )
+    first = await service.advance_script(session.id, client_scene_version=0, idempotency_key="before")
+    assert [event["event_type"] for event in first["events"]] == [
+        "visual_directive_rejected",
+        "audio_directive_rejected",
+        "visual_directive_applied",
+        "model_turn",
+        "scene_state_changed",
+    ]
+    assert len(adapter.calls) == (0 if literal else 1)
+    second = await service.advance_script(session.id, client_scene_version=1, idempotency_key="after")
+    assert [event["event_type"] for event in second["events"]] == [
+        "audio_directive_applied",
+        "scene_state_changed",
+    ]
+    assert second["script_state"]["ended"] is True

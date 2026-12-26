@@ -113,6 +113,14 @@ Notes:
 - `org_id` / `project_id` are applied when not `null`.
 - Unsupported fields return `400`.
 
+## Provider validation
+
+`POST /api/v1/config/validate-provider` requires a caller-supplied key.
+Only a successful provider response sets `valid` to `true`. Unknown providers
+and providers that do not require a key return `valid: false` with an
+unsupported validation message. A configuration error or temporary provider
+failure also returns `valid: false`. Neither confirms whether the key works.
+
 ## User Endpoints
 
 Create or update a key:
@@ -181,7 +189,9 @@ providers update the next time they are opened. See `Docs/API-related/Providers_
 
 ## Org/Team Shared Keys (Manager Role)
 
-Org/team owners, admins, and leads can manage shared keys. Global admins are allowed.
+Owners, admins, and leads with an active membership can manage shared keys.
+The server checks the caller's membership directly, regardless of roster size.
+Global admins retain their existing access.
 
 Org endpoints:
 
@@ -237,7 +247,11 @@ python -m Helper_Scripts.AuthNZ.rotate_byok_keys --dry-run
 python -m Helper_Scripts.AuthNZ.rotate_byok_keys
 ```
 
-After a successful run, remove `BYOK_SECONDARY_ENCRYPTION_KEY` to enforce the new key.
+The dry run reports rows it could re-encrypt as `updated` and leaves stored credentials unchanged. Use the same primary and secondary keys for the live run.
+
+If a credential changes or disappears after rotation reads it, a failed conditional write leaves the concurrent change intact. The helper counts that row as `failed`, continues with the remaining rows, and exits with status 1. Keep both keys configured, investigate any other failures, then rerun the helper to read the latest credentials. Purged rows are absent on the next pass. Re-encrypting a retained, revoked credential leaves it revoked.
+
+Remove `BYOK_SECONDARY_ENCRYPTION_KEY` only after all writers use the new primary and a live run completes successfully.
 
 ## Error Codes
 

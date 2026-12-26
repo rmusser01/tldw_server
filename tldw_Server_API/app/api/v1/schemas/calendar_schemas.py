@@ -12,7 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tldw_Server_API.app.api.v1.schemas.reminders_schemas import ReminderTaskCreateRequest
 from tldw_Server_API.app.api.v1.schemas.scheduled_tasks_control_plane_schemas import ScheduledTask
 from tldw_Server_API.app.core.Calendar.constants import (
-    CALENDAR_SOURCE_OWNER_LINKED_PROJECTION,
     DEFAULT_SYNC_INTERVAL_MINUTES,
     MAX_SYNC_INTERVAL_MINUTES,
 )
@@ -518,7 +517,7 @@ class CalendarReminderCreateRequest(ReminderTaskCreateRequest):
 class CalendarReminderProjectionResponse(BaseModel):
     """Fixed calendar-item linkage and next execution time for a reminder projection."""
 
-    source_owner: Literal["linked_projection"] = CALENDAR_SOURCE_OWNER_LINKED_PROJECTION
+    source_owner: Literal["linked_projection"] = "linked_projection"
     link_type: Literal["calendar_item"] = "calendar_item"
     link_id: str
     next_run_at: str | None = None

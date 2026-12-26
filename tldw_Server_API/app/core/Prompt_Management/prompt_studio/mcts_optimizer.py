@@ -10,7 +10,7 @@ import math
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Optional, TypedDict
 
 from loguru import logger
 
@@ -168,11 +168,6 @@ class MCTSOptimizer:
             or scorer_provider_credentials is not None
             or on_scorer_provider_success is not None
         )
-        provider_call_kwargs = (
-            {"provider_credentials": provider_credentials}
-            if provider_credentials is not None
-            else {}
-        )
         scorer_dispatch_state = {"dispatched": False}
         ws_throttle_every = int(params.get("ws_throttle_every") or max(1, int(n_sims // 50) or 1))
         trace_top_k = int(params.get("trace_top_k") or 3)
@@ -200,9 +195,17 @@ class MCTSOptimizer:
 
         # Baseline evaluation
         best_prompt_id = initial_prompt_id
-        baseline_kwargs = dict(provider_call_kwargs)
+        class BaselineOptions(TypedDict, total=False):
+            provider_credentials: ProviderCallCredentials
+            on_provider_success: Callable[[], Awaitable[None]] | None
+            strict_provider_errors: bool
+
+        baseline_kwargs: BaselineOptions = {}
+        if provider_credentials is not None:
+            baseline_kwargs["provider_credentials"] = provider_credentials
         if strict_provider_errors:
-            baseline_kwargs.update(on_provider_success=on_provider_success, strict_provider_errors=True)
+            baseline_kwargs["on_provider_success"] = on_provider_success
+            baseline_kwargs["strict_provider_errors"] = True
         try:
             best_score = await budget.run(
                 self._evaluate_prompt(
@@ -1002,7 +1005,7 @@ class MCTSOptimizer:
                 version_number=next_version,
                 parent_version_id=base_prompt["id"],
             )
-            return candidate["id"]
+            return int(candidate["id"])
 
     async def _evaluate_prompt(
         self,

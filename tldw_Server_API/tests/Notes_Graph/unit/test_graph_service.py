@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import uuid
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -18,7 +19,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.note_graph_projection_store i
     ProjectionStatus,
     WikilinkProjectionEdge,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import InputError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
 from tldw_Server_API.app.core.Notes.wikilinks import parse_wikilinks
 from tldw_Server_API.app.core.Notes_Graph import graph_service as graph_service_module
 from tldw_Server_API.app.core.Notes_Graph.graph_cache import GraphCache
@@ -27,6 +28,7 @@ from tldw_Server_API.app.core.Notes_Graph.graph_service import (
     _decode_cursor,
     _encode_cursor,
 )
+from tldw_Server_API.tests.Notes_Graph.filtered_seed_contract import assert_filtered_graph_seeds
 
 pytestmark = pytest.mark.unit
 
@@ -228,6 +230,20 @@ def test_projection_query_node_limit_is_never_exceeded(
     )
 
     assert max_nodes == 1_000
+
+
+@pytest.mark.parametrize("filter_kind", ["tag", "source"])
+def test_sqlite_filtered_graph_seeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    filter_kind: str,
+) -> None:
+    """Tag and source filters select matching notes before limiting the seed set."""
+    db = CharactersRAGDB(db_path=str(tmp_path / "graph.db"), client_id="935803")
+    try:
+        assert_filtered_graph_seeds(db, monkeypatch, filter_kind)
+    finally:
+        db.close_all_connections()
 
 
 class TestTagFilterSeeds:
