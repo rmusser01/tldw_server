@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from loguru import logger
 
 from tldw_Server_API.app.core.Embeddings.request_types import (
     EmbeddingPolicyError,
     ProviderModelIntent,
 )
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Utils.egress import ConfiguredEndpointScope
 
 DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 OPENAI_EMBEDDING_MODELS = frozenset(
@@ -247,6 +252,28 @@ def _runtime_local_embedding_call_kwargs(
         call_kwargs["base_url_override"] = endpoint.strip()
         call_kwargs["api_key_override"] = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
     return call_kwargs
+
+
+def configured_local_embedding_scope(endpoint: str) -> ConfiguredEndpointScope | None:
+    """Return the ADR-030 egress scope for the operator's own local embedding server, or None.
+
+    Trust comes only from the server's settings, read on every call. ``endpoint`` can fail the exact comparison but
+    never supplies the origin. None leaves the ordinary egress policy in force.
+    """
+    # Imported on use: this module's importers rely on it staying free of config and network dependencies.
+    from tldw_Server_API.app.core.config import settings
+    from tldw_Server_API.app.core.Utils.egress import ConfiguredEndpointScope
+
+    deployment = settings.get("EMBEDDING_CONFIG") or {}
+    configured = deployment.get("embedding_api_url")
+    if _configured_provider(deployment) != "local_api" or not configured or endpoint != configured:
+        return None
+    try:
+        return ConfiguredEndpointScope.from_url(configured)
+    except ValueError:
+        # The URL itself can carry a password.
+        logger.warning("[Embeddings] embedding_api_url is not a plain HTTP(S) URL; the default outbound policy applies")
+        return None
 
 
 def embedding_call_target(

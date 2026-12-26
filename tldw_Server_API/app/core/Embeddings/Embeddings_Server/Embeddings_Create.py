@@ -129,6 +129,7 @@ from tldw_Server_API.app.core.Embeddings.audit_adapter import (
     log_memory_limit_exceeded,
     log_model_evicted,
 )
+from tldw_Server_API.app.core.Embeddings.provider_resolution import configured_local_embedding_scope
 from tldw_Server_API.app.core.Embeddings.vector_validation import (
     validated_embedding_vectors,
     validated_indexed_embedding_data,
@@ -266,6 +267,7 @@ def _get_explicit_local_api_embeddings_batch(
             timeout=60,
             retry=RetryPolicy(attempts=1),
             sensitive_observability=True,
+            configured_endpoint=configured_local_embedding_scope(endpoint),
         )
         status_code = int(getattr(response, "status_code", 0) or 0)
         if status_code >= 400:
@@ -2255,7 +2257,14 @@ def create_embeddings_batch(
                 # The outbound call is already wrapped by exponential backoff and the per-config rate limiter
                 from tldw_Server_API.app.core.http_client import fetch as _fetch
 
-                resp = _fetch(method="POST", url=model_spec.api_url, headers=headers, json=payload, timeout=60)
+                resp = _fetch(
+                    method="POST",
+                    url=model_spec.api_url,
+                    headers=headers,
+                    json=payload,
+                    timeout=60,
+                    configured_endpoint=configured_local_embedding_scope(model_spec.api_url),
+                )
                 if resp.status_code >= 400:
                     resp.raise_for_status()
                 response_data = resp.json()
