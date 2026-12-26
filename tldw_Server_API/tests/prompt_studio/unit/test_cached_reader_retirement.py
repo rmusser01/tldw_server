@@ -183,3 +183,31 @@ def test_reused_worker_keeps_offloaded_read_during_cross_thread_teardown(pool: C
             reader = running.result(timeout=5)
         assert pool.returned == [reader.raw_connection]
         reader.raw_connection.rollback.assert_called_once_with()
+
+
+def test_close_connection_returns_readers_of_ended_threads(pool: CountingPool) -> None:
+    """An ended thread cannot return its reader, so the next close does it."""
+    db = deps._get_or_create_prompt_studio_db("1", "web")
+    with ThreadPoolExecutor(max_workers=1) as live:
+        kept = live.submit(db.get_connection).result(timeout=5)
+        with ThreadPoolExecutor(max_workers=1) as ended:
+            left = ended.submit(db.get_connection).result(timeout=5)
+
+        db.close_connection()
+
+        assert pool.returned == [left.raw_connection]
+        left.raw_connection.rollback.assert_called_once_with()
+        assert live.submit(db.get_connection).result(timeout=5) is kept
+
+
+def test_finished_request_returns_readers_of_ended_threads_beside_active_lease(pool: CountingPool) -> None:
+    """A lease held by another thread cannot pin the read of a worker that has ended."""
+    context = {"user_id": "1", "client_id": "web"}
+    with ThreadPoolExecutor(max_workers=1) as other, ExitStack() as held:
+        db = other.submit(held.enter_context, deps.managed_prompt_studio_db(context)).result(timeout=5)
+        active = other.submit(db.get_connection).result(timeout=5)
+        with deps.managed_prompt_studio_db(context), ThreadPoolExecutor(max_workers=1) as worker:
+            left = worker.submit(db.get_connection).result(timeout=5)
+
+        assert pool.returned == [left.raw_connection]
+        assert other.submit(db.get_connection).result(timeout=5) is active

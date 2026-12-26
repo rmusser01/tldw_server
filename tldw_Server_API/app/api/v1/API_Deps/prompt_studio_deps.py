@@ -126,7 +126,7 @@ def _reader_cleanup(
     db_instance: PromptStudioDatabase,
     thread: threading.Thread | None = None,
 ) -> Callable[[], None] | None:
-    """Detach the finishing thread's reader, or all readers for an idle facade."""
+    """Detach the finishing and ended threads' readers, or all for an idle facade."""
     if getattr(db_instance, "backend_type", None) == BackendType.POSTGRESQL:
         detach = getattr(db_instance, "detach_readers", None)
         if callable(detach):
@@ -241,7 +241,11 @@ def _get_or_create_prompt_studio_db(user_id: str, client_id: str) -> PromptStudi
 
 
 def _finish_db_lease(db_instance: PromptStudioDatabase, thread: threading.Thread) -> None:
-    """Detach this thread's reader, plus offloaded reads when the facade is idle."""
+    """Detach this thread's and ended threads' readers, or all when the facade is idle.
+
+    Nothing is detached while this thread holds another lease, or when a different
+    thread ends the lease beside active ones. The last lease returns those readers.
+    """
     key = id(db_instance)
     with _lease_lock:
         depths = _active_db_leases[key]
