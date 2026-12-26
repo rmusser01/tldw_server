@@ -107,6 +107,26 @@ class JobsQueueStatsRepository:
         FROM ranked WHERE position = 1"""  # nosec B608
         return self._fetch_one(sql, params + params)
 
+    def count_matching_statuses(
+        self, *, job_ids: set[int], statuses: frozenset[str], domain: str, owner_user_id: str | None,
+    ) -> Any:
+        """Count visible active-table jobs in the requested states without loading payloads."""
+        if not job_ids or not statuses:
+            return 0
+        token = "%s" if self._pg else "?"
+        ids = ", ".join([token] * len(job_ids))
+        states = ", ".join([token] * len(statuses))
+        # Only driver placeholders are interpolated. Every filter value is bound.
+        sql = (
+            f"SELECT COUNT(*) AS c FROM jobs WHERE domain = {token} "  # nosec B608
+            f"AND id IN ({ids}) AND status IN ({states})"
+        )
+        params = [domain, *job_ids, *statuses]
+        if owner_user_id is not None:
+            sql += f" AND owner_user_id = {token}"
+            params.append(owner_user_id)
+        return self._fetch_one(sql, params)["c"]
+
     def count_by_status(self, *, domain: str, queue: str, owner_user_id: str | None) -> list[dict[str, Any]]:
         """Count jobs per status.
 

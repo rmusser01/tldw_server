@@ -76,6 +76,9 @@ When a web crawl ends in failure before saving any article, the planned web endp
   - Stream events:
     - `snapshot` event containing current job statuses
     - `job` events containing incremental `event_id`, `job_id`, `event_type`, and `attrs`
+  - An unknown batch returns an empty snapshot followed by `data: [DONE]`. Only a request without a batch filter can follow new events from an empty snapshot.
+  - For a nonempty snapshot, the stream ends with `data: [DONE]` after all tracked jobs reach `completed`, `failed`, `cancelled` or `quarantined` and pending events drain. A missing job row does not count as terminal.
+  - If polling fails, the stream sends a JSON error with `error.code` set to `media_ingest_stream_failed`, then `data: [DONE]`. Reconnect with the last received event ID to resume.
 
 ## Ingestion outcomes
 
