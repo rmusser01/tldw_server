@@ -292,41 +292,18 @@ async def _persist_system_message_if_needed(
     try:
         async with lock:
             try:
-                # Best-effort guard; serialize within a process to avoid duplicates.
-                has_system = await loop.run_in_executor(
-                    None,
-                    db.has_system_message_for_conversation,
-                    conversation_id,
-                )
-            except (CharactersRAGDBError, RuntimeError) as exc:
-                logger.debug(
-                    'System message presence check failed for conv={}: {}',
-                    conversation_id,
-                    exc,
-                )
-                has_system = False
-            if has_system:
-                return None
-            try:
-                conv_created_at = None
-                try:
-                    conv = await loop.run_in_executor(None, db.get_conversation_by_id, conversation_id)
-                    if conv:
-                        conv_created_at = conv.get("created_at")
-                except (CharactersRAGDBError, RuntimeError):
-                    conv_created_at = None
-                system_payload: dict[str, Any] = {"role": "system", "content": system_message.strip()}
-                if conv_created_at:
-                    system_payload["timestamp"] = conv_created_at
+                # The local lock limits contention. Only the database transaction
+                # can decide whether this worker is the first writer.
                 return await save_message_fn(
                     db,
                     conversation_id,
-                    system_payload,
+                    {"role": "system", "content": system_message.strip()},
                     use_transaction=True,
+                    initial_system=True,
                 )
             except (CharactersRAGDBError, InputError, ConflictError, RuntimeError) as exc:
                 logger.warning(
-                    'Failed to persist system message for conv={}: {}',
+                    "Failed to persist system message for conv={}: {}",
                     conversation_id,
                     exc,
                 )
@@ -677,8 +654,11 @@ async def _build_chat_history_context(
             "input_message_id", "input_message_revision", "selection_digest")}
             if state.history_admission is not None else None)
         continue_prefix = state.continuation_runtime.get("history_continue_prefix")
-        async def _completion_save_message_with_continuation(db, cid, payload, use_transaction=False):
-            if payload.get("role") == "system":
+
+        async def _completion_save_message_with_continuation(
+            db, cid, payload, use_transaction=False, *, initial_system=False
+        ):
+            if initial_system or payload.get("role") == "system":
                 return None
             if state.selected_durable:
                 if reference is None:
