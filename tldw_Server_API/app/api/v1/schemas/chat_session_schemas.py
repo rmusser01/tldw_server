@@ -322,6 +322,17 @@ class ChatLinkedResearchRunsListResponse(BaseModel):
     )
 
 
+class CharacterMemoryExtractionSettings(BaseModel):
+    """Per-chat extraction is opt-in and defaults to every ten saved turns."""
+
+    model_config = {"extra": "allow", "strict": True}
+
+    enabled: bool = False
+    intervalMessages: int = Field(default=10, ge=1)
+    provider: str | None = None
+    model: str | None = None
+
+
 class ChatSettingsUpdate(BaseModel):
     """Schema for updating chat settings."""
 

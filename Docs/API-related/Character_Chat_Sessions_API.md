@@ -42,6 +42,7 @@ Notes
 
 - `chatPresetOverrideId` (string|null): Chat-level prompt preset ID used when `presetScope` is `"chat"`.
 - `chatGenerationOverride` (object|null): Canonical per-chat generation override block.
+- `characterMemoryExtraction` (optional object) enables automatic memory extraction for saved replies.
 - `generationOverrides` (object|null): Legacy alias accepted for backward compatibility.
 - `presetScope` (`"chat"` or `"character"`): Controls whether chat preset override or character preset is default.
 
@@ -57,6 +58,14 @@ Compatibility and precedence:
 - Server reads canonical `chatGenerationOverride` first.
 - If missing, server falls back to legacy `generationOverrides`.
 - If both are present, canonical wins.
+
+### Automatic character memory extraction
+
+To extract memories every five saved turns, send `{"settings":{"characterMemoryExtraction":{"enabled":true,"intervalMessages":5}}}`.
+The `enabled` field accepts a JSON boolean and defaults to `false`. The interval must be a positive integer and defaults to 10.
+Optional `provider` and `model` values are strings or null. Invalid options return HTTP 422 without changing the chat.
+If a stored configuration is malformed, the server skips extraction and omits those options from the public settings.
+A subsequent settings update can replace them with a valid configuration.
 
 ## Examples
 
