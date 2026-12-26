@@ -408,6 +408,37 @@ describe("public article capture through actual scoped direct transport", () => 
     await expect(pending).rejects.toMatchObject({ name: "AbortError" })
   })
 
+  const source = {
+    id: `web-clipper:${clipId}`,
+    media_id: 71,
+    title: "Article",
+    source_type: "article"
+  }
+
+  it("creates a workspace source with the captured owner and payload", async () => {
+    await new TldwApiClient().addWorkspaceSource("ws", source, options())
+    expect(boundary.fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = boundary.fetch.mock.calls[0]
+    expect(String(url)).toBe("https://clips.example/api/v1/workspaces/ws/sources")
+    expect(init.method).toBe("POST")
+    expect(JSON.parse(init.body)).toEqual(source)
+    const headers = new Headers(init.headers)
+    expect(headers.get("X-TLDW-Expected-User-ID")).toBe("7")
+    expect(headers.get("Authorization")).toBe(`Bearer ${config().accessToken}`)
+    expect(boundary.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it("rejects a workspace source write after an owner change", async () => {
+    boundary.get.mockImplementation(async (key: string) =>
+      key === "tldwConfig" ? config(8) : null
+    )
+    await expect(
+      new TldwApiClient().addWorkspaceSource("ws", source, options())
+    ).rejects.toMatchObject({ status: 412 })
+    expect(boundary.fetch).not.toHaveBeenCalled()
+    expect(boundary.sendMessage).not.toHaveBeenCalled()
+  })
+
   it.each([
     ["/api/v1/media/71/versions", { content: "Edited capture", prompt: "", analysis_content: "" }],
     [
