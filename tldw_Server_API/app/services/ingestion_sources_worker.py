@@ -487,7 +487,7 @@ async def _apply_snapshot_changes(
         unchanged_path = item["relative_path"]
         if not unchanged_path or not item.get("git_blob"):
             continue
-        row = all_rows_map[unchanged_path]
+        row = all_rows[unchanged_path]
         binding = row["binding"]
         if binding.get("sync_status") == "sync_managed" and binding.get("note_id"):
             await update_source_item_state(
