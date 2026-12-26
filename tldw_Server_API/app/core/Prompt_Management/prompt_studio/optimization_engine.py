@@ -960,7 +960,7 @@ class OptimizationEngine:
                     test_case_ids=test_case_ids,
                     model_config=model_config,
                     max_iterations=optimization["max_iterations"],
-                    target_metric=MetricType(config.get("target_metric", "accuracy")),
+                    target_metric=MetricType.from_config(config.get("target_metric", "accuracy")),
                     provider_credentials=provider_credentials,
                     on_provider_success=on_provider_success,
                 )
@@ -1010,7 +1010,7 @@ class OptimizationEngine:
                     model_config=model_config,
                     # Treat max_iterations as fallback simulations; allow override via strategy_params
                     max_iterations=optimization.get("max_iterations", 20),
-                    target_metric=MetricType(config.get("target_metric", "accuracy")),
+                    target_metric=MetricType.from_config(config.get("target_metric", "accuracy")),
                     strategy_params=config.get("strategy_params", {}),
                     provider_credentials=provider_credentials,
                     on_provider_success=on_provider_success,
