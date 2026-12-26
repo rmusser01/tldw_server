@@ -325,6 +325,7 @@ shards:
       - tldw_Server_API/tests/Admin/test_admin_ops_reports.py
       - tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
       - tldw_Server_API/tests/Admin/test_admin_orgs_*.py
+      - tldw_Server_API/tests/Admin/test_admin_report_transactions.py
   admin-profiles-rate-registration:
     paths:
       - tldw_Server_API/tests/Admin/test_admin_profiles_*.py
