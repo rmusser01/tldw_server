@@ -170,7 +170,6 @@ from tldw_Server_API.app.core.Workspaces.runtime_bindings import (
     WORKSPACE_RUNTIME_BINDING_KINDS,
     WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS,
     record_runtime_binding_activity_event,
-    runtime_binding_payload_changed,
     runtime_binding_response_payload,
 )
 from tldw_Server_API.app.core.Workspaces.sandbox_root_provisioning import (
@@ -413,7 +412,15 @@ def _operation_to_response(operation: dict[str, Any]) -> WorkspaceOperationRespo
 
 
 def _runtime_binding_to_response(binding: dict[str, Any]) -> WorkspaceRuntimeBindingDescriptorResponse:
-    return WorkspaceRuntimeBindingDescriptorResponse(**runtime_binding_response_payload(binding))
+    payload = runtime_binding_response_payload(binding)
+    # PostgreSQL returns the UTC timestamps as naive datetimes. SQLite returns ISO strings.
+    for field in ("created_at", "updated_at"):
+        value = payload.get(field)
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            payload[field] = value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return WorkspaceRuntimeBindingDescriptorResponse(**payload)
 
 
 def _root_path_hint(root: dict[str, Any]) -> str | None:
@@ -872,19 +879,12 @@ def _upsert_workspace_runtime_binding_sync(
     workspace = _require_workspace(db, workspace_id)
     if bool(workspace.get("archived", False)):
         raise _workspace_runtime_binding_archived_conflict(workspace_id)
-    payload = body.persistence_payload()
-    before = db.workspace_store.get_workspace_runtime_binding(
+    binding, changed = db.workspace_store.upsert_validated_workspace_runtime_binding(
         workspace_id,
-        str(payload.get("binding_id") or ""),
-        include_deleted=True,
-    )
-    should_record_activity = runtime_binding_payload_changed(before, payload)
-    binding = db.workspace_store.upsert_workspace_runtime_binding(
-        workspace_id,
-        payload,
+        body.validated_descriptor,
         user_id=user_id,
     )
-    if should_record_activity:
+    if changed:
         record_runtime_binding_activity_event(
             db,
             workspace_id,

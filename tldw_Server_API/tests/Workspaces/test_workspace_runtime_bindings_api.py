@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from itertools import count
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
@@ -18,11 +22,18 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
+from tldw_Server_API.app.core.Workspaces import runtime_bindings
+
+_BACKENDS = ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)]
+_URL = "/api/v1/workspaces/ws-runtime/runtime-bindings"
 
 
 @pytest.fixture
-def db(tmp_path: Path) -> Iterator[CharactersRAGDB]:
+def db(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[CharactersRAGDB]:
+    if getattr(request, "param", "sqlite") == "postgres":
+        yield request.getfixturevalue("postgres_db")
+        return
     database = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
     try:
         yield database
@@ -195,6 +206,131 @@ def test_workspace_runtime_binding_api_rejects_client_redaction_report(
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("db", _BACKENDS, indirect=True)
+def test_unchanged_post_normalizes_once_and_reads_one_prior_row(
+    workspace_client: TestClient, db: CharactersRAGDB
+) -> None:
+    """An active retry is read-only and must preserve the initial redaction report."""
+    store = db.workspace_store
+    store.upsert_workspace("ws-runtime", "Runtime Workspace")
+    payload = _descriptor_payload()
+    initial = workspace_client.post(_URL, json=payload)
+    assert initial.status_code == 201
+    with (
+        patch.object(
+            runtime_bindings,
+            "normalize_runtime_binding_payload",
+            wraps=runtime_bindings.normalize_runtime_binding_payload,
+        ) as normalize,
+        patch.object(
+            runtime_bindings,
+            "normalize_runtime_binding_json_object",
+            wraps=runtime_bindings.normalize_runtime_binding_json_object,
+        ) as normalize_json,
+        patch.object(store, "get_workspace_runtime_binding", wraps=store.get_workspace_runtime_binding) as outside,
+        patch.object(
+            store, "_get_workspace_runtime_binding_with_conn", wraps=store._get_workspace_runtime_binding_with_conn
+        ) as inside,
+    ):
+        repeated = workspace_client.post(_URL, json=payload)
+    assert repeated.status_code == 201
+    assert repeated.json() == initial.json()
+    assert len(store.list_workspace_activity_events("ws-runtime")) == 1
+    fields = [call.kwargs["field_name"] for call in normalize_json.call_args_list]
+    assert normalize.call_count == 1
+    assert outside.call_count + inside.call_count == 1
+    assert fields.count("redaction_report") == 1
+    assert fields.count("metadata") <= 2
+
+
+@pytest.mark.parametrize("db", _BACKENDS, indirect=True)
+@pytest.mark.parametrize("prior", ["absent", "active", "archived"])
+def test_concurrent_equivalent_posts_emit_one_transition(
+    workspace_client: TestClient,
+    db: CharactersRAGDB,
+    prior: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Start two storage transactions together after any endpoint reads have finished."""
+    store = db.workspace_store
+    store.upsert_workspace("ws-runtime", "Runtime Workspace")
+    if prior != "absent":
+        store.upsert_workspace_runtime_binding("ws-runtime", _descriptor_payload())
+    if prior == "archived":
+        store.archive_workspace_runtime_binding("ws-runtime", "acp-session-1")
+    expected_version = {"absent": 1, "active": 2, "archived": 3}[prior]
+    ready = Barrier(2, timeout=15)
+    calls = count()
+    transaction = db.transaction
+
+    def start_together(*args: Any, **kwargs: Any) -> Any:
+        # Activity writes use their own later transactions.
+        if next(calls) < 2:
+            ready.wait()
+        return transaction(*args, **kwargs)
+
+    def post(status: str) -> tuple[int, dict[str, Any]]:
+        with TestClient(workspace_client.app) as client:
+            response = client.post(_URL, json=_descriptor_payload(status=status))
+            return response.status_code, response.json()
+
+    monkeypatch.setattr(db, "transaction", start_together)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(post, ["inspect_only", "inspect-only"]))
+
+    assert [status for status, _ in results] == [201, 201]
+    assert [body["version"] for _, body in results] == [expected_version] * 2
+    assert results[0][1] == results[1][1]
+    events = store.list_workspace_activity_events("ws-runtime")
+    assert [event["event_type"] for event in events] == ["runtime_binding.upserted"]
+    assert events[0]["metadata"]["status"] == "inspect-only"
+
+
+@pytest.mark.parametrize("db", _BACKENDS, indirect=True)
+def test_direct_storage_validates_raw_input_and_derives_redaction(db: CharactersRAGDB) -> None:
+    """Supplying serialized fields cannot bypass raw validation or author a report."""
+    store = db.workspace_store
+    store.upsert_workspace("ws-runtime", "Runtime Workspace")
+    forged = {"redacted": False, "redacted_fields": [], "rejected_fields": []}
+    payload = _descriptor_payload(redaction_report=forged, redaction_report_json="{}", metadata_json="{}")
+    with pytest.raises(InputError):
+        store.upsert_workspace_runtime_binding("ws-runtime", {**payload, "metadata": {"api_key": "invalid"}})
+    with pytest.raises(InputError):
+        store.upsert_workspace_runtime_binding("ws-runtime", {**payload, "status": "archived"})
+    with pytest.raises(InputError, match="exceeds"):
+        oversized = {"absolute_root": "/" + "x" * 16384 + "/project"}
+        store.upsert_workspace_runtime_binding("ws-runtime", {**payload, "metadata": oversized})
+    saved = store.upsert_workspace_runtime_binding("ws-runtime", payload)
+    assert saved["version"] == 1
+    assert saved["metadata"]["absolute_root"] == "agent-workspace"
+    assert saved["redaction_report"]["redacted_fields"] == ["metadata.absolute_root", "path_hint"]
+    assert "/Users/" not in repr(saved)
+    assert store.upsert_workspace_runtime_binding("ws-runtime", payload) == saved
+
+
+def test_mutating_request_fields_cannot_replace_validated_redactions(db: CharactersRAGDB) -> None:
+    """A trusted snapshot must be independent from mutable Pydantic fields and dictionaries."""
+    from tldw_Server_API.app.api.v1.schemas.workspace_schemas import WorkspaceRuntimeBindingDescriptorUpsertRequest
+
+    store = db.workspace_store
+    store.upsert_workspace("ws-runtime", "Runtime Workspace")
+    request = WorkspaceRuntimeBindingDescriptorUpsertRequest(**_descriptor_payload())
+    exposed = request.normalized_payload()
+    exposed["redaction_report"]["redacted_fields"].clear()
+    request.metadata["absolute_root"] = "/private/changed"
+    request.path_hint = "/private/changed"
+    assert request.normalized_payload()["redaction_report"]["redacted_fields"] == [
+        "metadata.absolute_root",
+        "path_hint",
+    ]
+    saved = workspaces_endpoint._upsert_workspace_runtime_binding_sync(db, "ws-runtime", request, "1")
+    assert saved["metadata"]["absolute_root"] == "agent-workspace"
+    assert saved["path_hint"] == "agent-workspace"
+    assert saved["redaction_report"]["redacted_fields"] == ["metadata.absolute_root", "path_hint"]
+    with pytest.raises(InputError):
+        store.upsert_validated_workspace_runtime_binding("ws-runtime", exposed)
 
 
 def test_workspace_runtime_binding_api_rejects_archived_status_on_upsert(
