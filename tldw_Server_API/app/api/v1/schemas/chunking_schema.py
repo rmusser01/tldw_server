@@ -145,7 +145,9 @@ class ChunkingOptionsRequest(BaseModel):
     def check_overlap_less_than_max_size(self) -> 'ChunkingOptionsRequest':
         max_size, overlap = self.max_size, self.overlap
         current_method = self.method or DEFAULT_CHUNK_OPTIONS_FROM_LIB.get('method')
-        if max_size is not None and overlap is not None:
+        # A named template supplies missing values. Validate the resolved pair before dispatch.
+        complete_pair = not self.template_name or {"max_size", "overlap"} <= self.model_fields_set
+        if complete_pair and max_size is not None and overlap is not None:
             if current_method in ['words', 'sentences', 'tokens', 'paragraphs', 'propositions', 'json_list']:
                 if overlap >= max_size:
                     raise ValueError(f"Overlap ({overlap}) must be less than max_size ({max_size}) for method '{current_method}'.")

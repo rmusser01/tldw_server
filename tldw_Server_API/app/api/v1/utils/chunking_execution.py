@@ -14,6 +14,7 @@ import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _
 import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
 from tldw_Server_API.app.api.v1.schemas.chunking_schema import LLMOptionsForChunkerInternalSteps
+from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import resolve_stored_template
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     DaemonCapacityError,
     await_bounded_sync_call,
@@ -173,63 +174,33 @@ def uses_chunking_provider(options: dict[str, Any]) -> bool:
 
 
 def prepare_saved_template(
-    record: dict[str, Any],
-    definition: dict[str, Any],
-    overrides: dict[str, Any],
+    record: dict[str, Any], overrides: dict[str, Any]
 ) -> tuple[Any, dict[str, Any]]:
-    """Resolve the effective options once for both provider admission and execution."""
-    from tldw_Server_API.app.core.Chunking.templates import ChunkingTemplate, TemplateStage
-
-    operation = definition["chunking"]
-    options: dict[str, Any] = {}
-    step_options = {}
-    for layer in (operation.get("config") or {}, operation.get("params") or {}):
-        options.update(layer)
-        if "engine" in layer or "proposition_engine" in layer:
-            options["proposition_engine"] = layer.get("engine", layer.get("proposition_engine"))
-        saved_steps = layer.get("llm_options_for_internal_steps")
-        if saved_steps is not None:
-            if not isinstance(saved_steps, dict):
-                raise HTTPException(status_code=422, detail="Invalid chunking LLM step options.")
-            step_options.update(saved_steps)
-    for key in ("max_size", "overlap", "language"):
-        if key in operation:
-            options[key] = operation[key]
-    options["method"] = operation["method"]
-    options.update(overrides)
-    if "engine" in overrides or "proposition_engine" in overrides:
-        options["proposition_engine"] = overrides.get("engine", overrides.get("proposition_engine"))
+    """Merge saved provider settings with only validated client suggestions on both routes."""
+    template, options = resolve_stored_template(record, overrides)
+    operation = next(stage.operations[0] for stage in template.stages if stage.name == "chunk")
+    step_options: dict[str, object] = {}
+    for layer in (operation.get("config") or {}, operation.get("params") or {}, operation, overrides):
+        engine = layer.get("proposition_engine")
+        if engine is None:
+            engine = layer.get("engine")
+        if engine is not None:
+            options["proposition_engine"] = engine
+        steps = layer.get("llm_options_for_internal_steps")
+        if steps is None:
+            continue
+        if not isinstance(steps, dict):
+            raise HTTPException(status_code=422, detail="Invalid chunking LLM step options.")
+        if layer is overrides:
+            try:
+                suggestions = LLMOptionsForChunkerInternalSteps.model_validate(steps)
+            except ValueError:
+                raise HTTPException(status_code=422, detail="Invalid chunking LLM step options.") from None
+            steps = suggestions.model_dump(exclude_unset=True)
+        step_options.update(steps)
     options.pop("engine", None)
-    if "llm_options_for_internal_steps" in overrides:
-        # Apply accepts arbitrary strategy options, but only public LLM suggestions.
-        requested = overrides["llm_options_for_internal_steps"] or {}
-        try:
-            suggestions = LLMOptionsForChunkerInternalSteps.model_validate(requested)
-        except ValueError:
-            raise HTTPException(status_code=422, detail="Invalid chunking LLM step options.") from None
-        step_options.update(suggestions.model_dump(exclude_unset=True))
     if "llm_options_for_internal_steps" in options:
         options["llm_options_for_internal_steps"] = step_options
-    chunk_stage = {
-        **operation,
-        **{k: options[k] for k in ("method", "max_size", "overlap") if k in options},
-        "params": options,
-        "config": options,
-    }
-    stages = []
-    if "preprocessing" in definition:
-        stages.append(TemplateStage(name="preprocess", operations=definition["preprocessing"]))
-    stages.append(TemplateStage(name="chunk", operations=[chunk_stage]))
-    if "postprocessing" in definition:
-        stages.append(TemplateStage(name="postprocess", operations=definition["postprocessing"]))
-    template = ChunkingTemplate(
-        name=record["name"],
-        description=record["description"] or "",
-        base_method=options["method"],
-        stages=stages,
-        default_options=options,
-        metadata={"tags": record["tags"]},
-    )
     return template, options
 
 
