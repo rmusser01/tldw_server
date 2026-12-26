@@ -333,6 +333,107 @@ def _build_ephemeral_cache_key(
     return hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
 
 
+def _append_vlm_late_chunk_docs(docs: list[Document], cfg: AgenticConfig) -> None:
+    """Append VLM-detected table/figure hint documents to ``docs`` in place."""
+    try:
+        try:
+            from tldw_Server_API.app.core.Ingestion_Media_Processing.VLM.registry import (
+                get_backend as _get_vlm_backend,
+            )
+        except ImportError:
+            def _get_vlm_backend(name=None):
+                return None
+        backend = _get_vlm_backend(cfg.agentic_vlm_backend if cfg.agentic_vlm_backend not in (None, "auto") else None)
+        if backend is not None:
+            # Select top-k docs with local PDF path
+            sel = []
+            for d in docs:
+                md = d.metadata or {}
+                url = md.get("url") or md.get("pdf_path") or md.get("file_path")
+                if not url:
+                    continue
+                try:
+                    from pathlib import Path
+                    p = Path(str(url))
+                    if p.exists() and p.suffix.lower() == ".pdf":
+                        sel.append((d, str(p)))
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    continue
+            sel = sel[: max(1, int(cfg.agentic_vlm_late_chunk_top_k_docs or 1))]
+            added: list[Document] = []
+            for (doc0, pdf_path) in sel:
+                detections = []
+                # Prefer doc-level processing
+                if hasattr(backend, "process_pdf"):
+                    res = backend.process_pdf(pdf_path, max_pages=cfg.agentic_vlm_max_pages)
+                    by_page: list[dict[str, Any]] = []
+                    if isinstance(getattr(res, "extra", None), dict):
+                        by_page = res.extra.get("by_page") or []
+                    for entry in by_page:
+                        page_no = entry.get("page")
+                        for d in (entry.get("detections") or []):
+                            label = str(d.get("label"))
+                            if cfg.agentic_vlm_detect_tables_only and label.lower() != "table":
+                                continue
+                            detections.append({
+                                "label": label,
+                                "score": float(d.get("score", 0.0)),
+                                "bbox": d.get("bbox") or [0.0, 0.0, 0.0, 0.0],
+                                "page": page_no,
+                            })
+                else:
+                    # Per-page fallback via pymupdf
+                    try:
+                        import pymupdf
+                        with pymupdf.open(pdf_path) as _doc:
+                            total = len(_doc)
+                            maxp = min(cfg.agentic_vlm_max_pages or total, total)
+                            for i, page in enumerate(_doc, start=1):
+                                if i > maxp:
+                                    break
+                                pix = page.get_pixmap(matrix=pymupdf.Matrix(2.0, 2.0), alpha=False)
+                                img_bytes = pix.tobytes("png")
+                                res = backend.process_image(img_bytes, context={"page": i, "pdf_path": pdf_path})
+                                for det in (getattr(res, "detections", []) or []):
+                                    label = str(getattr(det, "label", ""))
+                                    if cfg.agentic_vlm_detect_tables_only and label.lower() != "table":
+                                        continue
+                                    detections.append({
+                                        "label": label,
+                                        "score": float(getattr(det, "score", 0.0)),
+                                        "bbox": list(getattr(det, "bbox", [0.0, 0.0, 0.0, 0.0])),
+                                        "page": i,
+                                    })
+                    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+                        pass
+                for idx, dct in enumerate(detections[:100]):
+                    label_val = dct.get("label")
+                    label = str(label_val) if label_val is not None else "vlm"
+                    score = _coerce_float(dct.get("score", 0.0))
+                    bbox = dct.get("bbox") or [0.0, 0.0, 0.0, 0.0]
+                    page_no = dct.get("page")
+                    chunk_text = f"Detected {label} ({score:.2f}) on page {page_no} at {bbox}"
+                    added.append(
+                        Document(
+                            id=f"vlm:{doc0.id}:{idx}",
+                            content=chunk_text,
+                            source=doc0.source,
+                            metadata={
+                                **(doc0.metadata or {}),
+                                "chunk_type": ("table" if str(label).lower() == "table" else "vlm"),
+                                "page": page_no,
+                                "bbox": bbox,
+                                "derived_from": doc0.id,
+                            },
+                            score=float(getattr(doc0, "score", 0.0)),
+                        )
+                    )
+            if added:
+                docs.extend(added)
+    except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError, TimeoutError):
+        logger.debug("Agentic VLM late chunking skipped")
+
+
 # Compatibility re-exports for callers and tests that still import the old names
 # from agentic_chunker.py while execution now lives in agentic_execution.py.
 
@@ -525,103 +626,7 @@ async def agentic_rag_pipeline(
 
     # Optional: VLM late chunking to add table/figure hints for PDFs
     if cfg.agentic_enable_vlm_late_chunking and docs:
-        try:
-            try:
-                from tldw_Server_API.app.core.Ingestion_Media_Processing.VLM.registry import (
-                    get_backend as _get_vlm_backend,
-                )
-            except ImportError:
-                def _get_vlm_backend(name=None):
-                    return None
-            backend = _get_vlm_backend(cfg.agentic_vlm_backend if cfg.agentic_vlm_backend not in (None, "auto") else None)
-            if backend is not None:
-                # Select top-k docs with local PDF path
-                sel = []
-                for d in docs:
-                    md = d.metadata or {}
-                    url = md.get("url") or md.get("pdf_path") or md.get("file_path")
-                    if not url:
-                        continue
-                    try:
-                        from pathlib import Path
-                        p = Path(str(url))
-                        if p.exists() and p.suffix.lower() == ".pdf":
-                            sel.append((d, str(p)))
-                    except (OSError, RuntimeError, TypeError, ValueError):
-                        continue
-                sel = sel[: max(1, int(cfg.agentic_vlm_late_chunk_top_k_docs or 1))]
-                added: list[Document] = []
-                for (doc0, pdf_path) in sel:
-                    detections = []
-                    # Prefer doc-level processing
-                    if hasattr(backend, "process_pdf"):
-                        res = backend.process_pdf(pdf_path, max_pages=cfg.agentic_vlm_max_pages)
-                        by_page: list[dict[str, Any]] = []
-                        if isinstance(getattr(res, "extra", None), dict):
-                            by_page = res.extra.get("by_page") or []
-                        for entry in by_page:
-                            page_no = entry.get("page")
-                            for d in (entry.get("detections") or []):
-                                label = str(d.get("label"))
-                                if cfg.agentic_vlm_detect_tables_only and label.lower() != "table":
-                                    continue
-                                detections.append({
-                                    "label": label,
-                                    "score": float(d.get("score", 0.0)),
-                                    "bbox": d.get("bbox") or [0.0, 0.0, 0.0, 0.0],
-                                    "page": page_no,
-                                })
-                    else:
-                        # Per-page fallback via pymupdf
-                        try:
-                            import pymupdf
-                            with pymupdf.open(pdf_path) as _doc:
-                                total = len(_doc)
-                                maxp = min(cfg.agentic_vlm_max_pages or total, total)
-                                for i, page in enumerate(_doc, start=1):
-                                    if i > maxp:
-                                        break
-                                    pix = page.get_pixmap(matrix=pymupdf.Matrix(2.0, 2.0), alpha=False)
-                                    img_bytes = pix.tobytes("png")
-                                    res = backend.process_image(img_bytes, context={"page": i, "pdf_path": pdf_path})
-                                    for det in (getattr(res, "detections", []) or []):
-                                        label = str(getattr(det, "label", ""))
-                                        if cfg.agentic_vlm_detect_tables_only and label.lower() != "table":
-                                            continue
-                                        detections.append({
-                                            "label": label,
-                                            "score": float(getattr(det, "score", 0.0)),
-                                            "bbox": list(getattr(det, "bbox", [0.0, 0.0, 0.0, 0.0])),
-                                            "page": i,
-                                        })
-                        except (ImportError, OSError, RuntimeError, TypeError, ValueError):
-                            pass
-                    for idx, dct in enumerate(detections[:100]):
-                        label_val = dct.get("label")
-                        label = str(label_val) if label_val is not None else "vlm"
-                        score = _coerce_float(dct.get("score", 0.0))
-                        bbox = dct.get("bbox") or [0.0, 0.0, 0.0, 0.0]
-                        page_no = dct.get("page")
-                        chunk_text = f"Detected {label} ({score:.2f}) on page {page_no} at {bbox}"
-                        added.append(
-                            Document(
-                                id=f"vlm:{doc0.id}:{idx}",
-                                content=chunk_text,
-                                source=doc0.source,
-                                metadata={
-                                    **(doc0.metadata or {}),
-                                    "chunk_type": ("table" if str(label).lower() == "table" else "vlm"),
-                                    "page": page_no,
-                                    "bbox": bbox,
-                                    "derived_from": doc0.id,
-                                },
-                                score=float(getattr(doc0, "score", 0.0)),
-                            )
-                        )
-                if added:
-                    docs.extend(added)
-        except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError, TimeoutError):
-            logger.debug("Agentic VLM late chunking skipped")
+        _append_vlm_late_chunk_docs(docs, cfg)
 
     # 3) Cache key
     agentic_embedding_metadata: dict[str, Any] = {}
@@ -1171,7 +1176,7 @@ async def agentic_rag_pipeline(
             entries: list[dict[str, Any]] = []
             for sent in sents:
                 st, en = _find_off(chunk, sent)
-                entry = {"text": sent, "citations": []}
+                entry: dict[str, Any] = {"text": sent, "citations": []}
                 if en > st:
                     entry["citations"].append({
                         "doc_id": synthetic.id,

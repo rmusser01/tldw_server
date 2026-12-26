@@ -25,7 +25,7 @@
     "reason": "TASK-15477 / PR3437: keep dev's extracted provider dispatch and terminate both WebSocket owners on moderation execution failure before handing off the transcript."
   },
   "tldw_Server_API.app.api.v1.endpoints.audio.audio_streaming:websocket_transcribe": {
-    "lines": 680,
+    "lines": 643,
     "params": 2,
     "reason": null
   },
@@ -35,7 +35,7 @@
     "reason": null
   },
   "tldw_Server_API.app.api.v1.endpoints.audio.audio_transcriptions:create_transcription": {
-    "lines": 944,
+    "lines": 926,
     "params": 20,
     "reason": "TASK-15477 / PR3437: atomically await independent transcript/segment moderation and return a sanitized 503 on execution failure before response/persistence. Exact security integration size."
   },
@@ -270,7 +270,7 @@
     "reason": "moved from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema (TASK-15721.1268)"
   },
   "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase._create_schema_tables": {
-    "lines": 1214,
+    "lines": 904,
     "params": 1,
     "reason": "moved from tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema (TASK-15721.1345)"
   },
@@ -410,7 +410,7 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Evaluations.eval_runner:EvaluationRunner._execute_rag_pipeline_run": {
-    "lines": 450,
+    "lines": 423,
     "params": 6,
     "reason": null
   },
@@ -625,7 +625,7 @@
     "reason": "moved from tldw_Server_API.app.core.AuthNZ.byok_runtime:resolve_byok_credentials (TASK-13950.17); TASK-2294.3.2 adds explicit authoritative_scope and fail-closed validation without changing the 12 legacy parameters; retain the security checks rather than hiding typed authority in kwargs."
   },
   "tldw_Server_API.app.core.RAG.rag_service.agentic_chunker:agentic_rag_pipeline": {
-    "lines": 847,
+    "lines": 751,
     "params": 39,
     "reason": "user_id binds retrieval to the owning principal (TASK-15721.2556, security)"
   },
