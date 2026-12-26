@@ -229,6 +229,7 @@ export interface NotesEditorPaneProps {
   // TOC
   shouldShowToc: boolean
   tocEntries: NotesTocEntry[]
+  editorCursorIndex: number | null
 
   // Preview
   previewContent: string
@@ -459,6 +460,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   undoAssist,
   shouldShowToc,
   tocEntries,
+  editorCursorIndex,
   previewContent,
   usesLargePreviewGuardrails,
   largePreviewReady,
@@ -609,6 +611,13 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   }
 
   const { t } = useTranslation(['option', 'common'])
+  let currentHeading: NotesTocEntry | undefined
+  if (shouldShowToc && editorMode !== 'preview' && editorInputMode === 'markdown' && editorCursorIndex != null) {
+    for (const heading of tocEntries) {
+      if (heading.offset > editorCursorIndex) break
+      currentHeading = heading
+    }
+  }
   const [conflictDiffOpen, setConflictDiffOpen] = React.useState(false)
   // Closed until the note has tasks or links; once the user opens or closes it, that choice sticks (R2-WRI-04).
   // ponytail: attached files don't open it, their count lives in NotesAttachmentsPanel; lift it if owners ask.
@@ -2019,10 +2028,14 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   storageKey="toc"
                   testId="notes-toc-panel"
                 >
-                  <div className="mt-2 max-h-48 overflow-auto space-y-1">
+                  <div
+                    className="mt-2 max-h-48 overflow-auto space-y-1 [overflow-wrap:anywhere] [&>button]:text-caption
+                      [&>[aria-current]]:bg-primary/10 [&>[aria-current]]:font-semibold [&>[aria-current]]:text-primary"
+                  >
                     {tocEntries.map((entry) => (
                       <button
                         key={`toc-${entry.id}-${entry.offset}`}
+                        aria-current={entry === currentHeading ? 'location' : undefined}
                         type="button"
                         className="block w-full rounded px-2 py-1 text-left text-xs text-text hover:bg-elevated"
                         style={{ paddingLeft: `${8 + (entry.level - 1) * 12}px` }}
