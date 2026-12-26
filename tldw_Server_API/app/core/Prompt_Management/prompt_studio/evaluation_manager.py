@@ -57,7 +57,7 @@ class EvaluationManager:
         provider_credentials: ProviderCallCredentials | None = None,
         timeout: Optional[float] = None,
         budget: OptimizationTokenBudget | None = None,
-    ) -> str:
+    ) -> Any:
         if is_test_mode() or os.getenv("PYTEST_CURRENT_TEST") is not None:
             # Avoid external calls in test mode; return a deterministic placeholder.
             for msg in messages_payload or []:
@@ -109,7 +109,11 @@ class EvaluationManager:
         if provider_credentials is not None:
             request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
         response = call_prompt_studio_llm(provider_name, request, timeout=timeout, budget=budget)
-        return TestRunner._extract_response_text(response)
+        # Keep the adapter's error boundary, but let TestRunner read usage alongside the text.
+        error = TestRunner._provider_response_error(response)
+        if error is not None:
+            raise error from None
+        return response
 
     async def run_evaluation_with_existing_record(
         self,
@@ -183,7 +187,7 @@ class EvaluationManager:
             provider_credentials: ProviderCallCredentials | None = None,
             timeout_seconds: Optional[float] = None,
             budget: OptimizationTokenBudget | None = None,
-        ) -> str:
+        ) -> Any:
             payload = list(messages_payload or [])
             if system_message:
                 payload = [{"role": "system", "content": system_message}] + payload
@@ -196,6 +200,8 @@ class EvaluationManager:
                 "api_key": api_key_override,
                 "app_config": app_config,
             }
+            if budget is not None:
+                adapter_kwargs["budget"] = budget
             if credentials_resolved:
                 adapter_kwargs["credentials_resolved"] = True
             if provider_credentials is not None:
@@ -252,6 +258,7 @@ class EvaluationManager:
                         "inputs": run_result.get("inputs") or test_case.get("inputs") or {},
                         "expected": run_result.get("expected") or test_case.get("expected_outputs") or {},
                         "actual": run_result.get("actual") or {},
+                        "tokens_used": run_result.get("tokens_used"),
                         "score": score,
                         "passed": passed,
                         **({"sample_error": True} if sample_error else {}),
