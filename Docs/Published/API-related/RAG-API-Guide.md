@@ -69,6 +69,12 @@ place so an operator can restore it from a backup. Each user keeps the most
 recent 200 events with up to 50 chunk IDs and 50 impression IDs per event.
 Aggregate counts and document preferences outlive that window.
 
+Events are always saved for the signed-in user, and `apply_feedback_boost` always
+reads the signed-in user's feedback. A `user_id` in the event, or a
+`feedback_user_id` in a search or batch request, is accepted and ignored. A
+resumed batch uses the feedback of the user who started it, or of the
+administrator who resumes it when an older checkpoint records no owner.
+
 ## Core Request Options
 
 `POST /search` accepts `UnifiedRAGRequest`.

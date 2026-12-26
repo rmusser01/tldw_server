@@ -231,7 +231,6 @@ export type RagSettings = {
   subquery_doc_budget: number | null
   subquery_max_concurrency: number
   collect_feedback: boolean
-  feedback_user_id: string
   apply_feedback_boost: boolean
   enable_monitoring: boolean
   enable_analytics: boolean
@@ -452,7 +451,6 @@ export const DEFAULT_RAG_SETTINGS: RagSettings = {
   subquery_doc_budget: null,
   subquery_max_concurrency: 3,
   collect_feedback: false,
-  feedback_user_id: "",
   apply_feedback_boost: false,
   enable_monitoring: false,
   enable_analytics: false,

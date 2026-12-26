@@ -215,6 +215,7 @@ def resolve_rag_request(
 
     Precedence for profile defaults is explicit request fields over profile values.
     User IDs are normalized to avoid legacy single-user alias path issues.
+    With a ``current_user``, a ``feedback_user_id`` in the request is ignored.
     """
 
     payload = model_dump_compat(request)
@@ -271,14 +272,16 @@ def resolve_rag_request(
             single_user_id_resolver=single_user_id_resolver,
         )
 
-    if payload.get("feedback_user_id") is not None:
+    # Feedback is personal data, so a signed-in user reads only their own (TASK-18020).
+    requested_feedback_user_id = payload.get("feedback_user_id") if current_user is None else None
+    if current_user is None and requested_feedback_user_id is None:
+        resolved_feedback_user_id = resolved_storage_user_id
+    else:
         resolved_feedback_user_id = _resolve_implicit_feedback_user_id(
-            payload.get("feedback_user_id"),
+            requested_feedback_user_id,
             current_user,
             single_user_id_resolver=single_user_id_resolver,
         )
-    else:
-        resolved_feedback_user_id = resolved_storage_user_id
 
     payload["user_id"] = resolved_storage_user_id
     payload["feedback_user_id"] = resolved_feedback_user_id

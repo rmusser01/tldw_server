@@ -688,35 +688,8 @@ def _checkpoint_error_codes(
     return codes
 
 
-def _resolve_implicit_feedback_user_id(
-    request_user_id: Optional[str],
-    current_user: Optional[User],
-) -> Optional[str]:
-    """
-    Resolve a stable user identifier for implicit-feedback personalization state.
-
-    Prefer explicit request user_id when provided, but normalize legacy
-    ``single_user`` aliases to a numeric user id to avoid filesystem-path
-    validation failures.
-    """
-    raw_request = str(request_user_id).strip() if request_user_id is not None else ""
-    if raw_request:
-        if raw_request.lower() == "single_user":
-            if current_user is not None:
-                current_id = getattr(current_user, "id_int", None)
-                if isinstance(current_id, int):
-                    return str(current_id)
-                fallback_id = getattr(current_user, "id", None)
-                if fallback_id is not None:
-                    fallback_raw = str(fallback_id).strip()
-                    if fallback_raw:
-                        return fallback_raw
-            try:
-                return str(DatabasePaths.get_single_user_id())
-            except (RuntimeError, ValueError, OSError, TypeError):
-                pass
-        return raw_request
-
+def _signed_in_user_id(current_user: Optional[User]) -> Optional[str]:
+    """Return the signed-in user's stable identifier, which names their stores."""
     if current_user is None:
         return None
 
@@ -734,7 +707,7 @@ def _resolve_implicit_feedback_user_id(
 
 def _authenticated_retrieval_owner(current_user: Optional[User]) -> str:
     """Use the principal which supplied both per-user database handles."""
-    owner = _resolve_implicit_feedback_user_id(None, current_user)
+    owner = _signed_in_user_id(current_user)
     if not owner:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="A retrieval owner is required")
     return owner
@@ -1675,7 +1648,7 @@ async def rag_implicit_feedback(
         from tldw_Server_API.app.core.config import implicit_feedback_enabled
         if not implicit_feedback_enabled():
             return {"ok": True, "disabled": True}
-        user_id = _resolve_implicit_feedback_user_id(request.user_id, current_user)
+        user_id = _signed_in_user_id(current_user)
         collector = _analytics_system.UnifiedFeedbackSystem()
         await collector.record_implicit_interaction(
             user_id=user_id,
@@ -1998,7 +1971,7 @@ async def simple_search_endpoint(
             notes_db_path=(chacha_db.db_path if chacha_db else None),
             character_db_path=(chacha_db.db_path if chacha_db else None),
             kanban_db_path=_resolve_kanban_db_path(current_user),
-            user_id=_resolve_implicit_feedback_user_id(None, current_user),
+            user_id=_signed_in_user_id(current_user),
             credential_runtime=credential_runtime,
         )
 
@@ -2604,7 +2577,7 @@ async def list_features():
         },
         "feedback": {
                 "description": "Collect and apply user feedback",
-                "parameters": ["collect_feedback", "feedback_user_id", "apply_feedback_boost"]
+                "parameters": ["collect_feedback", "apply_feedback_boost"]
         },
         "monitoring": {
                 "description": "Performance monitoring and observability",
