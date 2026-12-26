@@ -40,14 +40,17 @@ Known limits: endpoints that catch the database error and answer 500 themselves 
 
 Stacked on PR 6031 (TASK-17920).
 Renumbered from TASK-17921, which PR 6038 also used.
-Verification: each behaviour test failed before its change (15, then 6 after the review). On the final code 787 focused tests pass and 4 fail; the 4, in test_acp_schedules.py, also fail on the base commit. The CI lint suite, commit hooks, Bandit and the ruff and mypy ratchets report nothing new. Not run: run_local_ci.py and the full test suite.
+Verification: each behaviour test failed before its change (15, then 6 after the review). At 9554ab9eed0, 787 focused tests passed and 4 failed; the 4, in test_acp_schedules.py, also failed on the base commit. The CI lint suite, commit hooks, Bandit and the ruff and mypy ratchets report nothing new. Not run: run_local_ci.py and the full test suite.
 Live check on 9554ab9eed0 found a gap: PostgreSQL can drop a pooled connection while it is idle. Its next use failed as a plain DatabaseError, so the schedule list answered 200 [], a lookup 404, and a create that had been saved 500. The pool now discards such a connection at checkout and takes another one, limited by the pool size and the checkout timeout; only when none can be had does it raise ConnectionUnavailableError.
+Verification of that fix (277d3a41f5f; later commits change only a test and this file): its tests failed first. 522 affected tests pass and 6 fail; the 6, in test_media_clone_snapshot_repository.py, also fail on 2640be13e75, before PR 6031. The CI lint suite passes. The live check passes: 503 with connections refused and with PostgreSQL stopped, recovery without a restart, creates whose read-back finds no connection, and a pass on SQLite.
+Left for TASK-18031 (on PR 6061): the two accepted points above, the cached Media DB, ChaChaNotes and Prompt Studio connections, which can fail one request after an idle drop.
+Known limit: if the connection is lost during the commit itself, the outcome is unknown and a create still answers 500, although the schedule may have been saved.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-A request that finds no PostgreSQL connection answers 503 database_unavailable, through one app-level handler and the shared database-error mapper. Admin rescans no longer report success in an outage, and a schedule saved just before the connection is lost is reported as created.
+A request that finds no PostgreSQL connection answers 503 database_unavailable, through one app-level handler and the shared database-error mapper. Admin rescans no longer report success in an outage, and a schedule saved just before the connection is lost is reported as created. A pooled connection that PostgreSQL dropped while idle is replaced at checkout, so it no longer reads as an empty list, a 404 or a failed create.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
