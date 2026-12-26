@@ -142,7 +142,7 @@ class PrivilegeSnapshotStore:
             summary_obj = None
             if include_counts and record.get("summary_json"):
                 try:
-                    summary_obj = json.loads(record["summary_json"])
+                    summary_obj = json.loads(record["summary_json"], parse_constant=_reject_json_constant)
                 except _SNAPSHOT_JSON_EXCEPTIONS as exc:
                     logger.warning("Failed to parse snapshot summary JSON: {}", exc)
                     summary_obj = None
@@ -208,7 +208,7 @@ class PrivilegeSnapshotStore:
         team_id = snapshot.get("team_id")
         catalog_version = snapshot.get("catalog_version")
         summary = snapshot.get("summary")
-        summary_json = json.dumps(summary) if summary is not None else None
+        summary_json = json.dumps(summary, allow_nan=False) if summary is not None else None
         scope_index = self._build_scope_index(summary)
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()
@@ -366,7 +366,7 @@ class PrivilegeSnapshotStore:
         summary_obj = None
         if record.get("summary_json"):
             try:
-                summary_obj = json.loads(record["summary_json"])
+                summary_obj = json.loads(record["summary_json"], parse_constant=_reject_json_constant)
             except _SNAPSHOT_JSON_EXCEPTIONS as exc:
                 logger.warning("Failed to parse snapshot summary JSON: {}", exc)
                 summary_obj = None
@@ -454,7 +454,7 @@ class PrivilegeSnapshotStore:
         summary_obj = None
         if record.get("summary_json"):
             try:
-                summary_obj = json.loads(record["summary_json"])
+                summary_obj = json.loads(record["summary_json"], parse_constant=_reject_json_constant)
             except _SNAPSHOT_JSON_EXCEPTIONS as exc:
                 logger.warning("Failed to parse snapshot summary JSON during export: {}", exc)
                 summary_obj = None

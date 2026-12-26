@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from click.testing import CliRunner
 from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.endpoints import privileges as privileges_ep
@@ -27,7 +29,7 @@ from tldw_Server_API.app.core.MCP_unified.modules.implementations.knowledge_modu
     _iso_to_dt,
 )
 from tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module import MediaModule
-from tldw_Server_API.app.core.PrivilegeMaps.snapshots import PrivilegeSnapshotStore
+from tldw_Server_API.app.core.PrivilegeMaps.snapshots import PrivilegeSnapshotStore, _reject_json_constant
 from tldw_Server_API.app.services import scheduled_tasks_control_plane_service as stcp
 from tldw_Server_API.cli.commands import health as evals_health
 from tldw_Server_API.cli.commands import testing as evals_testing
@@ -47,11 +49,21 @@ def test_evals_cli_audit_health_does_not_create_missing_db_and_504_maps_to_timeo
     assert not missing_audit.exists()
     assert not missing_audit.parent.exists()
 
-    # _configuration_health must not create missing parent directories either.
+    # _configuration_health and CLI health check must not create missing parent directories.
     missing_db = tmp_path / "uncreated_dir" / "evals.db"
     cfg_res = evals_health._configuration_health({"database": {"path": str(missing_db)}})
     assert cfg_res["status"] == "ok"
     assert not missing_db.parent.exists()
+
+    from tldw_Server_API.cli.evals_cli import main as evals_main
+
+    cli_missing_db = tmp_path / "cli_uncreated_dir" / "evals.db"
+    cli_res = CliRunner().invoke(
+        evals_main,
+        ["--db-path", str(cli_missing_db), "health", "check", "--format", "json"],
+    )
+    assert cli_res.exit_code == 1
+    assert not cli_missing_db.parent.exists()
 
     # HTTP 504 from admin_llm_providers_service.test_provider classifies as TIMEOUT.
     async def _raise_504(*_a: Any, **_kw: Any) -> Any:
@@ -137,11 +149,11 @@ def test_knowledge_module_bounds_offset_and_pages_and_accepts_native_datetime(
 def test_privilege_snapshot_export_rejects_nan_and_serializes_header_before_streaming(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # _decode_detail_json skips NaN/Infinity; _encode_detail_item avoids emitting bare NaN JSON.
+    # _decode_detail_json skips NaN/Infinity; _encode_detail_item produces strict RFC-8259 JSON.
     assert PrivilegeSnapshotStore._decode_detail_json('{"score": NaN}') is None
     assert PrivilegeSnapshotStore._decode_detail_json('{"score": Infinity}') is None
     encoded = PrivilegeSnapshotStore._encode_detail_item({"score": float("nan")})
-    assert "NaN" not in encoded or '"nan"' in encoded.lower()
+    assert json.loads(encoded, parse_constant=_reject_json_constant) == {"score": "nan"}
 
     # Header JSON serialization runs before StreamingResponse is returned, so bad header summary fails before HTTP 200.
     class _BadHeaderStore:
@@ -252,13 +264,39 @@ def test_scheduled_tasks_control_plane_preserves_prefix_on_drift_bounds_pages_an
 # --- #5148: MCP media_module sibling_window=None / negative bounds & media_db anchor handle/tuple rows ---
 
 
-def test_media_module_window_bounds_and_anchor_helper_hardening() -> None:
+def test_media_module_window_bounds_and_anchor_helper_hardening(monkeypatch: pytest.MonkeyPatch) -> None:
     # Negative radius/budget/anchor must not invert bounds or crash.
     assert MediaModule._chunk_window_bounds(anchor=5, radius=-3, budget=None, chars_per_token=4, length_at=lambda _: 10) == (5, 5)
     assert MediaModule._chunk_window_bounds(anchor=5, radius=3, budget=-100, chars_per_token=4, length_at=lambda _: 10) == (2, 8)
 
     mod = object.__new__(MediaModule)
     assert mod._stored_chunk_window(cast(Any, None), media_id=1, anchor=-5, radius=2, budget=None, chars_per_token=4) is None
+
+    # _media_get_normalized_sync tolerates explicit sibling_window=None, negative sibling_window, and negative max_tokens.
+    monkeypatch.setattr(mod, "_assert_media_scope_allowed", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mod, "_open_media_db", lambda _ctx: SimpleNamespace())
+    monkeypatch.setattr(mod, "_assert_media_access", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mod, "_get_latest_description", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module.get_media_by_id",
+        lambda *_a, **_kw: {"id": 1, "title": "Doc", "content": "Alpha beta gamma delta"},
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module.has_unvectorized_chunks",
+        lambda *_a, **_kw: False,
+    )
+    res_none_sw = mod._media_get_normalized_sync(
+        1, retrieval={"mode": "chunk_with_siblings", "sibling_window": None}
+    )
+    assert "Alpha" in res_none_sw["content"]
+    res_neg_sw = mod._media_get_normalized_sync(
+        1, retrieval={"mode": "chunk_with_siblings", "sibling_window": -3}
+    )
+    assert "Alpha" in res_neg_sw["content"]
+    res_neg_auto = mod._media_get_normalized_sync(
+        1, retrieval={"mode": "auto", "max_tokens": -10}
+    )
+    assert res_neg_auto["content"] == res_neg_auto["meta"]["snippet"]
 
     # Invalid DB handle raises TypeError instead of returning {}.
     with pytest.raises(TypeError, match="Media DB read contract"):

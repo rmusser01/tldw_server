@@ -24,13 +24,19 @@ class ConfigError(Exception):
     pass
 
 
-def load_cli_config(config_path: Optional[str] = None, db_path_override: Optional[str] = None) -> dict[str, Any]:
+def load_cli_config(
+    config_path: Optional[str] = None,
+    db_path_override: Optional[str] = None,
+    *,
+    create_dirs: bool = True,
+) -> dict[str, Any]:
     """
     Load CLI configuration from various sources.
 
     Args:
         config_path: Explicit path to config file
         db_path_override: Override database path
+        create_dirs: Whether to create missing database parent directories during validation
 
     Returns:
         Configuration dictionary
@@ -71,7 +77,7 @@ def load_cli_config(config_path: Optional[str] = None, db_path_override: Optiona
     config = _apply_defaults(config)
 
     # Validate configuration
-    _validate_config(config)
+    _validate_config(config, create_dirs=create_dirs)
 
     return config
 

@@ -32,6 +32,7 @@ Domain-batched remediation of live Important findings from retroactive /requesti
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Pre-push review (d51b8616) addressed all 1 Critical + 4 Important + 3 Minor items: reset store._pg_server_version_num in test_snapshot_exports.py pre-16 PG fallback check, threaded create_dirs=False through CLIContext.load_config/load_cli_config for health check, normalized negative max_tokens budget before chunk_size_tokens/mode=auto in media_module, updated test_evals_cli_health_command.py mocks to read-only probes, enforced strict JSON NaN/Infinity handling on summary_json in snapshots.py, logged per-source page cap truncation and guarded datetime overflow in knowledge_module.py, and added end-to-end CLI/sync retrieval tests.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

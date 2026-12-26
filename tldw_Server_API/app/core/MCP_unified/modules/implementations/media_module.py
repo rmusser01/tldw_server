@@ -956,10 +956,12 @@ class MediaModule(BaseModule):
         mode = retrieval.get("mode", "snippet")
         snippet_length = int(retrieval.get("snippet_length", 300))
         max_tokens = retrieval.get("max_tokens")
+        budget_raw = int(max_tokens) if max_tokens is not None else None
+        budget = budget_raw if budget_raw is not None and budget_raw > 0 else None
         cpt = int(retrieval.get("chars_per_token", 4))
         if cpt <= 0:
             raise ValueError("chars_per_token must be a positive integer")
-        chunk_size_tokens = int(retrieval.get("chunk_size_tokens", 1000 if max_tokens else 500))
+        chunk_size_tokens = int(retrieval.get("chunk_size_tokens", 1000 if budget else 500))
         if chunk_size_tokens <= 0:
             raise ValueError("chunk_size_tokens must be a positive integer")
         loc = retrieval.get("loc") or {}
@@ -1006,13 +1008,11 @@ class MediaModule(BaseModule):
 
         # If chunking modes requested:
         if mode in {"chunk", "chunk_with_siblings", "auto"}:
-            if mode == "auto" and max_tokens:
+            if mode == "auto" and budget:
                 mode = "chunk_with_siblings"
             elif mode == "auto":
                 mode = "snippet"
 
-            budget_raw = int(max_tokens) if max_tokens is not None else None
-            budget = budget_raw if budget_raw is not None and budget_raw > 0 else None
             # With a budget but no explicit window, expand as far as the budget permits.
             # Every chunk costs at least one token, including the anchor.
             raw_sibling_window = retrieval.get("sibling_window")

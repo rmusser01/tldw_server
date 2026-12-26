@@ -36,11 +36,11 @@ def _scope_ids(context: Any | None) -> dict[str, frozenset[str]]:
 
 def _iso_to_dt(s: Any) -> Optional[datetime]:
     """Treat historical timestamps without a zone as UTC, supporting native PostgreSQL datetimes."""
-    if isinstance(s, datetime):
-        return s.astimezone(UTC) if s.tzinfo else s.replace(tzinfo=UTC)
-    if not isinstance(s, str) or not s:
-        return None
     try:
+        if isinstance(s, datetime):
+            return s.astimezone(UTC) if s.tzinfo else s.replace(tzinfo=UTC)
+        if not isinstance(s, str) or not s:
+            return None
         parsed = datetime.fromisoformat(s)
         return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     except (OverflowError, ValueError):
@@ -291,10 +291,14 @@ class KnowledgeModule(BaseModule):
                     buffers[src].extend(sorted(eligible, key=lambda r: _rank(r, order_by), reverse=True))
 
                     # characters.search cannot signal more, so probe after a full page.
-                    if (
-                        source_pages_fetched[src] < _MAX_PAGES_PER_SOURCE
-                        and (page.get("has_more") or (src == "characters" and len(rows) == _SOURCE_PAGE_SIZE))
-                    ):
+                    wants_more = bool(page.get("has_more") or (src == "characters" and len(rows) == _SOURCE_PAGE_SIZE))
+                    if wants_more and source_pages_fetched[src] >= _MAX_PAGES_PER_SOURCE:
+                        logger.warning(
+                            "Knowledge source {} reached per-source page limit ({}); results truncated",
+                            src,
+                            _MAX_PAGES_PER_SOURCE,
+                        )
+                    elif wants_more:
                         next_offset = page.get("next_offset")
                         if next_offset is None:
                             # A source without cursors may ignore the offset entirely.

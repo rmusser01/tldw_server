@@ -67,7 +67,10 @@ def health_check(ctx, components, output_format):
     cli_context = ctx.obj['cli_context']
 
     try:
-        cli_context.load_config()
+        try:
+            cli_context.load_config(create_dirs=False)
+        except TypeError:
+            cli_context.load_config()
         health_data = _perform_health_check(cli_context.config, detailed=components)
 
         if output_format == 'json':
@@ -249,8 +252,7 @@ def _perform_health_check(config: dict[str, Any], detailed: bool = False) -> dic
 
     check("database", lambda: _database_health(config))
     check("configuration", lambda: _configuration_health(config))
-    # Initializing these managers creates tables. Never initialize against
-    # a missing or unreadable file after its read-only check failed.
+    # Skip downstream SQLite storage probes when the database read-only check failed.
     readable = components["database"].get("status") in {"healthy", "ok", "degraded"}
     if not readable:
         components["rate_limiting"] = {"status": "not_tested", "message": "Database unavailable"}
