@@ -350,10 +350,11 @@ async def test_existing_keyword_import_reads_only_ids_and_preserves_keyword_mode
             queries.append(sql.lower())
         return real_query(sql, *args, **kwargs)
 
-    async def copy(_user, _uid, store, batch, media_ids, _dimension, count):
+    async def copy(_user, batch, media_ids, _dimension):
+        assert iter(media_ids) is media_ids
         copied[:] = list(media_ids)
-        assert len(copied) == count
-        return {"store_id": store, "batch_id": batch, "upserted": count}
+        assert len(copied) == batch.meta["items"]
+        batch.acknowledge(len(copied))
 
     monkeypatch.setattr(media_db, "execute_query", query)
     monkeypatch.setattr(routes, "_import_existing_media_embeddings", copy)
@@ -368,7 +369,8 @@ async def test_existing_keyword_import_reads_only_ids_and_preserves_keyword_mode
             update_existing_store_id="vs-test",
         )
 
-    await routes.create_store_from_media(request(["Gold", "retired", "missing"], "any"), user, media_db)
+    result = await routes.create_store_from_media(request(["Gold", "retired", "missing"], "any"), user, media_db)
+    assert result["upserted"] == len(copied)
     assert copied == [i for i in range(1, 71) if i not in (4, 6)]
     with pytest.raises(HTTPException) as error:
         await routes.create_store_from_media(request(["Gold", "retired"], "all"), user, media_db)
