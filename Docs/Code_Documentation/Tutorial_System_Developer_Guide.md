@@ -46,6 +46,12 @@ playback and Read Along reserve their request order before loading settings.
 A late voice lookup cannot interrupt a newer request. Starting foreground
 speech stops the previous owner, including guide narration.
 
+For server narration, compare the time to the first audio response with
+the playback duration of each clip. `useTTS` requests the next segment when
+playback starts. A response that takes longer than the current clip leaves
+a gap. Check adapter initialization and synthesis times separately before
+changing the player.
+
 ## Contextual questions
 
 `GuideQuestion` in Page Help uses the selected Chat model only on submit.
@@ -67,7 +73,10 @@ plain-text answer in the form.
 Tool-free guide requests omit `tool_choice`, which some providers reject
 even when set to `none`. The llama.cpp path sends its grammar in `extra_body`
 and uses translated titles as labels, prefixing them with request-local IDs
-when titles repeat. The grammar limits the shape of a reply. It cannot
+when titles repeat. It also sets `extra_body.chat_template_kwargs.enable_thinking`
+to `false` for these requests. Some Qwen templates otherwise put the
+constrained reply in reasoning and leave `message.content` empty.
+The grammar limits the shape of a reply. It cannot
 guarantee that the model understands the question. Always check the returned
 label against the same list and verify that its element is still available.
 
@@ -79,6 +88,11 @@ Pointer steps disable spotlight clicks and leave tour progress unchanged.
 Never treat model output as a selector, command or markup. To make a control
 available, give it a regular tutorial step with a stable target and
 descriptive localized help.
+
+On self-hosted WebUI Home, Getting Started begins at New Chat in the command
+strip. Knowledge and Media Analysis point to optional links in the Workspace
+Hub. When the hub is hidden, Page Help, Quick Chat and the tour all show one
+step. Hosted Home displays the trial landing page and omits the dashboard tour.
 
 ## Architecture
 

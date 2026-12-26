@@ -16,6 +16,7 @@ import { useTranslation } from "react-i18next"
 import { useTutorialStore } from "../../../store/tutorials"
 import { getTutorialsForRoute } from "../../../tutorials/registry"
 import type { TutorialDefinition } from "../../../tutorials/registry"
+import { selectRunSteps } from "../tutorial-target"
 import {
   QUICK_CHAT_WORKFLOW_GUIDES,
   QUICK_CHAT_WORKFLOW_GUIDES_STORAGE_KEY,
@@ -176,7 +177,7 @@ export const QuickChatGuidesPanel: React.FC<Props> = ({
                     </p>
                     <p className="mt-1 text-[11px] text-text-subtle">
                       {t("tutorials:steps", {
-                        count: tutorial.steps.length,
+                        count: selectRunSteps(tutorial.steps).length,
                         defaultValue: "{count, plural, one {# step} other {# steps}}"
                       })}
                     </p>
