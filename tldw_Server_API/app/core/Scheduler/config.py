@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.security_utils import redact_connection_url
+from tldw_Server_API.app.core.DB_Management.connection_diagnostics import database_url_backend_label
 from tldw_Server_API.app.core.testing import is_test_mode
 
 # Prefer using the central project config when available so we place
@@ -112,7 +112,7 @@ class SchedulerConfig:
     """
 
     # Database configuration
-    database_url: str = field(default_factory=_default_scheduler_db_url)
+    database_url: str = field(default_factory=_default_scheduler_db_url, repr=False)
 
     # Base path for all scheduler data
     base_path: Path = field(default_factory=_default_scheduler_base_path)
@@ -339,7 +339,7 @@ class SchedulerConfig:
             if db_path and db_path != ':memory:':
                 db_path_obj = Path(db_path)
                 if _contains_traversal_marker(str(db_path_obj)):
-                    raise ValueError(f"Directory traversal detected in database path: {db_path}")
+                    raise ValueError("Directory traversal detected in database path")
 
     def _validate(self):
         """Validate configuration values"""
@@ -382,8 +382,8 @@ class SchedulerConfig:
             raise ValueError(error_msg)
 
     def _safe_database_url(self) -> str:
-        """Return database URL with password masked"""
-        return redact_connection_url(self.database_url)
+        """Keep connection details out of exported configuration and logs."""
+        return database_url_backend_label(self.database_url)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert configuration to dictionary"""

@@ -58,8 +58,8 @@ from tldw_Server_API.app.core.config_sections.auth import (
     single_user_api_key_env,
 )
 from tldw_Server_API.app.core.config_sections.database import database_url_env
+from tldw_Server_API.app.core.DB_Management.connection_diagnostics import database_url_backend_label
 from tldw_Server_API.app.core.DB_Management.Users_DB import ensure_user_directories, get_users_db
-from tldw_Server_API.app.core.security_utils import redact_connection_url
 from tldw_Server_API.app.core.testing import is_test_mode
 
 _AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS = (
@@ -151,8 +151,8 @@ async def _repair_existing_admin_memberships(users_db) -> None:
 
 
 def _sanitize_db_url(url: Optional[str]) -> str:
-    """Strip credentials from DB URL for safe diagnostics."""
-    return redact_connection_url(url) or "unknown"
+    """Identify the backend without printing credentials, paths or URL options."""
+    return database_url_backend_label(url)
 
 
 def _resolve_sqlite_db_path(db_url: str) -> Optional[Path]:

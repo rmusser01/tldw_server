@@ -28,17 +28,17 @@ The scheduler migration command logs the full SchedulerConfig.database_url, pass
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. This is a local fix with one small helper, not a durable architecture decision.
 
-Known dependency: with an unescaped / or ? in the password, core/Scheduler/backends/postgresql_backend.py still logs the driver error, which quotes part of the password. PR 6035 (a110aff43c6) already replaces those lines, so this change leaves them alone and should land after it.
+Merged dev on 2026-12-26 after PR 5003 (TASK-15721.1020) landed its own fix for part of this. dev's versions of Scheduler/config.py, Scheduler/backends/factory.py, AuthNZ/initialize.py and endpoints/auth.py are kept unchanged: they log only the backend type. The migration command now logs that label too. PR 5003 also removed the driver error text from the scheduler's PostgreSQL connection failure, so this change no longer has to land after PR 6035.
 
 Accepted limit: redis://FAKEpw:6379 (missing @) and an all-digit password without a host look like host:port and cannot be told apart.
 
-Verification: new tests 113 passed; before the fixes 60 of the first 83 failed, then 12 and 2 of those added for review findings. Real migrate up/down with five made-up URLs: 1-2 leaking lines each before, none after. Jobs on PostgreSQL 191 passed; static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Failures seen in related suites also occur on the base commit.
+Verification before the merge: new tests 113 passed; before the fixes 60 of the first 83 failed, then 12 and 2 of those added for review findings. Real migrate up/down with five made-up URLs: 1-2 leaking lines each before, none after. Jobs on PostgreSQL 191 passed; static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Failures seen in related suites also occur on the base commit.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-The scheduler migration command, the resource governor, the Redis factory, AuthNZ, Workflows and Jobs setup no longer write database or Redis passwords to the log or to error messages. All URL masking goes through redact_connection_url() in core/security_utils.py.
+The scheduler migration command, the resource governor, the Redis factory, the AuthNZ database config, settings and token blacklist, Workflows, Jobs setup and the startup check no longer write database or Redis passwords to the log or to error messages. Lines that still show a URL mask it with redact_connection_url() in core/security_utils.py; the scheduler and AuthNZ setup use dev's database_url_backend_label().
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

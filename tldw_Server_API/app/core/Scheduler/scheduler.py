@@ -70,7 +70,7 @@ class Scheduler:
         self._stopping = False
         self._stop_lock = asyncio.Lock()
 
-        logger.info(f"Scheduler initialized with backend: {self.config.database_url}")
+        logger.info("Scheduler initialized with backend: {}", self.config._safe_database_url())
 
     async def start(self, start_workers: bool = True) -> None:
         """

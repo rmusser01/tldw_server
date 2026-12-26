@@ -4,20 +4,15 @@ import traceback
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.endpoints import auth
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
-from tldw_Server_API.app.core.AuthNZ.initialize import _sanitize_db_url
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import TokenBlacklist
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Infrastructure import redis_factory
 from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_tables_pg
 from tldw_Server_API.app.core.Resource_Governance import governor_factory, governor_redis
-from tldw_Server_API.app.core.Scheduler.backends.factory import create_backend
-from tldw_Server_API.app.core.Scheduler.base.exceptions import BackendError
 from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
 from tldw_Server_API.app.core.Scheduler.migrations import migrate
 from tldw_Server_API.app.core.security_utils import redact_connection_url
@@ -66,14 +61,8 @@ def assert_hidden(text, expected=""):
 
 
 @pytest.mark.parametrize("url", PG_URLS)
-def test_scheduler_config_masks_password(url, tmp_path):
-    config = SchedulerConfig(database_url=url, base_path=tmp_path)
-    assert_hidden(config.to_dict()["database_url"], "postgresql://")
-
-
-@pytest.mark.parametrize("url", PG_URLS)
-def test_authnz_diagnostics_mask_password(url):
-    assert_hidden(_sanitize_db_url(url), "postgresql://")
+def test_database_url_password_is_masked(url):
+    assert_hidden(redact_connection_url(url), "postgresql://")
 
 
 @pytest.mark.parametrize("url", REDIS_URLS)
@@ -86,7 +75,7 @@ def test_mistyped_url_is_masked(url):
     assert_hidden(redact_connection_url(url), "***")
 
 
-@pytest.mark.parametrize("mask", [_sanitize_db_url, redis_factory._redact_redis_url])
+@pytest.mark.parametrize("mask", [redact_connection_url, redis_factory._redact_redis_url])
 @pytest.mark.parametrize("dsn", ["host=db.example password=FAKEone dbname=app", "host=db password=FAKEone://FAKEtwo"])
 def test_keyword_dsn_is_masked(mask, dsn):
     assert_hidden(mask(dsn), "***")
@@ -104,8 +93,8 @@ def test_keyword_dsn_is_masked(mask, dsn):
         "postgresql://[::1]:5432/app",
     ],
 )
-def test_url_without_credentials_is_unchanged(url, tmp_path):
-    assert SchedulerConfig(database_url=url, base_path=tmp_path)._safe_database_url() == url
+def test_url_without_credentials_is_unchanged(url):
+    assert redact_connection_url(url) == url
 
 
 @pytest.mark.asyncio
@@ -119,14 +108,7 @@ async def test_migration_command_hides_password(action, tmp_path, monkeypatch, l
     log.clear()
     with pytest.raises(RuntimeError, match="stop before connecting"):
         await action(config)
-    assert_hidden("".join(log), "db.example:5432/app")
-
-
-def test_unknown_scheduler_backend_error_hides_password(tmp_path):
-    config = SchedulerConfig(database_url=URL.replace("postgresql", "mysql"), base_path=tmp_path)
-    with pytest.raises(BackendError) as error:
-        create_backend(config)
-    assert_hidden(str(error.value), "mysql://")
+    assert_hidden("".join(log), " postgresql\n")
 
 
 @pytest.mark.parametrize("url", REDIS_URLS)
@@ -174,18 +156,6 @@ async def test_redis_factory_warning_hides_password(url, monkeypatch, log):
     monkeypatch.setattr(redis_factory.aioredis, "from_url", from_url)
     await redis_factory.create_async_redis_client(preferred_url=url, fallback_to_fake=True, context="redaction")
     assert_hidden("".join(log), "using in-memory stub")
-
-
-@pytest.mark.asyncio
-async def test_mfa_cache_failure_hides_redis_password(log):
-    async def initialize():
-        raise RuntimeError("no redis")
-
-    with pytest.raises(HTTPException):
-        await auth._ensure_mfa_cache_available(
-            SimpleNamespace(initialize=initialize), SimpleNamespace(REDIS_URL=REDIS_URL)
-        )
-    assert_hidden("".join(log), "MFA cache init")
 
 
 def test_unsupported_workflows_url_warning_hides_password(tmp_path, monkeypatch, log):
