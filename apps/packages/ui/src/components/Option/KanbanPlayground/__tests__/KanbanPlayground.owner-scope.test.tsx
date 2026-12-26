@@ -64,8 +64,13 @@ const response = (url: string, init?: RequestInit) => {
   throw new Error(`Unexpected fixture request: ${init?.method} ${path}`)
 }
 const tree = () => <QueryClientProvider client={client}><ConfigProvider theme={{ token: { motion: false } }}><App><KanbanPlayground /></App></ConfigProvider></QueryClientProvider>
+async function findBoardButton() {
+  // Wait for the gallery before computing accessible names across the workspace.
+  await screen.findByText("Shared board name", { selector: "h3" })
+  return screen.getByRole("button", { name: /Shared board name/ })
+}
 async function openCard(name = "Alice") {
-  fireEvent.click(await screen.findByRole("button", { name: /Shared board name/ }))
+  fireEvent.click(await findBoardButton())
   fireEvent.click(await screen.findByText(`${name} private card`))
   const dialog = (await screen.findByText("Edit Card")).closest<HTMLElement>("[role='dialog']")!
   expect(dialog).not.toBeNull()
@@ -81,7 +86,7 @@ function openActions(container: HTMLElement) {
   fireEvent.click(button)
 }
 async function openImport(container: HTMLElement) {
-  await screen.findByRole("button", { name: /Shared board name/ })
+  await findBoardButton()
   openActions(container)
   fireEvent.click(await screen.findByText("Import Board..."))
   const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
@@ -209,14 +214,14 @@ describe("Kanban workspace owner lifetime", () => {
     vi.stubGlobal("URL", class extends NativeURL { static createObjectURL = create; static revokeObjectURL = revoke })
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
     const view = render(tree())
-    fireEvent.click(await screen.findByRole("button", { name: /Shared board name/ }))
+    fireEvent.click(await findBoardButton())
     await screen.findByText("Alice private card")
     openActions(view.container)
     fireEvent.click(await screen.findByText("Export Board..."))
     await waitFor(() => expect(transport.fetch.mock.calls.some(([url]) => String(url).includes("/export"))).toBe(true))
     const exporting = transport.fetch.mock.calls.find(([url]) => String(url).includes("/export"))!
     current = config(3); view.rerender(tree())
-    await screen.findByRole("button", { name: /Shared board name/ })
+    await findBoardButton()
     expect(exporting[1]?.signal?.aborted).toBe(true)
     await act(async () => finish(json({ format: "tldw_kanban_v1", board: board("Alice") })))
     expect(create).not.toHaveBeenCalled()
@@ -249,7 +254,7 @@ describe("Kanban workspace owner lifetime", () => {
     expect(JSON.parse(String(init?.body)).data.board.name).toBe("Alice private import")
     current = config(3); view.rerender(tree())
     await waitFor(() => expect(dialog).not.toBeInTheDocument())
-    await screen.findByRole("button", { name: /Shared board name/ })
+    await findBoardButton()
     expect(init?.signal?.aborted).toBe(true)
     await act(async () => finish(json({ board: board("Alice"), import_stats: {} })))
     expect(success).not.toHaveBeenCalled()
@@ -265,7 +270,7 @@ describe("Kanban workspace owner lifetime", () => {
       return response(String(input), init)
     })
     const view = render(tree())
-    await screen.findByRole("button", { name: /Shared board name/ })
+    await findBoardButton()
     openActions(view.container)
     fireEvent.click(await screen.findByText("Archived Items"))
     const archived = await screen.findByText("Alice private archive")
