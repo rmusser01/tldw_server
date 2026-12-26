@@ -395,4 +395,3 @@ def test_jobs_sla_postgres_wraps_cursor_in_pg_transaction() -> None:
         job_type=None,
     )
     assert events == ["tx_enter", "cur_enter", "execute", "cur_exit", "tx_exit", "close"]
-
