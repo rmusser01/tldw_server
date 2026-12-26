@@ -36,6 +36,7 @@
   - API: `embeddings_v5_production_enhanced.py` holds the routes, request models and DLQ/admin handlers only
   - Request flows: `api/v1/utils/embeddings_requests.py` (single and batch create, model info, backpressure and quotas, orchestrator path)
   - Execution: `core/Embeddings/request_execution.py` (BYOK credentials, adapter calls, OAuth 401 retry), `request_policy.py` (allowlists, tokens, dimensions)
+  - The public routes derive keyed cache identities off the event loop in bounded chunks. Within each provider attempt, identical texts share one provider result and retain their original response positions. Cache entries expire from the last write. Reads and updates move entries to the end of the LRU order for constant-time eviction.
   - Runtime: `core/Embeddings/provider_runtime.py` (`create_embeddings_batch_async`: cache, circuit breaker, vector validation)
   - Engine: `Embeddings_Server/Embeddings_Create.py` provides provider adapters, batching, warmup, and model storage resolution
   - Vector store: `ChromaDB_Library.py` manages per-user collections and safe pathing; pgvector via RAG vector store factory
