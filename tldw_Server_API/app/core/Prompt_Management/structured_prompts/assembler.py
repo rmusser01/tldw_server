@@ -43,6 +43,7 @@ def assemble_prompt_definition(
     *,
     extras: Mapping[str, Any] | None = None,
     resolved_inputs: bool = False,
+    max_total_length: int | None = None,
 ) -> PromptAssemblyResult | SingleTextRecipeRenderResult:
     prompt_definition = _coerce_definition(definition)
     if isinstance(prompt_definition, SingleTextRecipeDefinitionV2):
@@ -62,6 +63,33 @@ def assemble_prompt_definition(
     resolved_variables = (
         dict(variables or {}) if resolved_inputs else _resolve_variables(prompt_definition, variables or {})
     )
+    if max_total_length is not None:
+        remaining = max_total_length
+        rendered_lengths: dict[str, int] = {}
+        for block in prompt_definition.blocks:
+            if not block.enabled:
+                continue
+            remaining -= len(block.content)
+            if block.is_template:
+                for match in _TEMPLATE_VARIABLE_PATTERN.finditer(block.content):
+                    var_name = match.group(1)
+                    if var_name not in resolved_variables:
+                        raise StructuredPromptAssemblyError(
+                            "unknown_variable_reference",
+                            f"Unknown variable reference: {var_name}",
+                            variable_name=var_name,
+                        )
+                    rendered_len = rendered_lengths.get(var_name)
+                    if rendered_len is None:
+                        val = resolved_variables[var_name]
+                        rendered_len = len("" if val is None else str(val))
+                        rendered_lengths[var_name] = rendered_len
+                    remaining -= rendered_len - len(match.group(0))
+            if remaining < 0:
+                raise StructuredPromptAssemblyError(
+                    "prompt_length_limit",
+                    f"Prompt exceeds maximum total length of {max_total_length} characters.",
+                )
     rendered_messages = _render_block_messages(prompt_definition, resolved_variables)
     messages = _insert_fixed_sections(rendered_messages, extras or {})
     legacy = render_legacy_snapshot(messages, prompt_definition)

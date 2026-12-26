@@ -1160,14 +1160,21 @@ async def run_test_cases_simple(
         )
         return {"results": results}
     except StructuredPromptAssemblyError as exc:
-        if exc.code != "missing_required_variable":
-            raise
+        local_assembly_messages = {
+            "missing_required_variable": "Required prompt inputs are missing or empty.",
+            "prompt_length_limit": "Prompt exceeds the maximum total length.",
+            "single_text_recipe_requires_render_apply": "Single-text recipe prompts must be rendered before execution.",
+            "invalid_prompt_definition": "Prompt definition is invalid.",
+            "unknown_variable_reference": "Prompt references an unknown variable.",
+            "prompt_assembly_failed": "Prompt could not be assembled for execution.",
+        }
+        code = exc.code if isinstance(exc.code, str) and exc.code in local_assembly_messages else "prompt_assembly_failed"
         raise_detached_error(
             HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail={
-                    "error_code": "missing_required_variable",
-                    "message": "Required prompt inputs are missing or empty.",
+                    "error_code": code,
+                    "message": local_assembly_messages[code],
                 },
             )
         )
