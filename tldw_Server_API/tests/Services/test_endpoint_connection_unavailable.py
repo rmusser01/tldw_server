@@ -8,7 +8,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app import main as app_main
@@ -16,8 +16,13 @@ from tldw_Server_API.app.api.v1.API_Deps import DB_Deps, auth_deps
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import (
+    character_chat_sessions,
+    character_messages,
+    chunking_templates,
     data_tables,
     media,
+    notes,
+    notes_graph,
     outputs,
     reading,
     reading_highlights,
@@ -41,6 +46,7 @@ from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import P
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.errors import wrapper_type
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
 pytestmark = pytest.mark.unit
@@ -94,6 +100,8 @@ def _dead_backend(error):
 def routed_app():
     """Registering these routers takes seconds, so the tests share one app."""
     app = FastAPI(exception_handlers=dict(app_main.app.exception_handlers))
+    app.include_router(chunking_templates.router, prefix="/api/v1")
+    app.include_router(notes_graph.router, prefix="/api/v1/notes")
     for module in (audio_studio, audiobooks, data_tables, evaluations_unified, outputs, reading, reading_highlights):
         app.include_router(module.router, prefix="/api/v1")
     app.include_router(watchlists.router, prefix="/api/v1")
@@ -132,6 +140,7 @@ def collections(app, tmp_path, monkeypatch):
 # --- Media DB: a real store on a pool that has no connection ---------------------------------------------------------
 
 _MEDIA_LOOKUP = "Database error while fetching media item"
+TEMPLATES = "/api/v1/chunking/templates"
 MEDIA_REQUESTS = [
     ("GET", MEDIA, None, "Failed to list media"),
     ("GET", f"{MEDIA}/trash", None, "Failed to list trashed media"),
@@ -165,6 +174,22 @@ MEDIA_REQUESTS = [
         {"name": "n", "prompt": "p", "sources": [{"source_type": "rag_query", "source_id": "q", "title": "t"}]},
         "Failed to submit data table job",
     ),
+    ("GET", TEMPLATES, None, "Failed to list chunking templates"),
+    ("GET", f"{TEMPLATES}/t", None, "Failed to get chunking template"),
+    ("POST", f"{TEMPLATES}/apply", {"template_name": "t", "text": "x"}, "Failed to get chunking template"),
+    ("POST", f"{TEMPLATES}/match", None, "Failed to match chunking templates"),
+    (
+        "PUT",
+        f"{TEMPLATES}/t",
+        {"description": "d"},
+        {"success": False, "error": "Failed to update template", "error_code": "SERVER_ERROR"},
+    ),
+    (
+        "DELETE",
+        f"{TEMPLATES}/t",
+        None,
+        {"success": False, "error": "Failed to delete template", "error_code": "SERVER_ERROR"},
+    ),
 ]
 
 
@@ -183,6 +208,33 @@ def test_media_request(app, client, tmp_path, error, method, url, body, detail):
     _use_media_db(app, tmp_path, error)
 
     _assert_answer(client.request(method, url, json=body), error, detail)
+
+
+def test_media_search_in_a_collection(app, client, tmp_path, monkeypatch, error):
+    """The collection lives in another store, whose error is not the Media DB's own type."""
+    _use_media_db(app, tmp_path)
+    monkeypatch.setattr(CollectionsDatabase, "for_user", _raiser(error))
+
+    response = client.post(f"{MEDIA}/search", json={"query": "x", "collection_id": 1})
+
+    _assert_answer(response, error, "An unexpected internal server error occurred.")
+
+
+@pytest.mark.parametrize("read_back", ["create", "learn"])
+def test_chunking_template_saved_but_not_read_back(app, client, tmp_path, monkeypatch, error, read_back):
+    _use_media_db(app, tmp_path)
+    monkeypatch.setattr(chunking_templates.ChunkingTemplateStore, "create", _raiser(wrapper_type(error)(DRIVER_TEXT)))
+    template = {"chunking": {"method": "words", "config": {}}}
+    body = {"name": "t", "template": template}
+    if read_back == "learn":
+        body = {"name": "t", "example_text": "One. Two.", "save": True}
+
+    response = client.post(TEMPLATES if read_back == "create" else f"{TEMPLATES}/learn", json=body)
+
+    detail = "Failed to learn chunking template"
+    if read_back == "create":
+        detail = {"success": False, "error": "Failed to create template", "error_code": "SERVER_ERROR"}
+    _assert_answer(response, error, detail)
 
 
 @pytest.mark.parametrize(
@@ -535,6 +587,19 @@ def test_output_create_cleans_up_when_a_later_step_loses_the_connection(
     assert _left_behind(collections) == (0, [])
 
 
+def test_output_create_cleans_up_when_the_media_ingest_loses_the_connection(app, client, collections, tmp_path, error):
+    _use_media_db(app, tmp_path, error)
+    main = collections.create_output_template("Notes", "briefing_markdown", "md", "{{ note }}", None, False)
+
+    response = client.post(
+        "/api/v1/outputs",
+        json={"template_id": main.id, "title": "Daily", "data": {"note": "x"}, "ingest_to_media_db": True},
+    )
+
+    _assert_answer(response, error, "media_ingest_failed")
+    assert _left_behind(collections) == (0, [])
+
+
 @pytest.fixture
 def run_id(app, collections, tmp_path):
     _use_media_db(app, tmp_path)
@@ -619,7 +684,9 @@ def failing_evaluations(app, monkeypatch, error):
     store = _DeadPool(error)
     service = SimpleNamespace(db=store, webhook_manager=store)
     app.dependency_overrides[evaluations_auth.verify_api_key] = lambda: "user_1"
-    app.dependency_overrides[evaluations_auth.get_eval_request_user] = lambda: User(id=1, username="o", is_active=True)
+    app.dependency_overrides[evaluations_auth.get_eval_request_user] = lambda: User(
+        id=1, username="o", is_active=True, is_admin=True, roles=["admin"], permissions=["*", "evals.manage"]
+    )
     app.dependency_overrides[evaluations_auth.check_evaluation_rate_limit] = lambda: None
     monkeypatch.setattr(
         evaluations_unified._unified_evaluation_service,
@@ -631,6 +698,30 @@ def failing_evaluations(app, monkeypatch, error):
 @pytest.mark.usefixtures("failing_evaluations")
 def test_abtest_delete(client, error):
     _assert_answer(client.delete("/api/v1/evaluations/embeddings/abtest/t1"), error, "Failed to delete A/B test")
+
+
+@pytest.mark.usefixtures("failing_evaluations")
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        (
+            "",
+            {
+                "name": "e",
+                "eval_type": "exact_match",
+                "eval_spec": {"metrics": ["accuracy"]},
+                "dataset": [{"input": "a", "expected": "b"}],
+            },
+        ),
+        ("/datasets", {"name": "d", "samples": [{"input": "a", "expected": "b"}]}),
+    ],
+)
+def test_keyed_evaluation_create(client, error, path, body):
+    response = client.post(f"/api/v1/evaluations{path}", json=body, headers={"Idempotency-Key": "k" * 16})
+
+    message = "Evaluation idempotency storage unavailable"
+    detail = {"error": {"message": message, "type": "server_error", "param": None, "code": None}}
+    _assert_answer(response, error, detail)
 
 
 HOOK = "https://example.org/hook"
@@ -679,3 +770,39 @@ def test_study_outputs(app, client, tmp_path, error):
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
 
     _assert_answer(client.get("/api/v1/workspaces/w1/study-outputs"), error, "Study output storage failed")
+
+
+@pytest.mark.parametrize("path", ["graph?center_note_id=n1", "n1/neighbors"])
+def test_notes_graph(app, client, tmp_path, monkeypatch, error, path):
+    app.dependency_overrides[get_chacha_db_for_user] = lambda: CharactersRAGDB(str(tmp_path / "notes.db"), "1")
+    monkeypatch.setattr(notes_graph, "_generate_graph_off_loop", _raiser(error))
+
+    _assert_answer(client.get(f"/api/v1/notes/{path}"), error, "Graph fetch failed")
+
+
+def _generic_notes_error(error):
+    with pytest.raises(HTTPException) as raised:
+        notes.handle_db_errors(error, "note")
+    return raised.value
+
+
+@pytest.mark.parametrize(
+    "to_http",
+    [
+        character_chat_sessions._chat_sync_http_error,
+        character_messages._message_sync_http_error,
+        notes._note_sync_http_error,
+        notes._notes_attachment_http_error,
+        notes_graph._link_error,
+        _generic_notes_error,
+    ],
+)
+def test_writes_recorded_through_sync(error, to_http):
+    """The Sync store raises the backend error as it is; these handlers turn it into the response."""
+    answer = to_http(error)
+
+    if isinstance(error, ConnectionUnavailableError):
+        assert (answer.status_code, {"detail": answer.detail}) == UNAVAILABLE
+    else:
+        assert answer.status_code == 500
+        assert DRIVER_TEXT not in str(answer.detail)

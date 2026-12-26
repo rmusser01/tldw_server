@@ -1218,7 +1218,7 @@ async def search_media_items(
             default_detail="A database error occurred during the search.",
             log_error=False,
         ) from exc
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:
         logger.error("Unexpected media search failure (error_type={})", exception_type_for_log(exc))

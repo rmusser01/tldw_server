@@ -227,7 +227,7 @@ def search_by_safe_metadata(
         rows = [dict(r) for r in cur.fetchall()]
     except _MEDIA_NONCRITICAL_EXCEPTIONS as exc:
         logger.error(f"Metadata search failed: {exc}", exc_info=True)
-        raise wrapper_type(exc)(f"Failed metadata search: {exc}") from exc  # noqa: TRY003
+        raise wrapper_type(exc)(f"Failed metadata search: {exc}") from exc
     else:
         return rows, total
 

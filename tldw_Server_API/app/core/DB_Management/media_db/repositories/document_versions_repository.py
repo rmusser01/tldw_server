@@ -276,7 +276,7 @@ class DocumentVersionsRepository:
             return dict(result)
         except (DatabaseError, sqlite3.Error) as exc:
             logger.error("Error retrieving {} from DB '{}': {}", log_msg, db.db_path_str, exc, exc_info=True)
-            raise wrapper_type(exc)(f"DB error retrieving version: {exc}") from exc  # noqa: TRY003
+            raise wrapper_type(exc)(f"DB error retrieving version: {exc}") from exc
         except Exception as exc:
             logger.error(
                 "Unexpected error retrieving {} from DB '{}': {}",
@@ -429,7 +429,7 @@ class DocumentVersionsRepository:
                 exc,
                 exc_info=True,
             )
-            raise wrapper_type(exc)(f"An unexpected error occurred: {exc}") from exc  # noqa: TRY003
+            raise wrapper_type(exc)(f"An unexpected error occurred: {exc}") from exc
 
     def soft_delete(self, version_uuid: str) -> bool:
         if not version_uuid:

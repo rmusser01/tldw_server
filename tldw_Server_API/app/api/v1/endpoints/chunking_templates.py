@@ -32,6 +32,7 @@ from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import (
 )
 from tldw_Server_API.app.api.v1.utils import chunking_execution
 from tldw_Server_API.app.core.Chunking.templates import TemplateClassifier, TemplateLearner
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError, TemplateNameConflict
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunking_templates import (
     CREATE,
@@ -222,6 +223,8 @@ async def list_templates(
             templates=[ChunkingTemplateResponse.model_validate(row) for row in templates], total=len(templates),
         )
 
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error listing templates")
         raise HTTPException(status_code=500, detail="Failed to list chunking templates") from e
@@ -254,7 +257,7 @@ async def get_template(
             raise HTTPException(status_code=404, detail=f"Template '{template_name}' not found")
         return ChunkingTemplateResponse.model_validate(template)
 
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error getting template")
@@ -293,6 +296,8 @@ async def create_template(
         return ChunkingTemplateResponse.model_validate(stored)
     except TemplateNameConflict as exc:
         raise _name_conflict(template_data.name) from exc
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         msg = str(e)
         if "Invalid template JSON" in msg:
@@ -353,7 +358,7 @@ async def update_template(
         raise HTTPException(status_code=400, detail={
             "success": False, "error": "Invalid template update", "error_code": "BAD_REQUEST",
         }) from exc
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error updating template")
@@ -393,7 +398,7 @@ async def delete_template(
         raise HTTPException(status_code=400, detail={
             "success": False, "error": "Cannot delete built-in templates", "error_code": "BUILTIN",
         }) from exc
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error deleting template")
@@ -427,6 +432,8 @@ async def apply_template(
         try:
             with _store(db, owner_user_id, [GET], response) as store:
                 template_data = store.get(request.template_name)
+        except ConnectionUnavailableError:
+            raise  # the app answers 503
         except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as exc:
             logger.error("Failed to load chunking template for application")
             raise HTTPException(status_code=500, detail="Failed to get chunking template") from exc
@@ -525,6 +532,8 @@ async def match_templates(
         # sort by score desc then priority desc
         ranked.sort(key=lambda x: (x['score'], x.get('priority', 0)), reverse=True)
         return {"matches": ranked}
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         raise HTTPException(status_code=500, detail="Failed to match chunking templates") from e
 
@@ -578,5 +587,7 @@ async def learn_template(
         return {"template": tmpl, "saved": req.save}
     except TemplateNameConflict as exc:
         raise _name_conflict(req.name) from exc
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         raise HTTPException(status_code=500, detail="Failed to learn chunking template") from e

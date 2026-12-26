@@ -218,7 +218,7 @@ class MediaLookupRepository:
                 exc,
                 exc_info=True,
             )
-            raise wrapper_type(exc)(f"Unexpected error fetching media by ID: {exc}") from exc  # noqa: TRY003
+            raise wrapper_type(exc)(f"Unexpected error fetching media by ID: {exc}") from exc
 
     def status_by_id(
         self,
@@ -257,7 +257,7 @@ class MediaLookupRepository:
                 exc,
                 exc_info=True,
             )
-            raise wrapper_type(exc)(f"Unexpected error fetching media status by ID: {exc}") from exc  # noqa: TRY003
+            raise wrapper_type(exc)(f"Unexpected error fetching media status by ID: {exc}") from exc
 
     def source_projection_by_id(
         self,

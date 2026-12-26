@@ -34,7 +34,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     NoteLinkRestore,
     NoteLinkUpdate,
 )
-from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http, no_connection_was_available
 from tldw_Server_API.app.api.v1.utils.notes_sync_errors import notes_sync_http_error
 from tldw_Server_API.app.core.AuthNZ.permissions import (
     NOTES_GRAPH_ADMIN,
@@ -44,7 +44,7 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     SYSTEM_CONFIGURE,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.chacha.note_link_store import NotesLink
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import current_operation_is_open
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -450,6 +450,8 @@ def _link_error(exc: Exception) -> HTTPException:
         return map_db_error_to_http(exc, conflict_detail="duplicate manual link")
     if isinstance(exc, (InputError, CharactersRAGDBError)):
         return map_db_error_to_http(exc, default_detail="Notes link operation failed")
+    if no_connection_was_available(exc):
+        return map_db_error_to_http(exc)
     return HTTPException(status_code=500, detail="Notes link operation failed")
 
 
@@ -619,7 +621,7 @@ async def get_notes_graph(
             )
             return _with_time_filter(formatted, graph)
         return graph
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except GraphProjectionNotReadyError as e:
         raise HTTPException(
@@ -774,7 +776,7 @@ async def get_note_neighbors(
         if req.format == GraphFormat.cytoscape:
             return _with_time_filter(to_cytoscape(graph), graph)
         return graph
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except GraphProjectionNotReadyError as e:
         raise HTTPException(

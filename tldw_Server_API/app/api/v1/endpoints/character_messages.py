@@ -60,7 +60,7 @@ from tldw_Server_API.app.api.v1.utils.chat_message_images import (
 from tldw_Server_API.app.api.v1.utils.chat_message_images import (
     read_messages_with_images as read_messages_with_images,
 )
-from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http, no_connection_was_available
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 # Character chat helpers
@@ -196,6 +196,8 @@ def _message_sync_http_error(exc: Exception) -> HTTPException:
                 "message": "Sync could not record the server-origin message change.",
             },
         )
+    if no_connection_was_available(exc):
+        return map_db_error_to_http(exc)
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail={

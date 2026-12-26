@@ -113,7 +113,7 @@ from tldw_Server_API.app.api.v1.utils.chat_message_images import (
     message_image_pixel_count,
 )
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
-from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http, no_connection_was_available
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta, build_page_pagination_meta
 from tldw_Server_API.app.api.v1.utils.workspace_chat_startup_transport import WorkspaceStartupRoute
 
@@ -946,6 +946,8 @@ def _chat_sync_http_error(exc: Exception) -> HTTPException:
                 "message": "Sync could not record the server-origin chat change.",
             },
         )
+    if no_connection_was_available(exc):
+        return map_db_error_to_http(exc)
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail={

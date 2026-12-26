@@ -160,6 +160,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_studio import (
     NoteStudioRegenerateRequest,
     NoteStudioStateResponse,
 )
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http, no_connection_was_available
 from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
     NOTES_SYNC_EXCEPTIONS,
     notes_sync_http_error,
@@ -548,6 +549,8 @@ def _note_sync_http_error(exc: Exception) -> HTTPException:
                 "message": "Sync could not record the server-origin note change.",
             },
         )
+    if no_connection_was_available(exc):
+        return map_db_error_to_http(exc)
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail={
@@ -700,6 +703,8 @@ def _notes_attachment_http_error(exc: Exception) -> HTTPException:
                 "message": "The attachment upload is unavailable for this operation.",
             },
         )
+    if no_connection_was_available(exc):
+        return map_db_error_to_http(exc)
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail={
@@ -2654,6 +2659,8 @@ def handle_db_errors(e: Exception, entity_type: str = "resource") -> NoReturn:
     ):
         raise _note_sync_http_error(e)
 
+    if no_connection_was_available(e):
+        raise map_db_error_to_http(e) from e
     log_level = "WARNING"  # Default to warning for known DB operational errors
     http_status_code = status.HTTP_500_INTERNAL_SERVER_ERROR  # Default
     detail_message = f"An unexpected error occurred while processing your request for {entity_type}."
