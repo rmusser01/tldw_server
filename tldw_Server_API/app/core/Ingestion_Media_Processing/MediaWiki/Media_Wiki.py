@@ -166,6 +166,7 @@ def setup_media_wiki_logger(name: str, level: Union[int, str] = "INFO", log_file
         format="{time} - {extra[component]} - {level} - {message}",
         level=level,
         filter=lambda record, n=name: record["extra"].get("component") == n,
+        diagnose=False,
     )
 
     # Optionally disable file-based logs (useful in sandboxed test runs)
@@ -180,6 +181,7 @@ def setup_media_wiki_logger(name: str, level: Union[int, str] = "INFO", log_file
                 format="{time} - {extra[component]} - {level} - {message}",
                 level=level,
                 filter=lambda record, n=name: record["extra"].get("component") == n,
+                diagnose=False,
             )
         else:
             logger.warning(f"Could not create log file: {log_file}. Logging to stdout only.")

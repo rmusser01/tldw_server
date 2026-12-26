@@ -521,6 +521,7 @@ class MCPConfig(BaseSettings):
             format=_fmt_template,
             level=self.log_level,
             colorize=False,
+            diagnose=False,
         )
         _MCP_LOGGER_HANDLER_IDS.add(handler_id)
 
@@ -533,6 +534,7 @@ class MCPConfig(BaseSettings):
                 rotation=self.log_rotation,
                 retention=self.log_retention,
                 compression="zip",
+                diagnose=False,
             )
             _MCP_LOGGER_HANDLER_IDS.add(handler_id)
 
@@ -546,6 +548,7 @@ class MCPConfig(BaseSettings):
                 rotation="1 day",
                 retention="90 days",
                 compression="zip",
+                diagnose=False,
             )
             _MCP_LOGGER_HANDLER_IDS.add(handler_id)
 
