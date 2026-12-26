@@ -185,16 +185,16 @@ class CodeGraphIndexer:
     ) -> IndexingResult:
         """Execute shared index or sync flow with size and wall-clock safeguards."""
         budget = self._background
+        started_at = self._monotonic()
+        deadline = started_at + self._max_seconds
         repository.initialize()
         run_id = repository.record_index_run_start(workspace_key=workspace_key, mode=mode)
         counters = _empty_counters()
         errors: list[str] = []
         if budget:
             limit = min(max_files or budget.max_files, budget.max_files)
-            started_at = self._monotonic()
         else:
             limit = max(1, int(max_files or self._settings.foreground_max_files))
-            started_at = None
 
         try:
             discovery = self._discover_candidates(
@@ -202,6 +202,7 @@ class CodeGraphIndexer:
                 languages=languages,
                 counters=counters,
                 max_files=limit,
+                deadline=deadline,
             )
             errors.extend(discovery.errors)
             if discovery.status is not None:
@@ -235,7 +236,6 @@ class CodeGraphIndexer:
                 candidate.relative_path for candidate in foundation_candidates
             }
             partial = bool(discovery.errors or discovery.unavailable_paths)
-            start = started_at if started_at is not None else self._monotonic()
             status = "complete"
             paths = [c.relative_path for c in foundation_candidates]
             inventory = ""
@@ -258,7 +258,7 @@ class CodeGraphIndexer:
                 if budget and budget.cancelled():
                     status = "interrupted"
                     break
-                timed_out = self._monotonic() - start > self._max_seconds
+                timed_out = self._monotonic() >= deadline
                 if budget and (timed_out or offset % unit == 0):
                     done = max(resumed, offset)
                     budget.checkpoint(done, len(paths), inventory, 90 * done / len(paths))
@@ -304,6 +304,9 @@ class CodeGraphIndexer:
                             preserve_existing=True,
                         )
                         continue
+                    if self._monotonic() >= deadline:
+                        status = self._timed_out
+                        break
                     content_hash = content.content_hash
                     file_status = "binary" if content.is_binary else "indexed"
                 if previous and previous.status == file_status and previous.content_hash == content_hash:
@@ -352,14 +355,20 @@ class CodeGraphIndexer:
                 else:
                     counters["files_indexed"] += 1
 
+            # The final file may have consumed the remaining time. Defer pruning
+            # until a complete inventory can be processed within the budget.
             if budget and status == "complete":
                 budget.checkpoint(len(paths), len(paths), inventory, 90)
                 if budget.cancelled():
                     status = "interrupted"
-                elif self._monotonic() - start > self._max_seconds:
+                elif self._monotonic() >= deadline:
                     status = self._timed_out
+            elif status == "complete" and self._monotonic() >= deadline:
+                status = self._timed_out
             if status == "complete" and not languages and not discovery.errors:
                 repository.delete_missing_files(discovered_paths)
+                if self._monotonic() >= deadline:
+                    status = self._timed_out
 
             if status == "complete":
                 scope = json.dumps([workspace_key, sorted(set(languages or ()))])
@@ -367,13 +376,13 @@ class CodeGraphIndexer:
                 if not resolved or partial:
                     # Include callers published after discovery but before this revision.
                     resolution = self._resolve(
-                        repository, languages, limit, start + self._max_seconds, len(paths), inventory,
+                        repository, languages, limit, deadline, len(paths), inventory,
                     )
                 else:
                     resolution = ResolutionResult()
                 if budget and budget.cancelled():
                     status = "interrupted"
-                elif budget and self._monotonic() >= start + self._max_seconds:
+                elif self._monotonic() >= deadline:
                     status = self._timed_out
                 elif budget and resolution.truncated:
                     status = "resolution_truncated"
@@ -453,6 +462,7 @@ class CodeGraphIndexer:
         languages: list[str] | tuple[str, ...] | None,
         counters: dict[str, int],
         max_files: int,
+        deadline: float,
     ) -> _DiscoveryResult:
         """Walk the workspace and collect supported-language candidate files."""
         root = workspace_root.expanduser().resolve(strict=False)
@@ -461,32 +471,60 @@ class CodeGraphIndexer:
         errors: list[str] = []
         unavailable_paths: set[str] = set()
         foundation_bytes = 0
-        started_at = self._monotonic()
+
+        def timeout() -> _DiscoveryResult:
+            return _DiscoveryResult(candidates=[], errors=errors, status=self._timed_out)
 
         def record_error(path: Path, exc: OSError) -> None:
             counters["errors"] += 1
             errors.append(f"{path.relative_to(root)}: {exc.strerror or str(exc)}")
 
-        def on_walk_error(exc: OSError) -> None:
-            record_error(Path(exc.filename or root), exc)
-
-        for current_root, dir_names, file_names in os.walk(root, onerror=on_walk_error):
+        # os.walk materializes a whole directory before yielding, so it cannot
+        # stop mid-scan. Preserve its sorted depth-first order without following
+        # directory symlinks.
+        pending = [root]
+        while pending:
             if self._background and self._background.cancelled():
                 return _DiscoveryResult(candidates=[], status="interrupted")
-            if self._background and self._monotonic() - started_at > self._max_seconds:
-                return _DiscoveryResult(candidates=[], status=self._timed_out)
-            current_path = Path(current_root)
-            dir_names[:] = [
-                dirname
-                for dirname in sorted(dir_names)
-                if dirname not in self._settings.exclude_dirs
-            ]
+            if self._monotonic() >= deadline:
+                return timeout()
+            current_path = pending.pop()
+            dir_names: list[str] = []
+            file_names: list[str] = []
+            try:
+                if current_path.is_symlink():
+                    continue
+                with os.scandir(current_path) as entries:
+                    for entry in entries:
+                        if self._background and self._background.cancelled():
+                            return _DiscoveryResult(candidates=[], status="interrupted")
+                        if self._monotonic() >= deadline:
+                            return timeout()
+                        try:
+                            is_directory = entry.is_dir()
+                        except OSError as exc:
+                            record_error(current_path / entry.name, exc)
+                            continue
+                        if is_directory:
+                            if entry.name not in self._settings.exclude_dirs:
+                                dir_names.append(entry.name)
+                        else:
+                            file_names.append(entry.name)
+            except OSError as exc:
+                record_error(current_path, exc)
+                continue
 
+            if self._monotonic() >= deadline:
+                return timeout()
+            for name in sorted(dir_names, reverse=True):
+                if self._monotonic() >= deadline:
+                    return timeout()
+                pending.append(current_path / name)
             for file_name in sorted(file_names):
                 if self._background and self._background.cancelled():
                     return _DiscoveryResult(candidates=[], status="interrupted")
-                if self._monotonic() - started_at > self._max_seconds:
-                    return _DiscoveryResult(candidates=list(candidates.values()), errors=errors, status=self._timed_out)
+                if self._monotonic() >= deadline:
+                    return timeout()
 
                 file_path = current_path / file_name
                 language = self._registry.language_for_path(file_path)
@@ -551,6 +589,8 @@ class CodeGraphIndexer:
                         return _DiscoveryResult(
                             candidates=list(candidates.values()), errors=errors, status=self._too_large
                         )
+        if self._monotonic() >= deadline:
+            return timeout()
         return _DiscoveryResult(
             candidates=list(candidates.values()), unavailable_paths=unavailable_paths, errors=errors
         )
