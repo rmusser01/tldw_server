@@ -180,8 +180,9 @@ async def test_early_stop_no_improve(monkeypatch, temp_ps_db):
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg1"])  # type: ignore[attr-defined]
     monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])
 
-    async def fake_eval_prompt(self, prompt_id: int, test_case_ids, model_config, target_metric):
+    async def fake_eval_prompt(self, prompt_id: int, test_case_ids, model_config, target_metric, **_kwargs):
         return 0.5  # constant
+
     monkeypatch.setattr(MCTSOptimizer, "_evaluate_prompt", fake_eval_prompt)
 
     res = await mcts.optimize(
@@ -275,28 +276,27 @@ async def test_scorer_model_parameter_applies_to_runtime(monkeypatch, temp_ps_db
 async def test_feedback_knobs_change_refinement_behavior(monkeypatch, temp_ps_db):
     prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db)
 
-    class _FakeRefiner:
-        calls = 0
+    from unittest.mock import AsyncMock
 
-        def __init__(self, db, test_runner):
-            self.db = db
-            self.test_runner = test_runner
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_strategies import (
+        IterativeRefinementOptimizer,
+    )
 
-        async def optimize(self, *, prompt_id, test_case_ids, model_config, max_iterations=1, optimization_id=None):
-            _FakeRefiner.calls += 1
-            return {"optimized_prompt_id": int(prompt_id) + 100_000}
+    refinement = AsyncMock(return_value="Improved instructions")
+    monkeypatch.setattr(IterativeRefinementOptimizer, "_generate_refinement", refinement)
 
-    async def fake_eval_prompt(self, prompt_id: int, test_case_ids, model_config, target_metric):
-        return 0.95 if int(prompt_id) >= 100_000 else 0.2
+    async def evaluate(self, *, prompt_id: int, **_kwargs):
+        text = self.db.get_prompt(prompt_id)["system_prompt"]
+        score = 0.95 if "Improved instructions" in text else 0.2
+        return {"success": True, "scores": {"accuracy": score, "aggregate_score": score}}
 
-    monkeypatch.setattr(MCTSOptimizer, "_evaluate_prompt", fake_eval_prompt, raising=True)
+    monkeypatch.setattr(TestRunner, "run_single_test", evaluate)
 
     async def _run_once(*, feedback_enabled: bool, feedback_max_retries: int):
         mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
-        mcts._refiner_cls = _FakeRefiner
         monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
-        monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])
-        _FakeRefiner.calls = 0
+        monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
+        refinement.reset_mock()
         result = await mcts.optimize(
             initial_prompt_id=prompt_id,
             test_case_ids=test_ids,
@@ -311,7 +311,7 @@ async def test_feedback_knobs_change_refinement_behavior(monkeypatch, temp_ps_db
                 "feedback_max_retries": feedback_max_retries,
             },
         )
-        return result, _FakeRefiner.calls
+        return result, refinement.await_count
 
     disabled_result, disabled_calls = await _run_once(feedback_enabled=False, feedback_max_retries=2)
     zero_retry_result, zero_retry_calls = await _run_once(feedback_enabled=True, feedback_max_retries=0)
