@@ -890,8 +890,8 @@ class MCTSOptimizer:
             score = cached
         else:
             # DB cache (rollout)
-            # Older rollout scores could omit failed cases from the denominator.
-            db_key = "eval:fixed-cases-v1:" + eval_cache_key
+            # Discard scores stored with ambiguous prompt field boundaries.
+            db_key = "eval:fixed-cases-v2:" + eval_cache_key
             if cache_allowed:
                 try:
                     cached_db = self._db_cache_get(db_key)
@@ -1146,22 +1146,20 @@ class MCTSOptimizer:
         *,
         test_case_fingerprint: str | None = None,
     ) -> str:
-        h = hashlib.sha256()
-        h.update(system_text.encode("utf-8", errors="ignore"))
-        h.update(b"\0")
-        h.update(user_text.encode("utf-8", errors="ignore"))
-        h.update(b"\0")
-        h.update(MCTSOptimizer._model_behavior_fingerprint(model_config).encode("ascii"))
-        h.update(b"\0")
-        h.update(
-            (",".join(str(int(x)) for x in sorted(test_case_ids or []))).encode("utf-8")
-        )
-        h.update(b"\0")
-        h.update(str(test_case_fingerprint or "").encode("ascii", errors="ignore"))
-        h.update(b"\0")
-        metric_value = getattr(target_metric, "value", target_metric)
-        h.update(str(metric_value or "").encode("utf-8", errors="ignore"))
-        return h.hexdigest()
+        """Keep field boundaries unambiguous even when prompt text contains NUL."""
+        encoded = json.dumps(
+            [
+                system_text,
+                user_text,
+                MCTSOptimizer._model_behavior_fingerprint(model_config),
+                sorted(int(case_id) for case_id in test_case_ids),
+                test_case_fingerprint,
+                getattr(target_metric, "value", target_metric),
+            ],
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("ascii")
+        return hashlib.sha256(encoded).hexdigest()
 
     # --- Simple DB-backed cache via sync_log ---
     def _durable_cache_supported(self) -> bool:
