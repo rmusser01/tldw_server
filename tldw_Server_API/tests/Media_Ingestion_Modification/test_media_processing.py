@@ -126,14 +126,21 @@ INVALID_URL = "http://this.url.definitely.does.not.exist.invalid/resource.mp4"
 URL_404 = "https://example.com/status/404"
 
 # docling is a declared dependency but heavy; skip its cases where it is not installed.
+# Docling also fetches its layout models from the Hugging Face Hub, which the offline
+# suite blocks, so its cases run only when model downloads are allowed.
 PDF_ENGINES_TO_TEST = [
     "pymupdf4llm",
     "pymupdf",
     pytest.param(
         "docling",
-        marks=pytest.mark.skipif(
-            importlib.util.find_spec("docling") is None, reason="docling not installed"
-        ),
+        marks=[
+            pytest.mark.requires_model,
+            pytest.mark.skipif(importlib.util.find_spec("docling") is None, reason="docling not installed"),
+            pytest.mark.skipif(
+                os.getenv("RUN_MODEL_TESTS") != "1",
+                reason="Docling downloads its models; set RUN_MODEL_TESTS=1 to enable",
+            ),
+        ],
     ),
 ]
 TEST_VIDEO_TRANSCRIPTION_MODEL = "small"
