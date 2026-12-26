@@ -791,7 +791,8 @@ agentic_cache_backend = memory
 agentic_cache_ttl_sec = 600
 
 # Precomputed span index caps (late-interaction spans stored per corpus)
-# Env overrides:
+# Note: Currently reserved / unwired in the runtime (matching Docs/Published/Env_Vars.md).
+# Planned env overrides (not currently read):
 # - RAG_PRECOMPUTED_SPANS_MAX_VECTORS_PER_CORPUS
 # - RAG_PRECOMPUTED_SPANS_MAX_MB_PER_CORPUS
 # - RAG_PRECOMPUTED_SPANS_RETENTION_DAYS

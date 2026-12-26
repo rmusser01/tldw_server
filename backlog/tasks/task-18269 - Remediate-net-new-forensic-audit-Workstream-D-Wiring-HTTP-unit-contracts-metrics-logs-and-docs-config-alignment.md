@@ -27,20 +27,21 @@ Remediate net-new P0/P1/P2 wiring, HTTP/unit contract, logging/metrics, and docs
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Addressed all Opus /requesting-code-review findings (1 Critical, 6 Important, 13 Minor): rejected run_immediately=True on AB test create with HTTP 422 before DB/audit writes (reverting OpenAPI status enum change and media_db dep), corrected NEXT_PUBLIC_X_API_KEY wording in README/.env.example, kept active SERPER_API_KEY in .env.example, fixed offline guide Ollama URL to /v1, preserved DuckDuckGo page-1 results on page 2+ errors and propagated NetworkError status_code, guarded ingest_web_content chunking with try/except, documented all 5 maintenance scheduler env vars in Docs/Published/Env_Vars.md, removed duplicate TTS metrics in tts_service_v2.py, wired ingestion scheduler shutdown callback, narrowed batch aggregate_metrics to score metrics, fixed reset_seconds=0 clamping and RateLimitsWidget epoch formatting, sanitized ChromaDB error log, hardened Dockerfile.worker healthcheck, and moved Sync last_known_cursor validation into Pydantic.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Remediated net-new wiring, HTTP/unit contract, metric/log, and config/docs findings off origin/dev (skipping PubMed already fixed on dev and PR #5534/#5686): enforced non-2xx errors in Brave/Searx/DDG, normalized Evaluations X-RateLimit-Reset and clamped kanban Retry-After>=1, used tokenizer in Chat/chat_dictionary, wired ingestion_sources_scheduler and media_files_cleanup_service into lifespan, added chats/characters to mcp_modules.yaml, fixed config.txt typos and streaming_max_response_size_mb, wired run_immediately/force_regenerate_embeddings/aggregate_metrics/last_known_cursor/perform_chunking, unified tts_ttfb_seconds and registered notes_graph_* metrics, deduplicated DigestKeyConfigError storm, logged swallowed error causes, fixed main.py F821 annotations, fixed .env.example Bedrock OpenAI misrouting and README/Docker/Docs contradictions. Verified 30/30 new wiring/contract tests, 0 new ruff/mypy/bandit findings.
+Remediated net-new search HTTP, rate-limit, Chat dictionary token budget, lifespan wiring, MCP modules, config/schema, metrics/logging, .env.example Bedrock, and docs/Docker alignment issues off origin/dev (skipping PubMed on dev and PR #5534/#5686), plus all Opus code review findings. Verified with -p no:randomly: 40/40 new wiring/contract tests, 390/390 across Services/Evaluations/Web_Scraping/TTS/Media/Sync suites, guard=0, ruff=0 new, mypy=0 new, Bandit=0 findings.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

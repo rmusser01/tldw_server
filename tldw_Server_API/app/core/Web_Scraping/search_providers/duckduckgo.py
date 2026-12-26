@@ -72,10 +72,20 @@ def search_web_duckduckgo(
             status_code = getattr(response, "status_code", None)
             if status_code is not None:
                 code = int(status_code)
-                if code == 202:
-                    raise NetworkError("DuckDuckGo search blocked by bot challenge (HTTP 202)")
-                if code < 200 or code >= 300:
-                    raise NetworkError(f"DuckDuckGo search HTTP {code}")
+                if code == 202 or code < 200 or code >= 300:
+                    if results:
+                        logging.warning(
+                            "DuckDuckGo pagination stopped on HTTP %s after collecting %d results",
+                            code,
+                            len(results),
+                        )
+                        return results
+                    if code == 202:
+                        raise NetworkError(
+                            "DuckDuckGo search blocked by bot challenge (HTTP 202)",
+                            status_code=code,
+                        )
+                    raise NetworkError(f"DuckDuckGo search HTTP {code}", status_code=code)
             resp_content = response.content
         finally:
             _close_response(response)

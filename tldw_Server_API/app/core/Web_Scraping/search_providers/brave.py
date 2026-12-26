@@ -89,7 +89,7 @@ def search_web_brave(
         if status_code is not None:
             code = int(status_code)
             if code < 200 or code >= 300:
-                raise NetworkError(f"Brave search HTTP {code}")
+                raise NetworkError(f"Brave search HTTP {code}", status_code=code)
         return response.json()
     finally:
         _close_response(response)

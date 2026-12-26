@@ -297,11 +297,10 @@ class ChromaDBAdapter(VectorStoreAdapter):
             metadata = (data_dict.get('metadatas') or [{}])[0]
         except Exception as exc:  # noqa: BLE001 - best-effort lookup
             logger.debug(
-                "ChromaDB get_vector failed for collection={} vector_id={} (error_type={}): {}",
+                "ChromaDB get_vector failed for collection={} vector_id={} (error_type={})",
                 collection_name,
                 vector_id,
                 type(exc).__name__,
-                exc,
             )
             return None
         else:

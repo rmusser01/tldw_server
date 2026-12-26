@@ -702,11 +702,9 @@ def _resolve_max_response_size_bytes(
     source_env = os.environ if env is None else env
     default_bytes = 10 * 1024 * 1024
 
-    for raw_bytes in (
-        source_env.get("STREAMING_MAX_RESPONSE_SIZE_BYTES"),
-    ):
-        if raw_bytes is not None and str(raw_bytes).strip() != "":
-            return _parse_int(raw_bytes, default_bytes, min_value=1)
+    raw_bytes = source_env.get("STREAMING_MAX_RESPONSE_SIZE_BYTES")
+    if raw_bytes is not None and str(raw_bytes).strip() != "":
+        return _parse_int(raw_bytes, default_bytes, min_value=1)
 
     raw_env_mb = source_env.get("STREAMING_MAX_RESPONSE_SIZE_MB")
     if raw_env_mb is not None and str(raw_env_mb).strip() != "":

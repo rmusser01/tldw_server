@@ -1659,6 +1659,21 @@ def _compute_batch_aggregate_metrics(
             return
         samples.setdefault(metric_key, []).append(numeric)
 
+    known_score_keys = frozenset(
+        {
+            "overall_score",
+            "score",
+            "weighted_score",
+            "average_score",
+            "pass_rate",
+            "passed",
+            "accuracy",
+            "f1",
+            "precision",
+            "recall",
+        }
+    )
+
     for item in results:
         if not isinstance(item, dict) or item.get("status") != "completed":
             continue
@@ -1672,10 +1687,14 @@ def _compute_batch_aggregate_metrics(
                     _record(str(m_name), m_val.get("score"))
                 else:
                     _record(str(m_name), m_val)
-        for key, val in item_results.items():
-            if key == "metrics":
+        for key in known_score_keys:
+            if key not in item_results:
                 continue
-            _record(str(key), val)
+            val = item_results[key]
+            if key == "passed" and isinstance(val, bool):
+                _record(key, 1.0 if val else 0.0)
+            else:
+                _record(key, val)
 
     for metric_key, values in sorted(samples.items()):
         if not values:

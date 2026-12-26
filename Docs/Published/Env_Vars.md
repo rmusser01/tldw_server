@@ -21,7 +21,7 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 - `TLDW_CONFIG_PATH`: Absolute path to the primary `config.txt`. When set, the parent directory is treated as the config root for auxiliary assets (e.g., `Synonyms/`).
 - `TLDW_CONFIG_DIR`: Explicit directory containing `config.txt` and related config assets. Checked after `TLDW_CONFIG_PATH`.
 - `ENABLE_SECURITY_HEADERS`: Enable security headers middleware (defaults to `true` in all environments).
-- `UVICORN_WORKERS`: Uvicorn worker count (default `2` in primary Docker compose files).
+- `UVICORN_WORKERS`: Uvicorn worker count (default `4` in `Dockerfile.prod` and `docker-compose.yml`; `2` in `docker-compose.single-user.yml` and `docker-compose.multi-user-postgres.yml`).
 - `LOG_LEVEL`: Application log level (`DEBUG|INFO|WARNING|ERROR`).
 - `MAGIC_FILE_PATH`: Path to `magic.mgc` for `python-magic` if needed.
 
@@ -356,6 +356,13 @@ A chat a completion saves without a Sync selection is published to the owner's S
 
 ## Media Ingest Jobs
 - `MEDIA_INGEST_JOBS_WORKER_ENABLED`: Enable the in-process media ingest jobs worker (`true|false`, default follows route policy for `media`). When true, the worker starts at app startup and polls the Jobs backend for the `media_ingest` domain.
+
+## Maintenance Schedulers
+- `MEDIA_FILES_CLEANUP_ENABLED`: Enable the periodic orphaned media files cleanup background service (`true|false`, default `false`). When `true`, scans local filesystem media storage and removes files with no corresponding database record once older than the grace period.
+- `MEDIA_FILES_CLEANUP_INTERVAL_SEC`: Interval in seconds between orphaned media files cleanup cycles (default `86400`, i.e., daily).
+- `MEDIA_FILES_CLEANUP_GRACE_DAYS`: Retention grace period in days before an orphaned media file is permanently deleted (default `7`). Orphaned files older than this grace period are deleted from disk when `MEDIA_FILES_CLEANUP_ENABLED=true`.
+- `INGESTION_SOURCES_SCHEDULER_ENABLED`: Enable the recurring ingestion sources scheduler (`true|false`, default `false`). When `true`, periodically scans enabled scheduled ingestion sources and enqueues due sync jobs.
+- `INGESTION_SOURCES_SCHEDULER_SCAN_SEC`: Interval in seconds between ingestion sources scheduler scans (default `300`; minimum clamped to `30`). Also used as the fallback cadence when a scheduled source has no valid `schedule.interval_minutes`.
 
 ## Email Search Rollout
 - `EMAIL_NATIVE_PERSIST_ENABLED`: Enable normalized email persistence on ingest (`true|false`, default `true`).

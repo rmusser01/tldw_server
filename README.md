@@ -769,7 +769,7 @@ Default quickstart behavior keeps same-origin browser API requests through the W
 
 For the Docker single-user WebUI quickstart, the WebUI container reads `AUTH_MODE` and `SINGLE_USER_API_KEY` at runtime and exposes the key to the browser only through the local runtime bootstrap path. You do not need to rebuild the WebUI image when the single-user key changes.
 
-`NEXT_PUBLIC_X_API_KEY` is forbidden in production Next.js builds (enforced by `validate-networking-config.mjs`) and is only for local development or explicit static-export WebUI builds. Do not use it for the normal Docker quickstart or production deployments.
+`NEXT_PUBLIC_X_API_KEY` embeds a public single-user credential into the browser bundle and should not be used in production deployments. Use it only for local development or explicit static-export WebUI builds, not for the normal Docker quickstart or production deployments.
 
 Local WebUI development (API should already be running, for example via `make quickstart`):
 
@@ -896,7 +896,7 @@ Notes
 - Run compose commands from the repository root. The public profile compose files are `Dockerfiles/docker-compose.single-user.yml` and `Dockerfiles/docker-compose.multi-user-postgres.yml`.
 - For `Dockerfiles/docker-compose.webui.yml`, the default quickstart leaves `NEXT_PUBLIC_API_URL` empty so browsers stay on same-origin browser API requests through the WebUI proxy. Set `NEXT_PUBLIC_API_URL` only for the advanced/custom-host path for LAN, reverse-proxy, or custom-domain browser access.
 - Single-user WebUI auth is runtime-configured in the default Docker quickstart. The `webui` service receives `AUTH_MODE`, `SINGLE_USER_API_KEY`, and the explicit local-quickstart `TLDW_WEBUI_EXPOSE_RUNTIME_AUTH=1` opt-in written by setup; browsers do not require `NEXT_PUBLIC_X_API_KEY`. The shared WebUI compose overlay defaults runtime-auth exposure to disabled when this opt-in is absent.
-- `NEXT_PUBLIC_API_VERSION` is a build-time public value; `NEXT_PUBLIC_X_API_KEY` is forbidden in production Next.js builds (`validate-networking-config.mjs`) and applies only to local development or explicit static-export WebUI builds.
+- `NEXT_PUBLIC_API_VERSION` is a build-time public value; `NEXT_PUBLIC_X_API_KEY` embeds a public single-user credential into the browser bundle, should not be used in production deployments, and applies only to local development or explicit static-export WebUI builds.
 - The primary UI is the Next.js WebUI in `apps/tldw-frontend/`.
   - Run it separately for development, or use `Dockerfiles/docker-compose.webui.yml` for a containerized WebUI.
   - For unified streaming validation in non-prod, prefer the dev overlay above. You can also export `STREAMS_UNIFIED=1` directly in your environment.

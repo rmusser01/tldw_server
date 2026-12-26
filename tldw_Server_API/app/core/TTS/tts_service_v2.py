@@ -2034,28 +2034,8 @@ class TTSServiceV2:
                 labels=["from_provider", "to_provider", "outcome", "category"],
             )
         )
-
-        self.metrics.register_metric(
-            MetricDefinition(
-                name="tts_ttfb_seconds",
-                type=MetricType.HISTOGRAM,
-                description="TTS time-to-first-byte (seconds)",
-                unit="s",
-                labels=["provider", "voice", "format"],
-                buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
-            )
-        )
-
-        self.metrics.register_metric(
-            MetricDefinition(
-                name="voice_to_voice_seconds",
-                type=MetricType.HISTOGRAM,
-                description="Voice end-of-speech to first audio byte (seconds)",
-                unit="s",
-                labels=["provider", "route"],
-                buckets=[0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20],
-            )
-        )
+        # Note: tts_ttfb_seconds and voice_to_voice_seconds are registered canonically
+        # by MetricsRegistry._register_default_metrics() in metrics_manager.py.
 
     async def generate_speech(
         self,

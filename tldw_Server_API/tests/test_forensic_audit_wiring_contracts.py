@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import configparser
 import importlib
 import math
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -16,6 +17,7 @@ import pytest
 import yaml
 from fastapi import FastAPI, HTTPException, Response
 from loguru import logger
+from pydantic import ValidationError
 
 from tldw_Server_API.app.core.exceptions import NetworkError
 
@@ -48,7 +50,7 @@ def test_brave_search_raises_on_non_2xx_http_status(
         lambda *_args, **_kwargs: httpx.Response(status_code, json={"error": "denied"}),
     )
 
-    with pytest.raises(NetworkError, match=str(status_code)):
+    with pytest.raises(NetworkError, match=str(status_code)) as exc_info:
         brave.search_web_brave(
             search_term="test",
             country="US",
@@ -57,6 +59,7 @@ def test_brave_search_raises_on_non_2xx_http_status(
             result_count=5,
             brave_api_key="test-key",
         )
+    assert exc_info.value.status_code == status_code
 
 
 @pytest.mark.parametrize("status_code", [401, 403, 429, 500])
@@ -110,8 +113,78 @@ def test_duckduckgo_search_raises_on_non_2xx_and_202_bot_challenge(
         lambda *_args, **_kwargs: httpx.Response(status_code, content=b"<html>challenge</html>"),
     )
 
-    with pytest.raises(NetworkError, match=str(status_code)):
+    with pytest.raises(NetworkError, match=str(status_code)) as exc_info:
         duckduckgo.search_web_duckduckgo("python testing")
+    assert exc_info.value.status_code == status_code
+
+
+@pytest.mark.parametrize("page_two_status", [202, 429, 503])
+def test_duckduckgo_search_returns_page_one_results_when_page_two_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    page_two_status: int,
+) -> None:
+    from tldw_Server_API.app.core.Security import egress as egress_module
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import duckduckgo
+
+    monkeypatch.setattr(
+        egress_module,
+        "evaluate_url_policy",
+        lambda _url: SimpleNamespace(allowed=True),
+    )
+
+    page_one_html = (
+        b"<html><body>"
+        b'<div><h2><a href="https://example.com/1">Result One</a></h2>'
+        b'<a href="https://example.com/1">Snippet one</a></div>'
+        b'<div class="nav-link"><form>'
+        b'<input type="hidden" name="s" value="30" />'
+        b'<input type="hidden" name="q" value="python" />'
+        b"</form></div>"
+        b"</body></html>"
+    )
+    responses = [
+        httpx.Response(200, content=page_one_html),
+        httpx.Response(page_two_status, content=b"<html>challenge</html>"),
+    ]
+    call_count = 0
+
+    def _fake_fetch(*_args: Any, **_kwargs: Any) -> httpx.Response:
+        nonlocal call_count
+        resp = responses[call_count]
+        call_count += 1
+        return resp
+
+    monkeypatch.setattr(duckduckgo, "fetch", _fake_fetch)
+
+    results = duckduckgo.search_web_duckduckgo("python", max_results=5)
+
+    assert call_count == 2
+    assert len(results) == 1
+    assert results[0]["href"] == "https://example.com/1"
+    assert results[0]["title"] == "Result One"
+
+
+def test_websearch_dispatch_surfaces_http_status_without_leaking_upstream_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Web_Scraping.search import dispatch
+
+    def _raise_http_429(**_kwargs: Any) -> Any:
+        raise NetworkError("Brave search HTTP 429: secret-upstream-body", status_code=429)
+
+    monkeypatch.setattr(dispatch, "search_web_brave", _raise_http_429)
+
+    out = dispatch.perform_websearch(
+        search_engine="brave",
+        search_query="test",
+        content_country="US",
+        search_lang="en",
+        output_lang="en",
+        result_count=5,
+    )
+
+    assert out["processing_error"] == "Error performing web search (HTTP 429)"
+    assert "secret-upstream-body" not in out["processing_error"]
 
 
 # ---------------------------------------------------------------------------
@@ -192,6 +265,29 @@ async def test_evaluations_rate_limit_headers_consistent_epoch_and_delta() -> No
     limiter_x_reset = int(limiter_headers["X-RateLimit-Reset"])
     assert abs(x_reset - limiter_x_reset) <= 2
 
+    # reset_seconds=0 must clamp to 1 second, NOT fall back to 60 via `or 60`
+    zero_resp = Response()
+    z_before = int(time.time())
+    await _apply_rate_limit_headers(
+        _FakeLimiter(),
+        "user-1",
+        zero_resp,
+        {"requests_remaining": 0, "reset_seconds": 0},
+    )
+    z_after = int(time.time())
+    assert zero_resp.headers["RateLimit-Reset"] == "1"
+    z_x_reset = int(zero_resp.headers["X-RateLimit-Reset"])
+    assert z_before + 1 <= z_x_reset <= z_after + 1
+
+    zero_limiter_headers = UserRateLimiter._generate_rate_limit_headers(
+        object(),  # type: ignore[arg-type]  # pure helper only inspects arguments
+        "user-1",
+        RateLimitConfig.for_tier(UserTier.FREE),
+        {"limit": 10, "requests_remaining": 0, "reset_seconds": 0},
+        {"evaluations_remaining": 99, "tokens_remaining": 5000},
+    )["headers"]
+    assert z_before + 1 <= int(zero_limiter_headers["X-RateLimit-Reset"]) <= int(time.time()) + 1
+
 
 # ---------------------------------------------------------------------------
 # 3. Chat/chat_dictionary.py token budget estimation
@@ -257,6 +353,112 @@ def test_maintenance_schedulers_wire_ingestion_sources_scheduler_and_media_files
     assert hasattr(handles, "media_files_cleanup_task")
 
 
+@pytest.mark.asyncio
+async def test_maintenance_schedulers_start_and_stop_new_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.services import startup_maintenance_schedulers as maint
+    from tldw_Server_API.app.services.lifecycle_worker_specs import WorkerLifecycleContext
+    from tldw_Server_API.app.services.lifecycle_workers import (
+        ShutdownPhase,
+        WorkerInventory,
+        stop_registered_workers,
+    )
+
+    ctx = WorkerLifecycleContext(
+        app=FastAPI(),
+        settings={},
+        test_mode=True,
+        route_enabled=lambda *_a, **_kw: True,
+        logger=None,
+        startup_guard_exceptions=(),
+        import_exceptions=(),
+    )
+
+    # 1. WorkerSpec factory start/stop for ingestion_sources_scheduler
+    ing_started = asyncio.Event()
+    ing_stopped: list[asyncio.Task[Any]] = []
+
+    async def _fake_start_ing() -> asyncio.Task[None]:
+        async def _loop() -> None:
+            ing_started.set()
+            await asyncio.Event().wait()
+
+        return asyncio.create_task(_loop(), name="ingestion-sources-scheduler-test")
+
+    async def _fake_stop_ing(task: asyncio.Task[Any] | None) -> None:
+        if task is not None:
+            ing_stopped.append(task)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    monkeypatch.setattr(maint, "_start_ingestion_sources_scheduler_service", _fake_start_ing)
+    monkeypatch.setattr(maint, "_stop_ingestion_sources_scheduler_service", _fake_stop_ing)
+
+    specs = {spec.name: spec for spec in maint.provide_maintenance_scheduler_worker_specs()}
+    ing_stop = asyncio.Event()
+    assert specs["ingestion_sources_scheduler"].factory is not None
+    ing_lifecycle = asyncio.create_task(specs["ingestion_sources_scheduler"].factory(ctx, ing_stop))
+    await asyncio.wait_for(ing_started.wait(), timeout=1.0)
+    ing_stop.set()
+    await asyncio.wait_for(ing_lifecycle, timeout=1.0)
+    assert len(ing_stopped) == 1
+
+    # 2. WorkerSpec factory start/stop for media_files_cleanup
+    media_started = asyncio.Event()
+    media_exited = asyncio.Event()
+
+    async def _fake_media_loop(stop_event: asyncio.Event) -> None:
+        media_started.set()
+        await stop_event.wait()
+        media_exited.set()
+
+    monkeypatch.setattr(maint, "_run_media_files_cleanup_loop", _fake_media_loop)
+
+    specs = {spec.name: spec for spec in maint.provide_maintenance_scheduler_worker_specs()}
+    media_stop = asyncio.Event()
+    assert specs["media_files_cleanup"].factory is not None
+    media_lifecycle = asyncio.create_task(specs["media_files_cleanup"].factory(ctx, media_stop))
+    await asyncio.wait_for(media_started.wait(), timeout=1.0)
+    media_stop.set()
+    await asyncio.wait_for(media_lifecycle, timeout=1.0)
+    assert media_exited.is_set()
+
+    # 3. start_maintenance_schedulers(worker_inventory=...) wires shutdown_callback & stop_event
+    ing_started.clear()
+    ing_stopped.clear()
+    media_started.clear()
+    media_exited.clear()
+
+    enabled_keys = {"INGESTION_SOURCES_SCHEDULER_ENABLED", "MEDIA_FILES_CLEANUP_ENABLED"}
+    monkeypatch.setattr(maint, "_env_enabled", lambda key: key in enabled_keys)
+
+    app = FastAPI()
+    inventory = WorkerInventory(app)
+    handles = await maint.start_maintenance_schedulers(worker_inventory=inventory)
+
+    assert handles.ingestion_sources_scheduler_task is not None
+    assert handles.media_files_cleanup_task is not None
+    await asyncio.wait_for(ing_started.wait(), timeout=1.0)
+    await asyncio.wait_for(media_started.wait(), timeout=1.0)
+
+    registered = {h.name: h for h in inventory.handles}
+    assert registered["ingestion_sources_scheduler"].shutdown_callback is not None
+    assert registered["media_files_cleanup"].stop_event is not None
+
+    await stop_registered_workers(
+        app,
+        inventory.handles_for_phase(ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN),
+        stopped_names_attr="_tldw_stopped_maintenance_workers",
+        log_label="maintenance",
+    )
+    assert len(ing_stopped) == 1
+    assert media_exited.is_set()
+
+
 def test_mcp_modules_yaml_registers_chats_and_characters_for_knowledge_search() -> None:
     cfg = yaml.safe_load((REPO_ROOT / "tldw_Server_API/Config_Files/mcp_modules.yaml").read_text(encoding="utf-8"))
     modules = {entry["id"]: entry for entry in cfg["modules"]}
@@ -313,40 +515,38 @@ def test_max_request_size_chars_honors_bytes_alias_and_config_txt_keys() -> None
 
 
 @pytest.mark.asyncio
-async def test_create_embeddings_abtest_wires_run_immediately(
+@pytest.mark.parametrize("is_admin", [True, False])
+async def test_create_embeddings_abtest_rejects_run_immediately_without_persisting(
     monkeypatch: pytest.MonkeyPatch,
+    is_admin: bool,
 ) -> None:
     from tldw_Server_API.app.api.v1.endpoints.evaluations import (
         evaluations_embeddings_abtest as abtest_ep,
     )
     from tldw_Server_API.app.api.v1.schemas.embeddings_abtest_schemas import (
         EmbeddingsABTestCreateRequest,
-        EmbeddingsABTestStatusResponse,
+        EmbeddingsABTestCreateResponse,
     )
-    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
+    assert set(get_args(EmbeddingsABTestCreateResponse.model_fields["status"].annotation)) == {
+        "pending",
+        "created",
+    }
+
     fake_db = MagicMock()
-    fake_db.create_or_get_abtest.return_value = ("abtest_imm_1", False)
     fake_svc = SimpleNamespace(db=fake_db)
     monkeypatch.setattr(
         abtest_ep._unified_evaluation_service,
         "get_unified_evaluation_service_for_user",
         lambda _uid: fake_svc,
     )
+    audit_mock = AsyncMock()
     monkeypatch.setattr(
         abtest_ep._audit_adapter,
         "log_evaluation_created_async",
-        AsyncMock(),
+        audit_mock,
     )
-
-    run_calls: list[dict[str, Any]] = []
-
-    async def _fake_start_run(**kwargs: Any) -> EmbeddingsABTestStatusResponse:
-        run_calls.append(kwargs)
-        return EmbeddingsABTestStatusResponse(test_id=kwargs["test_id"], status="running", progress={"phase": 0.05})
-
-    monkeypatch.setattr(abtest_ep, "_start_embeddings_abtest_run", _fake_start_run)
 
     payload = EmbeddingsABTestCreateRequest.model_validate(
         {
@@ -362,35 +562,28 @@ async def test_create_embeddings_abtest_wires_run_immediately(
         }
     )
 
-    admin_principal = AuthPrincipal(
-        kind="user",
-        user_id=1,
-        api_key_id=None,
-        subject="tester",
-        token_type="single_user",
-        jti=None,
-        roles=["admin"],
-        permissions=["system.admin"],
-        is_admin=True,
-        org_ids=[],
-        team_ids=[],
+    user = User(
+        id=1 if is_admin else 2,
+        username="admin" if is_admin else "regular",
+        email=None,
+        is_active=True,
+        role="admin" if is_admin else "user",
     )
 
-    resp = await abtest_ep.create_embeddings_abtest(
-        payload=payload,
-        user_ctx="key",
-        _=None,
-        current_user=User(id=1, username="tester", email=None, is_active=True),
-        idempotency_key=None,
-        response=Response(),
-        media_db=None,
-        principal=admin_principal,
-    )
+    with pytest.raises(HTTPException) as exc_info:
+        await abtest_ep.create_embeddings_abtest(
+            payload=payload,
+            user_ctx="key",
+            _=None,
+            current_user=user,
+            idempotency_key=None,
+            response=Response(),
+        )
 
-    assert len(run_calls) == 1
-    assert run_calls[0]["test_id"] == "abtest_imm_1"
-    assert resp.test_id == "abtest_imm_1"
-    assert resp.status == "running"
+    assert exc_info.value.status_code == 422
+    assert "/run" in str(exc_info.value.detail)
+    fake_db.create_or_get_abtest.assert_not_called()
+    audit_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -453,6 +646,12 @@ def test_batch_evaluation_computes_real_aggregate_metrics() -> None:
             "status": "completed",
             "results": {
                 "overall_score": 0.8,
+                "passed": True,
+                "latency_ms": 120.5,
+                "processing_time_ms": 140.0,
+                "timestamp": 1700000001,
+                "item_id": 101,
+                "token_count": 350,
                 "metrics": {"fluency": {"score": 0.9}, "coherence": {"score": 0.7}},
             },
         },
@@ -461,6 +660,12 @@ def test_batch_evaluation_computes_real_aggregate_metrics() -> None:
             "status": "completed",
             "results": {
                 "overall_score": 0.6,
+                "passed": False,
+                "latency_ms": 220.5,
+                "processing_time_ms": 250.0,
+                "timestamp": 1700000002,
+                "item_id": 102,
+                "token_count": 410,
                 "metrics": {"fluency": {"score": 0.5}, "coherence": {"score": 0.9}},
             },
         },
@@ -472,9 +677,15 @@ def test_batch_evaluation_computes_real_aggregate_metrics() -> None:
     assert math.isclose(agg["overall_score_mean"], 0.7, rel_tol=1e-5)
     assert math.isclose(agg["overall_score_min"], 0.6, rel_tol=1e-5)
     assert math.isclose(agg["overall_score_max"], 0.8, rel_tol=1e-5)
+    assert math.isclose(agg["passed_mean"], 0.5, rel_tol=1e-5)
     assert math.isclose(agg["fluency_mean"], 0.7, rel_tol=1e-5)
     assert math.isclose(agg["fluency_min"], 0.5, rel_tol=1e-5)
     assert math.isclose(agg["fluency_max"], 0.9, rel_tol=1e-5)
+
+    for excluded in ("latency_ms", "processing_time_ms", "timestamp", "item_id", "token_count"):
+        assert f"{excluded}_mean" not in agg
+        assert f"{excluded}_min" not in agg
+        assert f"{excluded}_max" not in agg
 
 
 def test_sync_v2_push_honors_last_known_cursor_when_base_server_cursor_unset() -> None:
@@ -506,12 +717,27 @@ def test_sync_v2_push_honors_last_known_cursor_when_base_server_cursor_unset() -
         last_known_cursor="17",
         envelopes=[],
     )
+    assert req.base_server_cursor == 17
     push_sync_v2_envelopes(
         request=req,
         user=User(id=1, username="u", email=None, is_active=True),
         service=_FakeSyncService(),  # type: ignore[arg-type]  # stub sync service for unit test
     )
     assert captured["base_server_cursor"] == 17
+
+
+@pytest.mark.parametrize("bad_cursor", ["-1", "not-an-int", "1.5"])
+def test_sync_v2_push_rejects_invalid_last_known_cursor_via_pydantic(bad_cursor: str) -> None:
+    from tldw_Server_API.app.api.v1.schemas.sync_v2_models import SyncPushRequest
+
+    with pytest.raises(ValidationError, match="last_known_cursor"):
+        SyncPushRequest(
+            dataset_id="ds-1",
+            device_id="dev-1",
+            base_server_cursor=None,
+            last_known_cursor=bad_cursor,
+            envelopes=[],
+        )
 
 
 @pytest.mark.asyncio
@@ -555,6 +781,62 @@ async def test_ingest_web_content_perform_chunking_produces_chunks(
     assert isinstance(item.get("chunks"), list)
     assert len(item["chunks"]) >= 1
     assert item["chunk_count"] == len(item["chunks"])
+
+
+@pytest.mark.asyncio
+async def test_ingest_web_content_chunking_failure_falls_back_to_empty_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.api.v1.endpoints.media import ingest_web_content as ep
+    from tldw_Server_API.app.api.v1.schemas.media_request_models import IngestWebContentRequest
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+
+    async def _fake_orchestrate(**_kwargs: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "url": "https://example.com/a",
+                "title": "Test",
+                "content": "Some scraped body text.",
+                "metadata": {},
+            }
+        ]
+
+    def _boom(*_args: Any, **_kwargs: Any) -> list[Any]:
+        raise RuntimeError("secret-chunker-internal-detail")
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.web_scraping_service.ingest_web_content_orchestrate",
+        _fake_orchestrate,
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.Chunking.improved_chunking_process", _boom)
+
+    warnings: list[str] = []
+    sink_id = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
+    try:
+        req = IngestWebContentRequest(
+            urls=["https://example.com/a"],
+            scrape_method="individual",
+            perform_chunking=True,
+            summarize_content=False,
+        )
+        out = await ep.ingest_web_content(
+            request=req,
+            http_request=SimpleNamespace(state=SimpleNamespace(), headers={}),  # type: ignore[arg-type]  # stub request for unit test
+            background_tasks=MagicMock(),
+            token=None,
+            db=MagicMock(),
+            usage_log=MagicMock(),
+            current_user=User(id=1, username="u", email=None, is_active=True),
+        )
+    finally:
+        logger.remove(sink_id)
+
+    assert out["status"] == "success"
+    item = out["results"][0]
+    assert item["chunks"] == []
+    assert item["chunk_count"] == 0
+    assert any("RuntimeError" in w for w in warnings)
+    assert all("secret-chunker-internal-detail" not in w for w in warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -659,6 +941,9 @@ def test_env_example_bedrock_safety_and_next_public_key_commented() -> None:
     assert "BEDROCK_API_BASE_URL=https://api.openai.com" not in text
     assert "BEDROCK_API_KEY=${OPENAI_API_KEY}" not in text
     assert "\nNEXT_PUBLIC_X_API_KEY=" not in text
+    assert "forbidden in production" not in text
+    assert "validate-networking-config.mjs" not in text
+    assert "\nSERPER_API_KEY=" in text
     assert "Dockerfiles/Monitoring/docker-compose.production.yml" in text
 
 
@@ -669,6 +954,8 @@ def test_dockerfiles_prometheus_mount_and_worker_healthcheck() -> None:
 
     worker_df = (REPO_ROOT / "Dockerfiles/Dockerfile.worker").read_text(encoding="utf-8")
     assert 'python -c "import sys; sys.exit(0)"' not in worker_df
+    assert "redis_worker" in worker_df
+    assert "/proc/1/cmdline" in worker_df
 
 
 def test_docs_alignment_offline_setup_security_env_vars_readme() -> None:
@@ -676,6 +963,8 @@ def test_docs_alignment_offline_setup_security_env_vars_readme() -> None:
     assert "Python 3.11+" not in readme
     assert "Prometheus metrics exposed at `/metrics` and `/api/v1/metrics`." not in readme
     assert "`tldw_Server_API/Config_Files/prometheus.yml`" in readme
+    assert "forbidden in production" not in readme
+    assert "validate-networking-config.mjs" not in readme
 
     offline = (REPO_ROOT / "Docs/Deployment/offline-air-gapped.md").read_text(encoding="utf-8")
     assert "/api/v1/health" not in offline
@@ -683,6 +972,8 @@ def test_docs_alignment_offline_setup_security_env_vars_readme() -> None:
     assert "[Web-Scraping]\nenabled = false" not in offline
     assert "llm_api_url =" not in offline
     assert "whisper_model = medium" not in offline
+    assert "http://127.0.0.1:11434/v1" in offline
+    assert "http://127.0.0.1:11434/api/chat" not in offline
 
     first_time = (REPO_ROOT / "Docs/Deployment/First_Time_Production_Setup.md").read_text(encoding="utf-8")
     assert '-F "media_type=pdf"' in first_time or "-F media_type=pdf" in first_time
@@ -694,3 +985,16 @@ def test_docs_alignment_offline_setup_security_env_vars_readme() -> None:
     env_vars = (REPO_ROOT / "Docs/Published/Env_Vars.md").read_text(encoding="utf-8")
     assert "Dockerfiles/docker-compose.pg.yml" in env_vars
     assert "PUBLIC_WEB_BASE_URL" in env_vars
+    for var_name in (
+        "MEDIA_FILES_CLEANUP_ENABLED",
+        "MEDIA_FILES_CLEANUP_INTERVAL_SEC",
+        "MEDIA_FILES_CLEANUP_GRACE_DAYS",
+        "INGESTION_SOURCES_SCHEDULER_ENABLED",
+        "INGESTION_SOURCES_SCHEDULER_SCAN_SEC",
+    ):
+        assert var_name in env_vars
+    assert "Dockerfile.prod" in env_vars
+    assert "docker-compose.single-user.yml" in env_vars
+
+    config_text = (REPO_ROOT / "tldw_Server_API/Config_Files/config.txt").read_text(encoding="utf-8")
+    assert "Currently reserved / unwired" in config_text

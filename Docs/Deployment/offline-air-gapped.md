@@ -61,7 +61,7 @@ Point to a local LLM server in `tldw_Server_API/Config_Files/config.txt`:
 ```ini
 [Local-API]
 llama_api_IP = http://127.0.0.1:8080/v1/chat/completions
-ollama_api_IP = http://127.0.0.1:11434/api/chat
+ollama_api_IP = http://127.0.0.1:11434/v1
 
 [LlamaCpp]
 # Local llama.cpp server settings live under [Local-API] / [LlamaCpp] in config.txt

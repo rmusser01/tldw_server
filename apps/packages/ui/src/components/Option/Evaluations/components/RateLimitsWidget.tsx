@@ -64,10 +64,15 @@ export const RateLimitsWidget: React.FC<RateLimitsWidgetProps> = ({
       )
     }
     if (quotaSnapshot.reset) {
+      const rawReset = String(quotaSnapshot.reset).trim()
+      const formattedReset =
+        /^\d+$/.test(rawReset) && Number(rawReset) > 1_000_000_000
+          ? new Date(Number(rawReset) * 1000).toISOString()
+          : rawReset
       parts.push(
         t("evaluations:rateLimitsResetAt", {
           defaultValue: "Resets at {{timestamp}}",
-          timestamp: quotaSnapshot.reset
+          timestamp: formattedReset
         })
       )
     }

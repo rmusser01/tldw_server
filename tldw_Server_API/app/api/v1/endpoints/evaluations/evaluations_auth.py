@@ -334,7 +334,8 @@ async def _apply_rate_limit_headers(limiter, user_id: str, response: Response, m
         response.headers["RateLimit-Limit"] = str(per_min_limit)
         if isinstance(meta, dict) and "requests_remaining" in meta:
             response.headers["RateLimit-Remaining"] = str(int(meta.get("requests_remaining") or 0))
-        reset_val = max(1, int(meta.get("reset_seconds") or 60)) if isinstance(meta, dict) else 60
+        raw_reset = meta.get("reset_seconds") if isinstance(meta, dict) else None
+        reset_val = max(1, int(raw_reset)) if raw_reset is not None else 60
         response.headers["RateLimit-Reset"] = str(reset_val)
         response.headers["X-RateLimit-Reset"] = str(int(time.time()) + reset_val)
     except Exception:

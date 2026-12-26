@@ -149,9 +149,18 @@ async def ingest_web_content(
             )
             attach_chunking_plan_to_result(item, chunking_plan)
             if isinstance(content, str) and content.strip():
-                chunks = improved_chunking_process(content, chunk_options or {})
-                item["chunks"] = chunks
-                item["chunk_count"] = len(chunks)
+                try:
+                    chunks = improved_chunking_process(content, chunk_options or {})
+                except Exception as exc:  # noqa: BLE001 - best-effort chunking; preserve scraped results
+                    logger.warning(
+                        "Web-ingest chunking failed; returning unchunked item (error_type={})",
+                        type(exc).__name__,
+                    )
+                    item["chunks"] = []
+                    item["chunk_count"] = 0
+                else:
+                    item["chunks"] = chunks
+                    item["chunk_count"] = len(chunks)
             else:
                 item["chunks"] = []
                 item["chunk_count"] = 0

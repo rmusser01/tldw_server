@@ -77,7 +77,7 @@ class EmbeddingsABTestResultRow(BaseModel):
 
 class EmbeddingsABTestCreateResponse(BaseModel):
     test_id: str
-    status: Literal['pending', 'created', 'running', 'completed', 'failed', 'cancelled'] = 'created'
+    status: Literal['pending', 'created'] = 'created'
 
 
 class EmbeddingsABTestStatusResponse(BaseModel):

@@ -110,6 +110,18 @@ describe("Evaluation component product-state alerts", () => {
     )
 
     expectDesignSystemAlert("Evaluation limits")
+
+    rerender(
+      <RateLimitsWidget
+        quotaSnapshot={{
+          limitMinute: 10,
+          remainingMinute: 8,
+          reset: "1798000060"
+        }}
+      />
+    )
+
+    expect(screen.getByText(/2026-12-23T04:27:40\.000Z/)).toBeInTheDocument()
   })
 
   it("shows Unlimited and no progress bar for null daily limits", () => {

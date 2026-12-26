@@ -291,6 +291,7 @@ async def _start_ingestion_sources_scheduler(
         started_message="Ingestion sources scheduler started",
         failure_message="Failed to start ingestion sources scheduler: {exc}",
         starter=_start_ingestion_sources_scheduler_service,
+        stopper=_stop_ingestion_sources_scheduler_service,
         worker_inventory=worker_inventory,
         worker_name="ingestion_sources_scheduler",
     )
@@ -381,6 +382,7 @@ async def _start_env_gated_task(
     started_message: str,
     failure_message: str,
     starter: Callable[[], Awaitable[Any | None]],
+    stopper: Callable[[Any], Awaitable[None]] | None = None,
     worker_inventory: WorkerInventory | None = None,
     worker_name: str | None = None,
 ) -> Any | None:
@@ -400,6 +402,7 @@ async def _start_env_gated_task(
                 worker_inventory=worker_inventory,
                 task=task,
                 worker_name=worker_name,
+                stopper=stopper,
             )
             logger.info(started_message)
         return task
@@ -413,9 +416,17 @@ async def _register_maintenance_scheduler_task(
     worker_inventory: WorkerInventory | None,
     task: Any,
     worker_name: str | None,
+    stopper: Callable[[Any], Awaitable[None]] | None = None,
 ) -> None:
     if worker_inventory is None or worker_name is None:
         return
+
+    shutdown_callback: Callable[[], Awaitable[None]] | None = None
+    if stopper is not None:
+        async def _stop_registered() -> None:
+            await stopper(task)
+
+        shutdown_callback = _stop_registered
 
     try:
         worker_inventory.register(
@@ -423,12 +434,17 @@ async def _register_maintenance_scheduler_task(
                 name=worker_name,
                 task=task,
                 stop_event=None,
+                shutdown_callback=shutdown_callback,
                 category="maintenance",
                 shutdown_phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
             )
         )
     except _STARTUP_GUARD_EXCEPTIONS:
-        await _cancel_unregistered_task(task)
+        if stopper is not None:
+            with contextlib.suppress(*_STARTUP_GUARD_EXCEPTIONS):
+                await stopper(task)
+        else:
+            await _cancel_unregistered_task(task)
         raise
 
 
