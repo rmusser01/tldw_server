@@ -74,7 +74,7 @@ def postgres_schema_migration(backend: DatabaseBackend, lock_timeout: str) -> It
 
 # Change the marker name if a compatibility repair changes without a main
 # schema migration. SQLite increments the schema cookie on every DDL change.
-_SQLITE_REPAIR_MARKER = "chacha_sqlite_repairs_v1"
+_SQLITE_REPAIR_MARKER = "chacha_sqlite_repairs_v2"
 _sqlite_maintenance = threading.local()
 
 
@@ -1766,6 +1766,10 @@ def ensure_chat_auxiliary_tables_postgres(ctx) -> None:
                        SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                        WHERE n.nspname = current_schema() AND c.relname = required.name AND c.relkind::text = required.kind
                    )
+               ) AND EXISTS (
+                   SELECT 1 FROM pg_catalog.pg_attribute
+                    WHERE attrelid = to_regclass(format('%I.conversation_settings', current_schema()))
+                      AND attname = 'memory_extraction_turns' AND NOT attisdropped
                )""",
             connection=conn,
         )
@@ -1780,6 +1784,10 @@ def ensure_chat_auxiliary_tables_postgres(ctx) -> None:
         _require_chat_schema_owner(ctx, conn)
         ctx.db.ensure_message_metadata_table(connection=conn, force=True)
         ctx.db.conversation_store._ensure_conversation_settings_table(connection=conn)
+        ctx.backend.execute(
+            "ALTER TABLE conversation_settings ADD COLUMN IF NOT EXISTS memory_extraction_turns BIGINT",
+            connection=conn,
+        )
         ctx.db.persona_state_store._ensure_persona_live_voice_session_summaries_table(connection=conn)
         # The persona store uses its facade transaction so an existing caller keeps ownership.
         with chacha_operation(independent=True, bindings=(ExternalConnection(ctx.db, conn, ctx.backend),)):

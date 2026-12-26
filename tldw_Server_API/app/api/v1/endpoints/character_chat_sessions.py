@@ -3792,10 +3792,6 @@ def _inject_character_memory_from_db(
     return inject_character_memory_rows(messages, rows, user_name, token_budget)
 
 
-# In-memory counters for extraction trigger (avoids extra DB write per message)
-_extraction_message_counters: dict[str, int] = {}
-
-
 async def _enforce_character_reply_quota(user_id: Any, provider: str, settings_row: Any, will_persist: bool) -> None:
     """The LLM quota check, once the reply's provider is known (LLM usage accounting spec §4a, TASK-13956).
 
@@ -3810,8 +3806,9 @@ async def _enforce_character_reply_quota(user_id: Any, provider: str, settings_r
     await enforce_llm_quota(user_id, provider=None if extracts else provider)
 
 
-def _maybe_trigger_character_memory_extraction(
+def _save_character_reply(
     *,
+    save_assistant: Callable[[], str | None],
     background_tasks: Any,
     db: Any,
     chat_id: str,
@@ -3820,31 +3817,32 @@ def _maybe_trigger_character_memory_extraction(
     character_id: str,
     char_name: str,
     user_id: str,
-) -> None:
-    """Check extraction settings and trigger background extraction if threshold met."""
-    if background_tasks is None:
-        return
+) -> str | None:
+    """Count opted-in saved replies atomically and schedule only after commit."""
+    extraction_cfg = _extract_settings(settings_row).get("characterMemoryExtraction")
+    if background_tasks is None or not isinstance(extraction_cfg, dict) or extraction_cfg.get("enabled") is not True:
+        return save_assistant()
 
-    settings = {}
-    if isinstance(settings_row, dict):
-        settings = settings_row.get("settings", {}) or {}
-    extraction_cfg = settings.get("characterMemoryExtraction")
-    if not isinstance(extraction_cfg, dict) or not extraction_cfg.get("enabled"):
-        return
+    # Legacy settings may predate validation. Never coerce a boolean or
+    # fractional interval, or bind an out-of-range integer to the counter.
+    interval = extraction_cfg.get("intervalMessages", 10)
+    if not isinstance(interval, int) or isinstance(interval, bool) or not 1 <= interval <= 2**63 - 1:
+        logger.warning("Ignoring invalid stored character memory interval")
+        return save_assistant()
 
-    interval = int(extraction_cfg.get("intervalMessages", 10))
-    if interval < 1:
-        interval = 10
+    with db.transaction() as conn:
+        message_id = save_assistant()
+        if not message_id:
+            return message_id
+        # The message writer serializes the conversation. A settings change
+        # during generation must not schedule a now-disabled extraction.
+        current = _extract_settings(db.get_conversation_settings(chat_id))
+        if current.get("characterMemoryExtraction") != extraction_cfg:
+            return message_id
+        due = db.conversation_store.advance_memory_extraction(chat_id, interval=interval, conn=conn)
 
-    counter_key = f"{user_id}:{chat_id}"
-    count = _extraction_message_counters.get(counter_key, 0) + 1
-    _extraction_message_counters[counter_key] = count
-
-    if count < interval:
-        return
-
-    # Reset counter and trigger
-    _extraction_message_counters[counter_key] = 0
+    if not due:
+        return message_id
     user_name = conversation.get("user_name", "User")
     provider = extraction_cfg.get("provider") or "openai"
     model = extraction_cfg.get("model")
@@ -3887,6 +3885,7 @@ def _maybe_trigger_character_memory_extraction(
             logger.warning("Background character memory extraction failed ({})", type(exc).__name__)
 
     background_tasks.add_task(_run_extraction)
+    return message_id
 
 
 def _coerce_truthy_bool(value: Any, default: bool = False) -> bool:
@@ -7857,20 +7856,35 @@ def _finish_character_completion(
 
         # Persist assistant response (tool_calls stored in metadata only)
         assistant_content_for_storage = assistant_text if assistant_text else " "
-        assistant_msg_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+        assistant_msg_id = _save_character_reply(
+            save_assistant=partial(
+                _Character_Chat_Lib_facade.post_message_to_conversation,
+                db=db,
+                conversation_id=chat_id,
+                character_name=char_label,
+                message_content=assistant_content_for_storage,
+                is_user_message=False,
+                parent_message_id=appended_user_id,
+                owner_user_id=current_user.id,
+                defer_conversation_update=True,
+            ),
+            background_tasks=background_tasks,
             db=db,
-            conversation_id=chat_id,
-            character_name=char_label,
-            message_content=assistant_content_for_storage,
-            is_user_message=False,
-            parent_message_id=appended_user_id,
-            owner_user_id=current_user.id,
+            chat_id=chat_id,
+            settings_row=settings_row,
+            conversation=conversation,
+            character_id=str(active_character_id or conversation.get("character_id", "")),
+            char_name=char_label,
+            user_id=str(current_user.id),
         )
         if not assistant_msg_id:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to persist assistant message"
             )
+        from tldw_Server_API.app.core.Character_Chat.modules.character_chat import _finish_message_batch
+
+        _finish_message_batch(db, chat_id, current_user.id)
         metadata_extra: dict[str, Any] = {
             "speaker_character_id": active_character_id,
             "speaker_character_name": char_label,
@@ -7903,18 +7917,6 @@ def _finish_character_completion(
         except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"Non-fatal: failed to persist assistant metadata: {exc}")
         saved = True
-
-        # --- Character memory extraction trigger (opt-in) ---
-        _maybe_trigger_character_memory_extraction(
-            background_tasks=background_tasks,
-            db=db,
-            chat_id=chat_id,
-            settings_row=settings_row,
-            conversation=conversation,
-            character_id=str(active_character_id or conversation.get("character_id", "")),
-            char_name=char_label,
-            user_id=str(current_user.id),
-        )
 
     return CharacterChatCompletionV2Response(
         chat_id=chat_id,
@@ -8202,7 +8204,8 @@ async def character_chat_completion(
             credential_runtime_owned_by_stream = True
             return response
 
-        return _finish_character_completion(
+        return await run_in_threadpool(
+            _finish_character_completion,
             chat_id, body, db, current_user, background_tasks, prompt, provider, model,
             assistant_text, assistant_tool_calls, turn_prompt_guardrail_diagnostics,
         )

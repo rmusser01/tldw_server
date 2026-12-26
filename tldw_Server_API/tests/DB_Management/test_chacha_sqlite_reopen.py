@@ -123,7 +123,7 @@ def test_interrupted_maintenance_is_retried_then_skipped(tmp_path: Path, trace: 
         conn.execute("INSERT INTO fault VALUES (1)")
         conn.execute(
             "CREATE TRIGGER block_repair BEFORE INSERT ON db_schema_version "
-            "WHEN NEW.schema_name='chacha_sqlite_repairs_v1' AND (SELECT enabled FROM fault)=1 "
+            "WHEN NEW.schema_name='chacha_sqlite_repairs_v2' AND (SELECT enabled FROM fault)=1 "
             "BEGIN SELECT RAISE(ABORT,'interrupted'); END"
         )
     with pytest.raises(CharactersRAGDBError, match="interrupted"):
@@ -148,7 +148,7 @@ def test_concurrent_initializers_repair_unmarked_current_file_once(tmp_path: Pat
     path = tmp_path / "unmarked.db"
     with _open(path) as db:
         db.flashcard_store.add_flashcard({"front": "firefly", "back": "insect"})
-        db.get_connection().execute("DELETE FROM db_schema_version WHERE schema_name='chacha_sqlite_repairs_v1'")
+        db.get_connection().execute("DELETE FROM db_schema_version WHERE schema_name='chacha_sqlite_repairs_v2'")
 
     barrier = Barrier(3)
 
@@ -185,7 +185,7 @@ def test_unmarked_file_heals_missing_due_date_and_preserves_manual_suspension(tm
         db.flashcard_store.add_flashcard({"front": "goldfinch", "back": "bird"})
         conn = db.get_connection()
         conn.execute("UPDATE flashcards SET queue_state='suspended', suspended_reason='manual', due_at=NULL")
-        conn.execute("DELETE FROM db_schema_version WHERE schema_name='chacha_sqlite_repairs_v1'")
+        conn.execute("DELETE FROM db_schema_version WHERE schema_name='chacha_sqlite_repairs_v2'")
 
     for attempt in range(2):
         trace.clear()

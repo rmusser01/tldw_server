@@ -36,6 +36,24 @@ Notes
 - Use the Messages API to send/edit/delete/search messages in a session.
 - For LLM replies, call `POST /api/v1/chat/completions` with a `conversation_id` and optional `character_id`.
 
+## Optional character memory extraction
+
+When `characterMemoryExtraction.enabled` is true, each assistant reply saved
+by `complete-v2` advances this chat's interval. The default is ten saved
+replies. Appended user messages, unsaved responses, imported history and
+failed saves do not advance it. The reply and the interval update commit
+together, even when separate workers serve the requests. Workers share
+progress across restarts without changing the public settings version.
+An extraction settings change while the model is responding skips that
+reply's count. A malformed or out-of-range stored interval leaves the
+reply intact and skips extraction.
+
+The worker reaching the interval schedules extraction after the save.
+This is a best-effort background task. A worker that exits after commit
+can lose the pending extraction. Later replies continue from the next
+interval. Progress stays with the conversation settings during a soft
+delete and is discarded when the chat is permanently deleted.
+
 ## Character Chat Settings Fields (Selected)
 
 `PUT /api/v1/chats/{chat_id}/settings` accepts a merged settings object. Selected keys:
