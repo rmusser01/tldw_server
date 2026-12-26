@@ -416,10 +416,11 @@ class SupertonicOnnxAdapter(TTSAdapter):
     async def _cleanup_resources(self):
         """Clean up Supertonic resources and reset state."""
         self._engine = None
-        if self._load_voice_style is not None:
-            clear_styles = getattr(self._load_voice_style, "clear", None)
-            if callable(clear_styles):
-                clear_styles()
+        cache = self._load_voice_style
         self._load_voice_style = None
         self._voice_infos = []
         self._voice_to_path = {}
+        if cache is not None:
+            clear_styles = getattr(cache, "clear", None)
+            if callable(clear_styles):
+                await asyncio.to_thread(clear_styles)

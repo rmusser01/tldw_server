@@ -3,6 +3,7 @@
 #
 # Imports
 import asyncio
+import contextlib
 import hashlib
 import importlib
 import re
@@ -853,18 +854,21 @@ class EchoTTSAdapter(TTSAdapter):
                 audio_chunk = inference.ae_decode(self._fish_ae, self._pca_state, x_t)
                 audio_np = audio_chunk[0].detach().cpu().numpy().astype(np.float32)
                 audio_i16 = audio_normalizer.normalize(audio_np, target_dtype=np.int16)
-                async for data in stream_audio_chunks(writer, audio_i16):
-                    yield data
+                async with contextlib.aclosing(stream_audio_chunks(writer, audio_i16)) as audio_chunks:
+                    async for data in audio_chunks:
+                        yield data
 
                 start_pos += current_block_size
 
-            async for final_bytes in stream_audio_chunks(writer, finalize=True):
-                yield final_bytes
+            async with contextlib.aclosing(stream_audio_chunks(writer, finalize=True)) as final_chunks:
+                async for final_bytes in final_chunks:
+                    yield final_bytes
 
         async def stream():
             try:
-                async for chunk in encode():
-                    yield chunk
+                async with contextlib.aclosing(encode()) as chunks:
+                    async for chunk in chunks:
+                        yield chunk
             finally:
                 writer.close()
 

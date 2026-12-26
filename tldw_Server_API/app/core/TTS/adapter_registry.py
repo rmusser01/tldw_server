@@ -803,6 +803,8 @@ class TTSAdapterRegistry:
                 for key, value in provider_cfg.items()
                 if key not in _AUTHORITATIVE_TTS_CREDENTIAL_KEYS
             }
+            if "verify_api_key_on_init" not in overrides:
+                provider_cfg["verify_api_key_on_init"] = False
 
         if overrides:
             provider_cfg.update(overrides)
@@ -1150,12 +1152,16 @@ class TTSAdapterRegistry:
             caps = None
             if status == RegistryProviderStatus.ENABLED:
                 adapter = cached.get(name)
+                is_initializing = (provider, self._adapter_generations.get(provider, 0)) in self._initializations
                 if adapter is not None:
                     caps = adapter.capabilities
-                    if adapter.status != ProviderStatus.AVAILABLE:
-                        availability = adapter.status.value
-                elif (provider, self._adapter_generations.get(provider, 0)) in self._initializations:
+                if is_initializing:
                     availability = ProviderStatus.INITIALIZING.value
+                elif adapter is not None and adapter.status not in (
+                    ProviderStatus.AVAILABLE,
+                    ProviderStatus.EVICTED,
+                ):
+                    availability = adapter.status.value
             entries.append({"provider": provider, "availability": availability, "capabilities": caps})
         return entries
 
