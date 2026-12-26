@@ -33,8 +33,8 @@ from tldw_Server_API.app.core.Collections.utils import (
     find_highlight_span,
     hash_text_sha256,
 )
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_reading_highlight_created,
     record_reading_highlight_deleted,

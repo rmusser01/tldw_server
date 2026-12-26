@@ -541,18 +541,39 @@ def run_id(app, collections, tmp_path):
     db = WatchlistsDatabase.for_user(1)
     app.dependency_overrides[watchlists.get_watchlists_db_for_user] = lambda: db
     source = db.create_source(
-        name="Feed", url="https://example.org/rss.xml", source_type="rss", active=True, settings_json=None, tags=[],
+        name="Feed",
+        url="https://example.org/rss.xml",
+        source_type="rss",
+        active=True,
+        settings_json=None,
+        tags=[],
         group_ids=[],
     )
     job = db.create_job(
-        name="Monitor", description=None, scope_json=json.dumps({"sources": [source.id]}), schedule_expr=None,
-        schedule_timezone=None, active=True, max_concurrency=None, per_host_delay_ms=None, retry_policy_json=None,
+        name="Monitor",
+        description=None,
+        scope_json=json.dumps({"sources": [source.id]}),
+        schedule_expr=None,
+        schedule_timezone=None,
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
         output_prefs_json=None,
     )
     run = db.create_run(job.id, status="finished")
     db.record_scraped_item(
-        run_id=run.id, job_id=job.id, source_id=source.id, media_id=None, media_uuid=None,
-        url="https://example.org/a", title="A", summary="S", published_at=None, tags=[], status="ingested",
+        run_id=run.id,
+        job_id=job.id,
+        source_id=source.id,
+        media_id=None,
+        media_uuid=None,
+        url="https://example.org/a",
+        title="A",
+        summary="S",
+        published_at=None,
+        tags=[],
+        status="ingested",
     )
     return run.id
 
