@@ -24,6 +24,8 @@ _SOURCE_RULES = {
     "prompts": "prompt_id",
 }
 _SOURCE_PAGE_SIZE = 100
+_MAX_KNOWLEDGE_OFFSET = 10_000
+_MAX_PAGES_PER_SOURCE = 25
 
 
 def _scope_ids(context: Any | None) -> dict[str, frozenset[str]]:
@@ -32,8 +34,10 @@ def _scope_ids(context: Any | None) -> dict[str, frozenset[str]]:
     return {rule: frozenset(ids) for rule, ids in scope.get("explicit_ids", {}).items()}
 
 
-def _iso_to_dt(s: Optional[str]) -> Optional[datetime]:
-    """Treat historical timestamps without a zone as UTC."""
+def _iso_to_dt(s: Any) -> Optional[datetime]:
+    """Treat historical timestamps without a zone as UTC, supporting native PostgreSQL datetimes."""
+    if isinstance(s, datetime):
+        return s.astimezone(UTC) if s.tzinfo else s.replace(tzinfo=UTC)
     if not isinstance(s, str) or not s:
         return None
     try:
@@ -82,7 +86,7 @@ class KnowledgeModule(BaseModule):
                     "properties": {
                         "query": {"type": "string", "minLength": 1, "maxLength": 1000},
                         "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
-                        "offset": {"type": "integer", "minimum": 0, "default": 0},
+                        "offset": {"type": "integer", "minimum": 0, "maximum": _MAX_KNOWLEDGE_OFFSET, "default": 0},
                         "snippet_length": {"type": "integer", "minimum": 50, "maximum": 2000, "default": 300},
                         "order_by": {"type": "string", "enum": ["relevance", "recent"], "default": "relevance"},
                         "sources": {
@@ -248,14 +252,18 @@ class KnowledgeModule(BaseModule):
     ) -> dict[str, Any]:
         """Replay a stable merge and count only distinct eligible rows toward offset."""
         offsets = dict.fromkeys(requests, 0)
+        source_pages_fetched: dict[str, int] = dict.fromkeys(requests, 0)
         implicit_pages: dict[str, tuple[str, ...]] = {}
         buffers: dict[str, deque[dict[str, Any]]] = {src: deque() for src in requests}
         seen: set[str] = set()
         results = []
         while True:
-            # Refill only exhausted buffers. Fixed page boundaries matter because
-            # some sources normalize scores per page, independently of other pages.
-            pending = [src for src in offsets if not buffers[src]]
+            # Refill only exhausted buffers, bounded per source to prevent unbounded O(offset^2) scans.
+            pending = [
+                src
+                for src in offsets
+                if not buffers[src] and source_pages_fetched[src] < _MAX_PAGES_PER_SOURCE
+            ]
             if pending:
                 pages = await asyncio.gather(
                     *(
@@ -270,17 +278,23 @@ class KnowledgeModule(BaseModule):
                 )
                 for src, page in zip(pending, pages, strict=True):
                     start = offsets.pop(src)
+                    source_pages_fetched[src] += 1
                     if isinstance(page, BaseException):
                         logger.warning("Knowledge source {} failed: {}", src, type(page).__name__)
                         continue
                     if not isinstance(page, dict) or not isinstance(page.get("results"), list):
                         continue
                     rows = page["results"]
+                    if not rows:
+                        continue
                     eligible = (r for r in rows if self._item_allowed_by_scope(r, scope))
                     buffers[src].extend(sorted(eligible, key=lambda r: _rank(r, order_by), reverse=True))
 
                     # characters.search cannot signal more, so probe after a full page.
-                    if page.get("has_more") or (src == "characters" and len(rows) == _SOURCE_PAGE_SIZE):
+                    if (
+                        source_pages_fetched[src] < _MAX_PAGES_PER_SOURCE
+                        and (page.get("has_more") or (src == "characters" and len(rows) == _SOURCE_PAGE_SIZE))
+                    ):
                         next_offset = page.get("next_offset")
                         if next_offset is None:
                             # A source without cursors may ignore the offset entirely.
@@ -468,8 +482,8 @@ class KnowledgeModule(BaseModule):
             snip = int(arguments.get("snippet_length", 300))
             if limit < 1 or limit > 100:
                 raise ValueError("limit must be 1..100")
-            if offset < 0:
-                raise ValueError("offset must be >= 0")
+            if offset < 0 or offset > _MAX_KNOWLEDGE_OFFSET:
+                raise ValueError(f"offset must be 0..{_MAX_KNOWLEDGE_OFFSET}")
             if snip < 50 or snip > 2000:
                 raise ValueError("snippet_length must be 50..2000")
             sources = arguments.get("sources")

@@ -60,9 +60,10 @@ def test_providers(ctx, provider, test_all):
     selected = ["openai", "anthropic", "google", "cohere", "groq"] if test_all else [provider or "openai"]
     print_info("Testing selected LLM providers...")
     try:
-        # Keep shared provider and database resources on one loop. Each call
-        # also has its own cooperative deadline and transport timeout.
-        results = bounded(lambda: asyncio.run(_probe_providers(selected, timeout)), timeout * len(selected) + 0.1)
+        # Keep shared provider and database resources on one loop. Allow per-provider
+        # cleanup overhead so cooperative timeouts produce table rows instead of aborting --all.
+        outer_budget = (timeout + 0.5) * len(selected) + 1.0
+        results = bounded(lambda: asyncio.run(_probe_providers(selected, timeout)), outer_budget)
     except TimeoutError:
         raise click.ClickException("Provider checks timed out") from None
     print_table(results, "Provider Test Results")
@@ -85,14 +86,16 @@ async def _probe_providers(selected: list[str], timeout: float) -> list[dict[str
                 admin_llm_providers_service.test_provider(
                     LLMProviderTestRequest(provider=name), timeout_seconds=timeout
                 ),
-                timeout=timeout,
+                timeout=timeout + 0.25,
             )
             status = "OK" if response.status == "valid" else "FAILED"
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, TimeoutError):
             status = "TIMEOUT"
         except HTTPException as exc:
             if exc.status_code == 400 and exc.detail == "Provider credentials are not configured":
                 status = "UNCONFIGURED"
+            elif exc.status_code == 504:
+                status = "TIMEOUT"
             else:
                 status = "FAILED"
         except Exception as exc:  # noqa: BLE001 - isolate failed providers and withhold private details

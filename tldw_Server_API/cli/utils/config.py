@@ -211,7 +211,7 @@ def merge_config(default: dict[str, Any], override: dict[str, Any]) -> dict[str,
     return result
 
 
-def _validate_config(config: dict[str, Any]):
+def _validate_config(config: dict[str, Any], *, create_dirs: bool = True):
     """Validate configuration structure and values."""
     errors = []
 
@@ -222,7 +222,7 @@ def _validate_config(config: dict[str, Any]):
         db_config = config['database']
         if 'path' not in db_config:
             errors.append("Missing 'database.path'")
-        else:
+        elif create_dirs:
             # Ensure database directory exists
             db_path = Path(db_config['path'])
             db_path.parent.mkdir(parents=True, exist_ok=True)

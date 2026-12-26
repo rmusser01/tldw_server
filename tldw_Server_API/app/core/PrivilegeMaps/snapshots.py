@@ -44,6 +44,10 @@ _SNAPSHOT_DB_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
 )
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-standard JSON constant: {token}")
+
+
 class PrivilegeSnapshotStore:
     """Database-backed snapshot store for privilege maps."""
 
@@ -51,6 +55,7 @@ class PrivilegeSnapshotStore:
         self._pool = pool
         self._initialized = False
         self._timestamp_header = False
+        self._pg_server_version_num: int | None = None
 
     async def list_snapshots(
         self,
@@ -468,6 +473,7 @@ class PrivilegeSnapshotStore:
     async def iter_export_details(self, *, snapshot_id: str) -> AsyncIterator[dict[str, Any]]:
         """Release each page's database lease before yielding to a slow client."""
         pool = await self._get_pool()
+        await self._ensure_schema(pool)
         after = -1
         while True:
             rows = await pool.fetchall(
@@ -491,22 +497,28 @@ class PrivilegeSnapshotStore:
     async def _export_count(self, snapshot_id: str) -> int:
         """The legacy ETag counts only JSON objects, even on damaged snapshots."""
         pool = await self._get_pool()
-        if pool.pool is None:
+        await self._ensure_schema(pool)
+        if not _uses_postgres(pool):
             query = """
                 SELECT COUNT(*) FROM privilege_snapshot_details WHERE snapshot_id = ?
                 AND CASE WHEN json_valid(row_json) THEN json_type(row_json) = 'object' ELSE 0 END
             """
-        elif int(await pool.fetchval("SELECT current_setting('server_version_num')")) >= 160000:
-            query = """
-                SELECT COUNT(*) FROM privilege_snapshot_details
-                WHERE snapshot_id = ? AND row_json IS JSON OBJECT
-            """
         else:
-            # Older PostgreSQL cannot safely cast malformed text to JSON.
-            count = 0
-            async for _ in self.iter_export_details(snapshot_id=snapshot_id):
-                count += 1
-            return count
+            if self._pg_server_version_num is None:
+                self._pg_server_version_num = int(
+                    await pool.fetchval("SELECT current_setting('server_version_num')")
+                )
+            if self._pg_server_version_num >= 160000:
+                query = """
+                    SELECT COUNT(*) FROM privilege_snapshot_details
+                    WHERE snapshot_id = ? AND row_json IS JSON OBJECT
+                """
+            else:
+                # Older PostgreSQL cannot safely cast malformed text to JSON.
+                count = 0
+                async for _ in self.iter_export_details(snapshot_id=snapshot_id):
+                    count += 1
+                return count
         return int(await pool.fetchval(query, (snapshot_id,)))
 
     async def prepare_export(self, *, snapshot_id: str) -> dict[str, Any] | None:
@@ -624,17 +636,17 @@ class PrivilegeSnapshotStore:
             return str(obj)
 
         try:
-            return json.dumps(item, default=_default)
+            return json.dumps(item, default=_default, allow_nan=False)
         except (TypeError, ValueError):
             sanitized = {str(k): str(v) for k, v in item.items()}
-            return json.dumps(sanitized)
+            return json.dumps(sanitized, allow_nan=False)
 
     @staticmethod
     def _decode_detail_json(value: str | None) -> dict[str, Any] | None:
         if not value:
             return None
         try:
-            payload = json.loads(value)
+            payload = json.loads(value, parse_constant=_reject_json_constant)
             return payload if isinstance(payload, dict) else None
         except _SNAPSHOT_JSON_EXCEPTIONS as exc:
             logger.warning("Failed to decode snapshot detail payload: {}", exc)

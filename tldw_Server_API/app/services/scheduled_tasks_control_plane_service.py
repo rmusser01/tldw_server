@@ -41,6 +41,14 @@ _NONCRITICAL_SCHEDULER_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
+_PSYCOPG_READ_EXCEPTIONS: tuple[type[BaseException], ...]
+try:
+    import psycopg as _psycopg
+
+    _PSYCOPG_READ_EXCEPTIONS = (_psycopg.Error,)
+except ImportError:
+    _PSYCOPG_READ_EXCEPTIONS = ()
+
 _NONCRITICAL_READ_EXCEPTIONS = (
     AttributeError,
     DatabaseError,
@@ -51,12 +59,14 @@ _NONCRITICAL_READ_EXCEPTIONS = (
     TimeoutError,
     TypeError,
     ValueError,
+    *_PSYCOPG_READ_EXCEPTIONS,
 )
 
 _REMINDER_PREFIX = "reminder_task"
 _WATCHLIST_PREFIX = "watchlist_job"
 _AUTOMATION_DEFINITION_PREFIX = "automation_definition"
 _SOURCE_PAGE_SIZE = 500
+_MAX_SOURCE_PAGES = 20
 _TaskRow = TypeVar("_TaskRow", JobRow, DefinitionRow)
 
 
@@ -67,28 +77,37 @@ def _append_task_pages(
 ) -> bool:
     """Keep the readable prefix and return whether the initial total was reached.
 
-    Both repositories sort by timestamp and ID. Stop on drift or a repeated
-    ID so a changing source cannot silently omit items or extend the scan.
+    Both repositories sort by timestamp and ID. Stop on drift, page ceiling, or
+    a repeated ID so a changing or huge source cannot silently omit items or run unbounded.
     """
     seen: set[str] = set()
     offset = 0
     total = None
+    pages = 0
     while True:
+        if pages >= _MAX_SOURCE_PAGES:
+            logger.warning("scheduled tasks control plane truncated: reached max_pages={}", _MAX_SOURCE_PAGES)
+            return False
+        pages += 1
         rows, count = fetch(offset)
         if total is None:
             total = count
-        if count != total or offset + len(rows) > total:
-            return False
+        drift = count != total or offset + len(rows) > total
         for row in rows:
             task = normalize(row)
             if task.id in seen:
+                logger.warning("scheduled tasks control plane truncated: duplicate task id observed")
                 return False
             seen.add(task.id)
             items.append(task)
+        if drift:
+            logger.warning("scheduled tasks control plane truncated: source count drifted during pagination")
+            return False
         offset += len(rows)
         if offset == total:
             return True
         if not rows:
+            logger.warning("scheduled tasks control plane truncated: empty page before total")
             return False
 
 

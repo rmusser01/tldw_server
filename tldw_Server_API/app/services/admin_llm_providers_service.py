@@ -541,6 +541,11 @@ async def test_provider(
                 detail=public_error.message,
             )
         )
+    except TimeoutError as exc:
+        del exc
+        raise_detached_error(
+            HTTPException(status_code=504, detail="Provider test call timed out")
+        )
     except Exception as exc:
         del exc
         raise_detached_error(

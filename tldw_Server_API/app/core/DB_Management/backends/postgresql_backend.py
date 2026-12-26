@@ -230,13 +230,10 @@ class PostgreSQLConnectionPool(ConnectionPool):
     def get_connection(self, *, timeout: float | None = None) -> Any:
         if self._closed:
             raise DatabaseError("Connection pool is closed")
-        if timeout is None:
-            conn = self._pool.getconn()
-        else:
-            try:
-                conn = self._pool.getconn(timeout=timeout)
-            except _PSYCOPG_DRIVER_EXCEPTIONS:
-                raise DatabaseError("PostgreSQL checkout unavailable") from None
+        try:
+            conn = self._pool.getconn() if timeout is None else self._pool.getconn(timeout=timeout)
+        except _PSYCOPG_DRIVER_EXCEPTIONS:
+            raise DatabaseError("PostgreSQL checkout unavailable") from None
         if hasattr(conn, 'row_factory'):
             conn.row_factory = dict_row
         try:
