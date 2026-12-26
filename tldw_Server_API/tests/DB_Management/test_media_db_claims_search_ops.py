@@ -271,17 +271,43 @@ def test_sqlite_claims_search_follows_every_claim_change(tmp_path: Path) -> None
         db.close_connection()
 
 
-@pytest.mark.parametrize(
-    "breakage", ["DROP TABLE claims_fts", "UPDATE claims_fts_data SET block = x'ff'"], ids=["missing", "damaged"]
-)
-def test_sqlite_claims_search_works_without_a_usable_index(tmp_path: Path, breakage: str) -> None:
-    db = _make_db(tmp_path, "claims-search-broken.db")
+def _drop_index(path: Path) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP TABLE claims_fts")
+    conn.close()
+
+
+def _empty_index_storage(path: Path) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute("DELETE FROM claims_fts_data")
+    conn.close()
+
+
+def _overwrite_index_page(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    root = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'claims_fts_data'").fetchone()[0]
+    conn.close()
+    with path.open("r+b") as file:
+        file.seek((root - 1) * page_size)
+        file.write(b"\xff" * page_size)
+
+
+@pytest.mark.parametrize("break_index", [_drop_index, _empty_index_storage, _overwrite_index_page])
+def test_sqlite_claims_search_works_without_a_usable_index(tmp_path: Path, break_index) -> None:
+    path = tmp_path / "claims-search-broken.db"
+    db = _make_db(tmp_path, path.name)
     try:
         media_id = _seed_media(db, title="Broken", content="broken", owner_user_id=1)
         active_id = _seed_claim(db, media_id=media_id, chunk_index=0, claim_text="Lighthouse active")
         deleted_id = _seed_claim(db, media_id=media_id, chunk_index=1, claim_text="Lighthouse deleted")
         db.execute_query("UPDATE Claims SET deleted = 1 WHERE id = ?", (deleted_id,), commit=True)
-        db.execute_query(breakage, commit=True)
+        db.close_connection()
+        break_index(path)
+        with sqlite3.connect(path) as conn, pytest.raises(sqlite3.DatabaseError):
+            conn.execute("SELECT rowid FROM claims_fts WHERE claims_fts MATCH 'Lighthouse'").fetchall()
+        conn.close()
 
         assert _search_ids(db, "Lighthouse") == ([active_id], 1)
         assert _search_ids(db, "Lighthouse", fallback_to_like=False) == ([], 0)
