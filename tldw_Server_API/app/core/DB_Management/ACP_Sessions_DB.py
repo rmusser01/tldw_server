@@ -1848,6 +1848,10 @@ class ACPSessionsDB:
 
         Returns the number of sessions evicted.
         """
+        return len(self.evict_expired_session_ids())
+
+    def evict_expired_session_ids(self) -> list[str]:
+        """Return exactly the IDs closed by this TTL transition for stream teardown."""
         ttl = getattr(self, "_session_ttl_seconds", 86400)
         max_dur = getattr(self, "_max_session_duration_seconds", 14400)
 
@@ -1861,6 +1865,7 @@ class ACPSessionsDB:
                   AND (COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
                        OR COALESCE(julianday(last_activity_at) <= julianday(:now, :idle_window), 1))
                   AND acp_session_expired(created_at, last_activity_at, :now, :ttl, :max_duration)
+                RETURNING session_id
                 """,
                 {
                     "now": _utcnow_iso(),
@@ -1870,9 +1875,10 @@ class ACPSessionsDB:
                     "max_duration": max_dur,
                 },
             )
-        if cursor.rowcount:
-            logger.info("Evicted {} expired ACP sessions", cursor.rowcount)
-        return cursor.rowcount
+            expired = [str(row[0]) for row in cursor.fetchall()]
+        if expired:
+            logger.info("Evicted {} expired ACP sessions", len(expired))
+        return expired
 
     def purge_retained_sessions(
         self,

@@ -524,3 +524,23 @@ async def test_runner_factory_retires_dead_reader_before_publishing_replacement(
     runner = await runner_client.get_runner_client()
     assert runner.is_running
     assert events == [("close", "old"), ("start", "broken"), ("close", "broken"), ("start", "live")]
+
+
+async def test_session_new_reply_does_not_require_a_free_callback_slot(peer, monkeypatch):
+    from tldw_Server_API.app.core.Agent_Client_Protocol import rpc_client
+
+    monkeypatch.setattr(rpc_client, "MAX_PENDING_CALLBACKS", 1)
+    occupied = asyncio.Event()
+
+    async def blocked(_msg):
+        occupied.set()
+        await asyncio.Event().wait()
+
+    peer.client.set_notification_handler(blocked)
+    async with asyncio.timeout(1):
+        await peer.send({"method": "session/update", "params": {"sessionId": "previous"}})
+        await occupied.wait()
+        opening = asyncio.create_task(peer.client.call("session/new"))
+        call = await peer.frames.get()
+        await peer.send({"id": call["id"], "result": {"sessionId": "new"}})
+        assert (await opening).result == {"sessionId": "new"}
