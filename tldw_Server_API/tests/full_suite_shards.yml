@@ -1494,6 +1494,7 @@ shards:
       - tldw_Server_API/tests/sandbox/test_warm_*.py
       - tldw_Server_API/tests/sandbox/test_workspace_*.py
       - tldw_Server_API/tests/sandbox/test_worktree_*.py
+      - tldw_Server_API/tests/sandbox/test_usage_pages.py
   platform-sandbox-ws-streams:
     paths:
       - tldw_Server_API/tests/sandbox/test_cancel_*.py
