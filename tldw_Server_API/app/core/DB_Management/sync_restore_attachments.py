@@ -66,6 +66,37 @@ def _install_legacy_attachment_parser(db: SyncDatabase, *, connection: Any) -> s
     return qualified_name
 
 
+def resolve_restore_attachment_parser(db: SyncDatabase, *, connection: Any = None) -> str | None:
+    """Read-only lookup for the safe PostgreSQL JSONB parser when initialize=False."""
+    if getattr(db, "_restore_attachment_parser_checked", False):
+        return getattr(db, "_restore_attachment_parser_sql", None)
+    native_check = db.execute(
+        "SELECT to_regprocedure('pg_catalog.pg_input_is_valid(text,text)') IS NOT NULL AS supported",
+        connection=connection,
+    ).rows[0]["supported"]
+    if native_check:
+        db._restore_attachment_parser_sql = None
+        db._restore_attachment_parser_checked = True
+        return None
+    row = db.execute(
+        """
+        SELECT pg_catalog.quote_ident(n.nspname) AS schema_name,
+               EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
+                        WHERE p.pronamespace = n.oid AND p.proname = 'sync_restore_attachment_json'
+                          AND p.pronargs = 1 AND p.proargtypes[0] = 'text'::regtype) AS installed
+          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE c.oid = 'sync_envelopes'::regclass
+        """,
+        connection=connection,
+    ).rows[0]
+    qualified_name: str | None = (
+        row["schema_name"] + ".sync_restore_attachment_json" if row["installed"] else None
+    )
+    db._restore_attachment_parser_sql = qualified_name
+    db._restore_attachment_parser_checked = True
+    return qualified_name
+
+
 def list_restore_attachment_heads(
     db: SyncDatabase,
     dataset_id: str,
@@ -73,6 +104,7 @@ def list_restore_attachment_heads(
     selected_object_ids: set[str],
     selected_attachment_ids: set[str],
     *,
+    max_cursor: int | None = None,
     connection: Any = None,
 ) -> list[SyncEnvelope]:
     """Select live attachment metadata candidates for final validation by the restore adapter."""
@@ -84,6 +116,10 @@ def list_restore_attachment_heads(
     # tombstoned latest row. An older matching parent or digest is no longer live.
     params: list[Any] = [dataset_id, *adapter_versions]
     placeholders = ", ".join("?" for _ in adapter_versions)
+    cursor_sql = ""
+    if max_cursor is not None:
+        cursor_sql = " AND server_sequence <= ?"
+        params.append(int(max_cursor))
     # A historical nullable deleted flag decodes as false. SQLite can also carry old text flags.
     if db.backend_type == BackendType.POSTGRESQL:
         live_flag = "NOT COALESCE(e.deleted, FALSE)"
@@ -96,7 +132,7 @@ def list_restore_attachment_heads(
         WITH heads AS (
             SELECT MAX(server_sequence) AS seq FROM sync_envelopes
              WHERE dataset_id=? AND domain='attachment.ref' AND status='accepted'
-               AND server_sequence>0 AND adapter_version IN ({placeholders})
+               AND server_sequence>0 AND adapter_version IN ({placeholders}){cursor_sql}
              GROUP BY entity_id
         ), live AS (
             SELECT e.server_sequence,e.adapter_version,e.payload_json,e.payload_clear_json
@@ -111,7 +147,7 @@ def list_restore_attachment_heads(
             # PostgreSQL TEXT cannot represent NUL or an unpaired surrogate. Such IDs may
             # occur inside legacy JSON text; the uncertain-row branch below retains them.
             scope = {key for key in scope if not _INVALID_PG_TEXT.search(key)}
-            parse = db._restore_attachment_parser_sql
+            parse = resolve_restore_attachment_parser(db, connection=connection)
             if parse is None:
                 # In PG16+ invalid historical TEXT can be ignored without installing a function.
                 docs = (
@@ -215,8 +251,14 @@ def restore_attachment_statuses(
                      WHERE u.dataset_id=s.dataset_id AND u.attachment_id=w.attachment_id
                        AND u.status='complete' AND u.domain IN ('chat.message','media.item')
                        AND (s.owner IS NULL OR u.owner_user_id=s.owner)
-                     ORDER BY u.updated_at DESC
-                     LIMIT 1) AS logical_blob_id
+                     ORDER BY u.updated_at DESC, u.upload_id DESC
+                     LIMIT 1) AS logical_blob_id,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM sync_blob_upload_sessions u
+                        WHERE u.dataset_id=s.dataset_id AND u.attachment_id=w.attachment_id
+                          AND u.status='complete' AND u.domain IN ('chat.message','media.item')
+                          AND (s.owner IS NULL OR u.owner_user_id=s.owner)
+                   ) THEN 1 ELSE 0 END AS has_complete_session
               FROM wanted w CROSS JOIN scope s
              WHERE w.revision IS NULL
                AND NOT EXISTS (
@@ -227,9 +269,10 @@ def restore_attachment_statuses(
         SELECT w.attachment_id,w.hash,w.revision,b.status
           FROM v1_candidates w CROSS JOIN scope s JOIN sync_blob_objects b
             ON b.dataset_id=s.dataset_id AND b.payload_hash=w.hash AND b.status='available'
+           AND b.deleted_at IS NULL
            AND (s.owner IS NULL OR b.owner_user_id=s.owner)
-         WHERE (w.logical_blob_id IS NOT NULL AND b.blob_id=w.logical_blob_id)
-            OR (w.logical_blob_id IS NULL AND (
+         WHERE (w.has_complete_session = 1 AND w.logical_blob_id IS NOT NULL AND b.blob_id=w.logical_blob_id)
+            OR (w.has_complete_session = 0 AND (
                 b.attachment_id=w.attachment_id OR EXISTS (
                     SELECT 1 FROM sync_attachments a WHERE a.dataset_id=s.dataset_id AND a.attachment_id=w.attachment_id
                                                        AND a.payload_hash=w.hash
@@ -240,7 +283,8 @@ def restore_attachment_statuses(
           FROM wanted w CROSS JOIN scope s JOIN sync_attachment_revision_bindings r
             ON r.dataset_id=s.dataset_id AND r.attachment_id=w.attachment_id AND r.attachment_revision=w.revision
           JOIN sync_blob_objects b ON b.dataset_id=s.dataset_id AND b.blob_id=r.resolved_blob_id
-           AND b.payload_hash=r.blob_hash AND b.size_bytes=r.size_bytes AND (s.owner IS NULL OR b.owner_user_id=s.owner)
+           AND b.payload_hash=r.blob_hash AND b.size_bytes=r.size_bytes AND b.deleted_at IS NULL
+           AND (s.owner IS NULL OR b.owner_user_id=s.owner)
     """  # nosec B608 - fixed native JSON table expression, all application values are bound.
     with db.backend.transaction(connection) as conn:
         if any(revision is not None for _, _, revision in keys):
