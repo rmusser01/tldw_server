@@ -62,7 +62,7 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
         {tagLabel}
         <select
           aria-label={tagLabel}
-          className="h-8 max-w-[180px] border border-border bg-bg px-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          className="h-8 max-w-[180px] border border-border bg-bg px-2 py-0 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
           value={(pendingTag === undefined ? tag : pendingTag) ?? ""}
           onChange={(event) => setPendingTag(event.target.value || null)}>
           <option value="">
