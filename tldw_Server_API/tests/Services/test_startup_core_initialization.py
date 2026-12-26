@@ -132,5 +132,5 @@ def test_build_startup_sandbox_orchestrator_downgrades_failures_to_none(
 
     assert result is None
     assert warnings == [
-        "Startup sandbox orchestrator unavailable; continuing without startup sandbox warnings: sandbox init failed"
+        "Startup sandbox orchestrator unavailable; continuing without startup sandbox warnings (RuntimeError)"
     ]

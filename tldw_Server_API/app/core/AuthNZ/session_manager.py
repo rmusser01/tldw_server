@@ -222,7 +222,7 @@ class SessionManager:
                 await self._close_session_redis()
             except ValueError:
                 # The text for a malformed URL can quote part of the password.
-                raise ValueError("Invalid REDIS_URL") from None
+                raise ValueError("Invalid REDIS_URL or REDIS_MAX_CONNECTIONS") from None
 
         # Schedule inline cleanup only for explicit fallback modes.
         # The dedicated AuthNZ scheduler owns periodic cleanup in normal startup.

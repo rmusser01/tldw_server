@@ -200,6 +200,13 @@ def test_authnz_sqlite_config_hides_password_of_another_database(log):
     assert_hidden(config.get_info()["database_path"], "mysql://")
 
 
+def test_authnz_sqlite_config_still_logs_the_file_path(log):
+    config = object.__new__(AuthDatabaseConfig)
+    config.settings = SimpleNamespace(DATABASE_URL="sqlite:////data/me@home/users.db")
+    config._get_sqlite_config()
+    assert "path=/data/me@home/users.db" in "".join(log)
+
+
 @pytest.mark.parametrize("url", REDIS_URLS)
 def test_sync_redis_factory_warning_hides_password(url, monkeypatch, log):
     real_from_url = redis_factory.redis.from_url

@@ -148,9 +148,11 @@ class AuthDatabaseConfig:
         if base_scheme in {"sqlite", "file", ""}:
             combined = _combine_path()
             sqlite_path = ":memory:" if combined == ":memory:" else combined
+            logged_path = sqlite_path
         else:
             # Fallback for unexpected schemes, treat as direct path
             sqlite_path = raw_url
+            logged_path = redact_connection_url(raw_url)
 
         config = DatabaseConfig(
             backend_type=BackendType.SQLITE,
@@ -160,7 +162,7 @@ class AuthDatabaseConfig:
             echo=self._get_bool_env("TLDW_DB_ECHO", False)
         )
 
-        logger.debug(f"SQLite config: path={redact_connection_url(sqlite_path)}")
+        logger.debug(f"SQLite config: path={logged_path}")
         return config
 
     def _get_postgresql_config(self) -> DatabaseConfig:

@@ -34,15 +34,17 @@ A second Opus review, of the merged code, found that the new Jobs URL check refu
 
 Accepted limit: a mistyped URL whose password sits where the host or a plain path belongs (redis://FAKEpw:6379, redis://FAKEpw, redis://app:123/FAKEpw) cannot be told from a valid one.
 
-Left for a follow-up: psycopg_pool logs its own "error connecting" warning. With an unescaped "@" or a bad percent escape in the password, that driver text quotes part of it. The content database pool in DB_Management/backends/postgresql_backend.py and the direct psycopg.connect in Jobs/manager.py are affected. Both were like this before.
+Left for TASK-18264: driver error text that quotes part of a malformed URL in the PostgreSQL connection pools, the direct psycopg.connect in Jobs/manager.py, the ACP rollback error, and the Redis factory's re-raised connection error without a fallback. All were like this before.
 
 Verification before the merge: new tests 113 passed; before the fixes 60 of the first 83 failed, then 12 and 2 of those added for review findings. Real migrate up/down with five made-up URLs: 1-2 leaking lines each before, none after. Jobs on PostgreSQL 191 passed; static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Failures seen in related suites also occur on the base commit.
+
+Verification after the merge: 115 redaction tests and dev's 14 connection diagnostics tests pass; 38 of the checks added for the second review failed first. Real migrate up/down with five made-up passwords: ten runs, no leaking line. Jobs on PostgreSQL 194 passed. Static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Scheduler, Infrastructure, Resource Governance, AuthNZ and startup suites: 20 failures; 18 fail the same way on dev, one passes on both once tldw_profile_core is on the path, which that run lacked, and one expected the old sandbox wording and is updated.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-The scheduler migration command, the resource governor, the Redis factory, the AuthNZ database config, settings and token blacklist, Workflows, Jobs setup and the startup check no longer write database or Redis passwords to the log or to error messages. Lines that still show a URL mask it with redact_connection_url() in core/security_utils.py; the scheduler and AuthNZ setup use dev's database_url_backend_label().
+The scheduler migration command, the resource governor, the Redis factory's warnings, the AuthNZ database config, settings, session manager and token blacklist, Workflows, Jobs setup, the startup check and the sandbox and embeddings A/B startup warnings no longer write database or Redis passwords. Lines that still show a URL mask it with redact_connection_url() in core/security_utils.py; the scheduler and AuthNZ setup use dev's database_url_backend_label(). TASK-18264 covers the driver error text that is left.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
