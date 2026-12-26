@@ -1795,20 +1795,25 @@ async def search_messages(
         character_name = character.get('name', 'Assistant') if character else 'Assistant'
         user_name = conversation.get('user_name', 'User')
         # Search messages with placeholder replacement
-        results = find_messages_in_conversation(
-            db,
-            chat_id,
-            query,
-            character_name_for_placeholders=character_name,
-            user_name_for_placeholders=user_name,
-            limit=limit + 1,
-            offset=offset,
-        )
+        try:
+            results = find_messages_in_conversation(
+                db,
+                chat_id,
+                query,
+                character_name_for_placeholders=character_name,
+                user_name_for_placeholders=user_name,
+                limit=limit + 1,
+                offset=offset,
+                raise_on_error=True,
+            )
+        except CharactersRAGDBError as exc:
+            logger.warning("Could not search messages for chat {}: {}", chat_id, exc)
+            raise HTTPException(status_code=500, detail="Could not search messages") from exc
 
         try:
             total = db.count_messages_by_content(query, chat_id)
         except CharactersRAGDBError as exc:
-            logger.warning("Could not count message search results for chat {}", chat_id)
+            logger.warning("Could not count message search results for chat {}: {}", chat_id, exc)
             raise HTTPException(status_code=500, detail="Could not count message search results") from exc
         if not results:
             results = []

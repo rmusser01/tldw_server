@@ -1146,7 +1146,9 @@ class CharactersRAGDB:
             self, message_id: str, include_deleted: bool = False, *, strict_images: bool = False
         ) -> dict[str, Any] | None: ...
 
-        def count_messages_by_content(self, content_query: str, conversation_id: str) -> int: ...
+        def count_messages_by_content(
+            self, content_query: str, conversation_id: str | None = None
+        ) -> int: ...
 
         def search_messages_by_content(
             self, content_query: str, conversation_id: str | None = None, limit: int = 10, offset: int = 0

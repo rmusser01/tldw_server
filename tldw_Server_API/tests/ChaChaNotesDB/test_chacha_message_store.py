@@ -40,6 +40,7 @@ _DELEGATED_MESSAGE_METHODS = {
     "update_message",
     "soft_delete_message",
     "search_messages_by_content",
+    "count_messages_by_content",
     "add_message_metadata",
     "get_message_metadata",
     "get_message_metadata_map",
