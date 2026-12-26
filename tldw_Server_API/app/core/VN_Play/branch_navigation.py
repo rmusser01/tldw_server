@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from heapq import nsmallest
 from typing import Any
 
 from tldw_Server_API.app.core.VN_Play.constants import (
@@ -28,18 +30,19 @@ def build_branch_navigation(
     events: Sequence[Mapping[str, Any]],
     scene_state: Mapping[str, Any] | None,
     replay_limit: int = VN_PLAY_BRANCH_NAV_MAX_REPLAY_EVENTS,
+    tagged_ranges: Sequence[Mapping[str, Any]] | None = None,
+    replay_capped: bool = False,
 ) -> dict[str, Any]:
-    """Build the derived VN Play branch navigation read model."""
+    """Build navigation from a restore snapshot or SQL summaries plus an ordered legacy prefix."""
     branch_index = _build_branch_index(branches)
-    event_branch_ids, warnings = _event_branch_ids(events, replay_limit=replay_limit)
-    ranges = _event_ranges(
-        branch_index=branch_index,
-        events=events,
-        event_branch_ids=event_branch_ids,
+    direct, warnings = _direct_ranges(
+        events, replay_limit=replay_limit, tagged_ranges=tagged_ranges, replay_capped=replay_capped
     )
+    subtree = _subtree_ranges(branch_index, direct)
     active_branch_id = _int_value((scene_state or {}).get("active_branch_node_id"))
     active_path_ids = _active_path_ids(active_branch_id, branch_index["parents"])
 
+    active_ids = set(active_path_ids)
     nodes: list[dict[str, Any]] = []
     for branch in branch_index["branches"]:
         branch_id = branch["branch_id"]
@@ -53,13 +56,14 @@ def build_branch_navigation(
                 )
             )
 
-        direct_range = ranges["direct"].get(branch_id, _empty_range())
-        subtree_range = ranges["subtree"].get(branch_id, _empty_range())
+        summary = direct.get(branch_id)
+        direct_range = _range_payload(summary)
+        subtree_range = _range_payload(subtree.get(branch_id))
         node = {
             "branch_id": branch_id,
             "parent_branch_id": parent_branch_id,
             "parent_event_id": branch["parent_event_id"],
-            "choice_selected_event_id": _choice_selected_event_id(events, branch_id),
+            "choice_selected_event_id": summary.start[1] if summary and summary.starts_with_choice else None,
             "branch_label": branch["branch_label"],
             "choice_id": branch["choice_id"],
             "choice_text": branch["choice_text"],
@@ -68,7 +72,7 @@ def build_branch_navigation(
             "depth": branch["depth"],
             "status": branch["status"],
             "is_active": branch_id == active_branch_id,
-            "is_on_active_path": branch_id in active_path_ids,
+            "is_on_active_path": branch_id in active_ids,
             "event_range": direct_range,
             "subtree_event_range": subtree_range,
             "restore": _restore_payload(branch, direct_range),
@@ -86,11 +90,7 @@ def build_branch_navigation(
         )
 
     node_by_id = {node["branch_id"]: node for node in nodes}
-    active_path = [
-        _active_path_step(node_by_id[branch_id])
-        for branch_id in active_path_ids
-        if branch_id in node_by_id
-    ]
+    active_path = [_active_path_step(node_by_id[branch_id]) for branch_id in active_path_ids if branch_id in node_by_id]
 
     return {
         "session_id": session.get("id"),
@@ -126,7 +126,15 @@ def filter_branch_events(
             )
         ]
 
-    event_branch_ids, warnings = _event_branch_ids(events, replay_limit=replay_limit)
+    ordered = _ordered_events(events)
+    warnings: list[dict[str, Any]] = []
+    derived: dict[tuple[Any, Any], int] = {}
+    if any(_int_value(event.get("branch_node_id")) is None for event in ordered):
+        prefix = ordered[: max(0, replay_limit)]
+        derived = {
+            _event_identity(event): branch
+            for event, branch in _replayed_events(prefix, warnings, capped=len(prefix) < len(ordered))
+        }
     branch_ids = {branch_id}
     if include_descendants:
         branch_ids.update(_descendant_ids(branch_id, branch_index["parents"]))
@@ -136,15 +144,13 @@ def filter_branch_events(
         return [], warnings
 
     filtered: list[dict[str, Any]] = []
-    for event in _ordered_events(events):
+    for event in ordered:
         sequence_number = _int_value(event.get("sequence_number"))
-        if (
-            after_sequence is not None
-            and sequence_number is not None
-            and sequence_number <= after_sequence
-        ):
+        if after_sequence is not None and sequence_number is not None and sequence_number <= after_sequence:
             continue
-        event_branch_id = event_branch_ids.get(_event_identity(event))
+        event_branch_id = _int_value(event.get("branch_node_id"))
+        if event_branch_id is None:
+            event_branch_id = derived.get(_event_identity(event))
         if event_branch_id in branch_ids:
             filtered.append(dict(event))
         if len(filtered) >= bounded_limit:
@@ -275,28 +281,14 @@ def _generated_choice_metadata(value: Any) -> dict[str, Any] | None:
     }
 
 
-def _event_branch_ids(
-    events: Sequence[Mapping[str, Any]],
+def _replayed_events(
+    prefix: Sequence[Mapping[str, Any]],
+    warnings: list[dict[str, Any]],
     *,
-    replay_limit: int,
-) -> tuple[dict[tuple[Any, Any], int], list[dict[str, Any]]]:
-    ordered_events = _ordered_events(events)
-    warnings: list[dict[str, Any]] = []
-    event_branch_ids: dict[tuple[Any, Any], int] = {}
-
-    for event in ordered_events:
-        explicit_branch_id = _int_value(event.get("branch_node_id"))
-        if explicit_branch_id is not None:
-            event_branch_ids[_event_identity(event)] = explicit_branch_id
-
-    missing_branch_tags = any(
-        _int_value(event.get("branch_node_id")) is None for event in ordered_events
-    )
-    if not missing_branch_tags:
-        return event_branch_ids, warnings
-
-    bounded_replay_events = ordered_events[: max(0, replay_limit)]
-    if len(ordered_events) > len(bounded_replay_events):
+    capped: bool,
+) -> Iterator[tuple[Mapping[str, Any], int]]:
+    """Attribute only untagged events, so explicit tags are never counted twice."""
+    if capped:
         warnings.append(
             _warning(
                 ERROR_BRANCH_INTERVAL_REPLAY_LIMIT_EXCEEDED,
@@ -306,27 +298,21 @@ def _event_branch_ids(
 
     active_branch_id: int | None = None
     branch_change_ambiguous = False
-    for event in bounded_replay_events:
-        event_type = _text_value(event.get("event_type")) or ""
-        payload = _event_payload(event)
+    for event in prefix:
+        event_type = event.get("event_type")
+        tag = _int_value(event.get("branch_node_id"))
         if event_type == EVENT_CHOICE_SELECTED:
-            active_branch_id = _int_value(event.get("branch_node_id"))
-            if active_branch_id is None:
-                active_branch_id = _int_value(payload.get("branch_node_id"))
+            active_branch_id = tag if tag is not None else _int_value(_event_payload(event).get("branch_node_id"))
             branch_change_ambiguous = active_branch_id is None
         elif event_type == EVENT_SESSION_RESTORED:
-            restored_branch_id = _restored_active_branch_id(payload)
-            active_branch_id = restored_branch_id
+            active_branch_id = _restored_active_branch_id(_event_payload(event))
             branch_change_ambiguous = active_branch_id is None
 
-        identity = _event_identity(event)
-        if identity not in event_branch_ids and active_branch_id is not None:
-            event_branch_ids[identity] = active_branch_id
-        elif (
-            identity not in event_branch_ids
-            and branch_change_ambiguous
-            and event_type not in {EVENT_CHOICE_SELECTED, EVENT_SESSION_RESTORED}
-        ):
+        if tag is not None:
+            continue
+        if active_branch_id is not None:
+            yield event, active_branch_id
+        elif branch_change_ambiguous and event_type not in {EVENT_CHOICE_SELECTED, EVENT_SESSION_RESTORED}:
             warnings.append(
                 _warning(
                     _WARNING_BRANCH_INTERVAL_REPLAY_AMBIGUOUS,
@@ -335,65 +321,98 @@ def _event_branch_ids(
                 )
             )
 
-    return event_branch_ids, warnings
+
+@dataclass(frozen=True, slots=True)
+class _BranchRange:
+    """Fixed-size range with endpoints ordered by (sequence number, event ID)."""
+
+    count: int
+    start: tuple[int, int]
+    latest: tuple[int, int]
+    starts_with_choice: bool
+
+    def merge(self, other: _BranchRange) -> _BranchRange:
+        """The earliest selection takes precedence over earlier non-choice events."""
+        if self.starts_with_choice == other.starts_with_choice:
+            start = min(self.start, other.start)
+        else:
+            start = self.start if self.starts_with_choice else other.start
+        return _BranchRange(
+            self.count + other.count,
+            start,
+            max(self.latest, other.latest),
+            self.starts_with_choice or other.starts_with_choice,
+        )
 
 
-def _event_ranges(
-    *,
-    branch_index: Mapping[str, Any],
+def _add_event(direct: dict[int, _BranchRange], branch_id: int, event: Mapping[str, Any]) -> None:
+    point = _event_order(event)
+    single = _BranchRange(1, point, point, event.get("event_type") == EVENT_CHOICE_SELECTED)
+    direct[branch_id] = direct[branch_id].merge(single) if branch_id in direct else single
+
+
+def _direct_ranges(
     events: Sequence[Mapping[str, Any]],
-    event_branch_ids: Mapping[tuple[Any, Any], int],
-) -> dict[str, dict[int, dict[str, int | None]]]:
-    direct_events: dict[int, list[Mapping[str, Any]]] = {}
-    subtree_events: dict[int, list[Mapping[str, Any]]] = {}
-    parents = branch_index["parents"]
+    *,
+    replay_limit: int,
+    tagged_ranges: Sequence[Mapping[str, Any]] | None,
+    replay_capped: bool,
+) -> tuple[dict[int, _BranchRange], list[dict[str, Any]]]:
+    warnings: list[dict[str, Any]] = []
+    prefix: Sequence[Mapping[str, Any]]
+    if tagged_ranges is None:
+        # A restore response already has its historical events. Fold explicit tags in
+        # any order, and only order the bounded prefix needed by legacy replay.
+        direct: dict[int, _BranchRange] = {}
+        missing_tags = False
+        for event in events:
+            tag = _int_value(event.get("branch_node_id"))
+            if tag is None:
+                missing_tags = True
+            else:
+                _add_event(direct, tag, event)
+        if not missing_tags:
+            return direct, warnings
+        prefix = nsmallest(max(0, replay_limit), events, key=_event_order)
+        replay_capped = len(events) > len(prefix)
+    else:
+        direct = {
+            row["branch_node_id"]: _BranchRange(
+                row["event_count"],
+                (row["start_sequence_number"], row["start_event_id"]),
+                (row["latest_sequence_number"], row["latest_event_id"]),
+                bool(row["starts_with_choice"]),
+            )
+            for row in tagged_ranges
+        }
+        prefix = events
 
-    for event in _ordered_events(events):
-        branch_id = event_branch_ids.get(_event_identity(event))
-        if branch_id is None:
+    for event, branch_id in _replayed_events(prefix, warnings, capped=replay_capped):
+        _add_event(direct, branch_id, event)
+    return direct, warnings
+
+
+def _subtree_ranges(branch_index: Mapping[str, Any], direct: dict[int, _BranchRange]) -> dict[int, _BranchRange]:
+    # Parents have shorter paths. Visit the depth-sorted rows backwards so that
+    # every child contributes its complete summary to its immediate parent once.
+    subtree = direct.copy()
+    for branch in reversed(branch_index["branches"]):
+        branch_id = branch["branch_id"]
+        parent = branch_index["parents"].get(branch_id)
+        if parent is None or branch_id not in subtree:
             continue
-        direct_events.setdefault(branch_id, []).append(event)
-        for ancestor_id in _ancestor_chain(branch_id, parents):
-            subtree_events.setdefault(ancestor_id, []).append(event)
+        child = subtree[branch_id]
+        subtree[parent] = subtree[parent].merge(child) if parent in subtree else child
+    return subtree
 
+
+def _range_payload(summary: _BranchRange | None) -> dict[str, int | None]:
     return {
-        "direct": {
-            branch_id: _range_payload(branch_events)
-            for branch_id, branch_events in direct_events.items()
-        },
-        "subtree": {
-            branch_id: _range_payload(branch_events)
-            for branch_id, branch_events in subtree_events.items()
-        },
+        "start_event_id": summary.start[1] if summary else None,
+        "start_sequence_number": summary.start[0] if summary else None,
+        "latest_event_id": summary.latest[1] if summary else None,
+        "latest_sequence_number": summary.latest[0] if summary else None,
     }
-
-
-def _range_payload(events: Sequence[Mapping[str, Any]]) -> dict[str, int | None]:
-    ordered_events = _ordered_events(events)
-    start_event = _first_choice_selected(ordered_events) or ordered_events[0]
-    latest_event = ordered_events[-1]
-    return {
-        "start_event_id": _int_value(start_event.get("id")),
-        "start_sequence_number": _int_value(start_event.get("sequence_number")),
-        "latest_event_id": _int_value(latest_event.get("id")),
-        "latest_sequence_number": _int_value(latest_event.get("sequence_number")),
-    }
-
-
-def _empty_range() -> dict[str, int | None]:
-    return {
-        "start_event_id": None,
-        "start_sequence_number": None,
-        "latest_event_id": None,
-        "latest_sequence_number": None,
-    }
-
-
-def _first_choice_selected(events: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
-    for event in events:
-        if event.get("event_type") == EVENT_CHOICE_SELECTED:
-            return event
-    return None
 
 
 def _restore_payload(
@@ -431,18 +450,6 @@ def _restore_payload(
             BRANCH_RESTORE_TARGET_CHOICE_POINT: choice_point,
         },
     }
-
-
-def _choice_selected_event_id(events: Sequence[Mapping[str, Any]], branch_id: int) -> int | None:
-    for event in _ordered_events(events):
-        if event.get("event_type") != EVENT_CHOICE_SELECTED:
-            continue
-        payload = _event_payload(event)
-        event_branch_id = _int_value(event.get("branch_node_id"))
-        payload_branch_id = _int_value(payload.get("branch_node_id"))
-        if event_branch_id == branch_id or payload_branch_id == branch_id:
-            return _int_value(event.get("id"))
-    return None
 
 
 def _active_path_ids(active_branch_id: int | None, parents: Mapping[int, int | None]) -> list[int]:
@@ -487,13 +494,11 @@ def _descendant_ids(branch_id: int, parents: Mapping[int, int | None]) -> set[in
 
 
 def _ordered_events(events: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    return sorted(
-        events,
-        key=lambda event: (
-            _event_sort_value(event, "sequence_number"),
-            _event_sort_value(event, "id"),
-        ),
-    )
+    return sorted(events, key=_event_order)
+
+
+def _event_order(event: Mapping[str, Any]) -> tuple[int, int]:
+    return _event_sort_value(event, "sequence_number"), _event_sort_value(event, "id")
 
 
 def _event_sort_value(event: Mapping[str, Any], key: str) -> int:
