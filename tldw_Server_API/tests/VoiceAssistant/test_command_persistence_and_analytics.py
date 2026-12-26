@@ -203,7 +203,110 @@ async def test_session_write_failure_is_distinct_from_an_optional_event_failure(
     assert result["success"] is False
     assert "session" in result["action_result"]["response_text"].lower()
     assert "internal database path" not in result["action_result"]["response_text"]
+    assert result["intent"]["confidence"] == (0.0 if fail_at == "creation" else 0.5)
     assert router._execute_llm_chat.await_count == (1 if fail_at == "after_action" else 0)
+
+
+@pytest.fixture
+def slot_command(voice):
+    """Persist a pattern whose match has a distinctive name, slot and confidence."""
+    _, db, _ = voice
+    db_helpers.save_voice_command(db, VoiceCommand(
+        id="forecast", name="City forecast", user_id=1, phrases=["forecast for {city}"],
+        action_type=ActionType.LLM_CHAT, action_config={"message": "private template"},
+        requires_confirmation=True,
+    ))
+    return {
+        "type": "intent", "action_type": "llm_chat", "command_name": "City forecast",
+        "entities": {"city": "New York"}, "confidence": 0.97, "requires_confirmation": True,
+    }
+
+
+async def test_rest_reports_registered_intent_before_confirmation(voice, slot_command):
+    client, _, router = voice
+    result = await command(client, "forecast for New York")
+    assert result["intent"] == slot_command
+    router._execute_llm_chat.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reply", ["yes", "no"])
+async def test_socket_defers_start_until_approved(ws_voice, slot_command, monkeypatch, reply):
+    _, router = ws_voice
+    monkeypatch.setattr(voice_assistant, "_stream_tts_response", AsyncMock())
+    socket = DummyWebSocket([{"type": "text", "text": "forecast for New York"}, {"type": "text", "text": reply}])
+    await voice_assistant.websocket_voice_assistant(socket)
+    frames = socket.sent_json
+    first, second = [index for index, frame in enumerate(frames) if frame["type"] == "intent"]
+    assert frames[first] == slot_command
+    assert frames[second - 1]["state"] == "awaiting_confirmation"
+    assert frames[-1]["state"] == "idle"
+    assert [frame["type"] for frame in frames[first:second]] == [
+        "intent", "action_result", "state_change", "state_change",
+    ]
+    starts = [frame["action_type"] for frame in frames[second:] if frame["type"] == "action_start"]
+    assert starts == (["llm_chat"] if reply == "yes" else [])
+    assert router._execute_llm_chat.await_count == int(reply == "yes")
+
+
+async def test_socket_announces_action_before_slow_handler_returns(ws_voice, monkeypatch):
+    _, router = ws_voice
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_action(intent, session, **_kwargs):
+        entered.set()
+        await release.wait()
+        return ActionResult(success=False, action_type=ActionType.LLM_CHAT, response_text="unavailable")
+
+    monkeypatch.setattr(router, "_execute_llm_chat", slow_action)
+    monkeypatch.setattr(voice_assistant, "_stream_tts_response", AsyncMock())
+    socket = DummyWebSocket([{"type": "text", "text": "cobalt sky"}])
+    task = asyncio.create_task(voice_assistant.websocket_voice_assistant(socket))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        assert [frame["type"] for frame in socket.sent_json] == ["auth_ok", "intent", "action_start"]
+        assert socket.sent_json[1]["confidence"] == 0.5
+    finally:
+        release.set()
+        await task
+    result, = [frame for frame in socket.sent_json if frame["type"] == "action_result"]
+    assert result["success"] is False
+    assert socket.sent_json[-1]["state"] == "error"
+
+
+@pytest.mark.parametrize("registered", [True, False])
+async def test_custom_action_starts_only_with_a_handler(voice, monkeypatch, registered):
+    _, db, router = voice
+    db_helpers.save_voice_command(db, VoiceCommand(
+        id="record", name="Record", user_id=1, phrases=["record it"],
+        action_type=ActionType.CUSTOM, action_config={"action": "record"},
+    ))
+    if registered:
+        router.register_custom_handler(
+            "record", AsyncMock(return_value=ActionResult(success=True, action_type=ActionType.CUSTOM, response_text="done"))
+        )
+    monkeypatch.setattr(voice_assistant, "_stream_tts_response", AsyncMock())
+    socket = DummyWebSocket([])
+    session = await router.session_manager.create_session(user_id=1)
+    await voice_assistant._process_text_command(socket, "record it", 1, session.session_id, {}, router, db)
+    assert [frame["type"] for frame in socket.sent_json].count("action_start") == int(registered)
+    assert socket.sent_json[-1]["state"] == ("idle" if registered else "error")
+
+
+async def test_provider_parse_failure_reports_zero_confidence_and_ws_error(voice, ws_voice, monkeypatch):
+    from tldw_Server_API.app.core.VoiceAssistant.router import VoiceProviderError
+
+    client, _, router = voice
+    monkeypatch.setattr(router.parser, "parse", AsyncMock(side_effect=VoiceProviderError("provider_down", "Upstream offline")))
+    rest = await command(client, "forecast for New York")
+    assert rest["success"] is False
+    assert rest["intent"]["confidence"] == 0.0
+
+    monkeypatch.setattr(voice_assistant, "_stream_tts_response", AsyncMock())
+    frames = await socket_frames({"type": "text", "text": "forecast for New York"})
+    assert [f["type"] for f in frames if f["type"] in {"intent", "action_start"}] == []
+    result_frame, = [f for f in frames if f["type"] == "action_result"]
+    assert result_frame["success"] is False
+    assert frames[-1]["state"] == "error"
 
 
 async def socket_frames(*messages):

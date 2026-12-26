@@ -26,7 +26,7 @@ Request body (`VoiceCommandRequest`):
 Response (`VoiceCommandResponse`):
 
 - `session_id`: resolved session identifier
-- `intent`: parsed intent (action type + metadata)
+- `intent` includes the detected action type, matched command name (if any), extracted entities, confidence and confirmation requirement. If processing fails before parsing, confidence is zero.
 - `action_result`: action result (success, response text, error)
 - `output_audio` / `output_audio_format`: base64 TTS (when enabled)
 - `processing_time_ms`: end-to-end processing time
@@ -215,7 +215,10 @@ Transcription:
 {"type": "transcription", "text": "search for rag benchmarks", "is_final": true}
 ```
 
-Intent + action:
+The socket sends the parsed `intent` before dispatch and `action_start` immediately before the action runs.
+A command requiring confirmation returns the prompt in `action_result` and finishes in
+`awaiting_confirmation`. Replying yes starts the pending action. Neither the prompt nor a
+negative reply emits `action_start`.
 
 ```json
 {"type": "intent", "action_type": "mcp_tool", "command_name": "Search Media"}
@@ -230,7 +233,7 @@ TTS streaming:
 {"type": "tts_end", "total_chunks": 4, "total_bytes": 58231}
 ```
 
-On completion, the server returns to idle:
+After speech, the server reports the current session state. A successful turn with no pending confirmation ends in `idle`. A failed action ends in `error`.
 
 ```json
 {"type": "state_change", "state": "idle"}
