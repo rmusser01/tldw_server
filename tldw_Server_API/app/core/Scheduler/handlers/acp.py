@@ -14,6 +14,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.Agent_Client_Protocol.rpc_client import ACPResponseError, ACPTransportError
+from tldw_Server_API.app.core.Agent_Client_Protocol.run_controls import RunControlError, sandbox_required
 from tldw_Server_API.app.core.Agent_Client_Protocol.session_creation import create_runner_session
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.Scheduler.base.exceptions import PermanentTaskError
@@ -92,7 +93,13 @@ async def _run(payload: dict[str, Any], *, scheduled: bool) -> dict[str, Any]:
         owner_id = int(user_id)
         if not isinstance(prompt, list) or any(not isinstance(part, dict) for part in prompt):
             raise ValueError("Invalid ACP prompt")
+        sandbox = sandbox_required(payload)
         runner = await get_runner_client()
+        if sandbox:
+            from tldw_Server_API.app.core.Agent_Client_Protocol.sandbox_runner_client import ACPSandboxRunnerManager
+
+            if not isinstance(runner, ACPSandboxRunnerManager):
+                raise RunControlError("sandbox_unavailable")
         session_id = await create_runner_session(
             runner, cwd=payload.get("cwd", "/workspace"), user_id=owner_id, agent_type=payload.get("agent_type"),
             persona_id=payload.get("persona_id"), workspace_id=payload.get("workspace_id"),
@@ -115,6 +122,8 @@ async def _run(payload: dict[str, Any], *, scheduled: bool) -> dict[str, Any]:
 
     except Exception as exc:
         if scheduled:
+            if isinstance(exc, RunControlError):
+                raise PermanentTaskError(str(exc)) from exc
             if isinstance(exc, (ValueError, TypeError, PermissionError, FileNotFoundError)) or (
                 isinstance(exc, ACPResponseError)
                 and not isinstance(exc, ACPTransportError)

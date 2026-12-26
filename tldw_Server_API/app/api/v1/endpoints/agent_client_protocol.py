@@ -31,6 +31,7 @@ from pydantic import ValidationError
 
 import tldw_Server_API.app.core.Agent_Client_Protocol.runner_client as _runner_client
 import tldw_Server_API.app.core.Streaming.streams as _streams
+from tldw_Server_API.app.api.v1.API_Deps.acp_run_controls import validate_run_controls
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, User, get_request_user
 from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import (
     ACP_COMPATIBILITY_DOCS_URL,
@@ -4276,9 +4277,13 @@ async def acp_prompt_async(
     any worker.
     """
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="prompt_async")
+    sandbox = validate_run_controls(
+        {"model": body.model, "token_budget": body.token_budget, "sandbox_enabled": body.sandbox_enabled}
+    )
 
     payload: dict[str, Any] = {
         "user_id": int(user.id),
+        "sandbox_enabled": sandbox,
         "prompt": body.prompt,
         "cwd": body.cwd,
     }

@@ -28,6 +28,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Agent_Client_Protocol.run_controls import RunControlError, sandbox_required
 from tldw_Server_API.app.core.config_sections.acp_webhooks import webhook_max_per_minute
 
 
@@ -439,6 +440,12 @@ class ACPTriggerManager:
 
         # 5. Build acp_run payload
         agent_config = trigger.get("agent_config", {})
+        if trigger.get("_invalid_agent_config"):
+            return {"status": "rejected", "error": "invalid_acp_config"}
+        try:
+            sandbox = sandbox_required(agent_config)
+        except RunControlError as exc:
+            return {"status": "rejected", "error": str(exc)}
         prompt_template = trigger.get("prompt_template", "")
 
         if prompt_template:
@@ -454,11 +461,11 @@ class ACPTriggerManager:
         acp_payload: dict[str, Any] = {
             "user_id": trigger["owner_user_id"],
             "prompt": prompt_text,
+            "sandbox_enabled": sandbox,
         }
         # Merge agent_config fields into the payload
         for key in ("cwd", "agent_type", "persona_id", "workspace_id",
-                     "workspace_group_id", "scope_snapshot_id", "model",
-                     "token_budget"):
+                     "workspace_group_id", "scope_snapshot_id"):
             if key in agent_config and agent_config[key] is not None:
                 acp_payload[key] = agent_config[key]
 
@@ -561,7 +568,8 @@ class ACPTriggerManager:
             # Parse agent_config_json
             if "agent_config_json" in d:
                 try:
-                    d["agent_config"] = json.loads(d.pop("agent_config_json"))
+                    parsed = json.loads(d.pop("agent_config_json"))
+                    d["agent_config"] = parsed if isinstance(parsed, dict) else {}
                 except (json.JSONDecodeError, TypeError):
                     d["agent_config"] = {}
             d["enabled"] = bool(d.get("enabled", True))
@@ -578,9 +586,15 @@ class ACPTriggerManager:
         d = dict(row) if not isinstance(row, dict) else row
         if "agent_config_json" in d:
             try:
-                d["agent_config"] = json.loads(d.pop("agent_config_json"))
+                parsed = json.loads(d.pop("agent_config_json"))
+                if isinstance(parsed, dict):
+                    d["agent_config"] = parsed
+                else:
+                    d["agent_config"] = {}
+                    d["_invalid_agent_config"] = True
             except (json.JSONDecodeError, TypeError):
                 d["agent_config"] = {}
+                d["_invalid_agent_config"] = True
         d["enabled"] = bool(d.get("enabled", True))
         return d
 
