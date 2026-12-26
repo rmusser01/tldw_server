@@ -450,26 +450,19 @@ def extract_json_from_image_file(image_file_input: Union[str, bytes, io.BytesIO]
                 except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS:
                     continue
             elif chunk_type == b'iTXt':
-                parts = data.split(b'\x00', 5)
-                if len(parts) < 6:
+                keyword, _, rest = data.partition(b"\x00")
+                # Flag and method are single bytes; as in Pillow, the method only matters when compressed.
+                # Only the language tag and translated keyword after them are NUL-terminated.
+                fields = rest[2:].split(b"\x00", 2)
+                if len(rest) < 4 or rest[0] not in (0, 1) or (rest[0] == 1 and rest[1] != 0) or len(fields) != 3:
                     continue
-                keyword = parts[0].decode('latin-1', errors='ignore')
-                compression_flag = parts[1][:1]
-                compression_method = parts[2][:1]
-                text = parts[5]
-                if compression_flag == b'\x01':
-                    if compression_method != b'\x00':
-                        continue
-                    try:
-                        text = _safe_decompress(text)
-                        if text is None:
-                            continue
-                    except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS:
-                        continue
+                text = _safe_decompress(fields[2]) if rest[0] == 1 else fields[2]
+                if text is None:
+                    continue
                 if len(text) > MAX_PNG_METADATA_BYTES:
                     logger.warning("PNG iTXt metadata exceeded max size (>{} bytes).", MAX_PNG_METADATA_BYTES)
                     continue
-                chunks[keyword] = text.decode('utf-8', errors='replace')
+                chunks[keyword.decode("latin-1")] = text.decode("utf-8", errors="replace")
         return chunks
 
     def _extract_from_png_bytes(raw_bytes: Optional[bytes]) -> Optional[str]:
@@ -613,7 +606,12 @@ def import_character_card_from_json_string(
         validation_errors.append("JSON content string is empty or whitespace.")
         return _return(None)
     try:
-        card_data_dict = json.loads(json_content_str.strip())
+        # Strip Unicode whitespace JSON rejects (NBSP, U+2028), but report positions in the original text.
+        try:
+            card_data_dict = json.loads(json_content_str.strip())
+        except json.JSONDecodeError as exc:
+            leading = len(json_content_str) - len(json_content_str.lstrip())
+            raise json.JSONDecodeError(exc.msg, json_content_str, exc.pos + leading) from None
 
         parsed_card: Optional[dict[str, Any]] = None
 
@@ -655,9 +653,9 @@ def import_character_card_from_json_string(
                     else:
                         logger.warning("V3 parsing failed after validation; will try other formats.")
                 else:
-                    logger.warning(f"V3 validation failed: {'; '.join(v3_errors)}; falling back.")
+                    logger.warning("V3 validation failed ({} errors). Trying other card formats.", len(v3_errors))
             except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"V3 parsing import failed or not available: {e}")
+                logger.warning("V3 parsing failed or unavailable ({})", type(e).__name__)
 
         attempt_v2_processing = (parsed_card is None) and (
             is_explicit_v2_spec
@@ -674,7 +672,7 @@ def import_character_card_from_json_string(
             )
 
             if not is_valid_v2_struct:
-                logger.error(f"V2 Card structural validation failed: {'; '.join(v2_errors)}.")
+                logger.error("V2 card structural validation failed ({} errors).", len(v2_errors))
                 if is_explicit_v2_spec or is_explicit_v2_version:
                     logger.error("Card explicitly declared as V2 but failed V2 structural validation. Import aborted.")
                     validation_errors.extend(v2_errors)
@@ -715,13 +713,13 @@ def import_character_card_from_json_string(
                 # parse_v1_card raises ValueError if required fields are missing, or returns None on other errors
                 parsed_card = _character_validation.parse_v1_card(card_data_dict)
             except ValueError as ve_v1:
-                logger.error(f"V1 card parsing error (likely missing required V1 fields): {ve_v1}")
+                logger.error("V1 card parsing failed. Check the required fields.")
                 validation_errors.append(str(ve_v1))
                 parsed_card = None  # Ensure parsed_card is None on this error
 
         # Final check and return
         if parsed_card and parsed_card.get('name'):  # Name is fundamental
-            logger.info(f"Successfully parsed card: '{parsed_card.get('name')}'")
+            logger.info("Successfully parsed character card.")
             return _return(parsed_card)
         else:
             if parsed_card and not parsed_card.get('name'):
@@ -734,10 +732,10 @@ def import_character_card_from_json_string(
             return _return(None)
 
     except json.JSONDecodeError as e:
-        logger.error(f"JSON decode error from string: {e}. Content (start): {json_content_str[:150]}...")
+        logger.error("JSON decode error at line {} column {} (char {})", e.lineno, e.colno, e.pos)
         validation_errors.append(f"JSON decode error: {e}")
     except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS as e:  # Catch any other unexpected errors during the process
-        logger.error(f"Unexpected error parsing card from JSON string: {e}", exc_info=True)
+        logger.error("Unexpected error parsing card from JSON string ({})", type(e).__name__)
         validation_errors.append(f"Unexpected parser error: {e}")
     return _return(None)
 
@@ -755,11 +753,8 @@ def load_character_card_from_string_content(content_str: str) -> Optional[dict[s
         logger.error("Content string is empty or whitespace.")
         return None
 
-    trimmed_content = content_str.lstrip()
-    treat_as_frontmatter = trimmed_content.startswith("---")
-
-    # Try JSON first when content doesn't look like YAML frontmatter
-    if not treat_as_frontmatter:
+    # A JSON card must be an object. Ordinary notes should not trigger a JSON error.
+    if content_str.lstrip().startswith("{"):
         try:
             parsed = import_character_card_from_json_string(content_str)
             if parsed:
@@ -779,9 +774,13 @@ def load_character_card_from_string_content(content_str: str) -> Optional[dict[s
         # Surface import errors (e.g., yaml not installed)
         raise
     except yaml.YAMLError as e:
-        logger.error(f"Error parsing YAML frontmatter: {e}")
+        mark = getattr(e, "problem_mark", None)
+        if mark is None:
+            logger.error("Error parsing YAML frontmatter ({})", type(e).__name__)
+        else:
+            logger.error("Error parsing YAML frontmatter at line {} column {}", mark.line + 1, mark.column + 1)
     except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Unexpected error parsing YAML content: {e}", exc_info=True)
+        logger.error("Unexpected error parsing YAML content ({})", type(e).__name__)
 
     # Fallback: treat the raw content as a plain-text description
     unique_name = f"Character {uuid.uuid4().hex[:8]}"
@@ -797,7 +796,7 @@ def load_character_card_from_string_content(content_str: str) -> Optional[dict[s
     try:
         return import_character_card_from_json_string(json.dumps(fallback_payload))
     except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Unexpected error parsing content: {e}", exc_info=True)
+        logger.error("Unexpected error parsing content ({})", type(e).__name__)
         return None
 
 
@@ -1064,7 +1063,7 @@ def import_and_save_character_from_file(
     except UnicodeDecodeError as e:
         return False, f"Failed to decode file content: {e}", None
     except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Unexpected error importing character: {e}", exc_info=True)
+        logger.error("Unexpected error importing character ({})", type(e).__name__)
         return False, f"Unexpected error: {str(e)}", None
 
 
@@ -1368,7 +1367,9 @@ def load_chat_history_from_file_and_save_to_db(
             def _process_pair_history(entries: list[Any]) -> None:
                 for idx, entry in enumerate(entries):
                     if not isinstance(entry, (list, tuple)):
-                        logger.warning("Skipping malformed message pair at index {}: not a list", idx)
+                        logger.warning(
+                            "Skipping malformed message pair at index {} ({}), expected list", idx, type(entry).__name__
+                        )
                         continue
 
                     if len(entry) > 2:
@@ -1398,23 +1399,19 @@ def load_chat_history_from_file_and_save_to_db(
             else:
                 messages = chat_data.get("messages", [])
                 if isinstance(messages, list):
-                    for entry in messages:
+                    for idx, entry in enumerate(messages):
                         if isinstance(entry, dict):
                             raw_content = entry.get("content")
                             normalized_content = _normalize_message_content(raw_content)
                             if normalized_content is None or not normalized_content.strip():
-                                logger.warning("Skipping message with empty or invalid content: {}", entry)
+                                logger.warning("Skipping message at index {} (dict) with empty or invalid content", idx)
                                 continue
                             is_user, sender_override = _resolve_sender(entry.get("role"), entry)
-                            if sender_override and sender_override.lower() == "system" and not normalized_content.strip():
-                                logger.debug(
-                                    "System message with empty content skipped for conversation import: {}",
-                                    entry,
-                                )
-                                continue
                             _add_message_to_conversation(normalized_content, is_user, sender_override)
                         else:
-                            logger.warning("Skipping malformed message entry (expected dict): {}", entry)
+                            logger.warning(
+                                "Skipping message at index {} ({}), expected dict", idx, type(entry).__name__
+                            )
 
             if messages_added:
                 _finish_message_batch(db, conversation_id, db.owner_user_id)
