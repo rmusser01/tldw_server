@@ -7,8 +7,12 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_locks import acquire_schema_lock
-from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL
-from tldw_Server_API.app.core.exceptions import DatabaseError
+from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
+    _COLUMNS_SQL,
+    _INDEXES_SQL,
+    POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
+)
+from tldw_Server_API.app.core.exceptions import DatabaseError, SchemaReadinessError
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -43,6 +47,37 @@ async def ensure_admin_storage_pg(pool: DatabasePool) -> bool:
         logger.warning("PostgreSQL admin settings and dependency history setup failed")
         return False
     return True
+
+
+_ADMIN_HEALTH_COLUMNS = frozenset({"id", "service_name", "status", "latency_ms", "error_message", "checked_at"})
+_ADMIN_SETTINGS_COLUMNS = frozenset({"setting_key", "value_json", "updated_at"})
+
+
+async def validate_admin_storage_pg(conn: Any) -> None:
+    """Validate owner-provisioned admin settings and dependency health tables without DDL."""
+    columns_by_table: dict[str, dict[str, str]] = {}
+    for row in await conn.fetch(_COLUMNS_SQL):
+        table = row["table_name"]
+        if table in {"admin_dependency_health_history", "admin_settings"}:
+            columns_by_table.setdefault(table, {})[row["column_name"]] = row["data_type"]
+
+    health_cols = columns_by_table.get("admin_dependency_health_history", {})
+    if not _ADMIN_HEALTH_COLUMNS.issubset(health_cols) or health_cols.get("checked_at") != "timestamptz":
+        raise SchemaReadinessError("PostgreSQL admin dependency health history table requires owner migration")
+
+    settings_cols = columns_by_table.get("admin_settings", {})
+    if not _ADMIN_SETTINGS_COLUMNS.issubset(settings_cols):
+        raise SchemaReadinessError("PostgreSQL admin_settings table requires owner migration")
+
+    indexes = await conn.fetch(_INDEXES_SQL)
+    if not any(
+        row["table_name"] == "admin_dependency_health_history"
+        and row["index_name"] == "idx_admin_dep_health_service_checked"
+        and row["ready"]
+        and tuple(row["columns"]) == ("service_name", "checked_at")
+        for row in indexes
+    ):
+        raise SchemaReadinessError("PostgreSQL admin dependency health index requires owner migration")
 
 
 def _is_postgres(pool: DatabasePool) -> bool:

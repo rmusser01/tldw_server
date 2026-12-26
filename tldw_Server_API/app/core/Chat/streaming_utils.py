@@ -789,6 +789,8 @@ async def _async_iter_sync_stream(
     state_lock = threading.Lock()
     pending_put: concurrent.futures.Future[None] | None = None
     close_claimed = False
+    close_in_progress = False
+    close_deferred = False
 
     def _queue_put(item: tuple[str, Any]) -> None:
         nonlocal pending_put
@@ -828,24 +830,57 @@ async def _async_iter_sync_stream(
             )
             return sanitized_provider_stream_exception("provider_unavailable")
 
-    def _close_once() -> SanitizedProviderStreamError | None:
-        nonlocal close_claimed
-        with state_lock:
-            if close_claimed:
-                return None
-            close_claimed = True
-        try:
-            close = getattr(stream, "close", None)
-            if callable(close):
-                close()
-        except BaseException as exc:  # noqa: BLE001 - close is an adapter boundary
-            logger.debug(
-                "Exception while closing bridged sync stream stream_type={} error_type={}",
-                type(stream).__name__,
-                type(exc).__name__,
-            )
-            return _safe_stream_failure(exc)
-        return None
+    def _close_once(*, from_worker: bool = False) -> SanitizedProviderStreamError | None:
+        nonlocal close_claimed, close_in_progress, close_deferred
+        while True:
+            with state_lock:
+                if close_claimed:
+                    if from_worker and close_in_progress:
+                        close_deferred = True
+                    return None
+                close_claimed = True
+                close_in_progress = True
+            try:
+                close = getattr(stream, "close", None)
+                if callable(close):
+                    close()
+            except ValueError as exc:
+                if "generator already executing" in str(exc).lower():
+                    retry_now = False
+                    with state_lock:
+                        close_in_progress = False
+                        if close_deferred:
+                            close_deferred = False
+                            close_claimed = False
+                            retry_now = True
+                        else:
+                            close_claimed = False
+                    if retry_now:
+                        continue
+                    return None
+                with state_lock:
+                    close_in_progress = False
+                    close_deferred = False
+                logger.debug(
+                    "Exception while closing bridged sync stream stream_type={} error_type={}",
+                    type(stream).__name__,
+                    type(exc).__name__,
+                )
+                return _safe_stream_failure(exc)
+            except BaseException as exc:  # noqa: BLE001 - close is an adapter boundary
+                with state_lock:
+                    close_in_progress = False
+                    close_deferred = False
+                logger.debug(
+                    "Exception while closing bridged sync stream stream_type={} error_type={}",
+                    type(stream).__name__,
+                    type(exc).__name__,
+                )
+                return _safe_stream_failure(exc)
+            with state_lock:
+                close_in_progress = False
+                close_deferred = False
+            return None
 
     def _consume_stream() -> None:
         failure: SanitizedProviderStreamError | None = None
@@ -860,7 +895,7 @@ async def _async_iter_sync_stream(
         except BaseException as exc:  # noqa: BLE001 - arbitrary adapters are untrusted
             failure = _safe_stream_failure(exc)
 
-        close_failure = _close_once()
+        close_failure = _close_once(from_worker=True)
         if failure is None:
             failure = close_failure
 
@@ -2920,13 +2955,28 @@ async def create_streaming_response_with_timeout(
                     handler._idle_expired = True
                     stream_task.cancel()
                     done, _ = await asyncio.wait(
-                        {stream_task}, timeout=STREAM_TASK_CANCEL_DRAIN_SECONDS + STREAM_CLEANUP_TIMEOUT_SECONDS
+                        {stream_task}, timeout=STREAM_TASK_CANCEL_DRAIN_SECONDS + (2 * STREAM_CLEANUP_TIMEOUT_SECONDS)
                     )
                     if not done or stream_task.cancelled():
                         # A resistant provider must not hold the response open.
                         handler.provider_interrupted = True
                         handler.cancel()
                         error_frame = unavailable_error_frame()
+                        if partial_save_callback is not None:
+                            try:
+                                settlement = await handler._start_partial_settlement(partial_save_callback)
+                                if settlement is not None:
+                                    partial_result = await asyncio.shield(settlement)
+                                    partial_message_id, _partial_events = handler._parse_save_callback_result(
+                                        partial_result
+                                    )
+                                    if partial_message_id:
+                                        handler.saved_message_id = partial_message_id
+                            except _STREAMING_NONCRITICAL_EXCEPTIONS as partial_error:
+                                logger.debug(
+                                    "Resistant stream partial settlement failed error_type={}",
+                                    type(partial_error).__name__,
+                                )
                         await finalize_failure()
                         yield error_frame
                         yield handler._stream_end_frame()

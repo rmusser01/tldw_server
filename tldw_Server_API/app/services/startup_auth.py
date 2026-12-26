@@ -166,6 +166,7 @@ async def _validate_pg_serving_schema(db_pool: DatabasePool) -> bool:
         validate_postgres_startup_core,
         validate_postgres_startup_timestamps,
     )
+    from tldw_Server_API.app.core.DB_Management.admin_storage import validate_admin_storage_pg
     from tldw_Server_API.app.core.DB_Management.backends.pg_sharing_schema import postgres_sharing_schema_issues
     from tldw_Server_API.app.core.DB_Management.calendar_permission_schema import postgres_calendar_permissions_ready
 
@@ -178,6 +179,7 @@ async def _validate_pg_serving_schema(db_pool: DatabasePool) -> bool:
                 (validate_postgres_startup_timestamps, "AUTHNZ_USER_TIMESTAMPS_NOT_READY"),
                 (validate_postgres_startup_core, "AUTHNZ_CORE_SCHEMA_NOT_READY"),
                 (validate_postgres_org_stt_runtime, "AUTHNZ_PG_STT_SCHEMA_NOT_READY"),
+                (validate_admin_storage_pg, "AUTHNZ_PG_ADMIN_STORAGE_NOT_READY"),
             ):
                 readiness_error = failure_reason
                 await validator(conn)

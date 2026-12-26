@@ -9,6 +9,8 @@ import asyncpg
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import _COLUMNS_SQL, _INDEXES_SQL
+from tldw_Server_API.app.core.exceptions import SchemaReadinessError
 
 
 def _workspace_statements(*, postgres: bool) -> tuple[str, ...]:
@@ -122,3 +124,94 @@ async def ensure_workspace_integration_schema(conn: Any, *, postgres: bool) -> N
         # Permissive legacy SQLite startup must also retry a failed transaction.
         logger.bind(exception_type=type(exc).__name__).error("Workspace integration schema setup failed")
         raise DatabaseError("Workspace integration schema setup failed") from None
+
+
+_WORKSPACE_INTEGRATION_COLUMNS: dict[str, frozenset[str]] = {
+    "workspace_provider_installations": frozenset(
+        {
+            "id",
+            "org_id",
+            "provider",
+            "external_id",
+            "display_name",
+            "installed_by_user_id",
+            "disabled",
+            "created_at",
+            "updated_at",
+            "last_health_status",
+            "last_health_checked_at",
+            "metadata_json",
+        }
+    ),
+    "telegram_webhook_receipts": frozenset(
+        {"id", "dedupe_key", "scope_type", "scope_id", "update_id", "expires_at", "created_at"}
+    ),
+    "telegram_pairing_codes": frozenset(
+        {"id", "pairing_code", "scope_type", "scope_id", "auth_user_id", "created_at", "expires_at", "consumed_at"}
+    ),
+    "telegram_actor_links": frozenset(
+        {
+            "id",
+            "scope_type",
+            "scope_id",
+            "telegram_user_id",
+            "auth_user_id",
+            "telegram_username",
+            "created_at",
+            "updated_at",
+        }
+    ),
+    "telegram_pending_approvals": frozenset(
+        {
+            "id",
+            "approval_token",
+            "scope_type",
+            "scope_id",
+            "approval_policy_id",
+            "context_key",
+            "conversation_id",
+            "tool_name",
+            "scope_key",
+            "initiating_auth_user_id",
+            "expires_at",
+            "consumed_at",
+            "created_at",
+        }
+    ),
+}
+
+_WORKSPACE_INTEGRATION_INDEXES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "idx_workspace_provider_installations_org_provider": ("workspace_provider_installations", ("org_id", "provider")),
+    "idx_workspace_provider_installations_external_id": ("workspace_provider_installations", ("external_id",)),
+    "idx_telegram_webhook_receipts_expiry": ("telegram_webhook_receipts", ("expires_at",)),
+    "idx_telegram_pairing_codes_active": ("telegram_pairing_codes", ("pairing_code", "consumed_at", "expires_at")),
+    "idx_telegram_pending_approvals_active": (
+        "telegram_pending_approvals",
+        ("approval_token", "consumed_at", "expires_at"),
+    ),
+    "idx_telegram_webhook_receipts_retention": ("telegram_webhook_receipts", ("expires_at", "id")),
+    "idx_telegram_pairing_codes_retention": ("telegram_pairing_codes", ("expires_at", "id")),
+    "idx_telegram_pending_approvals_retention": ("telegram_pending_approvals", ("expires_at", "id")),
+}
+
+
+async def validate_workspace_integration_schema_pg(conn: Any) -> None:
+    """Validate owner-provisioned workspace integration and Telegram tables/indexes without DDL."""
+    columns_by_table: dict[str, set[str]] = {}
+    for row in await conn.fetch(_COLUMNS_SQL):
+        table = row["table_name"]
+        if table in _WORKSPACE_INTEGRATION_COLUMNS:
+            columns_by_table.setdefault(table, set()).add(row["column_name"])
+
+    for table, required_cols in _WORKSPACE_INTEGRATION_COLUMNS.items():
+        if not required_cols.issubset(columns_by_table.get(table, set())):
+            raise SchemaReadinessError(f"PostgreSQL {table} table requires owner migration")
+
+    ready_indexes: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for row in await conn.fetch(_INDEXES_SQL):
+        if row["ready"]:
+            ready_indexes[row["index_name"]] = (row["table_name"], tuple(row["columns"]))
+
+    for index_name, expected in _WORKSPACE_INTEGRATION_INDEXES.items():
+        if ready_indexes.get(index_name) != expected:
+            raise SchemaReadinessError(f"PostgreSQL {index_name} index requires owner migration")

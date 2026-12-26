@@ -1223,7 +1223,10 @@ class DatabasePool:
 
     async def _create_postgresql_schema(self):
         """Create PostgreSQL schema if it doesn't exist"""
-        from tldw_Server_API.app.core.AuthNZ.workspace_integration_schema import ensure_workspace_integration_schema
+        from tldw_Server_API.app.core.AuthNZ.workspace_integration_schema import (
+            ensure_workspace_integration_schema,
+            validate_workspace_integration_schema_pg,
+        )
 
         schema_file = Path(__file__).parent.parent.parent.parent / "Databases" / "Postgres" / "Schema" / "postgresql_users.sql"
 
@@ -1257,6 +1260,7 @@ class DatabasePool:
                         await validate_postgres_auth_runtime(conn)
                         await validate_postgres_profile_version_on_connection(conn)
                         await validate_postgres_profile_candidate_schema(conn)
+                        await validate_workspace_integration_schema_pg(conn)
                         return
 
                     # Index DDL must not lock organizations before the migration lock.

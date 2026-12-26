@@ -267,10 +267,11 @@ class ProviderRegistryBase(Generic[AdapterT]):
             return adapter_cls()  # type: ignore[return-value,call-arg]
         return spec
 
-    def _invalidate_provider_state_locked(self, provider_key: str) -> None:
-        """Clear cached adapter and failure markers for a provider key."""
-        self._adapter_cache.pop(provider_key, None)
+    def _invalidate_provider_state_locked(self, provider_key: str) -> AdapterT | None:
+        """Clear cached adapter and failure markers for a provider key, returning any evicted adapter."""
+        evicted = self._adapter_cache.pop(provider_key, None)
         self._failed_providers.pop(provider_key, None)
+        return evicted
 
     def _dispose_stale_adapter(self, provider_key: str, adapter: AdapterT) -> None:
         """Dispose one stale materialization without masking its discarded result."""
@@ -313,7 +314,9 @@ class ProviderRegistryBase(Generic[AdapterT]):
             if record is None:
                 return
             record.generation += 1
-            self._invalidate_provider_state_locked(provider_key)
+            evicted = self._invalidate_provider_state_locked(provider_key)
+        if evicted is not None:
+            self._dispose_stale_adapter(provider_key, evicted)
 
     def _validate_registration_spec(self, *, provider_key: str, spec: Any) -> None:
         candidate_for_spec = spec
@@ -396,13 +399,16 @@ class ProviderRegistryBase(Generic[AdapterT]):
         provider_key = self.resolve_provider_name(name)
         if not provider_key:
             raise ValueError("Provider name must be non-empty")
+        evicted: AdapterT | None = None
         with self._lock:
             record = self._providers.get(provider_key)
             if record is None:
                 raise KeyError(f"Provider '{name}' is not registered")
             record.enabled = bool(enabled)
             if not enabled:
-                self._invalidate_provider_state_locked(provider_key)
+                evicted = self._invalidate_provider_state_locked(provider_key)
+        if evicted is not None:
+            self._dispose_stale_adapter(provider_key, evicted)
 
     def enable_provider(self, name: str) -> None:
         self.set_provider_enabled(name, True)
@@ -415,35 +421,49 @@ class ProviderRegistryBase(Generic[AdapterT]):
         if not provider_key:
             return None
 
+        evicted_before_init: AdapterT | None = None
+        disabled_before_init = False
         with self._lock:
             record = self._providers.get(provider_key)
             if record is None:
                 return None
             if not self._is_effectively_enabled_locked(provider_key, record):
-                self._invalidate_provider_state_locked(provider_key)
+                evicted_before_init = self._invalidate_provider_state_locked(provider_key)
+                disabled_before_init = True
+            elif self._has_active_failure_locked(provider_key):
                 return None
-            if self._has_active_failure_locked(provider_key):
-                return None
-            cached = self._adapter_cache.get(provider_key)
-            if cached is not None:
-                return cached
+            else:
+                cached = self._adapter_cache.get(provider_key)
+                if cached is not None:
+                    return cached
+        if evicted_before_init is not None:
+            self._dispose_stale_adapter(provider_key, evicted_before_init)
+        if disabled_before_init:
+            return None
 
         init_lock = self._get_or_create_sync_lock(provider_key)
         with init_lock:
+            evicted_under_lock: AdapterT | None = None
+            disabled_under_lock = False
             with self._lock:
                 record = self._providers.get(provider_key)
                 if record is None:
                     return None
                 if not self._is_effectively_enabled_locked(provider_key, record):
-                    self._invalidate_provider_state_locked(provider_key)
+                    evicted_under_lock = self._invalidate_provider_state_locked(provider_key)
+                    disabled_under_lock = True
+                elif self._has_active_failure_locked(provider_key):
                     return None
-                if self._has_active_failure_locked(provider_key):
-                    return None
-                cached = self._adapter_cache.get(provider_key)
-                if cached is not None:
-                    return cached
-                spec = record.spec
-                generation = record.generation
+                else:
+                    cached = self._adapter_cache.get(provider_key)
+                    if cached is not None:
+                        return cached
+                    spec = record.spec
+                    generation = record.generation
+            if evicted_under_lock is not None:
+                self._dispose_stale_adapter(provider_key, evicted_under_lock)
+            if disabled_under_lock:
+                return None
 
             try:
                 adapter = self._materialize_adapter(provider_key, spec)
@@ -458,6 +478,8 @@ class ProviderRegistryBase(Generic[AdapterT]):
                 return None
 
             stale = False
+            evicted_after_init: AdapterT | None = None
+            cached_winner: AdapterT | None = None
             with self._lock:
                 current = self._providers.get(provider_key)
                 if (
@@ -466,19 +488,23 @@ class ProviderRegistryBase(Generic[AdapterT]):
                 ):
                     stale = True
                 elif not self._is_effectively_enabled_locked(provider_key, current):
-                    self._invalidate_provider_state_locked(provider_key)
-                    return None
+                    evicted_after_init = self._invalidate_provider_state_locked(provider_key)
+                    stale = True
                 else:
                     cached = self._adapter_cache.get(provider_key)
                     if cached is not None:
-                        return cached
-                    self._adapter_cache[provider_key] = adapter
-                    self._failed_providers.pop(provider_key, None)
-                    return adapter
+                        cached_winner = cached
+                        stale = cached is not adapter
+                    else:
+                        self._adapter_cache[provider_key] = adapter
+                        self._failed_providers.pop(provider_key, None)
+                        return adapter
 
+            if evicted_after_init is not None and evicted_after_init is not adapter:
+                self._dispose_stale_adapter(provider_key, evicted_after_init)
             if stale:
                 self._dispose_stale_adapter(provider_key, adapter)
-            return None
+            return cached_winner
 
     def _get_or_create_sync_lock(self, provider_key: str) -> threading.Lock:
         with self._lock:
@@ -506,35 +532,49 @@ class ProviderRegistryBase(Generic[AdapterT]):
         if not provider_key:
             return None
 
+        evicted_before_init: AdapterT | None = None
+        disabled_before_init = False
         with self._lock:
             record = self._providers.get(provider_key)
             if record is None:
                 return None
             if not self._is_effectively_enabled_locked(provider_key, record):
-                self._invalidate_provider_state_locked(provider_key)
+                evicted_before_init = self._invalidate_provider_state_locked(provider_key)
+                disabled_before_init = True
+            elif self._has_active_failure_locked(provider_key):
                 return None
-            if self._has_active_failure_locked(provider_key):
-                return None
-            cached = self._adapter_cache.get(provider_key)
-            if cached is not None:
-                return cached
+            else:
+                cached = self._adapter_cache.get(provider_key)
+                if cached is not None:
+                    return cached
+        if disabled_before_init:
+            if evicted_before_init is not None:
+                await self._dispose_stale_adapter_async(provider_key, evicted_before_init)
+            return None
 
         init_lock = self._get_or_create_async_lock(provider_key)
         async with init_lock:
+            evicted_under_lock: AdapterT | None = None
+            disabled_under_lock = False
             with self._lock:
                 record = self._providers.get(provider_key)
                 if record is None:
                     return None
                 if not self._is_effectively_enabled_locked(provider_key, record):
-                    self._invalidate_provider_state_locked(provider_key)
+                    evicted_under_lock = self._invalidate_provider_state_locked(provider_key)
+                    disabled_under_lock = True
+                elif self._has_active_failure_locked(provider_key):
                     return None
-                if self._has_active_failure_locked(provider_key):
-                    return None
-                cached = self._adapter_cache.get(provider_key)
-                if cached is not None:
-                    return cached
-                spec = record.spec
-                generation = record.generation
+                else:
+                    cached = self._adapter_cache.get(provider_key)
+                    if cached is not None:
+                        return cached
+                    spec = record.spec
+                    generation = record.generation
+            if disabled_under_lock:
+                if evicted_under_lock is not None:
+                    await self._dispose_stale_adapter_async(provider_key, evicted_under_lock)
+                return None
 
             try:
                 if self._adapter_materializer_async is not None:
@@ -552,6 +592,7 @@ class ProviderRegistryBase(Generic[AdapterT]):
                 return None
 
             stale = False
+            evicted_after_init: AdapterT | None = None
             with self._lock:
                 current = self._providers.get(provider_key)
                 if (
@@ -560,11 +601,13 @@ class ProviderRegistryBase(Generic[AdapterT]):
                 ):
                     stale = True
                 elif not self._is_effectively_enabled_locked(provider_key, current):
-                    self._invalidate_provider_state_locked(provider_key)
+                    evicted_after_init = self._invalidate_provider_state_locked(provider_key)
                     stale = True
                 else:
                     self._adapter_cache[provider_key] = adapter
                     self._failed_providers.pop(provider_key, None)
+            if evicted_after_init is not None and evicted_after_init is not adapter:
+                await self._dispose_stale_adapter_async(provider_key, evicted_after_init)
             if stale:
                 await self._dispose_stale_adapter_async(provider_key, adapter)
                 return None
@@ -582,16 +625,22 @@ class ProviderRegistryBase(Generic[AdapterT]):
         provider_key = self.resolve_provider_name(name)
         if not provider_key:
             return ProviderStatus.UNKNOWN
+        evicted: AdapterT | None = None
+        status: ProviderStatus
         with self._lock:
             record = self._providers.get(provider_key)
             if record is None:
                 return ProviderStatus.UNKNOWN
             if not self._is_effectively_enabled_locked(provider_key, record):
-                self._invalidate_provider_state_locked(provider_key)
-                return ProviderStatus.DISABLED
-            if self._has_active_failure_locked(provider_key):
+                evicted = self._invalidate_provider_state_locked(provider_key)
+                status = ProviderStatus.DISABLED
+            elif self._has_active_failure_locked(provider_key):
                 return ProviderStatus.FAILED
-            return ProviderStatus.ENABLED
+            else:
+                return ProviderStatus.ENABLED
+        if evicted is not None:
+            self._dispose_stale_adapter(provider_key, evicted)
+        return status
 
     def get_status_map(self) -> dict[str, ProviderStatus]:
         status_map: dict[str, ProviderStatus] = {}
