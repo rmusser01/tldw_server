@@ -96,6 +96,9 @@ class TestFileLockAcquireRelease:
             def _contended_once(fd: int) -> None:
                 """Refuse the reacquire's first lock attempt, then lock for real."""
                 nonlocal lock_calls
+                # The log writer may also acquire a native lock in this process.
+                if not os.path.samestat(os.fstat(fd), lock_path.stat()):
+                    return real_lock(fd)
                 lock_calls += 1
                 if lock_calls == 1:
                     raise OSError("simulated EWOULDBLOCK")

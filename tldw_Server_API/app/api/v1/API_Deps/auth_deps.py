@@ -1062,7 +1062,7 @@ async def get_auth_principal(
         return legacy_request_user_principal
 
     principal = await _resolve_auth_principal(request)
-    enforce_maintenance_for_principal(principal)
+    await asyncio.to_thread(enforce_maintenance_for_principal, principal)
     return principal
 
 

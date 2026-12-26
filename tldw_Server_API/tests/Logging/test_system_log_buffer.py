@@ -393,7 +393,6 @@ def test_reload_finishes_queued_settings_before_reset(
         # Finish the old settings read at the reload helper's drain boundary.
         monkeypatch.setattr(queue, "join", _release_and_drain)
         log_buffer = _reload_log_buffer()
-        monkeypatch.setattr(log_buffer, "_HAS_FCNTL", False)
         with log_buffer._log_file_lock():
             _release_and_drain()
             with pytest.raises(RuntimeError, match="Failed to acquire system log lock"):
@@ -666,7 +665,7 @@ def test_query_system_logs_keeps_entries_with_different_events(
 
 
 @pytest.mark.unit
-def test_fallback_log_lock_preserves_live_lock_settings(
+def test_isolated_log_lock_preserves_live_lock_settings(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     request: pytest.FixtureRequest,
@@ -678,10 +677,9 @@ def test_fallback_log_lock_preserves_live_lock_settings(
     monkeypatch.setattr(live_log_buffer, "_LOG_FILE_ENABLED", False)
     monkeypatch.setattr(live_log_buffer, "_LOG_FILE_PATH", tmp_path / "live.jsonl")
     monkeypatch.setattr(live_log_buffer, "_LOG_FILE_LOCK_TIMEOUT", 0.0)
-    monkeypatch.setattr(live_log_buffer, "_HAS_FCNTL", False)
 
     with live_log_buffer._log_file_lock():
-        request.getfixturevalue("fallback_log_lock")
+        request.getfixturevalue("isolated_log_lock")
         with pytest.raises(RuntimeError, match="within 0.0s"):
             with live_log_buffer._log_file_lock():
                 pytest.fail("The live module's held lock was bypassed")
@@ -695,7 +693,7 @@ def test_log_file_lock_uses_runtime_timeout_from_env(
     age_lock_during_settings_init: bool,
 ) -> None:
     monkeypatch.setenv("SYSTEM_LOG_FILE_LOCK_TIMEOUT", "0.2")
-    log_buffer, lock_path = request.getfixturevalue("fallback_log_lock")
+    log_buffer, lock_path = request.getfixturevalue("isolated_log_lock")
     initialize = log_buffer._init_log_file_settings
     first_initialization = True
     aged_locks: list[float] = []
@@ -717,7 +715,7 @@ def test_log_file_lock_uses_runtime_timeout_from_env(
     with log_buffer._log_file_lock():
         assert bool(aged_locks) == age_lock_during_settings_init
         if aged_locks:
-            assert lock_path.stat().st_mtime > aged_locks[0]
+            assert lock_path.stat().st_mtime == pytest.approx(aged_locks[0], rel=0, abs=0.001)
         started = time.monotonic()
         with pytest.raises(RuntimeError, match="Failed to acquire system log lock"):
             with log_buffer._log_file_lock():
@@ -727,10 +725,10 @@ def test_log_file_lock_uses_runtime_timeout_from_env(
 
 
 @pytest.fixture
-def fallback_log_lock(
+def isolated_log_lock(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> tuple[ModuleType, Path]:
-    """Expose the real fallback lock without background file-log appends."""
+    """Expose the native file lock without background file-log appends."""
     log_path = tmp_path / "fallback_system_logs.jsonl"
     # Lock tests use real files without unrelated queued log appends competing.
     monkeypatch.setenv("SYSTEM_LOG_FILE_ENABLED", "false")
@@ -744,13 +742,12 @@ def fallback_log_lock(
         raise RuntimeError("System log buffer module spec is unavailable")
     log_buffer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(log_buffer)
-    monkeypatch.setattr(log_buffer, "_HAS_FCNTL", False)
     return log_buffer, log_path.with_suffix(log_path.suffix + ".lock")
 
 
 @pytest.mark.unit
-def test_failed_log_lock_contender_preserves_held_lock(fallback_log_lock) -> None:
-    log_buffer, lock_path = fallback_log_lock
+def test_failed_log_lock_contender_preserves_held_lock(isolated_log_lock) -> None:
+    log_buffer, lock_path = isolated_log_lock
     with log_buffer._log_file_lock():
         held_lock = lock_path.stat()
         with pytest.raises(RuntimeError, match="Failed to acquire system log lock"):
@@ -763,21 +760,22 @@ def test_failed_log_lock_contender_preserves_held_lock(fallback_log_lock) -> Non
             with log_buffer._log_file_lock(timeout=0):
                 pytest.fail("A later contender entered the still-held lock")
 
-    assert not lock_path.exists()
+    # Waiters can already have the sidecar open. Its identity survives unlock.
+    with log_buffer._log_file_lock(timeout=0):
+        assert lock_path.stat().st_ino == held_lock.st_ino
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("body_error", [False, True], ids=["normal-exit", "body-error"])
-def test_acquired_log_lock_releases_on_exit(fallback_log_lock, body_error: bool) -> None:
-    log_buffer, lock_path = fallback_log_lock
+def test_acquired_log_lock_releases_on_exit(isolated_log_lock, body_error: bool) -> None:
+    log_buffer, lock_path = isolated_log_lock
     expected_exit = pytest.raises(ValueError, match="body failure") if body_error else nullcontext()
     with expected_exit:
         with log_buffer._log_file_lock():
-            assert lock_path.exists()
+            identity = lock_path.stat().st_ino
             if body_error:
                 raise ValueError("body failure")
 
-    assert not lock_path.exists()
     with log_buffer._log_file_lock(timeout=0):
-        assert lock_path.exists()
-    assert not lock_path.exists()
+        assert lock_path.stat().st_ino == identity
+    assert lock_path.stat().st_ino == identity
