@@ -21,6 +21,10 @@ Payload fields:
 - file_token (preferred) or file_path (legacy), source_format, selected_openwebui_user_id,
   conflict_resolution, prefix_imported, import_media, import_embeddings
 
+Idle resource retention:
+  CHATBOOKS_JOBS_MAX_IDLE_SERVICES defaults to 8. Set 0 to close after each job.
+  Active attempts have exclusive services and do not count toward this limit.
+
 Usage:
   python -m tldw_Server_API.app.core.Chatbooks.services.jobs_worker
 """
@@ -31,12 +35,16 @@ import asyncio
 import contextlib
 import os
 import re
+from collections import OrderedDict
+from collections.abc import Iterator
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as bounded_daemon
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     FULL_ACCOUNT_EXPORT_MODE,
@@ -88,10 +96,6 @@ class ChatbooksJobError(RuntimeError):
             self.backoff_seconds = backoff_seconds
 
 
-_SERVICE_CACHE: dict[str, ChatbookService] = {}
-_DB_CACHE: dict[str, CharactersRAGDB] = {}
-
-
 def _jobs_manager() -> JobManager:
     db_url = (os.getenv("JOBS_DB_URL") or "").strip()
     if not db_url:
@@ -109,9 +113,6 @@ def _normalize_user_id(value: Any) -> str:
 
 
 def _get_db(user_id: str) -> CharactersRAGDB:
-    cached = _DB_CACHE.get(user_id)
-    if cached is not None:
-        return cached
     user_id_int: int | None
     try:
         user_id_int = int(user_id)
@@ -120,20 +121,65 @@ def _get_db(user_id: str) -> CharactersRAGDB:
     if user_id_int is None:
         raise ChatbooksJobError("Chatbooks worker requires numeric user_id", retryable=False)
     db_path = DatabasePaths.get_chacha_db_path(user_id_int)
-    db = CharactersRAGDB(db_path=str(db_path), client_id=str(user_id))
-    _DB_CACHE[user_id] = db
-    return db
+    return CharactersRAGDB(db_path=str(db_path), client_id=str(user_id))
 
 
 def _get_service(user_id: str) -> ChatbookService:
-    cached = _SERVICE_CACHE.get(user_id)
-    if cached is not None:
-        return cached
+    """Construct one service and release its database if setup fails."""
     db = _get_db(user_id)
-    user_id_int = _coerce_int(user_id, 0) or None
-    service = ChatbookService(user_id, db, user_id_int=user_id_int)
-    _SERVICE_CACHE[user_id] = service
-    return service
+    try:
+        return ChatbookService(user_id, db, user_id_int=_coerce_int(user_id, 0) or None)
+    except Exception:
+        db.close_all_connections()
+        raise
+
+
+def _close_service(service: ChatbookService) -> None:
+    """Retire initialized handles without opening unused stores or closing shared pools."""
+    # EvaluationsDatabase uses per-operation connections. Some facade versions
+    # also provide a close method, so honor it when available.
+    for name in ("_prompts_db", "_media_db", "_evaluations_db", "_explainer_db", "_chroma_manager", "db"):
+        handle = getattr(service, name, None)
+        if handle is None:
+            continue
+        for method in ("close_all_connections", "close_connection", "close"):
+            close = getattr(handle, method, None)
+            if callable(close):
+                try:
+                    close()
+                except Exception as exc:
+                    logger.warning("Chatbook worker could not release {} ({})", name, type(exc).__name__)
+                break
+
+
+class _WorkerServices:
+    """One event loop's idle services. A borrowed service cannot be evicted."""
+
+    def __init__(self, capacity: int) -> None:
+        self._capacity = max(0, capacity)
+        self._idle: OrderedDict[str, ChatbookService] = OrderedDict()
+
+    @contextlib.contextmanager
+    def borrow(self, owner: str) -> Iterator[ChatbookService]:
+        """Concurrent attempts, even for the same owner, never share mutable handles."""
+        service = self._idle.pop(owner, None)
+        if service is None:
+            service = _get_service(owner)
+        try:
+            yield service
+        finally:
+            if not self._capacity or owner in self._idle:
+                _close_service(service)
+            else:
+                self._idle[owner] = service
+                if len(self._idle) > self._capacity:
+                    _close_service(self._idle.popitem(last=False)[1])
+
+    def close(self) -> None:
+        """Drain idle handles and retire any outstanding borrowers on return."""
+        self._capacity = 0
+        while self._idle:
+            _close_service(self._idle.popitem()[1])
 
 
 def _map_content_selections(raw: Any) -> dict[ContentType, list]:
@@ -528,17 +574,24 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
 
 
 @owns_chacha_checkouts
-async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
+async def _handle_job(job: dict[str, Any], *, services: _WorkerServices | None = None) -> dict[str, Any]:
     payload = job.get("payload") or {}
     if not isinstance(payload, dict):
         payload = {}
 
     user_id = _normalize_user_id(job.get("owner_user_id") or payload.get("user_id"))
-    service = _get_service(user_id)
+    pool = services if services is not None else _WorkerServices(0)
+    with pool.borrow(user_id) as service:
+        return await _dispatch_job(service, job, payload)
 
+
+async def _dispatch_job(service: ChatbookService, job: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """Dispatch only while the attempt owns its handles."""
     action = str(payload.get("action") or job.get("job_type") or "").lower()
     if action == OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE:
-        return await _handle_openwebui_attachment_hydration(service, payload, job)
+        # A cancelled to_thread call continues running. Drain it before releasing
+        # the attempt, as leased_execution.execute does for imports and exports.
+        return await bounded_daemon.await_owned_worker(_handle_openwebui_attachment_hydration(service, payload, job))
 
     chatbooks_job_id = str(payload.get("chatbooks_job_id") or "").strip()
     if not chatbooks_job_id:
@@ -579,7 +632,11 @@ async def main() -> None:
     jm = _jobs_manager()
     sdk = WorkerSDK(jm, cfg)
     logger.info(f"Chatbooks Jobs worker starting (queue={queue}, worker_id={worker_id})")
-    await sdk.run(handler=_handle_job)
+    services = _WorkerServices(_coerce_int(os.getenv("CHATBOOKS_JOBS_MAX_IDLE_SERVICES"), 8))
+    try:
+        await sdk.run(handler=partial(_handle_job, services=services))
+    finally:
+        services.close()
 
 
 if __name__ == "__main__":

@@ -58,8 +58,6 @@ def destination(tmp_path, monkeypatch):
     db = CharactersRAGDB(DatabasePaths.get_chacha_db_path(1), client_id="1")
     try:
         service = ChatbookService("1", db, user_id_int=1)
-        # Keep worker cache entries scoped to this test's database.
-        monkeypatch.setitem(jobs_worker._SERVICE_CACHE, "1", service)
         yield service
     finally:
         db.close_all_connections()

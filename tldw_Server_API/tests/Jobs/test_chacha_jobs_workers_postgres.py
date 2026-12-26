@@ -69,9 +69,8 @@ def pg_owner(pg_database_config, tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def chatbooks_cache(tmp_path, monkeypatch):
-    """The Chatbooks worker's own per-user handle cache, empty and pointed at tmp_path."""
-    monkeypatch.setattr(chatbooks_worker, "_DB_CACHE", {})
+def chatbooks_path(tmp_path, monkeypatch):
+    """Keep worker handles in this test directory."""
     monkeypatch.setattr(chatbooks_worker.DatabasePaths, "get_chacha_db_path", staticmethod(lambda _uid: tmp_path / "cb.db"))
 
 
@@ -212,9 +211,9 @@ async def test_a_cancel_check_that_reads_the_owners_handle(pg_owner, monkeypatch
     assert pg_owner.outstanding() == []
 
 
-async def test_a_handle_the_worker_keeps_and_never_closes(pg_owner, chatbooks_cache, monkeypatch, tmp_path):
-    """Family: Chatbooks and Data Tables keep per-user handles in a worker cache; Persona visuals opens one per job."""
-    # The worker's own per-user handle cache (_get_db) is under test; ChatbookService is not.
+async def test_chatbooks_cached_export_releases_checkouts(pg_owner, chatbooks_path, monkeypatch, tmp_path):
+    """Export must release PostgreSQL checkouts even while the worker retains its service."""
+    used = []
     records = {"export-1": ExportJob(job_id="export-1", user_id="1", status=ExportStatus.PENDING, chatbook_name="sample")}
 
     def save(record, *, active_only):
@@ -233,21 +232,61 @@ async def test_a_handle_the_worker_keeps_and_never_closes(pg_owner, chatbooks_ca
     monkeypatch.setattr(chatbooks_worker, "_get_service", service_for)
 
     async def export(service, _payload, job_id):
+        used.append(service.db)
         await asyncio.to_thread(service.db.get_character_card_by_name, "nobody")
         service._get_export_job(job_id).status = ExportStatus.COMPLETED
         return {"status": "exported"}
 
     monkeypatch.setattr(chatbooks_worker, "_handle_export", export)
 
-    stored = await _run(
-        pg_owner.jobs, domain="chatbooks", handler=chatbooks_worker._handle_job,
-        payload={"action": "export", "chatbooks_job_id": "export-1"},
-    )
+    pool = chatbooks_worker._WorkerServices(1)
 
-    assert stored["status"] == "completed", stored.get("error_message")
-    assert records["export-1"].status == ExportStatus.COMPLETED
-    assert chatbooks_worker._get_db("1") is chatbooks_worker._DB_CACHE["1"]
-    assert pg_owner.outstanding() == []
+    async def handle(job):
+        return await chatbooks_worker._handle_job(job, services=pool)
+
+    try:
+        stored = await _run(
+            pg_owner.jobs, domain="chatbooks", handler=handle,
+            payload={"action": "export", "chatbooks_job_id": "export-1"},
+        )
+        assert stored["status"] == "completed", stored.get("error_message")
+        assert records["export-1"].status == ExportStatus.COMPLETED
+        with pool.borrow("1") as cached:
+            assert cached.db is used[0]
+        assert pg_owner.outstanding() == []
+    finally:
+        pool.close()
+
+
+async def test_chatbooks_idle_handle_releases_checkouts_after_each_attempt(pg_owner, chatbooks_path, monkeypatch):
+    """Exercise a real cross-thread ChaCha read without requiring an export business record."""
+    pool = chatbooks_worker._WorkerServices(1)
+
+    def service(user_id):
+        db = chatbooks_worker._get_db(user_id)
+
+        def hydrate(**kwargs):
+            db.get_character_card_by_name("nobody")
+            return {}
+
+        return SimpleNamespace(db=db, run_openwebui_attachment_hydration=hydrate)
+
+    async def handle(job):
+        return await chatbooks_worker._handle_job(job, services=pool)
+
+    monkeypatch.setattr(chatbooks_worker, "_get_service", service)
+    try:
+        stored = await _run(
+            pg_owner.jobs,
+            domain="chatbooks",
+            handler=handle,
+            job_type=chatbooks_worker.OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
+            payload={"openwebui_data_root": "example"},
+        )
+        assert stored["status"] == "completed", stored.get("error_message")
+        assert pg_owner.outstanding() == []
+    finally:
+        pool.close()
 
 
 async def test_a_macro_run_whose_branches_write_concurrently(pg_owner, pending_wrapup_run, monkeypatch):
