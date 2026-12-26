@@ -143,6 +143,21 @@ def sqlite_schema_maintenance(ctx: Any, path: Path | None) -> Iterator[bool]:
             )
 
 
+def _ensure_sqlite_conversation_and_note_indexes(conn: Any) -> None:
+    """Create conversation and note lookup indexes shared across fresh and upgraded SQLite schemas."""
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_conversations_client_deleted_created_at "
+        "ON conversations(client_id, deleted, created_at DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_conversations_client_live_title "
+        "ON conversations(client_id, title, last_modified DESC, id DESC) WHERE deleted = 0"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_conversation ON notes(conversation_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_message ON notes(message_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_live_title ON notes(title) WHERE deleted = 0")
+
+
 def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
     """Initialize, migrate, and validate historical SQLite storage at a pinned version.
 
@@ -196,12 +211,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                             "CREATE INDEX IF NOT EXISTS idx_conversations_client_character_deleted_last_modified "
                             "ON conversations(client_id, character_id, deleted, last_modified DESC)"
                         )
-                        conn.execute(
-                            "CREATE INDEX IF NOT EXISTS idx_conversations_client_deleted_created_at "
-                            "ON conversations(client_id, deleted, created_at DESC)"
-                        )
-                        conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_conversation ON notes(conversation_id)")
-                        conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_message ON notes(message_id)")
+                        _ensure_sqlite_conversation_and_note_indexes(conn)
                         conn.execute("CREATE INDEX IF NOT EXISTS idx_writing_sessions_last_modified ON writing_sessions(last_modified)")
                         conn.execute("CREATE INDEX IF NOT EXISTS idx_writing_sessions_deleted ON writing_sessions(deleted)")
                         conn.execute("CREATE INDEX IF NOT EXISTS idx_writing_templates_last_modified ON writing_templates(last_modified)")
@@ -506,12 +516,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                     "CREATE INDEX IF NOT EXISTS idx_conversations_client_character_deleted_last_modified "
                     "ON conversations(client_id, character_id, deleted, last_modified DESC)"
                 )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_conversations_client_deleted_created_at "
-                    "ON conversations(client_id, deleted, created_at DESC)"
-                )
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_conversation ON notes(conversation_id)")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_message ON notes(message_id)")
+                _ensure_sqlite_conversation_and_note_indexes(conn)
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_writing_sessions_last_modified ON writing_sessions(last_modified)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_writing_sessions_deleted ON writing_sessions(deleted)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_writing_templates_last_modified ON writing_templates(last_modified)")
@@ -1243,6 +1248,8 @@ def _postgres_schema_is_current(
             raise SchemaError("Notes PostgreSQL runtime migration-version authority is unsafe.")
     else:
         require_moodboard_migration_complete(postgres_schema._postgres_v61_progress_row(ctx, conn, "migration"))
+    if has_owner_authority:
+        _ensure_postgres_live_title_indexes(ctx, conn)
     if not ctx.backend.execute(
         "SELECT to_regclass(format('%I.idx_suggestion_latest_active', current_schema())) IS NOT NULL",
         connection=conn,
@@ -1293,8 +1300,33 @@ def _postgres_schema_is_current(
     return True
 
 
+def _ensure_postgres_live_title_indexes(ctx: Any, conn: Any) -> None:
+    """Create partial exact-title indexes on existing PostgreSQL schemas when missing."""
+    index_specs = (
+        (
+            "idx_conversations_client_live_title",
+            "CREATE INDEX IF NOT EXISTS idx_conversations_client_live_title "
+            "ON conversations(client_id, title, last_modified DESC, id DESC) WHERE deleted = FALSE",
+        ),
+        (
+            "idx_notes_client_live_title",
+            "CREATE INDEX IF NOT EXISTS idx_notes_client_live_title "
+            "ON notes(client_id, title) WHERE deleted = FALSE",
+        ),
+    )
+    for index_name, ddl in index_specs:
+        exists = ctx.backend.execute(
+            "SELECT to_regclass(format('%I.%I', current_schema(), %s)) IS NOT NULL",
+            (index_name,),
+            connection=conn,
+        ).scalar
+        if not exists:
+            ctx.backend.execute(ddl, connection=conn)
+
+
 def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
     """Apply post-step PostgreSQL schema repairs after versioned migrations."""
+    _ensure_postgres_live_title_indexes(ctx, conn)
     postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
     _ensure_ingestion_receipt_table_postgres(ctx.backend, conn)
     if current_version >= 97:

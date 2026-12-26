@@ -4157,14 +4157,13 @@ class NoteStore:
 
     def find_live_title(self, title: str) -> dict[str, Any] | None:
         """Return the identity of one exact live title in this note library."""
-        params: tuple[str, ...]
         self._require_deletion_authority()
-        if self._ctx.backend_type == BackendType.POSTGRESQL:
-            query = "SELECT id, title FROM notes WHERE title = ? AND client_id = ? AND deleted = FALSE LIMIT 1"
-            params = (title, self._ctx.client_id)
-        else:
-            query = "SELECT id, title FROM notes WHERE title = ? AND deleted = 0 LIMIT 1"
-            params = (title,)
+        owner_clause, owner_params = self._owner_filter()
+        deleted_false = "FALSE" if self._ctx.backend_type == BackendType.POSTGRESQL else "0"
+        query = (
+            f"SELECT id, title FROM notes WHERE title = ?{owner_clause} AND deleted = {deleted_false} LIMIT 1"  # nosec B608 -- fixed owner predicate and constant boolean literal; title/owner bound via params
+        )
+        params: tuple[str, ...] = (title, *owner_params)
         row = self._ctx.execute_query(query, params, read_only=True).fetchone()
         return dict(row) if row else None
 
