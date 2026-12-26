@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
+from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,6 +27,7 @@ async def resolve_persona_speech(
     response_format: str = "mp3",
     user_id: int | None = None,
     auth_request: Any = None,
+    stream: bool = False,
 ) -> AsyncIterator[tuple[Any, str, OpenAISpeechRequest, Any]]:
     """Resolve one selected route; never infer a different provider from a model."""
     from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
@@ -68,7 +70,7 @@ async def resolve_persona_speech(
             voice=route.voice,
             input=text,
             response_format=response_format,
-            stream=False,
+            stream=stream,
             allow_fallback=False,
         )
         yield service, selected, request, None
@@ -111,7 +113,7 @@ async def resolve_persona_speech(
             input=text,
             voice=resolved_voice,
             response_format=response_format,
-            stream=False,
+            stream=stream,
         )
         yield service, selected, request, effective_overrides
 
@@ -121,10 +123,10 @@ async def prepare_persona_speech(
     *,
     user_id: int | None = None,
     auth_request: Any = None,
-) -> None:
-    """Validate selected speech without synthesis; browser owns browser readiness."""
+) -> bool:
+    """Validate without synthesis and report support for streaming audio."""
     if _text(voice_runtime.get("tts_provider")).lower() == "browser":
-        return
+        return False
     async with resolve_persona_speech(
         text="Voice readiness check.",
         provider=voice_runtime.get("tts_provider"),
@@ -134,7 +136,7 @@ async def prepare_persona_speech(
         auth_request=auth_request,
     ) as (service, selected, request, overrides):
         if request.backend is not None:
-            return  # Gateway preflight above validates config and credentials only.
+            return True  # Gateway execution exposes a stream even when conversion is required.
         unified = service._convert_request(request)
         prepared = None
         adapter = None
@@ -161,6 +163,7 @@ async def prepare_persona_speech(
             # Kokoro loads assets lazily after initialization.
             if selected == "kokoro" and not await adapter._ensure_model_loaded():
                 raise RuntimeError("Kokoro model and voice assets could not be loaded.")
+            return bool(getattr(getattr(adapter, "capabilities", None), "supports_streaming", False))
         finally:
             try:
                 service._cleanup_transient_pocket_tts_cpp_voice_path(prepared or unified)
@@ -177,12 +180,27 @@ async def generate_persona_speech(
     response_format: str = "mp3",
     user_id: int | None = None,
     auth_request: Any = None,
+    stream: bool = False,
+    max_bytes: int | None = None,
 ) -> tuple[bytes, str]:
     """Generate through the selected route and authenticated credential scope."""
     if _text(provider).lower() == "browser":
         return b"", response_format
+    if max_bytes is None:
+        from .live_stream_helpers import (
+            _get_persona_tts_chunk_size_bytes,
+            _get_persona_tts_max_chunks,
+            _get_persona_tts_max_total_bytes,
+        )
+
+        max_bytes = min(
+            _get_persona_tts_max_total_bytes(), _get_persona_tts_chunk_size_bytes() * _get_persona_tts_max_chunks()
+        )
+    if max_bytes <= 0:
+        return b"", response_format
     async with resolve_persona_speech(
         text=text,
+        stream=stream,
         provider=provider,
         model=model,
         voice=voice,
@@ -190,7 +208,7 @@ async def generate_persona_speech(
         user_id=user_id,
         auth_request=auth_request,
     ) as (service, selected, request, overrides):
-        chunks: list[bytes] = []
+        audio = BytesIO()
         async with aclosing(
             service.generate_speech(
                 request=request,
@@ -201,8 +219,12 @@ async def generate_persona_speech(
             )
         ) as speech:
             async for chunk in speech:
-                if chunk:
-                    if chunk.startswith(b"ERROR:"):
-                        raise RuntimeError("The selected speech provider failed to generate audio.")
-                    chunks.append(chunk)
-        return b"".join(chunks), response_format
+                if not chunk:
+                    continue
+                if chunk.startswith(b"ERROR:"):
+                    raise RuntimeError("The selected speech provider failed to generate audio.")
+                remaining = max_bytes - audio.tell()
+                audio.write(memoryview(chunk)[:remaining])
+                if len(chunk) >= remaining:
+                    break
+        return audio.getvalue(), response_format
