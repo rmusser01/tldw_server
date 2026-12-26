@@ -237,6 +237,7 @@ class WSWorkflowProgressMessage(BaseModel):
     type: Literal[WSMessageType.WORKFLOW_PROGRESS] = WSMessageType.WORKFLOW_PROGRESS
     run_id: str = Field(..., description="Workflow run ID")
     event_type: str = Field(..., description="Type of progress event")
+    event_seq: Optional[int] = Field(default=None, description="Stored sequence number within the workflow run")
     message: Optional[str] = Field(default=None, description="Human-readable progress message")
     data: dict[str, Any] = Field(default_factory=dict, description="Event data")
     timestamp: float = Field(..., description="Event timestamp")

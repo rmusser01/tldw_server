@@ -12,6 +12,7 @@ import contextlib
 import json
 import time
 import uuid
+from collections.abc import Iterator
 from functools import partial
 from typing import Any, Literal, Optional
 
@@ -111,6 +112,7 @@ from tldw_Server_API.app.core.VoiceAssistant import (
 from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_session_manager as get_voice_session_manager,
 )
+from tldw_Server_API.app.core.VoiceAssistant.workflow_handler import VoiceWorkflowCaller, workflow_caller
 
 # REST router
 router = APIRouter(
@@ -126,6 +128,23 @@ router = APIRouter(
 ws_router = APIRouter()
 
 # Helper functions
+
+def _workflow_identity(actor: Any, user_id: int | str) -> VoiceWorkflowCaller:
+    """Apply the workflows route's tenant defaults and explicit admin claims."""
+    from tldw_Server_API.app.api.v1.endpoints.workflows import _is_workflows_admin_user, _tenant_id_for_user
+
+    return VoiceWorkflowCaller(user_id, _tenant_id_for_user(actor), _is_workflows_admin_user(actor))
+
+
+@contextlib.contextmanager
+def _workflow_request(user: User) -> Iterator[None]:
+    """Keep caller claims local to the current voice request."""
+    token = workflow_caller.set(_workflow_identity(user, user.id))
+    try:
+        yield
+    finally:
+        workflow_caller.reset(token)
+
 
 def _action_type_to_voice(action_type: ActionType) -> VoiceActionType:
     """Convert internal ActionType to API VoiceActionType."""
@@ -179,6 +198,7 @@ async def _authenticate_websocket(websocket: WebSocket) -> int:
     )
     if principal.user_id is None:
         raise WebSocketException(code=4401, reason="user_principal_required")
+    websocket.state.workflow_identity = _workflow_identity(principal, principal.user_id)
     return principal.user_id
 
 
@@ -264,13 +284,14 @@ async def process_voice_command(
     router_instance = _VoiceAssistant.get_voice_command_router()
 
     # Process command
-    result, session_id = await router_instance.process_command(
-        text=request.text,
-        user_id=current_user.id,
-        session_id=request.session_id,
-        db=db,
-        persona_id=request.persona_id,
-    )
+    with _workflow_request(current_user):
+        result, session_id = await router_instance.process_command(
+            text=request.text,
+            user_id=current_user.id,
+            session_id=request.session_id,
+            db=db,
+            persona_id=request.persona_id,
+        )
 
     # Build intent message
     intent_msg = WSIntentMessage(
@@ -604,11 +625,12 @@ async def validate_voice_command(
         )
 
     router_instance = _VoiceAssistant.get_voice_command_router()
-    raw_steps = await router_instance.validate_command_config(
-        command,
-        db=db,
-        persona_id=persona_id,
-    )
+    with _workflow_request(current_user):
+        raw_steps = await router_instance.validate_command_config(
+            command,
+            db=db,
+            persona_id=persona_id,
+        )
 
     steps = [VoiceCommandValidationStep(**s) for s in raw_steps]
     all_passed = all(s.passed for s in steps)
@@ -928,7 +950,8 @@ async def get_workflow_status(
 ) -> WorkflowStatusResponse:
     """Get workflow run status."""
     router_instance = _VoiceAssistant.get_voice_command_router()
-    status_data = await router_instance.get_workflow_status(run_id, current_user.id)
+    with _workflow_request(current_user):
+        status_data = await router_instance.get_workflow_status(run_id, current_user.id)
 
     if not status_data:
         raise HTTPException(
@@ -960,7 +983,8 @@ async def cancel_workflow(
 ) -> WorkflowCancelResponse:
     """Cancel a running workflow."""
     router_instance = _VoiceAssistant.get_voice_command_router()
-    cancelled = await router_instance.cancel_workflow(run_id, current_user.id)
+    with _workflow_request(current_user):
+        cancelled = await router_instance.cancel_workflow(run_id, current_user.id)
 
     if cancelled:
         return WorkflowCancelResponse(
@@ -1080,6 +1104,7 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
     db: Optional[CharactersRAGDB] = None
     config: dict[str, Any] = {}
     transcriber = None
+    caller_token = None
 
     try:
         try:
@@ -1093,6 +1118,8 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
             # As shipped: 4400 for another first frame, 4401 for any refused credential.
             await websocket.close(code=4400 if refused.reason == "expected_auth_frame" else 4401)
             return
+
+        caller_token = workflow_caller.set(getattr(websocket.state, "workflow_identity", None))
 
         # Create session
         session_manager = _VoiceAssistant.get_voice_session_manager()
@@ -1401,6 +1428,8 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
             pass
 
     finally:
+        if caller_token is not None:
+            workflow_caller.reset(caller_token)
         # Cleanup
         if transcriber:
             with contextlib.suppress(AttributeError, OSError, RuntimeError, TypeError, ValueError):
@@ -1722,6 +1751,7 @@ async def _stream_workflow_progress(
                     WSWorkflowProgressMessage(
                         run_id=event.run_id,
                         event_type=event.event_type,
+                        event_seq=event.event_seq,
                         message=event.message,
                         data=event.data,
                         timestamp=event.timestamp,

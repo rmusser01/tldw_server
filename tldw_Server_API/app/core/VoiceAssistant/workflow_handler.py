@@ -5,13 +5,39 @@
 import asyncio
 import json
 import time
-from collections.abc import AsyncGenerator
-from typing import Any, Optional
+from collections.abc import AsyncGenerator, Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Optional
 from uuid import uuid4
 
 from loguru import logger
 
 from .schemas import ActionResult, ActionType, VoiceSessionContext
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowDefinition, WorkflowRun
+
+
+@dataclass(frozen=True)
+class VoiceWorkflowCaller:
+    """Trusted identity for one command or socket, never taken from command or session metadata."""
+
+    user_id: int | str
+    tenant_id: str = "default"
+    is_admin: bool = False
+
+    def owns_run(self, run: "WorkflowRun") -> bool:
+        """Voice run controls remain owner-only."""
+        return run.tenant_id == self.tenant_id and str(run.user_id) == str(self.user_id)
+
+
+# Routers and handlers are singletons. Keep each caller scoped to its own request task.
+workflow_caller: ContextVar[Optional[VoiceWorkflowCaller]] = ContextVar("voice_workflow_caller", default=None)
+
+
+def _caller(user_id: int) -> VoiceWorkflowCaller:
+    return workflow_caller.get() or VoiceWorkflowCaller(user_id)
 
 
 class WorkflowProgressEvent:
@@ -24,8 +50,10 @@ class WorkflowProgressEvent:
         data: Optional[dict[str, Any]] = None,
         message: Optional[str] = None,
         is_terminal: bool = False,
+        event_seq: Optional[int] = None,
     ):
         self.event_type = event_type
+        self.event_seq = event_seq
         self.run_id = run_id
         self.data = data or {}
         self.message = message
@@ -35,6 +63,7 @@ class WorkflowProgressEvent:
     def to_dict(self) -> dict[str, Any]:
         return {
             "event_type": self.event_type,
+            "event_seq": self.event_seq,
             "run_id": self.run_id,
             "data": self.data,
             "message": self.message,
@@ -52,6 +81,8 @@ class VoiceWorkflowHandler:
     - Asynchronous execution with progress streaming
     - Pre-defined workflow templates for common voice commands
     """
+
+    EVENT_PAGE_SIZE = 500
 
     # Terminal workflow statuses
     TERMINAL_STATUSES = {"succeeded", "failed", "cancelled"}
@@ -87,6 +118,26 @@ class VoiceWorkflowHandler:
         except Exception as e:
             logger.error(f"Failed to initialize workflow handler: {e}")
             return False
+
+    async def resolve_saved_definition(
+        self, workflow_id: object, user_id: int,
+    ) -> Optional["WorkflowDefinition"]:
+        """Look up the active saved definition for both dry runs and execution."""
+        try:
+            saved_id = int(str(workflow_id))
+        except ValueError:
+            return None
+        if not 0 < saved_id < 2**63:
+            return None
+        if not await self._ensure_initialized():
+            return None
+        caller = _caller(user_id)
+        definition = await asyncio.to_thread(self._db.get_definition, saved_id)
+        if not definition or not definition.is_active or definition.tenant_id != caller.tenant_id:
+            return None
+        if str(definition.owner_id) != str(caller.user_id) and not caller.is_admin:
+            return None
+        return definition
 
     async def execute_workflow(
         self,
@@ -126,9 +177,10 @@ class VoiceWorkflowHandler:
         try:
             from tldw_Server_API.app.core.Workflows import RunMode
 
-            # Get workflow definition if using ID
-            if workflow_id and not workflow_definition:
-                workflow = self._db.get_workflow(workflow_id)
+            caller = _caller(user_id)
+            definition_version = None
+            if workflow_id is not None:
+                workflow = await self.resolve_saved_definition(workflow_id, user_id)
                 if not workflow:
                     return ActionResult(
                         success=False,
@@ -136,6 +188,8 @@ class VoiceWorkflowHandler:
                         response_text="I couldn't find that workflow.",
                         error_message=f"Workflow {workflow_id} not found",
                     )
+                workflow_id = workflow.id
+                definition_version = workflow.version
                 workflow_definition = json.loads(workflow.definition_json)
 
             if not workflow_definition:
@@ -150,16 +204,18 @@ class VoiceWorkflowHandler:
             run_id = str(uuid4())
             self._db.create_run(
                 run_id=run_id,
-                tenant_id="default",
-                user_id=str(user_id),
+                tenant_id=caller.tenant_id,
+                user_id=str(caller.user_id),
                 inputs=inputs,
                 workflow_id=workflow_id,
                 definition_snapshot=workflow_definition,
+                definition_version=definition_version,
+                session_id=session.session_id,
             )
 
             # Log voice command event
             self._db.append_event(
-                "default",
+                caller.tenant_id,
                 run_id,
                 "voice_command_triggered",
                 {
@@ -279,7 +335,7 @@ class VoiceWorkflowHandler:
                     return
 
                 # Verify user authorization
-                if str(run.user_id) != str(user_id):
+                if not _caller(user_id).owns_run(run):
                     yield WorkflowProgressEvent(
                         event_type="error",
                         run_id=run_id,
@@ -288,17 +344,27 @@ class VoiceWorkflowHandler:
                     )
                     return
 
-                # Get new events
-                events = self._db.get_events(run_id, since=last_event_seq)
-                for event in events:
-                    last_event_seq = event.get("event_seq")
-                    yield WorkflowProgressEvent(
-                        event_type=event.get("event_type", "unknown"),
-                        run_id=run_id,
-                        data=json.loads(event.get("payload_json", "{}")) if event.get("payload_json") else {},
-                        message=self._event_to_message(event),
-                        is_terminal=False,
+                # A terminal status can already be visible on the first of several pages.
+                while True:
+                    events = await asyncio.to_thread(
+                        self._db.get_events, run_id, since=last_event_seq, limit=self.EVENT_PAGE_SIZE
                     )
+                    for event in events:
+                        last_event_seq = event["event_seq"]
+                        event_type = event.get("event_type", "unknown")
+                        payload = event.get("payload_json")
+                        if isinstance(payload, str):
+                            payload = json.loads(payload or "{}")
+                        data = dict(payload) if isinstance(payload, Mapping) else {}
+                        yield WorkflowProgressEvent(
+                            event_type=event_type,
+                            event_seq=last_event_seq,
+                            run_id=run_id,
+                            data=data,
+                            message=self._event_to_message(event_type, data),
+                        )
+                    if len(events) < self.EVENT_PAGE_SIZE or run.status not in self.TERMINAL_STATUSES:
+                        break
 
                 # Check if workflow completed
                 if run.status in self.TERMINAL_STATUSES:
@@ -319,7 +385,8 @@ class VoiceWorkflowHandler:
                     )
                     return
 
-                await asyncio.sleep(poll_interval)
+                if len(events) < self.EVENT_PAGE_SIZE:
+                    await asyncio.sleep(poll_interval)
 
             except Exception as e:
                 logger.error(f"Error streaming workflow progress: {e}")
@@ -358,7 +425,7 @@ class VoiceWorkflowHandler:
             return None
 
         run = self._db.get_run(run_id)
-        if not run or str(run.user_id) != str(user_id):
+        if not run or not _caller(user_id).owns_run(run):
             return None
 
         return {
@@ -391,7 +458,7 @@ class VoiceWorkflowHandler:
             return False
 
         run = self._db.get_run(run_id)
-        if not run or str(run.user_id) != str(user_id):
+        if not run or not _caller(user_id).owns_run(run):
             return False
 
         if run.status in self.TERMINAL_STATUSES:
@@ -438,11 +505,8 @@ class VoiceWorkflowHandler:
         else:
             return f"The workflow is {status}."
 
-    def _event_to_message(self, event: dict[str, Any]) -> str:
-        """Convert a workflow event to a human-readable message."""
-        event_type = event.get("event_type", "")
-        payload = json.loads(event.get("payload_json", "{}")) if event.get("payload_json") else {}
-
+    def _event_to_message(self, event_type: str, payload: dict[str, Any]) -> str:
+        """Convert a decoded workflow event to a human-readable message."""
         if event_type == "step_started":
             step_id = payload.get("step_id", "a step")
             return f"Starting {step_id}..."
