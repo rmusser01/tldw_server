@@ -31,7 +31,7 @@ ADR check: ADR required: no. This applies the existing rule that RAG routes run 
 
 Contract: test_rag_retrieval_owner.py expected feedback_user_id="feedback-label" to be kept. It came with 8dd707e54f6 and 80640ae6b8d (PR 3734), which bound only the retrieval user_id. Neither the commits, TASK-15721.2556 nor the PR discussion give a reason to keep it, so the tests now expect the signed-in user.
 
-Changes: resolve_rag_request ignores feedback_user_id when there is a signed-in user, which covers search, stream, batch and resume. The endpoint helper no longer takes a request ID. A caller without a signed-in user may still name one. An ownerless checkpoint, which only an administrator can resume, uses that administrator's feedback. Removed the "Feedback user id" box from the search settings and the field from the /features list.
+Changes: resolve_rag_request ignores feedback_user_id when there is a signed-in user, which covers search, stream, batch and resume. The endpoint helper no longer takes a request ID. A caller without a signed-in user may still name one. An ownerless checkpoint, which only an administrator can resume, uses that administrator's feedback. Removed the "Feedback user id" box, and after the combined review the equally ignored "User ID" box, from the search settings and the field from the /features list. At the owner's request (2026-12-26) the schema now describes feedback_user_id (search and batch) and the implicit-feedback user_id as ignored.
 
 Verification (2026-12-25, base f452c68d1a1):
 - test_rag_feedback_owner.py: real media and personalization stores behind the four routes. With the two app modules from dev its cases for another user's ID fail; all pass here.
@@ -40,8 +40,8 @@ Verification (2026-12-25, base f452c68d1a1):
 - Independent Opus review: no important findings, 3 minor and 5 nits, all fixed; the re-review found nothing further.
 
 Known and not changed here:
-- The schema still describes feedback_user_id as "User ID for feedback tracking". Changing it alters the OpenAPI fingerprint, which needs the owner's decision.
 - A batch body user_id also picked whose vector index and directory retrieval uses. Fixed in the same PR by TASK-17976, so test_rag_feedback_owner.py::_batch no longer excuses errors.
+- openapi.fingerprint.json stays as on dev, by the owner's decision for this PR. Regenerate it on dev before the next release into main.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

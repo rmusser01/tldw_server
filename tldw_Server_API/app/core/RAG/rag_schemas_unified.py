@@ -1270,7 +1270,7 @@ class UnifiedRAGRequest(BaseModel):
 
     feedback_user_id: Optional[str] = Field(
         default=None,
-        description="User ID for feedback tracking",
+        description="Ignored. Feedback is always read as the signed-in user.",
         example="user123"
     )
 
@@ -2131,7 +2131,7 @@ class UnifiedBatchRequest(BaseModel):
 
     # Feedback
     collect_feedback: bool = Field(default=False)
-    feedback_user_id: Optional[str] = Field(default=None)
+    feedback_user_id: Optional[str] = Field(default=None, description="Ignored. Feedback is always read as the signed-in user.")
     apply_feedback_boost: bool = Field(default=False)
 
     # Monitoring
