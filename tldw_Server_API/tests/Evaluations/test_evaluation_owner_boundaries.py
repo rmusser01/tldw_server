@@ -3,7 +3,6 @@
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_rag_pipeline as api
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
@@ -25,28 +24,29 @@ def test_dataset_owner_alias_and_foreign_delete(shared):
 
 
 @pytest.mark.parametrize("owner", ["7", None])
-def test_conflicting_preset_cannot_transfer_ownership(shared, owner):
+def test_same_preset_name_stays_separate_for_each_owner(shared, owner):
     assert shared.upsert_pipeline_preset("default", {"v": 1}, user_id=owner)
-    assert not shared.upsert_pipeline_preset("default", {"v": 2}, user_id="8")
-    assert shared.get_pipeline_preset("default", user_id="8") is None
+    assert shared.upsert_pipeline_preset("default", {"v": 2}, user_id="8")
     assert shared.get_pipeline_preset("default", user_id=owner)["config"] == {"v": 1}
     assert shared.upsert_pipeline_preset("default", {"v": 3}, user_id="user_7" if owner else None)
+    assert shared.get_pipeline_preset("default", user_id=owner)["config"] == {"v": 3}
+    assert shared.get_pipeline_preset("default", user_id="8")["config"] == {"v": 2}
 
 
 @pytest.mark.asyncio
-async def test_conflicting_preset_returns_generic_conflict(shared, monkeypatch):
-    shared.upsert_pipeline_preset("default", {}, user_id="7")
+async def test_saving_a_preset_leaves_another_owners_preset_alone(shared, monkeypatch):
+    shared.upsert_pipeline_preset("default", {"v": 1}, user_id="7")
     monkeypatch.setattr(
         api._unified_evaluation_service,
         "get_unified_evaluation_service_for_user",
         lambda _: SimpleNamespace(db=shared),
     )
-    with pytest.raises(HTTPException) as error:
-        await api.create_or_update_pipeline_preset(
-            api.PipelinePresetCreate(name="default", config={}),
-            SimpleNamespace(id=8),
-        )
-    assert error.value.status_code == 409
+    saved = await api.create_or_update_pipeline_preset(
+        api.PipelinePresetCreate(name="default", config={"v": 2}),
+        SimpleNamespace(id=8),
+    )
+    assert saved.config == {"v": 2}
+    assert shared.get_pipeline_preset("default", user_id="7")["config"] == {"v": 1}
 
 
 def test_all_evaluation_read_fallbacks_respect_owner(shared):
