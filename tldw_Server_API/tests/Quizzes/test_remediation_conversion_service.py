@@ -357,9 +357,12 @@ def test_replace_remediation_missing_generated_id_restores_cards_and_prior_activ
         def __getattr__(self, name):
             return getattr(self._conn, name)
 
+    preservation_requests = []
+
     @contextmanager
-    def missing_id_transaction():
-        with original_transaction() as conn:
+    def missing_id_transaction(*, preserve_existing: bool = False):
+        preservation_requests.append(preserve_existing)
+        with original_transaction(preserve_existing=preserve_existing) as conn:
             yield MissingIdConnection(conn)
 
     monkeypatch.setattr(quizzes_db, "transaction", missing_id_transaction)
@@ -372,6 +375,7 @@ def test_replace_remediation_missing_generated_id_restores_cards_and_prior_activ
             replace_active=True,
         )
     assert str(error.value) == "Failed to determine remediation conversion ID after insert"
+    assert True in preservation_requests
     assert len(inserted_ids) == 1 and isinstance(inserted_ids[0], int)
     after_conversions = [
         dict(row)

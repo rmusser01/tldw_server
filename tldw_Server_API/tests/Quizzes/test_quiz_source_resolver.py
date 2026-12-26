@@ -5,7 +5,7 @@ from contextlib import contextmanager
 import pytest
 
 from tldw_Server_API.app.api.v1.schemas.quizzes import QuizGenerateSource, QuizSourceType
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.services import quiz_source_resolver as resolver_mod
 from tldw_Server_API.app.services.quiz_source_resolver import resolve_quiz_sources
@@ -370,11 +370,18 @@ def test_snapshot_pages_keep_original_questions_and_duplicate_answer_selection(r
 
         assert [q["id"] for q, _ in page(offset=2)] == ids[2:]
         assert page(offset=4) == []
-        db.submit_attempt(attempt, answers=[
-            {"question_id": ids[1], "user_answer": False},
-            {"question_id": ids[1], "user_answer": True},
-            {"question_id": ids[3], "user_answer": False},
-        ])
+        duplicate = {"question_id": ids[1], "user_answer": False}
+        valid = [{"question_id": ids[1], "user_answer": True}, {"question_id": ids[3], "user_answer": False}]
+        with pytest.raises(InputError, match="distinct question"):
+            db.submit_attempt(attempt, answers=[duplicate, *valid])
+        assert db.get_attempt(attempt)["completed_at"] is None
+
+        # Only historical snapshots can contain duplicates. Preserve grading on
+        # the valid answers and inject the earlier incorrect response on disk.
+        graded = db.submit_attempt(attempt, answers=valid)["answers"]
+        legacy = [{**graded[0], "user_answer": False, "is_correct": False}, *graded]
+        db.execute_query("UPDATE quiz_attempts SET answers = ? WHERE id = ?",
+                         (json.dumps(legacy), attempt), commit=True)
         db.update_question(ids[3], {"question_text": "Revised", "expected_version": 1})
         selected = page()
         assert [(q["id"], q["question_text"], a["is_correct"]) for q, a in selected] == [
@@ -425,7 +432,7 @@ async def test_osce_still_checks_sources_outside_deterministic_sample(quizzes_db
         )
 
 
-@pytest.mark.parametrize("budget", [1, 6, 39, 40, 53, 99, 500])
+@pytest.mark.parametrize("budget", [1, 6, 39, 40, 53, 99, 500, "header", "first_char"])
 def test_budget_matches_formatted_prefix_including_headers_and_separators(quizzes_db, media_db, budget, monkeypatch):
     from tldw_Server_API.app.services.quiz_generator import _build_content_from_evidence
 
@@ -434,11 +441,47 @@ def test_budget_matches_formatted_prefix_including_headers_and_separators(quizze
         quizzes_db.flashcard_store.add_flashcard({"deck_id": deck, "front": front, "back": "Beta"})
     source = [{"source_type": "flashcard_deck", "source_id": str(deck)}]
     all_items = resolve_quiz_sources(source, db=quizzes_db, media_db=media_db)
+    header = _build_content_from_evidence(all_items[:1]).split("\n", 1)[0] + "\n"
+    if budget == "header":
+        budget = len(header)
+    elif budget == "first_char":
+        budget = len(header) + 1
     bounded = resolve_quiz_sources(source, db=quizzes_db, media_db=media_db, max_content_chars=budget)
-    # Use the original prompt renderer at the same boundary on the eager and bounded paths.
     monkeypatch.setattr("tldw_Server_API.app.services.quiz_generator.MAX_CONTENT_CHARS", budget)
-    assert _build_content_from_evidence(bounded) == _build_content_from_evidence(all_items)
+    if budget <= len(header):
+        for items in (all_items, bounded):
+            with pytest.raises(ValueError, match="no usable content"):
+                _build_content_from_evidence(items)
+        return
+    rendered = _build_content_from_evidence(bounded)
+    assert rendered == _build_content_from_evidence(all_items)
+    assert len(rendered) <= budget
+    if budget == len(header) + 1:
+        assert rendered == header + all_items[0]["text"][0]
 
+def test_bounded_sources_match_the_eager_render_at_every_budget(quizzes_db, media_db, monkeypatch):
+    """Every budget, so separators and later headers are boundaries too, not just the first header."""
+    from tldw_Server_API.app.services.quiz_generator import _build_content_from_evidence
+
+    deck = quizzes_db.flashcard_store.add_deck(name="  🐦  ")
+    for front in ("a", " b c ", "a\nb"):
+        quizzes_db.flashcard_store.add_flashcard({"deck_id": deck, "front": front, "back": "Beta"})
+    source = [{"source_type": "flashcard_deck", "source_id": str(deck)}]
+    all_items = resolve_quiz_sources(source, db=quizzes_db, media_db=media_db)
+    full = _build_content_from_evidence(all_items)
+    for budget in range(1, len(full) + 2):
+        bounded = resolve_quiz_sources(source, db=quizzes_db, media_db=media_db, max_content_chars=budget)
+        monkeypatch.setattr("tldw_Server_API.app.services.quiz_generator.MAX_CONTENT_CHARS", budget)
+        try:
+            eager = _build_content_from_evidence(all_items)
+        except ValueError as exc:
+            assert "no usable content" in str(exc), budget
+            with pytest.raises(ValueError, match="no usable content"):
+                _build_content_from_evidence(bounded)
+            continue
+        rendered = _build_content_from_evidence(bounded)
+        assert rendered == eager, budget
+        assert len(rendered) <= budget, budget
 
 @pytest.mark.asyncio
 async def test_osce_checks_chunkless_quote_against_cards_beyond_prompt(quizzes_db, media_db, monkeypatch):
@@ -620,8 +663,10 @@ def test_database_sorts_attempt_positions_before_formatting_snapshot_payloads(qu
     conn.create_function("trim", 2, observed_trim)
     try:
         with attempt_evidence_cursor(quizzes_db, attempt, question_id=None, max_text_chars=30) as cursor:
-            assert len(cursor.fetchmany(2)) == 2
-        # sqlite3's cursor can step one row ahead after returning a page.
-        assert len(measured) <= 3
+            assert [json.loads(row["question"])["id"] for row in cursor.fetchmany(2)] == [0, 1]
+            # sqlite3's cursor can step one row ahead after returning a page.
+            assert 2 <= len(measured) <= 3
+            assert [json.loads(row["question"])["id"] for row in cursor.fetchmany(2)] == [2, 3]
+            assert 4 <= len(measured) <= 5
     finally:
         conn.create_function("trim", 2, None)
