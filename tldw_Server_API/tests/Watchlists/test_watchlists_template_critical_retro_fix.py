@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.endpoints import outputs_templates
+from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
 from tldw_Server_API.app.core.Collections import reading_digest_jobs
 from tldw_Server_API.app.core.exceptions import ReadingDigestJobError
 from tldw_Server_API.app.core.Watchlists import template_store
@@ -27,26 +29,33 @@ def test_published_multi_user_grouped_briefing_markdown_renders_with_group_items
 ) -> None:
     """#4653 C1: Multi-user published grouped_briefing_markdown iterates group['items'] and matches disk template."""
     monkeypatch.setenv("AUTH_MODE", "multi_user")
-    published = template_store.published_templates()
-    rec = next((t for t in published if t.name == "grouped_briefing_markdown"), None)
-    assert rec is not None
-    body = rec.content
+    auth_settings.reset_settings()
+    try:
+        published = template_store.published_templates()
+        rec = next((t for t in published if t.name == "grouped_briefing_markdown"), None)
+        assert rec is not None
+        body = rec.content
 
-    assert 'group["items"]' in body
-    assert "group.items" not in body
+        assert 'group["items"]' in body
+        assert "group.items" not in body
 
-    disk_path = (
-        Path(__file__).resolve().parents[2]
-        / "Config_Files"
-        / "templates"
-        / "watchlists"
-        / "grouped_briefing_markdown.md"
-    )
-    disk_raw = disk_path.read_text(encoding="utf-8")
-    assert body.strip() == disk_raw.strip()
+        disk_path = (
+            Path(__file__).resolve().parents[2]
+            / "Config_Files"
+            / "templates"
+            / "watchlists"
+            / "grouped_briefing_markdown.md"
+        )
+        disk_raw = disk_path.read_text(encoding="utf-8")
+        assert body.strip() == disk_raw.strip()
 
-    loaded = template_store.load_template("grouped_briefing_markdown", owner_id="42")
-    assert loaded is not None
+        loaded = template_store.load_template("grouped_briefing_markdown", owner_id=42)
+        assert loaded is not None
+        assert loaded.is_published is True
+        assert loaded.read_only is True
+    finally:
+        monkeypatch.undo()
+        auth_settings.reset_settings()
 
     grouped = group_items(
         [
@@ -121,7 +130,7 @@ async def test_preview_output_template_returns_422_on_runtime_and_recursion_erro
                 template_id=7,
                 data={"title": "Preview", "items": []},
             ),
-            current_user=SimpleNamespace(id=1),
+            current_user=cast(Any, SimpleNamespace(id=1)),
             db=fake_db,
             media_db=MagicMock(),
         )
@@ -166,3 +175,7 @@ async def test_reading_digest_job_maps_output_template_error_to_non_retryable_jo
         )
     assert str(exc_info.value) == "reading_digest_template_render_failed"
     assert exc_info.value.retryable is False
+    assert isinstance(exc_info.value.__cause__, OutputTemplateError)
+    fake_db.finish_reading_digest_run.assert_called_once()
+    assert fake_db.finish_reading_digest_run.call_args.args[0] == 11
+    assert fake_db.finish_reading_digest_run.call_args.args[2] == "error"

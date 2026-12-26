@@ -28,6 +28,7 @@ Remediates Critical finding C1 and Important findings I1-I2 from retroactive Car
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Fixed Critical C1 (group.items -> group["items"] in Watchlists/template_store.py:_PUBLISHED_TEMPLATES[grouped_briefing_markdown]), Important I1 (RuntimeError/RecursionError in outputs_service._OUTPUTS_TEMPLATE_EXCEPTIONS + structured warning log), and Important I2 (OutputTemplateError -> non-retryable ReadingDigestJobError in reading_digest_jobs.py). Verified 34/34 targeted + 15/15 watchlist_reports_api tests, direct ruff, ruff/mypy ratchets, guard, Bandit 0.
+Addressed pre-push review feedback: reset AuthNZ settings cache so multi-user load_template deterministically hits _PUBLISHED_TEMPLATES (is_published=True, read_only=True), fixed owner_id=42 int typing, added __cause__ and finish_reading_digest_run error assertions. Verified 34/34 pytest and direct ruff/mypy 0.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
