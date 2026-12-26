@@ -349,10 +349,14 @@ class Chunker:
         """Ensure text respects configured size limits."""
         if not isinstance(text, str):
             raise InvalidInputError(f"Expected string input, got {type(text).__name__}")
-        try:
-            byte_length = len(text.encode('utf-8'))
-        except _CHUNKER_NONCRITICAL_EXCEPTIONS:
-            byte_length = len(text)
+        byte_length = len(text)
+        if not text.isascii():
+            # Preserve exact audit counts without a second full-size UTF-8 copy.
+            block_size = 16_384
+            byte_length = sum(
+                len(text[i : i + block_size].encode("utf-8", errors="surrogatepass"))
+                for i in range(0, len(text), block_size)
+            )
         if byte_length > self.config.max_text_size:
             try:
                 self._security_logger.log_oversized_input(byte_length, self.config.max_text_size, source=source)
@@ -512,25 +516,26 @@ class Chunker:
 
         # Check for control characters (except common ones like \n, \t, \r)
         allowed_control_chars = {'\n', '\t', '\r', '\f'}
-        control_characters: list[str] = []
+        control_count = 0
+        replacements: dict[int, str] = {}
         control_char_samples: list[str] = []
         for char in text:
             if unicodedata.category(char) == 'Cc' and char not in allowed_control_chars:
-                control_characters.append(char)
+                control_count += 1
+                replacements[ord(char)] = " "
                 if len(control_char_samples) < 10:
                     control_char_samples.append(repr(char))
 
-        if control_characters:
+        if control_count:
             logger.warning(f"Suspicious control characters found: {control_char_samples}")
             if not suppress_security_log:
                 self._security_logger.log_suspicious_content(
-                    "control_characters", f"Found {len(control_characters)} suspicious control characters", source="sanitize_input"
+                    "control_characters", f"Found {control_count} suspicious control characters", source="sanitize_input"
                 )
             # In test mode, preserve control characters to satisfy normalization properties
             if not _is_test_mode:
                 # Replace suspicious control characters with spaces to preserve offsets
-                translation_map = {ord(ch): ' ' for ch in set(control_characters)}
-                text = text.translate(translation_map)
+                text = text.translate(replacements)
 
         # Check for bidirectional text override characters (could be used for spoofing)
         bidi_chars = ['\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069']
