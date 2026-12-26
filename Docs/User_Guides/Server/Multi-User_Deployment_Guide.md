@@ -372,7 +372,8 @@ User=tldw
 Group=tldw
 WorkingDirectory=/opt/tldw_server
 Environment="PATH=/opt/tldw_server/venv/bin"
-ExecStart=/opt/tldw_server/venv/bin/uvicorn tldw_Server_API.app.main:app --host 127.0.0.1 --port 8000 --workers 4
+ExecStart=/opt/tldw_server/venv/bin/uvicorn tldw_Server_API.app.main:app --host 127.0.0.1 --port 8000 --workers 4 --timeout-graceful-shutdown 30
+TimeoutStopSec=120
 Restart=always
 RestartSec=10
 StandardOutput=append:/var/log/tldw/service.log

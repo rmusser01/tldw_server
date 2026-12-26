@@ -40,6 +40,10 @@ class LLMStateThreadPoolExecutor(ThreadPoolExecutor):
         """Capture the state where the work is submitted and apply it where the work runs."""
         return super().submit(run_with_llm_call_state, capture_llm_call_state(), fn, *args, **kwargs)
 
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        """Never cancel queued calls, like asyncio's own shutdown: some are writes a caller was promised."""
+        super().shutdown(wait=wait)
+
 
 def ensure_llm_state_executor(loop: asyncio.AbstractEventLoop | None = None) -> bool:
     """Make ``loop``'s default executor carry the LLM call state. Idempotent; False with no running loop."""
@@ -60,7 +64,7 @@ def set_aside_llm_state_executor() -> None:
     """Give the shutdown steps fresh threads: LLM calls waiting for a provider can hold every old one.
 
     Saving audit events needs a thread. The old executor is shut down with the registered ones, which waits
-    for its running calls and cancels those that have not started.
+    for its running and queued calls.
     """
     loop = asyncio.get_running_loop()
     busy = _INSTALLED.pop(loop, None)

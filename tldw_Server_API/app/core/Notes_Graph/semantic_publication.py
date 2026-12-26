@@ -289,6 +289,9 @@ async def run_reconciled_transaction(function: Callable[..., Any], **kwargs: Any
             result = await asyncio.shield(operation)
             break
         except asyncio.CancelledError as exc:
+            if operation.cancelled():
+                # The thread call itself was cancelled: waiting again would never yield.
+                raise
             if cancellation is None:
                 cancellation = exc
             current = asyncio.current_task()

@@ -99,7 +99,9 @@ ExecStart=/usr/bin/python -m uvicorn tldw_Server_API.app.main:app \
     --host 0.0.0.0 \
     --port 8000 \
     --workers 4 \
+    --timeout-graceful-shutdown 30 \
     --log-level info
+TimeoutStopSec=120
 Restart=always
 RestartSec=10
 

@@ -135,6 +135,9 @@ async def test_shutdown_steps_get_a_thread_while_every_worker_waits_for_a_provid
     try:
         while not started.is_set():
             await asyncio.sleep(0.01)
+        # Some queued calls are writes that somebody was promised.
+        queued = asyncio.create_task(asyncio.to_thread(lambda: "written"))
+        await asyncio.sleep(0)
         set_aside_llm_state_executor()
         with llm_call_context(user_id=4):
             assert await asyncio.wait_for(asyncio.to_thread(_probe), 10) == (4, "llm_call")
@@ -144,6 +147,7 @@ async def test_shutdown_steps_get_a_thread_while_every_worker_waits_for_a_provid
         reply.set()
         await asyncio.wait_for(waiting, 10)
         assert await call == "answered"
+        assert await queued == "written"
     finally:
         reply.set()
 
