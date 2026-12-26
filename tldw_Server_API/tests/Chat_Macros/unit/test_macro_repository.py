@@ -470,3 +470,267 @@ def test_malformed_run_json_raises_macro_storage_error(repo):
 
     with pytest.raises(MacroStorageError, match="normalized_args"):
         repo.get_run(run.run_id)
+
+
+def test_upsert_branch_preserves_lifecycle_refs_and_monotonic_counters(repo):
+    run = repo.create_run(
+        user_id="7",
+        macro_name="wrapup",
+        macro_command="wrapup",
+        normalized_args={},
+    )
+    created = repo.upsert_branch(
+        run.run_id,
+        branch_id="branch-1",
+        step_id="branch-step",
+        label="Alpha",
+        status="running",
+        acp_child_session_id="sess-origin",
+        acp_root_session_id="sess-root",
+        acp_latest_session_id="sess-latest",
+        acp_active_receipt_id="rcpt-active",
+        acp_cleanup_receipt_id="rcpt-cleanup",
+        acp_generation=3,
+        acp_history_revision=2,
+        acp_history_status="saved",
+        acp_runtime_status="active",
+        retention_intent=True,
+        retention_source="user",
+        execution_strategy="acp_fork",
+        fallback_reason="none",
+        acp_history_expires_at="2026-10-27T00:00:00+00:00",
+        retained=True,
+    )
+    assert created.acp_generation == 3
+    assert created.acp_history_revision == 2
+
+    updated = repo.upsert_branch(
+        run.run_id,
+        step_id="branch-step",
+        label="Alpha done",
+        status="completed",
+        output_text="final output",
+        acp_generation=1,
+        acp_history_revision=0,
+    )
+    assert updated.output_text == "final output"
+    assert updated.status == "completed"
+    assert updated.acp_child_session_id == "sess-origin"
+    assert updated.acp_root_session_id == "sess-root"
+    assert updated.acp_latest_session_id == "sess-latest"
+    assert updated.acp_active_receipt_id == "rcpt-active"
+    assert updated.acp_cleanup_receipt_id == "rcpt-cleanup"
+    assert updated.acp_generation == 3
+    assert updated.acp_history_revision == 2
+    assert updated.acp_history_status == "saved"
+    assert updated.acp_runtime_status == "active"
+    assert updated.retention_intent is True
+    assert updated.retention_source == "user"
+    assert updated.execution_strategy == "acp_fork"
+    assert updated.fallback_reason == "none"
+    assert updated.acp_history_expires_at == "2026-10-27T00:00:00+00:00"
+
+
+def test_advance_acp_head_cas_preserves_origin_refs_and_rejects_stale_writers(repo):
+    run = repo.create_run(
+        user_id="7",
+        macro_name="wrapup",
+        macro_command="wrapup",
+        normalized_args={},
+    )
+    repo.upsert_branch(
+        run.run_id,
+        branch_id="branch-1",
+        step_id="branch-step",
+        status="running",
+    )
+
+    assert repo.advance_acp_head(run.run_id, "branch-1", 0, 0, "sess-1", "rcpt-1") is True
+    assert repo.advance_acp_head(run.run_id, "branch-1", 0, 0, "sess-stale", "rcpt-stale") is False
+
+    first = repo.list_branches(run.run_id)[0]
+    assert first.acp_child_session_id == "sess-1"
+    assert first.acp_root_session_id == "sess-1"
+    assert first.acp_latest_session_id == "sess-1"
+    assert first.acp_active_receipt_id == "rcpt-1"
+    assert first.acp_generation == 1
+    assert first.acp_history_revision == 1
+
+    assert repo.advance_acp_head(run.run_id, "branch-1", 1, 0, "sess-bad-rev", "rcpt-bad-rev") is False
+    assert repo.advance_acp_head(run.run_id, "branch-1", 1, 1, "sess-2", "rcpt-2", new_generation=3) is True
+
+    second = repo.list_branches(run.run_id)[0]
+    assert second.acp_child_session_id == "sess-1"
+    assert second.acp_root_session_id == "sess-1"
+    assert second.acp_latest_session_id == "sess-2"
+    assert second.acp_active_receipt_id == "rcpt-2"
+    assert second.acp_generation == 3
+    assert second.acp_history_revision == 2
+
+    # Intra-generation head update keeps acp_generation and advances acp_history_revision.
+    assert (
+        repo.advance_acp_head(run.run_id, "branch-1", 3, 2, "sess-same", "rcpt-same", new_generation=3) is True
+    )
+    same_gen = repo.list_branches(run.run_id)[0]
+    assert same_gen.acp_child_session_id == "sess-1"
+    assert same_gen.acp_root_session_id == "sess-1"
+    assert same_gen.acp_latest_session_id == "sess-same"
+    assert same_gen.acp_active_receipt_id == "rcpt-same"
+    assert same_gen.acp_generation == 3
+    assert same_gen.acp_history_revision == 3
+
+    # Optional user_id enforces ownership on the parent run.
+    assert (
+        repo.advance_acp_head(
+            run.run_id, "branch-1", 3, 3, "sess-wrong-user", "rcpt-wrong-user", new_generation=3, user_id="999"
+        )
+        is False
+    )
+    assert repo.list_branches(run.run_id)[0].acp_latest_session_id == "sess-same"
+    assert (
+        repo.advance_acp_head(
+            run.run_id, "branch-1", 3, 3, "sess-owned", "rcpt-owned", new_generation=3, user_id="7"
+        )
+        is True
+    )
+    owned = repo.list_branches(run.run_id)[0]
+    assert owned.acp_latest_session_id == "sess-owned"
+    assert owned.acp_generation == 3
+    assert owned.acp_history_revision == 4
+
+    with pytest.raises(ValueError, match="regress"):
+        repo.advance_acp_head(run.run_id, "branch-1", 3, 4, "sess-back", "rcpt-back", new_generation=2)
+    with pytest.raises(ValueError, match="regress"):
+        repo.advance_acp_head(run.run_id, "branch-1", 0, 0, "sess-zero", "rcpt-zero", new_generation=0)
+    with pytest.raises(ValueError, match="invalid ACP head advance arguments"):
+        repo.advance_acp_head(run.run_id, "branch-1", 3, 4, "sess-blank-user", "rcpt-blank-user", user_id="   ")
+    for bad_gen, bad_rev, bad_new in (
+        (True, 2, None),
+        (False, 2, None),
+        (3, True, None),
+        (3, False, None),
+        (3, 2, True),
+        (3, 2, False),
+    ):
+        with pytest.raises(ValueError, match="invalid ACP head advance arguments"):
+            repo.advance_acp_head(
+                run.run_id, "branch-1", bad_gen, bad_rev, "sess-bool", "rcpt-bool", new_generation=bad_new
+            )  # type: ignore[arg-type]  # test bool rejection at runtime
+
+
+def test_legacy_retained_branch_is_not_saved_history(repo):
+    run = repo.create_run(
+        user_id="7",
+        macro_name="wrapup",
+        macro_command="wrapup",
+        normalized_args={},
+    )
+    branch = repo.upsert_branch(
+        run.run_id,
+        branch_id="legacy-branch",
+        step_id="legacy-step",
+        status="completed",
+        retained=True,
+    )
+    assert branch.retained is True
+    assert branch.acp_history_status == "none"
+    assert branch.acp_history_status != "saved"
+
+
+def test_sqlite_v104_to_v105_upgrade_preserves_existing_branches(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha.migrations import sqlite_steps
+
+    linked_columns = {
+        "execution_strategy",
+        "fallback_reason",
+        "retention_intent",
+        "retention_source",
+        "acp_root_session_id",
+        "acp_latest_session_id",
+        "acp_generation",
+        "acp_history_revision",
+        "acp_history_status",
+        "acp_runtime_status",
+        "acp_active_receipt_id",
+        "acp_cleanup_receipt_id",
+        "acp_history_expires_at",
+    }
+    db_path = tmp_path / "v104.db"
+    with monkeypatch.context() as old_ctx:
+        old_ctx.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 104)
+        old_db = CharactersRAGDB(str(db_path), client_id="test_client")
+    with old_db.transaction() as conn:
+        conn.execute("DROP TABLE chat_macro_run_branches")
+        conn.execute(
+            """
+            CREATE TABLE chat_macro_run_branches (
+              branch_id            TEXT PRIMARY KEY,
+              run_id               TEXT NOT NULL REFERENCES chat_macro_runs(run_id) ON DELETE CASCADE,
+              step_id              TEXT NOT NULL,
+              label                TEXT,
+              status               TEXT NOT NULL DEFAULT 'pending',
+              attempt_count        INTEGER NOT NULL DEFAULT 0,
+              prompt_digest        TEXT,
+              output_text          TEXT,
+              citations            TEXT NOT NULL DEFAULT '[]',
+              usage                TEXT NOT NULL DEFAULT '{}',
+              acp_child_session_id TEXT,
+              retained             BOOLEAN NOT NULL DEFAULT 0,
+              error_code           TEXT,
+              error_message        TEXT,
+              created_at           DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              completed_at         DATETIME
+            )
+            """
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_chat_macro_run_branches_run_step ON chat_macro_run_branches(run_id, step_id)"
+        )
+        conn.execute(
+            "INSERT INTO chat_macro_runs (run_id, user_id, macro_name, macro_command) VALUES ('r1', '7', 'm', 'm')"
+        )
+        conn.execute(
+            "INSERT INTO chat_macro_run_branches (branch_id, run_id, step_id, status, retained) "
+            "VALUES ('b1', 'r1', 's1', 'completed', 1)"
+        )
+        conn.execute(
+            "UPDATE db_schema_version SET version = 104 WHERE schema_name = ?",
+            (CharactersRAGDB._SCHEMA_NAME,),
+        )
+        pre_cols = {row["name"] for row in conn.execute("PRAGMA table_info('chat_macro_run_branches')").fetchall()}
+        assert pre_cols.isdisjoint(linked_columns)
+    old_db.close_connection()
+
+    assert sqlite_steps.SQLITE_STEPS[104] == "_migrate_from_v104_to_v105_sqlite"
+    upgraded = CharactersRAGDB(str(db_path), client_id="test_client")
+    try:
+        assert _schema_version(upgraded) == CharactersRAGDB._CURRENT_SCHEMA_VERSION
+        with upgraded.transaction() as conn:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info('chat_macro_run_branches')").fetchall()}
+            assert linked_columns.issubset(cols)
+        branches = ChatMacroRepository(upgraded).list_branches("r1")
+        assert len(branches) == 1
+        assert branches[0].retained is True
+        assert branches[0].acp_history_status == "none"
+        assert branches[0].acp_runtime_status == "not_created"
+        assert branches[0].acp_generation == 0
+        assert branches[0].acp_history_revision == 0
+    finally:
+        upgraded.close_connection()
+
+
+def test_postgres_v110_to_v111_step_contract_and_schema_extension():
+    from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
+
+    script = getattr(CharactersRAGDB, "_CHAT_MACROS_SCHEMA_SQL", "")
+    assert "execution_strategy" in script
+    assert "acp_history_expires_at" in script
+    assert postgres_steps.POSTGRES_STEPS[110] == "_migrate_from_v110_to_v111_postgres"
+    db = CharactersRAGDB(":memory:", client_id="test_client")
+    try:
+        postgres_script = "\n".join(postgres_schema._convert_sqlite_schema_to_postgres_statements(db.ctx, script))
+    finally:
+        db.close_connection()
+    normalized = " ".join(postgres_script.split())
+    assert "acp_history_expires_at TIMESTAMPTZ" in normalized
+    assert "retention_intent BOOLEAN" in normalized

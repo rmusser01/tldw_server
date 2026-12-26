@@ -8,7 +8,12 @@ import shutil
 from dataclasses import dataclass, field
 
 from loguru import logger
+from pydantic import ValidationError
 
+from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
+    LinkedACPError,
+    LinkedCapacityLimits,
+)
 from tldw_Server_API.app.core.config import get_config_section
 from tldw_Server_API.app.core.config_paths import resolve_config_root
 from tldw_Server_API.app.core.testing import is_truthy
@@ -442,3 +447,68 @@ def load_acp_sandbox_config() -> ACPSandboxConfig:
         session_retention_days=session_retention,
         audit_retention_days=audit_retention,
     )
+
+
+_LINKED_CAPACITY_FIELDS = (
+    "owner_history_bytes",
+    "global_history_bytes",
+    "owner_copies",
+    "global_copies",
+    "owner_receipts",
+    "global_receipts",
+    "owner_runtime_slots",
+    "global_runtime_slots",
+    "receipt_replay_seconds",
+)
+_INT64_MAX = (1 << 63) - 1
+
+
+def _parse_strict_positive_int(raw: object) -> int | None:
+    """Parse a positive finite ASCII integer without coercing bools or floats."""
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw if 1 <= raw <= _INT64_MAX else None
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or not text.isascii() or not text.isdigit():
+        return None
+    value = int(text)
+    return value if 1 <= value <= _INT64_MAX else None
+
+
+def load_acp_linked_capacity_limits() -> LinkedCapacityLimits | None:
+    """Load mandatory linked ACP capacity caps, returning None when unset or invalid."""
+    acp_section = get_config_section("ACP")
+    sandbox_section = get_config_section("ACP-SANDBOX")
+    values: dict[str, int] = {}
+    for field_name in _LINKED_CAPACITY_FIELDS:
+        env_key = f"ACP_LINKED_{field_name.upper()}"
+        cfg_key = f"linked_{field_name}"
+        raw: object
+        env_raw = os.getenv(env_key)
+        if env_raw is not None:
+            raw = env_raw
+        elif cfg_key in acp_section:
+            raw = acp_section.get(cfg_key)
+        elif cfg_key in sandbox_section:
+            raw = sandbox_section.get(cfg_key)
+        else:
+            return None
+        parsed = _parse_strict_positive_int(raw)
+        if parsed is None:
+            return None
+        values[field_name] = parsed
+    try:
+        return LinkedCapacityLimits(**values)
+    except ValidationError:
+        return None
+
+
+def require_acp_linked_capacity_limits() -> LinkedCapacityLimits:
+    """Return configured linked ACP capacity limits or fail closed."""
+    limits = load_acp_linked_capacity_limits()
+    if limits is None:
+        raise LinkedACPError("runtime_unavailable")
+    return limits

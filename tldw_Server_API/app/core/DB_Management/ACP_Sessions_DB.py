@@ -27,7 +27,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_SCHEMA_VERSION = 20
+_SCHEMA_VERSION = 21
 _WEBHOOK_WINDOW_SECONDS = 60
 _WEBHOOK_RECEIPT_SECONDS = 300
 
@@ -78,13 +78,26 @@ CREATE TABLE IF NOT EXISTS sessions (
     token_budget INTEGER DEFAULT NULL,
     auto_terminate_at_budget INTEGER NOT NULL DEFAULT 0,
     budget_exhausted INTEGER NOT NULL DEFAULT 0,
-    ancestry_chain_json TEXT
+    ancestry_chain_json TEXT,
+    linked_run_id TEXT,
+    linked_branch_id TEXT,
+    linked_generation INTEGER,
+    linked_root_session_id TEXT,
+    linked_conversation_activity_at TEXT,
+    linked_history_status TEXT,
+    linked_history_bytes INTEGER NOT NULL DEFAULT 0,
+    linked_stop_intent_at TEXT,
+    linked_stop_reason TEXT,
+    linked_teardown_verified INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user_status ON sessions(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_created_agent ON sessions(created_at, agent_type);
 CREATE INDEX IF NOT EXISTS idx_sessions_forked ON sessions(forked_from);
 CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_linked_branch
+    ON sessions(user_id, linked_run_id, linked_branch_id)
+    WHERE linked_run_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS session_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -224,6 +237,76 @@ CREATE INDEX IF NOT EXISTS idx_config_templates_scope
     ON config_templates(scope, scope_id);
 CREATE INDEX IF NOT EXISTS idx_config_templates_name
     ON config_templates(name);
+
+CREATE TABLE IF NOT EXISTS acp_linked_branch_fences (
+    user_id INTEGER NOT NULL,
+    run_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL,
+    current_generation INTEGER NOT NULL DEFAULT 0,
+    stopped_generation INTEGER NOT NULL DEFAULT 0,
+    stopped_not_created INTEGER NOT NULL DEFAULT 0,
+    stopped_replay_window_seconds INTEGER,
+    history_revision INTEGER NOT NULL DEFAULT 0,
+    latest_session_id TEXT,
+    root_session_id TEXT,
+    active_receipt_id TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, run_id, branch_id)
+);
+
+CREATE TABLE IF NOT EXISTS acp_linked_operation_receipts (
+    receipt_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    run_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    expected_generation INTEGER NOT NULL,
+    expected_history_revision INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    state TEXT NOT NULL,
+    runtime_state TEXT NOT NULL DEFAULT 'not_created',
+    session_id TEXT,
+    turn_id TEXT,
+    job_key TEXT,
+    owner_id TEXT,
+    epoch INTEGER,
+    cleanup_handle TEXT,
+    runtime_stopped INTEGER NOT NULL DEFAULT 0,
+    resources_destroyed INTEGER NOT NULL DEFAULT 0,
+    not_created INTEGER NOT NULL DEFAULT 0,
+    refs_reconciled INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    UNIQUE (user_id, run_id, branch_id, kind, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_acp_linked_receipts_branch_gen
+    ON acp_linked_operation_receipts(user_id, run_id, branch_id, generation);
+CREATE INDEX IF NOT EXISTS idx_acp_linked_receipts_session
+    ON acp_linked_operation_receipts(session_id)
+    WHERE session_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS acp_linked_capacity_reservations (
+    receipt_id TEXT PRIMARY KEY REFERENCES acp_linked_operation_receipts(receipt_id) ON DELETE RESTRICT,
+    user_id INTEGER NOT NULL,
+    session_id TEXT,
+    history_bytes INTEGER NOT NULL DEFAULT 0,
+    copies INTEGER NOT NULL DEFAULT 0,
+    receipts INTEGER NOT NULL DEFAULT 0,
+    runtime_slots INTEGER NOT NULL DEFAULT 0,
+    runtime_released INTEGER NOT NULL DEFAULT 0,
+    storage_released INTEGER NOT NULL DEFAULT 0,
+    replay_window_seconds INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_acp_linked_reservations_user
+    ON acp_linked_capacity_reservations(user_id);
+CREATE INDEX IF NOT EXISTS idx_acp_linked_reservations_session
+    ON acp_linked_capacity_reservations(session_id)
+    WHERE session_id IS NOT NULL;
 """
 
 # Columns that are stored as INTEGER 0/1 but should be returned as bool
@@ -234,6 +317,7 @@ _BOOL_FIELDS = frozenset({
     "mcp_refresh_tools",
     "auto_terminate_at_budget",
     "budget_exhausted",
+    "linked_teardown_verified",
 })
 
 # Columns that are stored as JSON TEXT but should be returned as parsed objects
@@ -254,6 +338,16 @@ _ALLOWED_MIGRATION_COLUMNS = {
         "ancestry_chain_json": "ancestry_chain_json TEXT",
         "sandbox_session_id": "sandbox_session_id TEXT",
         "sandbox_run_id": "sandbox_run_id TEXT",
+        "linked_run_id": "linked_run_id TEXT",
+        "linked_branch_id": "linked_branch_id TEXT",
+        "linked_generation": "linked_generation INTEGER",
+        "linked_root_session_id": "linked_root_session_id TEXT",
+        "linked_conversation_activity_at": "linked_conversation_activity_at TEXT",
+        "linked_history_status": "linked_history_status TEXT",
+        "linked_history_bytes": "linked_history_bytes INTEGER NOT NULL DEFAULT 0",
+        "linked_stop_intent_at": "linked_stop_intent_at TEXT",
+        "linked_stop_reason": "linked_stop_reason TEXT",
+        "linked_teardown_verified": "linked_teardown_verified INTEGER NOT NULL DEFAULT 0",
     },
     "agent_registry": {
         "mcp_orchestration": "mcp_orchestration TEXT NOT NULL DEFAULT 'agent_driven'",
@@ -393,6 +487,37 @@ def _session_expired(
     return (now - last_active).total_seconds() >= ttl
 
 
+def _linked_session_expired(
+    created_at: str,
+    linked_conversation_activity_at: str | None,
+    last_activity_at: str | None,
+    now_iso: str,
+    ttl: int,
+    max_duration: int,
+) -> bool:
+    """Check linked session expiry without letting inherited history expire a fresh reopen."""
+    created = parse_iso_utc(created_at)
+    if created is None:
+        return False
+    now = datetime.fromisoformat(now_iso)
+    if (now - created).total_seconds() >= max_duration:
+        return True
+    if linked_conversation_activity_at is not None:
+        raw_activity = parse_iso_utc(linked_conversation_activity_at)
+    else:
+        raw_activity = parse_iso_utc(last_activity_at)
+    idle_anchor = max(created, raw_activity) if raw_activity is not None else created
+    return (now - idle_anchor).total_seconds() >= ttl
+
+
+def _session_duration_expired(created_at: str, now_iso: str, max_duration: int) -> bool:
+    """Return True when a session has reached or exceeded max duration."""
+    created = parse_iso_utc(created_at)
+    if created is None:
+        return False
+    return (datetime.fromisoformat(now_iso) - created).total_seconds() >= max_duration
+
+
 def _message_dict(row: sqlite3.Row) -> dict[str, Any]:
     """Decode stored message JSON, retaining non-JSON legacy values."""
     message = dict(row)
@@ -483,6 +608,8 @@ class ACPSessionsDB:
             os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
             conn = open_versioned_sqlite_connection(self._db_path, "ACP sessions", _SCHEMA_VERSION)
             conn.create_function("acp_session_expired", 5, _session_expired, deterministic=True)
+            conn.create_function("acp_linked_session_expired", 6, _linked_session_expired, deterministic=True)
+            conn.create_function("acp_session_duration_expired", 3, _session_duration_expired, deterministic=True)
             self._conn_local.conn = conn
         self._ensure_schema()
         return conn
@@ -521,6 +648,17 @@ class ACPSessionsDB:
         with sqlite_schema_upgrade(conn, "ACP sessions", _SCHEMA_VERSION) as current_version:
             if current_version == _SCHEMA_VERSION:
                 return
+            if 0 < current_version < 21:
+                # _SCHEMA_SQL creates idx_sessions_linked_branch on existing sessions tables.
+                has_sessions = (
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'"
+                    ).fetchone()
+                    is not None
+                )
+                if has_sessions:
+                    _ensure_column(conn, "sessions", "linked_run_id", "linked_run_id TEXT")
+                    _ensure_column(conn, "sessions", "linked_branch_id", "linked_branch_id TEXT")
             execute_sqlite_schema(conn, _SCHEMA_SQL)
             if current_version < 2:
                 execute_sqlite_schema(conn, """
@@ -852,6 +990,8 @@ class ACPSessionsDB:
                     CREATE INDEX IF NOT EXISTS idx_sessions_active ON sessions(status) WHERE status = 'active';
                 """)
                 _backfill_current_day(conn)
+            if current_version < 21:
+                ACPSessionsDB._upgrade_schema_v21(conn)
 
     @staticmethod
     def _upgrade_schema_v16(conn: sqlite3.Connection) -> None:
@@ -896,6 +1036,97 @@ class ACPSessionsDB:
             );
             CREATE INDEX IF NOT EXISTS idx_pending_decisions_session_status
                 ON session_pending_decisions(session_id, status);
+            """,
+        )
+
+    @staticmethod
+    def _upgrade_schema_v21(conn: sqlite3.Connection) -> None:
+        for column_name, column_sql in (
+            ("linked_run_id", "linked_run_id TEXT"),
+            ("linked_branch_id", "linked_branch_id TEXT"),
+            ("linked_generation", "linked_generation INTEGER"),
+            ("linked_root_session_id", "linked_root_session_id TEXT"),
+            ("linked_conversation_activity_at", "linked_conversation_activity_at TEXT"),
+            ("linked_history_status", "linked_history_status TEXT"),
+            ("linked_history_bytes", "linked_history_bytes INTEGER NOT NULL DEFAULT 0"),
+            ("linked_stop_intent_at", "linked_stop_intent_at TEXT"),
+            ("linked_stop_reason", "linked_stop_reason TEXT"),
+            ("linked_teardown_verified", "linked_teardown_verified INTEGER NOT NULL DEFAULT 0"),
+        ):
+            _ensure_column(conn, "sessions", column_name, column_sql)
+        execute_sqlite_schema(
+            conn,
+            """
+            CREATE TABLE IF NOT EXISTS acp_linked_branch_fences (
+                user_id INTEGER NOT NULL,
+                run_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                current_generation INTEGER NOT NULL DEFAULT 0,
+                stopped_generation INTEGER NOT NULL DEFAULT 0,
+                stopped_not_created INTEGER NOT NULL DEFAULT 0,
+                stopped_replay_window_seconds INTEGER,
+                history_revision INTEGER NOT NULL DEFAULT 0,
+                latest_session_id TEXT,
+                root_session_id TEXT,
+                active_receipt_id TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, run_id, branch_id)
+            );
+            CREATE TABLE IF NOT EXISTS acp_linked_operation_receipts (
+                receipt_id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                run_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                expected_generation INTEGER NOT NULL,
+                expected_history_revision INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                input_fingerprint TEXT NOT NULL,
+                state TEXT NOT NULL,
+                runtime_state TEXT NOT NULL DEFAULT 'not_created',
+                session_id TEXT,
+                turn_id TEXT,
+                job_key TEXT,
+                owner_id TEXT,
+                epoch INTEGER,
+                cleanup_handle TEXT,
+                runtime_stopped INTEGER NOT NULL DEFAULT 0,
+                resources_destroyed INTEGER NOT NULL DEFAULT 0,
+                not_created INTEGER NOT NULL DEFAULT 0,
+                refs_reconciled INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                UNIQUE (user_id, run_id, branch_id, kind, idempotency_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_acp_linked_receipts_branch_gen
+                ON acp_linked_operation_receipts(user_id, run_id, branch_id, generation);
+            CREATE INDEX IF NOT EXISTS idx_acp_linked_receipts_session
+                ON acp_linked_operation_receipts(session_id)
+                WHERE session_id IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS acp_linked_capacity_reservations (
+                receipt_id TEXT PRIMARY KEY REFERENCES acp_linked_operation_receipts(receipt_id) ON DELETE RESTRICT,
+                user_id INTEGER NOT NULL,
+                session_id TEXT,
+                history_bytes INTEGER NOT NULL DEFAULT 0,
+                copies INTEGER NOT NULL DEFAULT 0,
+                receipts INTEGER NOT NULL DEFAULT 0,
+                runtime_slots INTEGER NOT NULL DEFAULT 0,
+                runtime_released INTEGER NOT NULL DEFAULT 0,
+                storage_released INTEGER NOT NULL DEFAULT 0,
+                replay_window_seconds INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_acp_linked_reservations_user
+                ON acp_linked_capacity_reservations(user_id);
+            CREATE INDEX IF NOT EXISTS idx_acp_linked_reservations_session
+                ON acp_linked_capacity_reservations(session_id)
+                WHERE session_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_sessions_linked_branch
+                ON sessions(user_id, linked_run_id, linked_branch_id)
+                WHERE linked_run_id IS NOT NULL;
             """,
         )
 
@@ -1612,44 +1843,211 @@ class ACPSessionsDB:
         conn.commit()
         return cursor.rowcount > 0
 
+    @staticmethod
+    def _count_active_runtime_slots(
+        conn: sqlite3.Connection,
+        user_id: int | None = None,
+        *,
+        exclude_session_id: str | None = None,
+    ) -> int:
+        """Count active ordinary sessions, unreleased linked reservations, and unreserved linked sessions once each."""
+        if user_id is None:
+            row = conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM sessions WHERE status = 'active' AND linked_run_id IS NULL)
+                    + (SELECT COALESCE(SUM(runtime_slots), 0)
+                       FROM acp_linked_capacity_reservations
+                       WHERE runtime_released = 0)
+                    + (SELECT COUNT(*)
+                       FROM sessions s
+                       WHERE s.status = 'active' AND s.linked_run_id IS NOT NULL
+                         AND (? IS NULL OR s.session_id != ?)
+                         AND NOT EXISTS (
+                             SELECT 1 FROM acp_linked_capacity_reservations r
+                             WHERE r.runtime_slots > 0
+                               AND r.runtime_released = 0
+                               AND (
+                                   r.session_id = s.session_id
+                                   OR (
+                                       r.session_id IS NULL
+                                       AND EXISTS (
+                                           SELECT 1
+                                           FROM acp_linked_operation_receipts o
+                                           WHERE o.receipt_id = r.receipt_id
+                                             AND o.user_id = s.user_id
+                                             AND o.run_id = s.linked_run_id
+                                             AND o.branch_id = s.linked_branch_id
+                                             AND o.generation = s.linked_generation
+                                       )
+                                   )
+                               )
+                         ))
+                """,
+                (exclude_session_id, exclude_session_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM sessions
+                     WHERE user_id = ? AND status = 'active' AND linked_run_id IS NULL)
+                    + (SELECT COALESCE(SUM(runtime_slots), 0)
+                       FROM acp_linked_capacity_reservations
+                       WHERE user_id = ? AND runtime_released = 0)
+                    + (SELECT COUNT(*)
+                       FROM sessions s
+                       WHERE s.user_id = ? AND s.status = 'active' AND s.linked_run_id IS NOT NULL
+                         AND (? IS NULL OR s.session_id != ?)
+                         AND NOT EXISTS (
+                             SELECT 1 FROM acp_linked_capacity_reservations r
+                             WHERE r.runtime_slots > 0
+                               AND r.runtime_released = 0
+                               AND (
+                                   r.session_id = s.session_id
+                                   OR (
+                                       r.session_id IS NULL
+                                       AND EXISTS (
+                                           SELECT 1
+                                           FROM acp_linked_operation_receipts o
+                                           WHERE o.receipt_id = r.receipt_id
+                                             AND o.user_id = s.user_id
+                                             AND o.run_id = s.linked_run_id
+                                             AND o.branch_id = s.linked_branch_id
+                                             AND o.generation = s.linked_generation
+                                       )
+                                   )
+                               )
+                         ))
+                """,
+                (user_id, user_id, user_id, exclude_session_id, exclude_session_id),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    @staticmethod
+    def _mark_linked_stop_intent(
+        conn: sqlite3.Connection,
+        session_id: str,
+        reason: str,
+        now_iso: str,
+    ) -> bool:
+        """Record durable stop intent for a linked session and mark active receipts stopping."""
+        cursor = conn.execute(
+            """
+            UPDATE sessions
+            SET linked_stop_intent_at = COALESCE(linked_stop_intent_at, ?),
+                linked_stop_reason = COALESCE(linked_stop_reason, ?)
+            WHERE session_id = ? AND linked_run_id IS NOT NULL
+            """,
+            (now_iso, reason, session_id),
+        )
+        if cursor.rowcount != 1:
+            return False
+        linked = conn.execute(
+            """
+            SELECT user_id, linked_run_id, linked_branch_id, linked_generation
+            FROM sessions
+            WHERE session_id = ? AND linked_run_id IS NOT NULL
+            """,
+            (session_id,),
+        ).fetchone()
+        if linked is not None:
+            conn.execute(
+                """
+                UPDATE acp_linked_operation_receipts
+                SET runtime_state = 'stopping', updated_at = ?
+                WHERE runtime_state IN ('creating', 'active')
+                  AND kind IN ('create', 'reopen')
+                  AND (
+                      session_id = ?
+                      OR (user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?)
+                  )
+                """,
+                (
+                    now_iso,
+                    session_id,
+                    linked["user_id"],
+                    linked["linked_run_id"],
+                    linked["linked_branch_id"],
+                    linked["linked_generation"],
+                ),
+            )
+        return True
+
     def check_budget_and_terminate(self, session_id: str) -> bool:
         """Check if a session has exceeded its token budget.
 
         If auto_terminate_at_budget is enabled and total_tokens >= token_budget,
-        marks the session as closed with budget_exhausted = 1.
+        ordinary sessions are closed with budget_exhausted = 1 while linked
+        sessions record stop intent and remain active until verified stop.
 
-        Returns True if the session was terminated due to budget exhaustion.
+        Returns True if the session was terminated or marked for stop due to
+        budget exhaustion.
         """
         conn = self._get_conn()
-        row = conn.execute(
-            "SELECT total_tokens, token_budget, auto_terminate_at_budget, status "
-            "FROM sessions WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()
-        if row is None:
+        started = not conn.in_transaction
+        if started:
+            conn.execute("BEGIN IMMEDIATE")
+        else:
+            conn.execute("SAVEPOINT acp_session_operation")
+        try:
+            row = conn.execute(
+                "SELECT total_tokens, token_budget, auto_terminate_at_budget, status, linked_run_id "
+                "FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if (
+                row is None
+                or row["token_budget"] is None
+                or not row["auto_terminate_at_budget"]
+                or row["status"] != "active"
+                or row["total_tokens"] < row["token_budget"]
+            ):
+                terminated = False
+            else:
+                now = _utcnow_iso()
+                if row["linked_run_id"] is not None:
+                    conn.execute(
+                        "UPDATE sessions SET budget_exhausted = 1 WHERE session_id = ?",
+                        (session_id,),
+                    )
+                    self._mark_linked_stop_intent(conn, session_id, "budget_exhausted", now)
+                else:
+                    conn.execute(
+                        "UPDATE sessions SET status = 'closed', budget_exhausted = 1, "
+                        "last_activity_at = ? WHERE session_id = ?",
+                        (now, session_id),
+                    )
+                terminated = True
+            if started:
+                conn.commit()
+            else:
+                conn.execute("RELEASE acp_session_operation")
+        except BaseException:
+            if conn.in_transaction:
+                if started:
+                    conn.rollback()
+                else:
+                    conn.execute("ROLLBACK TO acp_session_operation")
+                    conn.execute("RELEASE acp_session_operation")
+            raise
+        if not terminated:
             return False
-        # Skip if no budget set, auto-terminate not enabled, or already closed
-        if row["token_budget"] is None or not row["auto_terminate_at_budget"]:
-            return False
-        if row["status"] != "active":
-            return False
-        if row["total_tokens"] >= row["token_budget"]:
-            now = _utcnow_iso()
-            conn.execute(
-                "UPDATE sessions SET status = 'closed', budget_exhausted = 1, "
-                "last_activity_at = ? WHERE session_id = ?",
-                (now, session_id),
-            )
-            conn.commit()
+        if row["linked_run_id"] is not None:
             logger.info(
-                "ACP session {} auto-terminated: token budget exhausted "
-                "({}/{})",
+                "Linked ACP session {} marked for stop: token budget exhausted ({}/{})",
                 session_id,
                 row["total_tokens"],
                 row["token_budget"],
             )
-            return True
-        return False
+        else:
+            logger.info(
+                "ACP session {} auto-terminated: token budget exhausted ({}/{})",
+                session_id,
+                row["total_tokens"],
+                row["token_budget"],
+            )
+        return True
 
     # ------------------------------------------------------------------
     # Fork
@@ -1772,11 +2170,7 @@ class ACPSessionsDB:
         """
         limit = getattr(self, "_max_concurrent_per_user", 5)
         conn = self._get_conn()
-        row = conn.execute(
-            "SELECT COUNT(*) FROM sessions WHERE user_id = ? AND status = 'active'",
-            (user_id,),
-        ).fetchone()
-        count = row[0] if row else 0
+        count = self._count_active_runtime_slots(conn, user_id)
         if count >= limit:
             return {
                 "code": "quota_exceeded",
@@ -1815,11 +2209,7 @@ class ACPSessionsDB:
         """Return current quota usage stats."""
         conn = self._get_conn()
         concurrent_limit = getattr(self, "_max_concurrent_per_user", 5)
-        row = conn.execute(
-            "SELECT COUNT(*) FROM sessions WHERE user_id = ? AND status = 'active'",
-            (user_id,),
-        ).fetchone()
-        active_count = row[0] if row else 0
+        active_count = self._count_active_runtime_slots(conn, user_id)
 
         result: dict[str, Any] = {
             "concurrent_sessions": {
@@ -1850,29 +2240,113 @@ class ACPSessionsDB:
         """
         ttl = getattr(self, "_session_ttl_seconds", 86400)
         max_dur = getattr(self, "_max_session_duration_seconds", 14400)
+        now_iso = _utcnow_iso()
 
         with self._transaction() as conn:
-            # If activity is invalid, creation also controls idle expiry. Rule out
-            # fresh rows in SQLite, then confirm candidates at ISO microsecond precision.
-            cursor = conn.execute(
+            # Keep ordinary eviction and linked stop-intent marking in a single UPDATE
+            # so ordinary sweeps execute no extra SELECT or UPDATE statements.
+            params = {
+                "now": now_iso,
+                "creation_window": f"{-min(ttl, max_dur)} seconds",
+                "idle_window": f"{-ttl} seconds",
+                "ttl": ttl,
+                "max_duration": max_dur,
+            }
+            affected_rows = conn.execute(
                 """
-                UPDATE sessions SET status = 'closed', last_activity_at = :now
+                UPDATE sessions
+                SET status = CASE WHEN linked_run_id IS NULL THEN 'closed' ELSE status END,
+                    last_activity_at = CASE WHEN linked_run_id IS NULL THEN :now ELSE last_activity_at END,
+                    linked_stop_intent_at = CASE
+                        WHEN linked_run_id IS NOT NULL THEN COALESCE(linked_stop_intent_at, :now)
+                        ELSE linked_stop_intent_at
+                    END,
+                    linked_stop_reason = CASE
+                        WHEN linked_run_id IS NOT NULL THEN COALESCE(
+                            linked_stop_reason,
+                            CASE
+                                WHEN acp_session_duration_expired(created_at, :now, :max_duration)
+                                THEN 'max_duration_exceeded'
+                                ELSE 'ttl_expired'
+                            END
+                        )
+                        ELSE linked_stop_reason
+                    END
                 WHERE status = 'active'
-                  AND (COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
-                       OR COALESCE(julianday(last_activity_at) <= julianday(:now, :idle_window), 1))
-                  AND acp_session_expired(created_at, last_activity_at, :now, :ttl, :max_duration)
+                  AND (
+                      (
+                          linked_run_id IS NULL
+                          AND (COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
+                               OR COALESCE(julianday(last_activity_at) <= julianday(:now, :idle_window), 1))
+                          AND acp_session_expired(created_at, last_activity_at, :now, :ttl, :max_duration)
+                      )
+                      OR (
+                          linked_run_id IS NOT NULL
+                          AND COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
+                          AND acp_linked_session_expired(
+                              created_at,
+                              linked_conversation_activity_at,
+                              last_activity_at,
+                              :now,
+                              :ttl,
+                              :max_duration
+                          )
+                          AND (
+                              linked_stop_intent_at IS NULL
+                              OR EXISTS (
+                                  SELECT 1 FROM acp_linked_operation_receipts r
+                                  WHERE r.runtime_state IN ('creating', 'active')
+                                    AND r.kind IN ('create', 'reopen')
+                                    AND (
+                                        r.session_id = sessions.session_id
+                                        OR (
+                                            r.user_id = sessions.user_id
+                                            AND r.run_id = sessions.linked_run_id
+                                            AND r.branch_id = sessions.linked_branch_id
+                                            AND r.generation = sessions.linked_generation
+                                        )
+                                    )
+                              )
+                          )
+                      )
+                  )
+                RETURNING session_id, user_id, linked_run_id, linked_branch_id, linked_generation
                 """,
-                {
-                    "now": _utcnow_iso(),
-                    "creation_window": f"{-min(ttl, max_dur)} seconds",
-                    "idle_window": f"{-ttl} seconds",
-                    "ttl": ttl,
-                    "max_duration": max_dur,
-                },
+                params,
+            ).fetchall()
+            linked_rows = [row for row in affected_rows if row["linked_run_id"] is not None]
+            for row in linked_rows:
+                conn.execute(
+                    """
+                    UPDATE acp_linked_operation_receipts
+                    SET runtime_state = 'stopping', updated_at = ?
+                    WHERE runtime_state IN ('creating', 'active')
+                      AND kind IN ('create', 'reopen')
+                      AND (
+                          session_id = ?
+                          OR (user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?)
+                      )
+                    """,
+                    (
+                        now_iso,
+                        row["session_id"],
+                        row["user_id"],
+                        row["linked_run_id"],
+                        row["linked_branch_id"],
+                        row["linked_generation"],
+                    ),
+                )
+        ordinary_closed = len(affected_rows) - len(linked_rows)
+        linked_marked = len(linked_rows)
+        total = len(affected_rows)
+        if total:
+            logger.info(
+                "Evicted {} expired ACP sessions ({} ordinary closed, {} linked marked for stop)",
+                total,
+                ordinary_closed,
+                linked_marked,
             )
-        if cursor.rowcount:
-            logger.info("Evicted {} expired ACP sessions", cursor.rowcount)
-        return cursor.rowcount
+        return total
 
     def purge_retained_sessions(
         self,
@@ -1902,6 +2376,7 @@ class ACPSessionsDB:
                 """
                 DELETE FROM sessions
                 WHERE status IN ('closed', 'error')
+                  AND linked_run_id IS NULL
                   AND COALESCE(last_activity_at, created_at) < ?
                 """,
                 (cutoff_iso,),
