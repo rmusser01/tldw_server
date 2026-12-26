@@ -9,6 +9,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Chunking import Chunker
 from tldw_Server_API.app.core.Chunking import chunker as chunker_module
@@ -326,6 +328,7 @@ def test_resolve_process_options_excludes_process_only_options_and_keeps_tokeniz
         "max_adaptive_overlap": 10,
         "code_mode": "ast",
         "align_text_to_source": True,
+        "source_metadata": True,
     }
     opts.update(
         {
@@ -357,6 +360,7 @@ def test_resolve_process_options_excludes_process_only_options_and_keeps_tokeniz
         "max_adaptive_overlap",
         "code_mode",
         "align_text_to_source",
+        "source_metadata",
     } == METHOD_OPTION_EXCLUDES
     assert resolved.method_options_for_chunk == {
         "custom_option": "kept",
@@ -364,6 +368,7 @@ def test_resolve_process_options_excludes_process_only_options_and_keeps_tokeniz
         "tokenizer_name_or_path": "explicit-tokenizer-path",
     }
     assert resolved.align_text_to_source is True
+    assert resolved.source_metadata is True
 
 
 def test_resolve_process_options_sets_align_text_to_source() -> None:
@@ -467,6 +472,25 @@ def test_resolve_process_options_uses_normalized_method_for_multi_level_membersh
 
     assert resolved.method_lower == "words"
     assert resolved.multi_level is True
+
+
+@settings(max_examples=20, deadline=None)
+@given(
+    words=st.lists(st.sampled_from(["same", "other"]), min_size=5, max_size=50),
+    gap=st.sampled_from([" ", "   ", "\t", "\n", "\r\n"]),
+)
+def test_source_metadata_restores_overlapping_windows_after_prefix(words: list[str], gap: str) -> None:
+    prefix = '{"__tldw_frontmatter__":true,"example":"same"}\n'
+    source = prefix + gap.join(words)
+    rows = Chunker().process_text(
+        source, {"method": "words", "source_metadata": True, "max_size": 4, "overlap": 1}
+    )
+    assert rows[0]["metadata"]["start_offset"] == len(prefix)
+    assert rows[-1]["metadata"]["end_offset"] == len(source)
+    for row in rows:
+        meta = row["metadata"]
+        assert row["text"] == source[meta["start_offset"] : meta["end_offset"]]
+        assert "options" not in meta
 
 
 def test_prepare_frontmatter_extracts_default_sentinel_metadata() -> None:
