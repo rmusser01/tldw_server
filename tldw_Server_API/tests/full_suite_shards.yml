@@ -818,6 +818,7 @@ shards:
       - tldw_Server_API/tests/RAG_NEW/unit/test_standard_core_contract_threading.py
       - tldw_Server_API/tests/RAG_NEW/unit/test_suggestion_generator.py
       - tldw_Server_API/tests/RAG_NEW/unit/test_synonyms_registry_logging.py
+      - tldw_Server_API/tests/RAG_NEW/unit/test_cost_tracker.py
   research-websearch:
     paths:
       - tldw_Server_API/tests/Research
