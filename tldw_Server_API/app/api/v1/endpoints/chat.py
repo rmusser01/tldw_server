@@ -15,10 +15,11 @@ import os
 import sys
 import time
 import uuid
+from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
-from functools import lru_cache, partial
-from typing import Any, Callable, Literal
+from functools import lru_cache, partial, wraps
+from typing import Any, Callable, Literal, ParamSpec, TypeVar
 
 from fastapi import (
     APIRouter,
@@ -2149,6 +2150,23 @@ def save_chat_knowledge(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to save snippet") from None
 
 
+_Params = ParamSpec("_Params")
+_Result = TypeVar("_Result")
+
+
+def _conversation_db_worker(
+    handler: Callable[_Params, _Result],
+) -> Callable[_Params, Awaitable[_Result]]:
+    """Keep a route's sequential ChaCha work together in its HTTP operation (ADR-080)."""
+    @wraps(handler)
+    async def run(*args: _Params.args, **kwargs: _Params.kwargs) -> _Result:
+        # Carry the request context into one thread and drain it before cancellation
+        # can return a still-in-use checkout to the pool.
+        return await await_owned_worker(asyncio.to_thread(handler, *args, **kwargs))
+
+    return run
+
+
 @router.get(
     "/conversations",
     response_model=ConversationListResponse,
@@ -2170,7 +2188,8 @@ def save_chat_knowledge(
     ],
     include_in_schema=False,
 )
-async def list_chat_conversations(
+@_conversation_db_worker
+def list_chat_conversations(
     query: str | None = Query(
         None,
         description=(
@@ -2394,7 +2413,8 @@ async def list_chat_conversations(
     ],
     include_in_schema=False,
 )
-async def get_chat_conversation(
+@_conversation_db_worker
+def get_chat_conversation(
     conversation_id: str = Path(..., description="Conversation ID"),
     scope_type: Literal["global", "workspace"] | None = Query(None, description="Conversation scope type"),
     workspace_id: str | None = Query(None, description="Workspace ID when scope_type='workspace'"),
@@ -2459,7 +2479,8 @@ async def get_chat_conversation(
     ],
     include_in_schema=False,
 )
-async def update_chat_conversation(
+@_conversation_db_worker
+def update_chat_conversation(
     payload: ConversationUpdateRequest,
     conversation_id: str = Path(..., description="Conversation ID"),
     scope_type: Literal["global", "workspace"] | None = Query(None, description="Conversation scope type"),
@@ -2583,7 +2604,8 @@ async def update_chat_conversation(
     ],
     include_in_schema=False,
 )
-async def get_conversation_tree(
+@_conversation_db_worker
+def get_conversation_tree(
     conversation_id: str = Path(..., description="Conversation ID"),
     limit: int = Query(50, ge=1, le=200, description="Root threads per page"),
     offset: int = Query(0, ge=0, description="Root thread offset"),
@@ -2775,7 +2797,8 @@ async def get_conversation_tree(
     ],
     include_in_schema=False,
 )
-async def create_conversation_share_link(
+@_conversation_db_worker
+def create_conversation_share_link(
     request_body: ConversationShareLinkCreateRequest,
     conversation_id: str = Path(..., description="Conversation ID"),
     scope_type: Literal["global", "workspace"] | None = Query(None, description="Conversation scope type"),
@@ -2858,7 +2881,8 @@ async def create_conversation_share_link(
     ],
     include_in_schema=False,
 )
-async def list_conversation_share_links(
+@_conversation_db_worker
+def list_conversation_share_links(
     conversation_id: str = Path(..., description="Conversation ID"),
     scope_type: Literal["global", "workspace"] | None = Query(None, description="Conversation scope type"),
     workspace_id: str | None = Query(None, description="Workspace ID when scope_type='workspace'"),
@@ -2941,7 +2965,8 @@ async def list_conversation_share_links(
     ],
     include_in_schema=False,
 )
-async def revoke_conversation_share_link(
+@_conversation_db_worker
+def revoke_conversation_share_link(
     conversation_id: str = Path(..., description="Conversation ID"),
     share_id: str = Path(..., description="Share link ID"),
     scope_type: Literal["global", "workspace"] | None = Query(None, description="Conversation scope type"),
@@ -3025,6 +3050,18 @@ async def resolve_conversation_share_token(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid share link owner") from exc
 
     db = await _ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id(owner_user_id, str(owner_user_id))
+    return await _read_shared_conversation(db, conversation_id, share_id, shared_by_user_id, limit)
+
+
+@_conversation_db_worker
+def _read_shared_conversation(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    share_id: str,
+    shared_by_user_id: str,
+    limit: int,
+) -> SharedConversationResolveResponse:
+    """Check the stored grant and load messages after asynchronous owner resolution."""
     conversation = db.get_conversation_by_id(conversation_id)
     if not conversation or conversation.get("deleted"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
@@ -3069,7 +3106,8 @@ async def resolve_conversation_share_token(
         Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="chat.analytics")),
     ],
 )
-async def get_chat_analytics(
+@_conversation_db_worker
+def get_chat_analytics(
     start_date: str = Query(..., description="ISO-8601 start date"),
     end_date: str = Query(..., description="ISO-8601 end date"),
     bucket_granularity: Literal["day", "week"] = Query("day", description="Bucket granularity"),
@@ -3197,7 +3235,8 @@ class ConversationCitationsResponse(BaseModel):
         Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="chat.messages.rag_context")),
     ],
 )
-async def persist_rag_context(
+@_conversation_db_worker
+def persist_rag_context(
     message_id: str = Path(..., description="The message ID to attach RAG context to"),
     request_body: RagContextPersistRequest = Body(...),
     scope_type: Literal["global", "workspace"] | None = Query(None, description="Conversation scope type"),
@@ -3259,7 +3298,8 @@ async def persist_rag_context(
         Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="chat.messages.rag_context")),
     ],
 )
-async def get_rag_context(
+@_conversation_db_worker
+def get_rag_context(
     message_id: str = Path(..., description="The message ID to get RAG context for"),
     scope_type: Literal["global", "workspace"] | None = Query(None, description="Conversation scope type"),
     workspace_id: str | None = Query(None, description="Workspace ID when scope_type='workspace'"),
@@ -3303,7 +3343,8 @@ async def get_rag_context(
         Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="chat.conversations.messages")),
     ],
 )
-async def get_messages_with_rag_context(
+@_conversation_db_worker
+def get_messages_with_rag_context(
     conversation_id: str = Path(..., description="The conversation ID"),
     limit: int = Query(100, ge=1, le=500, description="Maximum messages to return"),
     offset: int = Query(0, ge=0, description="Number of messages to skip"),
@@ -3354,7 +3395,8 @@ async def get_messages_with_rag_context(
         Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="chat.conversations.citations")),
     ],
 )
-async def get_conversation_citations(
+@_conversation_db_worker
+def get_conversation_citations(
     conversation_id: str = Path(..., description="The conversation ID"),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
