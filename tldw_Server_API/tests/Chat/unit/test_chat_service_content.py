@@ -1,12 +1,15 @@
 import asyncio
+import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
 
 import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
 import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
-from tldw_Server_API.app.core.Chat import chat_service
+from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
+from tldw_Server_API.app.core.Chat import chat_service, tool_execution_service
 from tldw_Server_API.app.core.Chat.chat_service import execute_non_stream_call
 from tldw_Server_API.app.core.Chat.persistence_service import (
     build_assistant_message_payload,
@@ -278,6 +281,8 @@ async def _run_non_stream_content_test(
     metrics: object | None = None,
     save_calls: list[dict[str, object]] | None = None,
     app_config: dict | None = None,
+    audit_service=None,
+    self_monitoring_service=None,
 ) -> tuple[dict, list[dict[str, object]], dict[str, object]]:
     logged_usage: dict[str, object] = {}
 
@@ -328,8 +333,9 @@ async def _run_non_stream_content_test(
         character_card_for_context={"name": "Test"},
         chat_db=None,
         save_message_fn=save_message_fn,
-        audit_service=None,
-        audit_context=None,
+        audit_service=audit_service,
+        audit_context=object() if audit_service is not None else None,
+        self_monitoring_service=self_monitoring_service,
         client_id="client",
         queue_execution_enabled=False,
         enable_provider_fallback=False,
@@ -1092,3 +1098,80 @@ def test_selected_history_omits_ambiguous_legacy_thinking(literal_close):
         "extra_metadata": {},
     }]
     assert chat_service._format_selected_history_messages(snapshot, rows, {})[0]["content"] == "Answer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["self_monitoring", "audit_flush", "review"])
+async def test_cancelled_output_check_stops_before_saves_tools_and_success(monkeypatch, stage):
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+
+    async def pause(**kwargs):
+        entered.set()
+        await asyncio.Future()
+
+    def monitor(**kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(timeout=5):
+            raise RuntimeError("self-monitoring barrier timed out")
+        return SimpleNamespace(action="pass")
+
+    audit = AsyncMock()
+    tools = AsyncMock()
+    saves = []
+    monkeypatch.setattr(tool_execution_service, "run_non_stream_tool_autoexec", tools)
+    if stage == "audit_flush":
+        audit.flush.side_effect = pause
+    if stage == "review":
+        monkeypatch.setattr(chat_service, "_capture_moderation_review_item_safely_async", pause)
+    owner = asyncio.create_task(
+        _run_non_stream_content_test(
+            monkeypatch,
+            llm_response={"choices": [{"message": {"role": "assistant", "content": "answer"}}]},
+            moderation=_KeywordModeration(keyword="answer", action="warn" if stage == "review" else "redact"),
+            should_persist=True,
+            save_calls=saves,
+            self_monitoring_service=SimpleNamespace(check_text=monitor) if stage == "self_monitoring" else None,
+            audit_service=audit,
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+    finally:
+        owner.cancel()
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    assert not saves
+    tools.assert_not_awaited()
+    assert all(call.kwargs["action"] != "chat_completion_success" for call in audit.log_event.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_optional_monitor_failure_still_allows_moderation_and_save(monkeypatch):
+    _, saves, _ = await _run_non_stream_content_test(
+        monkeypatch,
+        llm_response={"choices": [{"message": {"role": "assistant", "content": "answer"}}]},
+        self_monitoring_service=SimpleNamespace(check_text=Mock(side_effect=RuntimeError("unavailable"))),
+        moderation=_RedactingModeration(),
+        should_persist=True,
+    )
+    assert saves[0]["content"] == "REDACTED:answer"
+
+
+@pytest.mark.asyncio
+async def test_mandatory_audit_failure_still_prevents_save(monkeypatch):
+    audit = AsyncMock()
+    audit.flush.side_effect = MandatoryAuditWriteError("unavailable")
+    saves = []
+    with pytest.raises(MandatoryAuditWriteError):
+        await _run_non_stream_content_test(
+            monkeypatch,
+            llm_response={"choices": [{"message": {"role": "assistant", "content": "answer"}}]},
+            moderation=_RedactingModeration(),
+            should_persist=True,
+            save_calls=saves,
+            audit_service=audit,
+        )
+    assert not saves
