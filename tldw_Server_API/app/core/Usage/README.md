@@ -43,6 +43,24 @@ observability, and user-facing usage summaries.
 - Metrics receive provider/model/operation counters; user-level breakdowns stay
   in durable logs to avoid high-cardinality Prometheus labels.
 
+## Admin cost and daily token reports
+
+The admin system overview counts tokens on the current UTC calendar day.
+`GET /api/v1/admin/usage/cost-attribution` uses a rolling UTC window and
+sums the prices recorded in `llm_usage_log.total_cost_usd`, including
+recorded estimates. A group with any missing price returns `null` for
+`estimated_cost_usd`. A recorded zero stays zero. Both reports interpret SQLite
+ledger timestamps with explicit ISO offsets in UTC, including rows whose
+local calendar date differs from the UTC date.
+
+The billed organization comes from `billing_org_id`. For non-MCP calls
+without that field, the recorded API key can identify an organization.
+Membership alone never assigns a charge. Calls without either association
+remain in platform user totals when the user is known and in daily system
+totals. Organization filters apply to the same calls in both groupings.
+These reports describe usage, including calls on users' own provider keys.
+Quota and billing enforcement have separate rules.
+
 ## Extension Points
 
 - Add resource-specific counters in `usage_tracker.py` only after defining the

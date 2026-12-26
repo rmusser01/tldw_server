@@ -8,7 +8,6 @@ from typing import Any, Literal
 from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     ActivitySummaryResponse,
     AuditActionGroup,
@@ -24,11 +23,13 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     SystemLogsResponse,
     SystemStatsResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.alerting import get_security_alert_dispatcher
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaUnavailableError, native_storage_system_stats
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.rbac import get_effective_permissions
+from tldw_Server_API.app.core.DB_Management import admin_usage_reports
 from tldw_Server_API.app.core.Logging.system_log_buffer import LogSearchError, query_system_logs
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.services import admin_scope_service
@@ -223,31 +224,8 @@ async def get_system_stats(db) -> SystemStatsResponse:
             logger.debug(f"Skipping ACP session stats in system overview: {exc}")
 
         try:
-            if is_pg:
-                token_row = await db.fetchrow(
-                    """
-                    SELECT
-                        COALESCE(SUM(prompt_tokens), 0) as prompt,
-                        COALESCE(SUM(completion_tokens), 0) as completion,
-                        COALESCE(SUM(total_tokens), 0) as total
-                    FROM llm_usage_log
-                    WHERE ts >= CURRENT_DATE
-                    """
-                )
-            else:
-                cursor = await db.execute(
-                    """
-                    SELECT
-                        COALESCE(SUM(prompt_tokens), 0) as prompt,
-                        COALESCE(SUM(completion_tokens), 0) as completion,
-                        COALESCE(SUM(total_tokens), 0) as total
-                    FROM llm_usage_log
-                    WHERE ts >= date('now')
-                    """
-                )
-                token_row = await cursor.fetchone()
-            if token_row:
-                td = _row_to_dict(token_row, ["prompt", "completion", "total"])
+            td = await admin_usage_reports.tokens_today(db, postgres=is_pg)
+            if td:
                 tokens_today = {
                     "prompt": int(td.get("prompt") or 0),
                     "completion": int(td.get("completion") or 0),
