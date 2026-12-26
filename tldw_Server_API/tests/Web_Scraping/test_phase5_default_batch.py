@@ -593,3 +593,60 @@ async def test_default_batch_charges_one_page_per_actual_attempt_and_keeps_input
         assert snapshot.transfer_bytes > 0
     finally:
         await batch.scraper.stop()
+
+
+@pytest.mark.asyncio
+async def test_batch_fingerprints_once_per_page_outside_event_loop(batch, monkeypatch):
+    """One accepted page should require just one normalization and digest."""
+    dedup = batch.scraper.deduplicator
+    main = threading.get_ident()
+    calls = []
+    compute = dedup.compute_hash
+
+    def tracked(content):
+        calls.append(threading.get_ident())
+        return compute(content)
+
+    monkeypatch.setattr(dedup, "compute_hash", tracked)
+    urls = [BASE + str(index) for index in range(8)]
+    try:
+        result = await batch.scraper._batch_report(urls, user_id="11")
+        assert sum(item["extraction_successful"] for item in result.articles) == len(urls)
+        assert len(calls) == len(urls)
+        assert main not in calls
+    finally:
+        await batch.scraper.stop()
+
+
+@pytest.mark.asyncio
+async def test_owner_follows_batch_and_recursive_transforms(batch):
+    """Identical material belongs to the admitted user across both adapters."""
+    batch.unique = False
+    scraper = batch.scraper
+    try:
+        first = await scraper._batch_report([BASE + "one"], user_id="11")
+        other = await scraper._batch_report([BASE + "two"], user_id="22")
+        assert first.articles[0]["extraction_successful"]
+        assert other.articles[0]["extraction_successful"]
+        same = await scraper.recursive_scrape(BASE + "two", max_pages=1, user_id="22")
+        assert same[0]["extraction_successful"]
+        duplicate = await scraper._batch_report([BASE + "two"], user_id="11")
+        assert duplicate.articles[0]["is_duplicate"]
+        assert not scraper.deduplicator.is_duplicate(BASE + "third", first.articles[0]["content"])
+    finally:
+        await scraper.stop()
+
+
+@pytest.mark.asyncio
+async def test_legacy_queue_uses_job_owner_without_changing_single_page_signature(batch):
+    queue = batch.scraper.job_queue
+    await queue.start()
+    try:
+        result = await (await queue.add_job(enhanced.ScrapingJob("job", BASE, "auto", user_id="11")))
+        assert result["extraction_successful"]
+        cache = batch.scraper.deduplicator
+        assert cache.is_duplicate(BASE + "other", result["content"], owner="11")
+        assert not cache.is_duplicate(BASE + "other", result["content"], owner="22")
+        assert not cache.is_duplicate(BASE + "other", result["content"])
+    finally:
+        await batch.scraper.stop()

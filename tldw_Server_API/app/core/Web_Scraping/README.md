@@ -220,6 +220,34 @@ directory such as `/api/v1.2/` does not give `/api/v1.2/guide` an extension.
 A single leading dot is part of the filename. A further suffix such as
 `.pdf` still identifies a document.
 
+## Enhanced scraper fingerprints
+
+The enhanced scraper records a normalized SHA-256 digest once per successful
+extraction. Its local cache lives at `Databases/webscraper/content_hashes.sqlite3`.
+Each admitted user has a separate history. Revisiting the original URL updates
+the title and last-seen time. A different URL with the same content is a
+duplicate and updates only the last-seen time. Both preserve first-seen time.
+The check and write share one SQLite transaction across local workers.
+
+Each owner retains the newest 1,000 distinct digests in insertion order by
+default, matching the default page-attempt and completed job counts. Repeat
+visits do not consume slots or reorder history. Embedded callers may set a
+positive `max_entries` on `ContentDeduplicator`. Workers sharing a cache should
+use the same setting. A lower limit takes effect on each owner's next cache
+access, before duplicate checks. Raising the limit cannot recover evicted
+entries. Evicted content can be accepted again. This cache is
+independent of durable Media DB duplicate checks. Watchlist sitemap discovery
+requests only URLs and has no article owner, so each run checks duplicates in
+a separate temporary cache that is removed after its workers drain.
+
+At first use, valid `content_hashes.json` entries are imported in file order up
+to the retention limit, keeping the newest entries. Legacy history has no
+verified owner and is visible only to unscoped local calls. The source file is
+left intact and the migration marker commits with the import, so a restart
+cannot restore evicted entries. If only a legacy pickle exists, use the
+[opt-in migration procedure](../../../../Docs/Operations/Security_Remediation_Runbook_2026_02_10.md).
+Stop old workers before switching formats because they still write JSON.
+
 ## Extension Points
 
 For a web-search provider, add its `[Search-Engines]` loader entries when needed,
