@@ -16,6 +16,7 @@ import tldw_Server_API.app.core.Chat.tool_auto_exec as _tool_auto_exec
 import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
 import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
+from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_service import execute_non_stream_call
 from tldw_Server_API.app.core.Chat.prompt_cost_guardrails import PromptCostGuardrailConfig
@@ -525,6 +526,7 @@ async def _run_execute_non_stream_call(
     conversation_id: str = "conv-123",
     assistant_parent_message_id: str | None = None,
     moderation_getter=None,
+    audit_service=None,
 ) -> dict[str, Any]:
     cleaned_args = {
         "api_endpoint": "openai",
@@ -561,8 +563,8 @@ async def _run_execute_non_stream_call(
         character_card_for_context={"name": "Test"},
         chat_db=SimpleNamespace(),
         save_message_fn=save_message_fn,
-        audit_service=None,
-        audit_context=None,
+        audit_service=audit_service,
+        audit_context=object() if audit_service is not None else None,
         client_id=conversation_id,
         queue_execution_enabled=queue_execution_enabled,
         enable_provider_fallback=enable_provider_fallback,
@@ -2682,8 +2684,10 @@ async def test_cancelled_continuation_drains_real_adapter_before_classify_mark_a
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+@pytest.mark.parametrize("audit_failure", [False, True])
 async def test_non_stream_auto_continue_redacts_continuation_before_return_and_persist(
     monkeypatch: pytest.MonkeyPatch,
+    audit_failure: bool,
 ) -> None:
     async def fake_log_llm_usage(**_kwargs):
         return None
@@ -2738,12 +2742,24 @@ async def test_non_stream_auto_continue_redacts_continuation_before_return_and_p
         saved_payloads.append(payload)
         return f"m-{len(saved_payloads)}"
 
-    response = await _run_execute_non_stream_call(
+    audit = AsyncMock()
+    if audit_failure:
+        audit.flush.side_effect = MandatoryAuditWriteError("Mandatory audit persistence unavailable")
+    completion = _run_execute_non_stream_call(
         llm_call_func=_build_llm_response_with_tool_calls,
         save_message_fn=save_message_fn,
         moderation_getter=lambda: _KeywordModeration(keyword="unsafe-token"),
+        audit_service=audit,
     )
+    if audit_failure:
+        with pytest.raises(MandatoryAuditWriteError):
+            await completion
+        assert [p["role"] for p in saved_payloads] == ["assistant", "tool"]
+        assert [call.kwargs["action"] for call in audit.log_event.await_args_list] == ["moderation.output"]
+        return
 
+    response = await completion
+    audit.flush.assert_awaited_once_with(raise_on_failure=True)
     assert [p["role"] for p in saved_payloads] == ["assistant", "tool", "assistant"]
     assert saved_payloads[2]["content"] == "Final answer includes [redacted]"
     assert response["choices"][0]["message"]["content"] == "Final answer includes [redacted]"
@@ -2803,6 +2819,7 @@ async def test_non_stream_auto_continue_redacts_raw_string_continuation_before_r
         llm_call_func=_build_llm_response_with_tool_calls,
         save_message_fn=save_message_fn,
         moderation_getter=lambda: _KeywordModeration(keyword="secret"),
+        audit_service=AsyncMock(),
     )
 
     assert [p["role"] for p in saved_payloads] == ["assistant", "tool", "assistant"]

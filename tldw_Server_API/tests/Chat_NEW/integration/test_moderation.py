@@ -6,7 +6,7 @@ import tempfile
 import threading
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -299,8 +299,26 @@ async def _missing_audit_service_override():
     return None
 
 
+@pytest.fixture
+def check_mandatory_audit(monkeypatch):
+    service = AsyncMock()
+    monkeypatch.setitem(app.dependency_overrides, get_audit_service_for_user, lambda: service)
+
+    def check(phase: str, action: str) -> None:
+        decisions = [
+            call.kwargs for call in service.log_event.await_args_list
+            if call.kwargs.get("action", "").startswith("moderation.")
+        ]
+        assert len(decisions) == 1
+        assert decisions[0]["action"] == f"moderation.{phase}"
+        assert decisions[0]["metadata"]["action"] == action
+        service.flush.assert_awaited_once_with(raise_on_failure=True)
+
+    return check
+
+
 @pytest.mark.unit
-def test_input_block_returns_400(monkeypatch, credentialed_test_client_factory):
+def test_input_block_returns_400(monkeypatch, credentialed_test_client_factory, check_mandatory_audit):
     db, db_path = _make_test_db()
     try:
         app.dependency_overrides[get_chacha_db_for_user] = lambda: db
@@ -320,6 +338,7 @@ def test_input_block_returns_400(monkeypatch, credentialed_test_client_factory):
                 r = _post_with_csrf(client, "/api/v1/chat/completions", json=body, headers=_auth_headers(client))
                 assert r.status_code == 400
                 assert "violates" in r.json().get("detail", "").lower()
+                check_mandatory_audit("input", "block")
     finally:
         try:
             _cleanup_db_artifacts(db, db_path)
@@ -484,7 +503,7 @@ def test_input_block_fails_closed_when_audit_service_missing(credentialed_test_c
 
 
 @pytest.mark.unit
-def test_output_redaction_non_streaming(monkeypatch, credentialed_test_client_factory):
+def test_output_redaction_non_streaming(monkeypatch, credentialed_test_client_factory, check_mandatory_audit):
     db, db_path = _make_test_db()
     try:
         app.dependency_overrides[get_chacha_db_for_user] = lambda: db
@@ -517,6 +536,7 @@ def test_output_redaction_non_streaming(monkeypatch, credentialed_test_client_fa
                 data = r.json()
                 got = data.get("choices", [{}])[0].get("message", {}).get("content")
                 assert got == "this has [REDACTED] token"
+                check_mandatory_audit("output", "redact")
     finally:
         try:
             _cleanup_db_artifacts(db, db_path)
@@ -607,13 +627,15 @@ def test_output_redaction_non_streaming_with_real_moderation_service(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("audit_override", [_failing_audit_service_override, _missing_audit_service_override])
 def test_output_redaction_non_streaming_fails_closed_when_mandatory_audit_fails(
     credentialed_test_client_factory,
+    audit_override,
 ):
     db, db_path = _make_test_db()
     try:
         app.dependency_overrides[get_chacha_db_for_user] = lambda: db
-        app.dependency_overrides[get_audit_service_for_user] = _failing_audit_service_override
+        app.dependency_overrides[get_audit_service_for_user] = audit_override
         policy = _StubPolicy(enabled=True, input_action='warn', output_action='redact', redact='[REDACTED]')
 
         reply = {
@@ -650,13 +672,15 @@ def test_output_redaction_non_streaming_fails_closed_when_mandatory_audit_fails(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("audit_override", [_failing_audit_service_override, _missing_audit_service_override])
 def test_output_block_non_streaming_fails_closed_when_mandatory_audit_fails(
     credentialed_test_client_factory,
+    audit_override,
 ):
     db, db_path = _make_test_db()
     try:
         app.dependency_overrides[get_chacha_db_for_user] = lambda: db
-        app.dependency_overrides[get_audit_service_for_user] = _failing_audit_service_override
+        app.dependency_overrides[get_audit_service_for_user] = audit_override
         policy = _StubPolicy(enabled=True, input_action='warn', output_action='block')
 
         reply = {
@@ -693,7 +717,7 @@ def test_output_block_non_streaming_fails_closed_when_mandatory_audit_fails(
 
 
 @pytest.mark.unit
-def test_streaming_redaction_applied(credentialed_test_client_factory):
+def test_streaming_redaction_applied(credentialed_test_client_factory, check_mandatory_audit):
     db, db_path = _make_test_db()
     try:
         app.dependency_overrides[get_chacha_db_for_user] = lambda: db
@@ -744,6 +768,7 @@ def test_streaming_redaction_applied(credentialed_test_client_factory):
                 full = "".join(chunks)
                 assert "secret" not in full
                 assert "[REDACTED]" in full, r.text
+                check_mandatory_audit("output", "redact")
     finally:
         try:
             _cleanup_db_artifacts(db, db_path)
