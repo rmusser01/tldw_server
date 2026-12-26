@@ -268,7 +268,7 @@ def quality_eval(ctx, text, response, provider, model, api_key, criteria, save, 
 @click.option('--provider', default='openai', help='Default LLM provider to use')
 @click.option('--model', help='Default model to use')
 @click.option('--api-key', help='API key (overrides config)')
-@click.option("--parallel", type=click.IntRange(1, 32), default=1, show_default=True, help="Concurrent evaluations")
+@click.option("--parallel", type=click.IntRange(1, 8), default=1, show_default=True, help="Concurrent evaluations")
 @click.option('--format', 'output_format', type=click.Choice(['table', 'json']), default='table', help='Output format')
 @click.pass_context
 def batch_eval(

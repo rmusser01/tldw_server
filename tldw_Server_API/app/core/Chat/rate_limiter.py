@@ -668,9 +668,18 @@ async def _maybe_enforce_with_rg_chat(
             # No token units to enforce; allow and bypass compatibility shim.
             return {"allowed": True, "retry_after": None, "policy_id": policy_id}
 
+        effective_entity = f"user:{user_id}"
+        context = request_governor.get()
+        if (
+            context is not None
+            and context.principal_entity == effective_entity
+            and context.tenant_entity
+        ):
+            effective_entity = context.tenant_entity
+
         decision, handle = await gov.reserve(
             RGRequest(
-                entity=f"user:{user_id}",
+                entity=effective_entity,
                 categories=categories,
                 tags={
                     "policy_id": policy_id,

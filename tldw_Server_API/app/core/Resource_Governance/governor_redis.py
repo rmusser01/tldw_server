@@ -67,6 +67,8 @@ _RG_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     *_REDIS_ERRORS,
 )
 
+_REDIS_CLAIM_ERRORS: tuple[type[BaseException], ...] = (*_REDIS_ERRORS, OSError)
+
 try:
     # Metrics are optional during early startup
     from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
@@ -1382,15 +1384,23 @@ class RedisResourceGovernor(ResourceGovernor):
     @staticmethod
     async def _cached_reservation(client: Any, key: str, fingerprint: str) -> tuple[RGDecision, str | None] | None:
         read_receipt = getattr(client, "get", None)
-        if read_receipt is None:
+        if not callable(read_receipt):
             # A degraded client still needs the configured per-category fallback.
             return None
-        cached = await read_receipt(key)
-        if cached:
+        try:
+            cached = await read_receipt(key)
+            if not cached:
+                return None
             record = json.loads(cached)
-            check_replay(record["fingerprint"], fingerprint)
-            return RGDecision(**record["decision"]), record.get("handle_id")
-        return None
+            if not isinstance(record, dict):
+                return None
+            recorded_fingerprint = record["fingerprint"]
+            decision = RGDecision(**record["decision"])
+            handle_id = record.get("handle_id")
+        except _RG_NONCRITICAL_EXCEPTIONS:
+            return None
+        check_replay(recorded_fingerprint, fingerprint)
+        return decision, handle_id
 
     async def reserve(self, req: RGRequest, op_id: str | None = None) -> tuple[RGDecision, str | None]:
         client = await self._client_get()
@@ -1398,10 +1408,9 @@ class RedisResourceGovernor(ResourceGovernor):
             scope, fingerprint = reservation_identity(req, op_id)
             receipt_key = self._keys.op(scope)
             # A conflicting replay must propagate, even when the receipt is already cached.
-            with contextlib.suppress(*_REDIS_ERRORS, OSError):
-                cached = await self._cached_reservation(client, receipt_key, fingerprint)
-                if cached:
-                    return cached
+            cached = await self._cached_reservation(client, receipt_key, fingerprint)
+            if cached:
+                return cached
             if await self._is_real_redis():
                 claim = f"{self._keys.ns}:reserve-claim:{scope}"
                 token = uuid.uuid4().hex
@@ -1422,7 +1431,7 @@ class RedisResourceGovernor(ResourceGovernor):
                                 await self._update_claim(client, claim, token)
                     except _ReserveClaimLost:
                         continue  # Read the winner or take over once our own attempt has rolled back.
-                    except _REDIS_ERRORS:
+                    except _REDIS_CLAIM_ERRORS:
                         break  # The existing per-category fallback handles backend outages.
         return await self._complete_reserve(req, op_id, client, None)
 

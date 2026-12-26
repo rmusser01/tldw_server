@@ -4,6 +4,7 @@ Centralized database path management utilities.
 Ensures consistent database file locations across the application.
 """
 
+import contextlib
 import hashlib
 import os
 import re
@@ -520,15 +521,27 @@ class DatabasePaths:
 
     @staticmethod
     def probe_user_db_storage() -> tuple[Path, bool, bool]:
-        """Check the active storage directory without touching existing files."""
-        base = DatabasePaths.get_user_db_base_dir()
+        """Check the active storage directory read-only for existence and via an unbuffered write probe."""
+        base = DatabasePaths.resolve_user_db_base_dir()
         if not base.is_dir():
             return base, False, False
+        fd: int | None = None
+        raw_path: str | None = None
+        closed = False
         try:
-            with tempfile.NamedTemporaryFile(dir=base, prefix=".storage-health-") as probe:
-                probe.write(b"ok")
+            fd, raw_path = tempfile.mkstemp(dir=base, prefix=".storage-health-")
+            os.write(fd, b"ok")
+            os.close(fd)
+            closed = True
         except OSError:
             return base, True, False
+        finally:
+            if fd is not None and not closed:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            if raw_path is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(raw_path)
         return base, True, True
 
     @staticmethod

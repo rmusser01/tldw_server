@@ -107,13 +107,25 @@ async def get_resource_governor_policy(
         except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
             snap = None
         needs_reload = False
-        if loader is None or env_path and snap and str(getattr(snap, "source_path", "")) != str(env_path):
+        has_active_governor = getattr(app.state, "rg_governor", None) is not None
+        if loader is None:
             needs_reload = True
-        elif env_store:
-            current_store = (getattr(app.state, "rg_policy_store", None) or "file")
-            if current_store != env_store:
-                needs_reload = True
-                store = env_store
+        elif not has_active_governor:
+            if env_path and snap:
+                from pathlib import Path
+
+                from tldw_Server_API.app.core.config import resolve_repo_relative_path
+
+                resolved_env_path = str(Path(resolve_repo_relative_path(env_path)).resolve())
+                current_raw = str(getattr(snap, "source_path", "") or "")
+                current_path = str(Path(current_raw).resolve()) if current_raw else ""
+                if current_path != resolved_env_path:
+                    needs_reload = True
+            if not needs_reload and env_store:
+                current_store = (getattr(app.state, "rg_policy_store", None) or "file")
+                if current_store != env_store:
+                    needs_reload = True
+                    store = env_store
         if needs_reload:
             # Initialize a loader based on current store selection
             try:
