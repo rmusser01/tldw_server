@@ -315,31 +315,73 @@ def test_writing_snapshot_export_reads_sessions_in_one_batch(
     client_with_writing_db: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """The export probes the writing store and reads every session in one batch."""
+    """Export all session payloads from the same statement, without individual lookups."""
     client = client_with_writing_db
-    store = client.app.state.writing_test_db.writing_store
+    db = client.app.state.writing_test_db
     session_ids = []
     for name in ("Batch Session A", "Batch Session B"):
         resp = client.post("/api/v1/writing/sessions", json={"name": name, "payload": {"text": name}})
         assert resp.status_code == 201, resp.text
         session_ids.append(resp.json()["id"])
 
-    original = store.get_writing_sessions_by_ids
-    calls: list[list[str]] = []
+    original = db.execute_query
+    queries = []
 
-    def spy(ids):
-        calls.append(list(ids))
-        return original(ids)
+    def spy(query, *args, **kwargs):
+        if "writing_sessions" in query:
+            queries.append(query)
+        return original(query, *args, **kwargs)
 
-    monkeypatch.setattr(store, "get_writing_sessions_by_ids", spy)
-
+    monkeypatch.setattr(db, "execute_query", spy)
     export_resp = client.get("/api/v1/writing/snapshot/export")
 
     assert export_resp.status_code == 200, export_resp.text
-    assert len(calls) == 1
-    assert sorted(calls[0]) == sorted(session_ids)
+    assert len(queries) == 1
     exported = {item["id"]: item["payload"] for item in export_resp.json()["sessions"]}
     assert exported == {sid: {"text": name} for sid, name in zip(session_ids, ("Batch Session A", "Batch Session B"))}
+
+
+def test_writing_snapshot_keeps_one_revision_across_batches(client_with_writing_db, tmp_path, monkeypatch):
+    """A second connection replaces the export as soon as the reader has its first cursor."""
+    client = client_with_writing_db
+    db = client.app.state.writing_test_db
+    ids = [f"session-{i:04}" for i in range(1000)]
+    db.import_writing_snapshot(
+        mode="replace",
+        sessions=[{"id": key, "name": key, "payload": {"text": key}} for key in reversed(ids)],
+        templates=[{"name": "Original", "payload": {"text": "first"}}],
+        themes=[{"name": "Before", "css": "p {}"}],
+    )
+    writer = CharactersRAGDB(str(tmp_path / "writing_integration.db"), client_id=db.client_id)
+    original = db.execute_query
+    queries = []
+
+    def replace_after_read(query, *args, **kwargs):
+        cursor = original(query, *args, **kwargs)
+        if "writing_" in query:
+            queries.append(query)
+            if len(queries) == 1:
+                writer.import_writing_snapshot(
+                    mode="replace",
+                    sessions=[{"id": "later", "name": "Later", "payload": {}}],
+                    templates=[],
+                    themes=[],
+                )
+        return cursor
+
+    monkeypatch.setattr(db, "execute_query", replace_after_read)
+    try:
+        response = client.get("/api/v1/writing/snapshot/export")
+        assert response.status_code == 200, response.text
+        snapshot = response.json()
+        assert [item["id"] for item in snapshot["sessions"]] == ids
+        assert [item["payload"]["text"] for item in snapshot["sessions"]] == ids
+        assert [item["name"] for item in snapshot["templates"]] == ["Original"]
+        assert [item["name"] for item in snapshot["themes"]] == ["Before"]
+        assert len(queries) == 1
+        assert writer.list_writing_sessions()[0]["id"] == "later"
+    finally:
+        writer.close_all_connections()
 
 
 def test_writing_snapshot_import_merge_preserves_existing(client_with_writing_db: TestClient):
