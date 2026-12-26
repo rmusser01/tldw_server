@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.AuthNZ.database import (
 )
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import is_missing_table, load_json, row_dict
+from tldw_Server_API.app.core.exceptions import TransactionPassthroughError
 
 _VALID_CREATION_SOURCES = {"prompt", "template", "existing_workspace"}
 _VALID_ACTOR_TYPES = {"owner", "internal_collaborator", "external_collaborator"}
@@ -28,6 +29,14 @@ _VALID_PREVIEW_SCOPES = {"canonical", "session"}
 
 class InactivePrototypeSharedActorError(ValueError):
     """Raised when a shared actor is missing, revoked, or outside its allowed scope."""
+
+
+class _PrototypeDomainRollback(TransactionPassthroughError):
+    """Roll back the AuthNZ transaction while preserving domain exceptions."""
+
+    def __init__(self, domain_exc: BaseException) -> None:
+        super().__init__(str(domain_exc))
+        self.domain_exc = domain_exc
 
 
 class _TransactionBoundPool:
@@ -140,15 +149,20 @@ class PrototypeWorkspacesRepo:
             raise RuntimeError("Prototype workspace repository requires transaction-capable db_pool")
         try:
             async with transaction_factory() as conn:
-                yield PrototypeWorkspacesRepo(
-                    db_pool=_TransactionBoundPool(
-                        conn,
-                        is_postgres_backend=self._is_postgres_backend(),
+                try:
+                    yield PrototypeWorkspacesRepo(
+                        db_pool=_TransactionBoundPool(
+                            conn,
+                            is_postgres_backend=self._is_postgres_backend(),
+                        )
                     )
-                )
+                except (RuntimeError, ValueError, PermissionError) as exc:
+                    raise _PrototypeDomainRollback(exc) from None
+        except _PrototypeDomainRollback as signal:
+            raise signal.domain_exc from None
         except TransactionError as exc:
             cause = exc.__cause__
-            if isinstance(cause, (RuntimeError, ValueError)):
+            if isinstance(cause, (RuntimeError, ValueError, PermissionError)):
                 raise cause from exc
             raise
 
@@ -162,6 +176,27 @@ class PrototypeWorkspacesRepo:
             yield repo
 
     _row_to_dict = staticmethod(row_dict)
+
+    @asynccontextmanager
+    async def promotion_transaction(
+        self, workspace_id: str, request_id: str | None
+    ) -> AsyncIterator[PrototypeWorkspacesRepo]:
+        """Serialize final reviews in workspace then request order.
+
+        SQLite already takes the write lock with BEGIN IMMEDIATE. PostgreSQL
+        needs row locks before checking the canonical pointer and request.
+        """
+        async with self.transaction() as writer:
+            if writer._is_postgres_backend():
+                await writer.db_pool.fetchone(
+                    "SELECT id FROM prototype_workspaces WHERE id = ? FOR UPDATE", (workspace_id,)
+                )
+                if request_id:
+                    await writer.db_pool.fetchone(
+                        "SELECT id FROM prototype_promotion_requests WHERE id = ? AND prototype_workspace_id = ? FOR UPDATE",
+                        (request_id, workspace_id),
+                    )
+            yield writer
 
     @staticmethod
     def _new_id(prefix: str) -> str:
@@ -428,17 +463,18 @@ class PrototypeWorkspacesRepo:
             (snapshot_id,),
         )
 
-    async def get_snapshot(self, snapshot_id: str) -> dict[str, Any] | None:
-        row = await self.db_pool.fetchone(
-            """
+    async def get_snapshot(self, snapshot_id: str, *, for_share: bool = False) -> dict[str, Any] | None:
+        """Optionally hold the snapshot stable for the rest of a promotion transaction."""
+        query = """
             SELECT id, prototype_workspace_id, parent_snapshot_id, created_from_session_id,
                    author_user_id, author_shared_actor_id, storage_ref, diff_summary_json,
                    prompt_summary, preview_health_json, created_at
             FROM prototype_snapshots
             WHERE id = ?
-            """,
-            (snapshot_id,),
-        )
+            """
+        if for_share and self._is_postgres_backend():
+            query += " FOR SHARE"
+        row = await self.db_pool.fetchone(query, (snapshot_id,))
         return self._normalize_snapshot_row(self._row_to_dict(row) if row else None)
 
     async def list_snapshots_for_workspace(self, prototype_workspace_id: str) -> list[dict[str, Any]]:

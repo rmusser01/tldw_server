@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 import uuid
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
 
@@ -290,117 +291,104 @@ class PrototypeWorkspaceService:
             if promotion_request.get("candidate_snapshot_id") != candidate_snapshot_id:
                 raise PrototypeTerminalRuntimeError("promotion request candidate does not match requested candidate")
 
-        canonical_snapshot_id = str(workspace.get("canonical_snapshot_id") or "").strip()
-        resolved_review_baseline_snapshot_id = str(
-            review_baseline_snapshot_id
-            or workspace.get("last_known_good_snapshot_id")
-            or canonical_snapshot_id
-            or ""
-        ).strip()
+            self._require_pending(promotion_request)
 
-        stale_result = await self._detect_stale_candidate(
+        baseline = str(workspace.get("canonical_snapshot_id") or "").strip()
+        supplied = str(review_baseline_snapshot_id or "").strip()
+        stale = bool(supplied and supplied != baseline) or await self._detect_stale_candidate(
             candidate=candidate,
-            review_baseline_snapshot_id=resolved_review_baseline_snapshot_id,
+            review_baseline_snapshot_id=baseline,
         )
-        if stale_result:
-            if promotion_request:
-                await self._repo.update_promotion_request(
-                    promotion_request["id"],
+        # Run potentially slow validation before taking either database lock.
+        validation = (
+            {}
+            if stale
+            else await self._run_publish_validator(
+                workspace=workspace,
+                candidate=deepcopy(candidate),
+                reviewer_user_id=reviewer_id,
+                canonical_snapshot_id=baseline or None,
+                review_baseline_snapshot_id=baseline or None,
+                promotion_request=promotion_request,
+            )
+        )
+
+        async with self._repo.promotion_transaction(prototype_workspace_id, promotion_request_id) as writer:
+            current = await writer.get_workspace(prototype_workspace_id)
+            if not current or current.get("is_archived"):
+                raise PrototypeTerminalRuntimeError("prototype workspace is missing or archived")
+            if not self._is_promoter(current, reviewer_id):
+                raise PermissionError("reviewer does not have prototype.promote permission")
+            if promotion_request_id:
+                self._require_pending(await writer.get_promotion_request(promotion_request_id))
+
+            canonical = str(current.get("canonical_snapshot_id") or "").strip()
+            # Queued promotions need not have a request pinning the candidate.
+            # A snapshot deleted and recreated during validation can have the same ID.
+            if (
+                stale
+                or canonical != baseline
+                or await writer.get_snapshot(candidate_snapshot_id, for_share=True) != candidate
+            ):
+                await self._record_decision(
+                    writer,
+                    promotion_request_id,
+                    "stale",
+                    reviewer_id,
+                    review_notes or "Candidate is stale against the canonical snapshot",
+                )
+                return PrototypePromotionResult(
                     status="stale",
-                    reviewed_by_user_id=reviewer_id,
-                    review_notes=review_notes or "Candidate is stale against the canonical snapshot",
-                )
-            return PrototypePromotionResult(
-                status="stale",
-                failure_code="stale_candidate",
-                prototype_workspace_id=prototype_workspace_id,
-                candidate_snapshot_id=candidate_snapshot_id,
-                canonical_snapshot_id=canonical_snapshot_id or None,
-            ).to_dict()
+                    failure_code="stale_candidate",
+                    prototype_workspace_id=prototype_workspace_id,
+                    candidate_snapshot_id=candidate_snapshot_id,
+                    canonical_snapshot_id=canonical or None,
+                ).to_dict()
 
-        validation = await self._run_publish_validator(
-            workspace=workspace,
-            candidate=candidate,
-            reviewer_user_id=reviewer_id,
-            canonical_snapshot_id=canonical_snapshot_id or None,
-            review_baseline_snapshot_id=resolved_review_baseline_snapshot_id or None,
-            promotion_request=promotion_request,
-        )
-        validation_ok = bool(validation.get("ok"))
-        if not validation_ok:
-            failure_reason = str(
-                validation.get("reason")
-                or validation.get("failure_code")
-                or "publish validation failed"
-            )
-            await self._repo.update_workspace_state(
-                prototype_workspace_id,
-                publish_validation_status="failed",
-            )
-            if promotion_request:
-                await self._repo.update_promotion_request(
-                    promotion_request["id"],
-                    status="rejected",
-                    reviewed_by_user_id=reviewer_id,
-                    review_notes=review_notes or failure_reason,
+            if not validation.get("ok"):
+                reason = str(validation.get("reason") or validation.get("failure_code") or "publish validation failed")
+                updated = await writer.update_workspace_state(
+                    prototype_workspace_id, publish_validation_status="failed"
                 )
-            return PrototypePromotionResult(
-                status="failed",
-                failure_code="publish_validation_failed",
-                prototype_workspace_id=prototype_workspace_id,
-                candidate_snapshot_id=candidate_snapshot_id,
-                canonical_snapshot_id=canonical_snapshot_id or None,
-                details={"reason": failure_reason},
-            ).to_dict()
+                if not updated or updated.get("publish_validation_status") != "failed":
+                    raise RuntimeError("failed to persist validation status")
+                await self._record_decision(
+                    writer, promotion_request_id, "rejected", reviewer_id, review_notes or reason
+                )
+                return PrototypePromotionResult(
+                    status="failed",
+                    failure_code="publish_validation_failed",
+                    prototype_workspace_id=prototype_workspace_id,
+                    candidate_snapshot_id=candidate_snapshot_id,
+                    canonical_snapshot_id=canonical or None,
+                    details={"reason": reason},
+                ).to_dict()
 
-        previous_workspace_state = {
-            "canonical_snapshot_id": workspace.get("canonical_snapshot_id"),
-            "last_known_good_snapshot_id": workspace.get("last_known_good_snapshot_id"),
-            "canonical_preview_status": workspace.get("canonical_preview_status"),
-            "publish_validation_status": workspace.get("publish_validation_status"),
-        }
-        preview_grant = await self._preview_broker.issue_preview_grant(
-            prototype_workspace_id=prototype_workspace_id,
-            snapshot_id=candidate_snapshot_id,
-            runtime_target_url=str(
-                validation.get("runtime_target_url")
-                or f"runtime://canonical/{prototype_workspace_id}/{candidate_snapshot_id}"
-            ),
-            metadata={
-                "candidate_snapshot_id": candidate_snapshot_id,
-                "validation_mode": "publish",
-            },
-        )
-        try:
-            updated_workspace = await self._repo.update_workspace_state(
+            target = validation.get(
+                "runtime_target_url", f"runtime://canonical/{prototype_workspace_id}/{candidate_snapshot_id}"
+            )
+            if not isinstance(target, str):
+                raise ValueError("runtime_target_url is required")
+            record, preview_grant = await self._preview_broker.stage_canonical_preview(
+                writer,
+                workspace_id=prototype_workspace_id,
+                snapshot_id=candidate_snapshot_id,
+                profile="canonical_preview",
+                metadata={"candidate_snapshot_id": candidate_snapshot_id, "validation_mode": "publish"},
+                target=target,
+            )
+            updated = await writer.update_workspace_state(
                 prototype_workspace_id,
                 canonical_snapshot_id=candidate_snapshot_id,
                 last_known_good_snapshot_id=candidate_snapshot_id,
                 canonical_preview_status="ready",
                 publish_validation_status="validated",
             )
-            if not updated_workspace or updated_workspace.get("canonical_snapshot_id") != candidate_snapshot_id:
+            if not updated or updated.get("canonical_snapshot_id") != candidate_snapshot_id:
                 raise RuntimeError("failed to persist canonical workspace update")
-            if promotion_request:
-                updated_request = await self._repo.update_promotion_request(
-                    promotion_request["id"],
-                    status="promoted",
-                    reviewed_by_user_id=reviewer_id,
-                    review_notes=review_notes,
-                )
-                if not updated_request or updated_request.get("status") != "promoted":
-                    raise RuntimeError("failed to persist promotion request update")
-        except Exception:
-            await self._preview_broker.revoke_preview_handle(preview_grant["preview_handle"])
-            await self._repo.update_workspace_state(
-                prototype_workspace_id,
-                canonical_snapshot_id=previous_workspace_state["canonical_snapshot_id"],
-                last_known_good_snapshot_id=previous_workspace_state["last_known_good_snapshot_id"],
-                canonical_preview_status=previous_workspace_state["canonical_preview_status"],
-                publish_validation_status=previous_workspace_state["publish_validation_status"],
-            )
-            raise
+            await self._record_decision(writer, promotion_request_id, "promoted", reviewer_id, review_notes)
 
+        self._preview_broker.cache_committed_preview(record)
         return PrototypePromotionResult(
             status="promoted",
             prototype_workspace_id=prototype_workspace_id,
@@ -409,6 +397,34 @@ class PrototypeWorkspaceService:
             preview_handle=preview_grant["preview_handle"],
             details={"preview_url": preview_grant["preview_url"]},
         ).to_dict()
+
+    @staticmethod
+    def _require_pending(request: dict[str, Any] | None) -> None:
+        """Refuse repeated decisions, including ones made while validation ran."""
+        if not request:
+            raise ValueError("Prototype promotion request not found")
+        status = request.get("status")
+        if status != "pending":
+            raise ValueError(f"Prototype promotion request is not pending: {status}")
+
+    @staticmethod
+    async def _record_decision(
+        writer: PrototypeWorkspacesRepo,
+        request_id: str | None,
+        status: str,
+        reviewer_id: int,
+        notes: str | None,
+    ) -> None:
+        """Abort all staged changes if the request decision was not saved."""
+        if request_id:
+            updated = await writer.update_promotion_request(
+                request_id,
+                status=status,
+                reviewed_by_user_id=reviewer_id,
+                review_notes=notes,
+            )
+            if not updated or updated.get("status") != status:
+                raise RuntimeError("failed to persist promotion request update")
 
     async def review_promotion_request(
         self,
@@ -434,26 +450,24 @@ class PrototypeWorkspaceService:
             raise PermissionError("reviewer does not have prototype.promote permission")
 
         normalized_decision = str(decision or "").strip().lower()
-        current_status = str(promotion_request.get("status") or "").strip().lower()
-        if current_status != "pending":
-            raise ValueError(f"Prototype promotion request is not pending: {current_status}")
-
+        self._require_pending(promotion_request)
         candidate_snapshot_id = str(promotion_request.get("candidate_snapshot_id") or "")
         if normalized_decision == "reject":
-            updated = await self._repo.update_promotion_request(
-                promotion_request_id,
-                status="rejected",
-                reviewed_by_user_id=reviewer_id,
-                review_notes=review_notes,
-            )
-            if not updated:
-                raise ValueError("Prototype promotion request not found")
+            async with self._repo.promotion_transaction(workspace_id, promotion_request_id) as writer:
+                current = await writer.get_workspace(workspace_id)
+                if not current:
+                    raise ValueError("Prototype workspace not found")
+                if not self._is_promoter(current, reviewer_id):
+                    raise PermissionError("reviewer does not have prototype.promote permission")
+                pending = await writer.get_promotion_request(promotion_request_id)
+                self._require_pending(pending)
+                await self._record_decision(writer, promotion_request_id, "rejected", reviewer_id, review_notes)
             return {
                 "status": "rejected",
-                "prototype_workspace_id": str(updated["prototype_workspace_id"]),
-                "candidate_snapshot_id": str(updated["candidate_snapshot_id"]),
-                "canonical_snapshot_id": workspace.get("canonical_snapshot_id"),
-                "details": {"review_notes": updated.get("review_notes")},
+                "prototype_workspace_id": workspace_id,
+                "candidate_snapshot_id": candidate_snapshot_id,
+                "canonical_snapshot_id": current.get("canonical_snapshot_id"),
+                "details": {"review_notes": review_notes},
             }
 
         if normalized_decision == "approve":

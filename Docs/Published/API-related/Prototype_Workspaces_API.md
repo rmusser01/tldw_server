@@ -348,7 +348,8 @@ Transaction rules:
 
 - workspace creation and seed snapshot creation run in one AuthNZ transaction
 - session snapshot save and session pointer update run in one AuthNZ transaction
-- publish promotion still compensates around preview-broker side effects because preview grants include in-memory broker state plus persisted handles
+- promotions commit the review decision, workspace pointers and canonical preview handle in one AuthNZ transaction
+- canonical preview jobs check the current snapshot under the same workspace lock. A stale boot fails without replacing the winning preview. The broker caches a new handle only after commit
 - repository transaction adapters preserve the existing `?` placeholder style and convert to PostgreSQL `$N` placeholders when the underlying `DatabasePool` is PostgreSQL-backed
 
 Cleanup and retention rules:
@@ -403,7 +404,7 @@ Retry/idempotency guarantees:
 
 - branch bootstrap jobs use workspace, actor, canonical snapshot, and request nonce in the idempotency key; repeated execution reuses an active compatible branch session
 - preview boot jobs use scope, snapshot, runtime profile version, and target fingerprint in the idempotency key; repeated execution for the same active scope/snapshot/target/profile renews the existing handle instead of minting a second handle
-- preview boot replacement with a different target revokes the previous active handle for the scope and rolls back to the previous active handle only when the scope is still unclaimed after persistence failure
+- failed canonical preview replacement rolls back in the workspace transaction. Failed session preview replacement restores the previous handle only if the scope is still unclaimed
 - snapshot-save jobs use session and save request id in the idempotency key; repeated execution with the same explicit snapshot id returns the existing session-owned snapshot and preserves a single saved snapshot row
 - publish validation and promotion jobs use workspace, candidate snapshot, and baseline snapshot in the idempotency key; stale or failed validation returns a terminal result without advancing canonical or last-known-good pointers
 
