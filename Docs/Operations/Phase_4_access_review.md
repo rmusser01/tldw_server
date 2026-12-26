@@ -45,6 +45,7 @@ The RLS guard went from 293 to 278 baseline names. They include the 252 follow-u
 
    - If accounts and content use separate databases, set `DATABASE_URL` to the content database for the second command only. That command does not read `TLDW_CONTENT_PG_*` or `config.txt`. With the accounts address it would change the accounts database and still report success.
    - Grant the serving role its usual access to tables these commands create, for example `byok_validation_runs`, unless default privileges already do. The [migration guide](../Deployment/Postgres_Migration_Guide.md#chachanotes-schema-98-with-a-separate-runtime-role) lists the grants for chats.
+   - The task scheduler is not part of these commands. It creates and updates its tables each time it connects. If `SCHEDULER_DATABASE_URL` or `WORKFLOWS_SCHEDULER_DATABASE_URL` points to PostgreSQL, use a role that owns the scheduler tables. The restricted serving role is refused.
    - If you come from an older release, also follow the "Before upgrading" notes in the [changelog](../../CHANGELOG.md), for example the one for the Workflows database.
 
    Verify enabled and forced policies on the five provider and twelve content tables before resuming traffic. Review existing policy expressions and stop on unexpected policy definitions.
