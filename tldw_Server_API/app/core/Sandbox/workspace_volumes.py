@@ -12,6 +12,7 @@ from typing import Any
 from .models import WorkspaceVolume, WorkspaceVolumeState
 from .store import (
     SandboxStore,
+    get_store,
     sanitize_workspace_volume_diagnostics,
     sanitize_workspace_volume_mount_path,
 )
@@ -37,8 +38,15 @@ class WorkspaceVolumeMount:
 class SandboxWorkspaceVolumeService:
     """Sandbox-owned registry for durable Workspace volume records."""
 
-    def __init__(self, *, store: SandboxStore) -> None:
-        self.store = store
+    def __init__(self, *, store: SandboxStore | None = None) -> None:
+        self._store = store
+
+    @property
+    def store(self) -> SandboxStore:
+        """Open the registry on first use so host-only commands need no Sandbox backend."""
+        if self._store is None:
+            self._store = get_store()
+        return self._store
 
     def provision_workspace_volume(
         self,
@@ -128,7 +136,9 @@ class SandboxWorkspaceVolumeService:
         workspace_id: str,
         root_id: str,
         sandbox_volume_id: str,
+        user_id: str | None = None,
     ) -> WorkspaceVolumeMount:
+        """Check a worker's owner against the same registry record that supplies the path."""
         root_key = str(root_id or "").strip()
         volume = self.store.get_workspace_volume(str(sandbox_volume_id or "").strip())
         if volume is None:
@@ -137,7 +147,9 @@ class SandboxWorkspaceVolumeService:
                 state=WorkspaceVolumeState.unavailable.value,
                 reason_code="workspace_sandbox_volume_not_found",
             )
-        if volume.workspace_id != str(workspace_id or "").strip():
+        if volume.workspace_id != str(workspace_id or "").strip() or (
+            user_id is not None and (not user_id.strip() or volume.user_id != user_id.strip())
+        ):
             return WorkspaceVolumeMount(
                 sandbox_volume_id=volume.id,
                 state=WorkspaceVolumeState.unavailable.value,

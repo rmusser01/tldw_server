@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Mapping, Protocol, Sequence
+from typing import Any, Literal, Protocol
 
 from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -13,19 +14,17 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
+from tldw_Server_API.app.core.Sandbox.workspace_volumes import (
+    WorkspaceVolumeBinding as SandboxVolumeBinding,
+)
+from tldw_Server_API.app.core.Sandbox.workspace_volumes import (
+    WorkspaceVolumeMount as SandboxInventoryMount,
+)
 
 _DEFAULT_ROOT_ID = "primary"
 _ROOT_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _SANDBOX_VOLUME_ID_RE = _ROOT_ID_RE
 _DISPLAY_NAME_MAX_LENGTH = 120
-_SandboxVolumeStateLiteral = Literal[
-    "provisioning",
-    "ready",
-    "not_configured",
-    "unavailable",
-    "failed",
-    "cleanup_pending",
-]
 _SANDBOX_VOLUME_STATES = frozenset(
     {"provisioning", "ready", "not_configured", "unavailable", "failed", "cleanup_pending"}
 )
@@ -91,22 +90,6 @@ class WorkspaceRootAttachRequest:
 
 
 @dataclass(frozen=True)
-class SandboxVolumeBinding:
-    sandbox_volume_id: str
-    state: _SandboxVolumeStateLiteral
-    display_name: str | None = None
-    reason_code: str | None = None
-
-
-@dataclass(frozen=True)
-class SandboxInventoryMount:
-    sandbox_volume_id: str
-    state: _SandboxVolumeStateLiteral
-    local_path: str | None = None
-    reason_code: str | None = None
-
-
-@dataclass(frozen=True)
 class ResolvedWorkspaceInventoryRoot:
     ok: bool
     backend: str
@@ -139,7 +122,7 @@ class SandboxInventoryMountResolver(Protocol):
 
 
 class DefaultSandboxVolumeResolver:
-    """Conservative resolver used until a persistent Sandbox volume registry exists."""
+    """Fail closed for standalone callers without an injected Sandbox registry."""
 
     def validate_workspace_volume(
         self,
@@ -163,6 +146,7 @@ class _NormalizedRootBinding:
     absolute_root: str | None = None
     sandbox_volume_id: str | None = None
     sandbox_mount_state: str | None = None
+    registered_root_id: str | None = None
 
 
 def attach_primary_workspace_root(
@@ -188,6 +172,15 @@ def attach_primary_workspace_root(
     same_binding = _matches_current_binding(current_primary, normalized)
     root_id = _resolve_root_id(request.root_id, current_primary, same_binding)
 
+    mount_state = normalized.sandbox_mount_state
+    if normalized.registered_root_id and normalized.registered_root_id != root_id:
+        mount_state = "unavailable"
+    if request.strict_sandbox_validation and mount_state is not None and mount_state != "ready":
+        raise WorkspaceRootConfigurationError(
+            "Workspace sandbox volume resolver is unavailable.",
+            code="workspace_sandbox_volume_resolver_unavailable",
+        )
+
     if current_primary is not None and not same_binding and not request.replace_existing:
         raise WorkspaceRootConflictError(
             "Workspace already has a different primary project root.",
@@ -208,8 +201,8 @@ def attach_primary_workspace_root(
         ),
         "replace_existing": request.replace_existing,
     }
-    if normalized.sandbox_mount_state is not None:
-        payload["sandbox_mount_state"] = normalized.sandbox_mount_state
+    if mount_state is not None:
+        payload["sandbox_mount_state"] = mount_state
 
     try:
         return db.workspace_store.upsert_workspace_primary_root(workspace_id, payload)
@@ -289,69 +282,89 @@ def _normalize_request(
     )
 
 
+@dataclass(frozen=True)
+class _DirectoryFailure:
+    code: str
+    message: str
+
+
+_DIRECTORY_UNAVAILABLE = _DirectoryFailure("workspace_project_root_unavailable", "Workspace project root is unavailable.")
+
+
+def _check_existing_directory(path: Path) -> Path | _DirectoryFailure:
+    if not path.exists():
+        return _DirectoryFailure("workspace_project_root_missing", "Workspace project root does not exist.")
+    if not path.is_dir():
+        return _DirectoryFailure("workspace_project_root_not_directory", "Workspace project root is not a directory.")
+    return path
+
+
+def _check_host_directory(
+    absolute_root: str | None, allowed_roots: Sequence[Path | str] | None
+) -> Path | _DirectoryFailure:
+    try:
+        return _resolve_host_directory(absolute_root, allowed_roots)
+    except (OSError, RuntimeError, ValueError):
+        # Path expansion or lookup can fail before an inventory scan starts.
+        return _DIRECTORY_UNAVAILABLE
+
+
+def _resolve_host_directory(
+    absolute_root: str | None, allowed_roots: Sequence[Path | str] | None
+) -> Path | _DirectoryFailure:
+    """Require lexical and resolved containment within the same configured root."""
+    raw = (absolute_root or "").strip()
+    if not raw:
+        return _DirectoryFailure("workspace_project_root_path_required", "Workspace project root path is required.")
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        return _DirectoryFailure("workspace_project_root_not_absolute", "Workspace project root path must be absolute.")
+    configured = (
+        tuple(Path(root) for root in allowed_roots)
+        if allowed_roots is not None
+        else config.get_workspace_project_root_allowed_roots()
+    )
+    if not configured:
+        return _DirectoryFailure(
+            "workspace_project_roots_not_configured", "Workspace project root allowed roots are not configured."
+        )
+    containing = _raw_containing_allowed_roots(candidate, configured)
+    outside = _DirectoryFailure(
+        "workspace_project_root_outside_allowed_roots",
+        "Workspace project root is outside the configured allowed roots.",
+    )
+    if not containing:
+        return outside
+    if candidate.is_symlink():
+        return _DirectoryFailure("workspace_project_root_symlink", "Workspace project root cannot be a symlink.")
+    resolved = candidate.resolve(strict=False)
+    if not any(resolve_safe_local_path(resolved, base) is not None for base in containing):
+        return outside
+    return _check_existing_directory(resolved)
+
+
 def _normalize_host_local_request(
     request: WorkspaceRootAttachRequest,
     allowed_roots: Sequence[Path | str] | None,
 ) -> _NormalizedRootBinding:
-    if not request.absolute_root or not request.absolute_root.strip():
-        raise WorkspaceRootInputError(
-            "absolute_root is required for host_local roots.",
-            code="workspace_project_root_path_required",
-        )
-    if request.sandbox_volume_id is not None:
+    if request.sandbox_volume_id is not None and (request.absolute_root or "").strip():
         raise WorkspaceRootInputError(
             "sandbox_volume_id is not valid for host_local roots.",
             code="workspace_root_invalid_request",
         )
 
-    candidate = Path(request.absolute_root.strip()).expanduser()
-    if not candidate.is_absolute():
-        raise WorkspaceRootInputError(
-            "absolute_root must be absolute after user expansion.",
-            code="workspace_project_root_not_absolute",
-        )
-
-    configured_allowed_roots = (
-        tuple(Path(root) for root in allowed_roots)
-        if allowed_roots is not None
-        else config.get_workspace_project_root_allowed_roots()
-    )
-    if not configured_allowed_roots:
-        raise WorkspaceRootConfigurationError(
-            "Workspace project root allowed roots are not configured.",
-            code="workspace_project_roots_not_configured",
-        )
-    raw_containing_roots = _raw_containing_allowed_roots(candidate, configured_allowed_roots)
-    if not raw_containing_roots:
-        raise WorkspaceRootValidationError(
-            "Workspace project root is outside the configured allowed roots.",
-            code="workspace_project_root_outside_allowed_roots",
-        )
-    if candidate.is_symlink():
-        raise WorkspaceRootInputError(
-            "Workspace project root cannot be a symlink.",
-            code="workspace_project_root_symlink",
-        )
-
-    resolved = candidate.resolve(strict=False)
-    if not any(
-        resolve_safe_local_path(resolved, allowed_root) is not None
-        for allowed_root in raw_containing_roots
-    ):
-        raise WorkspaceRootValidationError(
-            "Workspace project root is outside the configured allowed roots.",
-            code="workspace_project_root_outside_allowed_roots",
-        )
-    if not resolved.exists():
-        raise WorkspaceRootInputError(
-            "Workspace project root does not exist.",
-            code="workspace_project_root_missing",
-        )
-    if not resolved.is_dir():
-        raise WorkspaceRootInputError(
-            "Workspace project root is not a directory.",
-            code="workspace_project_root_not_directory",
-        )
+    resolved = _check_host_directory(request.absolute_root, allowed_roots)
+    if isinstance(resolved, _DirectoryFailure):
+        code = resolved.code
+        if code == "workspace_project_roots_not_configured":
+            raise WorkspaceRootConfigurationError(resolved.message, code=code)
+        if code == "workspace_project_root_outside_allowed_roots":
+            raise WorkspaceRootValidationError(resolved.message, code=code)
+        message = {
+            "workspace_project_root_path_required": "absolute_root is required for host_local roots.",
+            "workspace_project_root_not_absolute": "absolute_root must be absolute after user expansion.",
+        }.get(code, resolved.message)
+        raise WorkspaceRootInputError(message, code=code)
 
     display_name = _normalize_display_name(
         request.display_name,
@@ -401,57 +414,8 @@ def _resolve_host_local_root_for_inventory_scan(
     root: Mapping[str, Any],
     allowed_roots: Sequence[Path | str] | None,
 ) -> ResolvedWorkspaceInventoryRoot:
-    absolute_root = str(root.get("absolute_root") or "").strip()
-    if not absolute_root:
-        return _inventory_root_failure(
-            backend="host_local",
-            code="workspace_project_root_path_required",
-            message="Workspace project root path is required.",
-        )
-    candidate = Path(absolute_root).expanduser()
-    if not candidate.is_absolute():
-        return _inventory_root_failure(
-            backend="host_local",
-            code="workspace_project_root_not_absolute",
-            message="Workspace project root path must be absolute.",
-        )
-    configured_allowed_roots = (
-        tuple(Path(root_path) for root_path in allowed_roots)
-        if allowed_roots is not None
-        else config.get_workspace_project_root_allowed_roots()
-    )
-    if not configured_allowed_roots:
-        return _inventory_root_failure(
-            backend="host_local",
-            code="workspace_project_roots_not_configured",
-            message="Workspace project root allowed roots are not configured.",
-        )
-    raw_containing_roots = _raw_containing_allowed_roots(candidate, configured_allowed_roots)
-    if not raw_containing_roots:
-        return _inventory_root_failure(
-            backend="host_local",
-            code="workspace_project_root_outside_allowed_roots",
-            message="Workspace project root is outside the configured allowed roots.",
-        )
-    if candidate.is_symlink():
-        return _inventory_root_failure(
-            backend="host_local",
-            code="workspace_project_root_symlink",
-            message="Workspace project root cannot be a symlink.",
-        )
-
-    resolved = candidate.resolve(strict=False)
-    if not any(resolve_safe_local_path(resolved, allowed_root) is not None for allowed_root in raw_containing_roots):
-        return _inventory_root_failure(
-            backend="host_local",
-            code="workspace_project_root_outside_allowed_roots",
-            message="Workspace project root is outside the configured allowed roots.",
-        )
-    return _resolve_existing_inventory_directory(
-        backend="host_local",
-        root=root,
-        path=resolved,
-    )
+    checked = _check_host_directory(str(root.get("absolute_root") or ""), allowed_roots)
+    return _inventory_directory_result(backend="host_local", root=root, checked=checked)
 
 
 def _resolve_sandbox_root_for_inventory_scan(
@@ -472,6 +436,8 @@ def _resolve_sandbox_root_for_inventory_scan(
             sandbox_volume_id=sandbox_volume_id,
         )
     except Exception:
+        mount = None
+    if mount is None or mount.sandbox_volume_id != sandbox_volume_id:
         return _inventory_root_failure(
             backend="sandbox_volume",
             code="sandbox_mount_resolution_failed",
@@ -483,43 +449,33 @@ def _resolve_sandbox_root_for_inventory_scan(
             code=mount.reason_code or "sandbox_mount_not_ready",
             message="Workspace sandbox volume is not ready.",
         )
-    candidate = Path(mount.local_path).expanduser()
-    if candidate.is_symlink():
-        return _inventory_root_failure(
-            backend="sandbox_volume",
-            code="workspace_project_root_symlink",
-            message="Workspace sandbox mount root cannot be a symlink.",
-        )
-    return _resolve_existing_inventory_directory(
-        backend="sandbox_volume",
-        root=root,
-        path=candidate.resolve(strict=False),
-    )
+    try:
+        candidate = Path(mount.local_path).expanduser()
+        if candidate.is_symlink():
+            return _inventory_root_failure(
+                backend="sandbox_volume",
+                code="workspace_project_root_symlink",
+                message="Workspace sandbox mount root cannot be a symlink.",
+            )
+        checked = _check_existing_directory(candidate.resolve(strict=False))
+    except (OSError, RuntimeError, ValueError):
+        checked = _DIRECTORY_UNAVAILABLE
+    return _inventory_directory_result(backend="sandbox_volume", root=root, checked=checked)
 
 
-def _resolve_existing_inventory_directory(
+def _inventory_directory_result(
     *,
     backend: str,
     root: Mapping[str, Any],
-    path: Path,
+    checked: Path | _DirectoryFailure,
 ) -> ResolvedWorkspaceInventoryRoot:
-    if not path.exists():
-        return _inventory_root_failure(
-            backend=backend,
-            code="workspace_project_root_missing",
-            message="Workspace project root does not exist.",
-        )
-    if not path.is_dir():
-        return _inventory_root_failure(
-            backend=backend,
-            code="workspace_project_root_not_directory",
-            message="Workspace project root is not a directory.",
-        )
+    if isinstance(checked, _DirectoryFailure):
+        return _inventory_root_failure(backend=backend, code=checked.code, message=checked.message)
     return ResolvedWorkspaceInventoryRoot(
         ok=True,
         backend=backend,
-        local_path=path,
-        root_snapshot_token=_inventory_root_snapshot_token(root, path),
+        local_path=checked,
+        root_snapshot_token=_inventory_root_snapshot_token(root, checked),
     )
 
 
@@ -590,11 +546,11 @@ def _normalize_sandbox_volume_request(
             "Workspace sandbox volume resolver returned an invalid state.",
             code="workspace_sandbox_volume_state_invalid",
         )
-    if request.strict_sandbox_validation and binding.state != "ready":
-        raise WorkspaceRootConfigurationError(
-            "Workspace sandbox volume resolver is unavailable.",
-            code="workspace_sandbox_volume_resolver_unavailable",
-        )
+    # Non-strict callers may save a placeholder before the volume is provisioned.
+    # Do not distinguish another owner's volume from an unknown id.
+    state = binding.state
+    if binding.reason_code in {"workspace_sandbox_volume_not_found", "workspace_sandbox_volume_owner_mismatch"}:
+        state = "not_configured"
 
     display_name = _normalize_display_name(
         request.display_name,
@@ -604,7 +560,8 @@ def _normalize_sandbox_volume_request(
         backend="sandbox_volume",
         target=sandbox_volume_id,
         sandbox_volume_id=sandbox_volume_id,
-        sandbox_mount_state=binding.state,
+        sandbox_mount_state=state,
+        registered_root_id=binding.root_id,
         display_name=display_name,
     )
 
