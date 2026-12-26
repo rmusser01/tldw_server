@@ -24,7 +24,7 @@ def _prompt_test_client(test_env_vars):
 @pytest.fixture(autouse=True)
 def isolated_prompt_database(test_client, tmp_path):
     """Use real per-test storage; the shared app fixture otherwise shares records."""
-    from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
+    from tldw_Server_API.app.api.v1.endpoints.prompts import get_prompts_db_for_user
     from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
 
     db = PromptsDatabase(tmp_path / "prompts.db", client_id="recipe-api-test")

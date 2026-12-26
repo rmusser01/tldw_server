@@ -89,6 +89,34 @@ def test_prompt_library_rejects_missing_invalid_and_explicit_bad_credentials(pro
     assert response.json() == {"detail": detail}  # nosec B101 - Reject explicit bad credentials instead of returning prompt content.
 
 
+def test_library_headers_and_cookie_precedence(prompt_library_client):
+    client, api_key = prompt_library_client
+    for headers in (
+        {"X-API-KEY": api_key},
+        {"Authorization": f"Bearer {api_key}"},
+        {"Token": api_key},
+        {"Token": f"Bearer {api_key}"},
+    ):
+        response = client.get(PROMPTS_PATH, params=LIST_PARAMS, headers=headers)
+        assert response.status_code == 200, response.text
+
+    assert _mint(client, api_key).status_code == 200
+    for header, value in (("Token", ""), ("Token", " "), ("Authorization", "Bearer"), ("X-API-KEY", "")):
+        response = client.get(PROMPTS_PATH, params=LIST_PARAMS, headers={header: value})
+        assert response.status_code == 401, response.text
+        assert response.json() == {"detail": "Invalid authentication token"}
+
+    # Upstream router deps (e.g. X-TLDW-Expected-User-ID) populate request.state from the cookie;
+    # an explicit invalid legacy Token must still be validated and rejected with 401.
+    response = client.get(
+        PROMPTS_PATH,
+        params=LIST_PARAMS,
+        headers={"Token": "invalid-legacy-key", "X-TLDW-Expected-User-ID": "1"},
+    )
+    assert response.status_code == 401, response.text
+    assert response.json() == {"detail": "Invalid authentication token"}
+
+
 def test_prompt_library_rejects_revoked_cookie(prompt_library_client):
     client, api_key = prompt_library_client
     assert _mint(client, api_key).status_code == 200  # nosec B101
@@ -108,7 +136,7 @@ async def test_prompt_library_headerless_canonical_failure_stays_fail_closed(mon
     monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_request_user", unavailable)
     request = Request({"type": "http", "headers": []})
     with pytest.raises(HTTPException) as rejected:
-        await prompts._resolve_prompts_auth_user(request, Token=None, x_api_key=None, Authorization=None)
+        await prompts._resolve_prompts_auth_user(request)
     assert rejected.value.status_code == 503  # nosec B101
 
 
@@ -123,12 +151,14 @@ async def test_prompt_library_headerless_owner_retains_claim_admin_gate(monkeypa
     monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_request_user", regular_owner)
     monkeypatch.setenv("PROMPTS_REQUIRE_ADMIN", str(require_admin).lower())
     request = Request({"type": "http", "headers": []})
+    owner = await prompts._resolve_prompts_auth_user(request)
+    assert owner is user
     if require_admin:
         with pytest.raises(HTTPException) as rejected:
-            await prompts.verify_prompts_user(request, Token=None, x_api_key=None, Authorization=None)
+            await prompts.verify_prompts_user(owner)
         assert rejected.value.status_code == 403  # nosec B101
     else:
-        assert await prompts.verify_prompts_user(request, Token=None, x_api_key=None, Authorization=None)  # nosec B101
+        assert await prompts.verify_prompts_user(owner)  # nosec B101
     with pytest.raises(HTTPException) as admin_rejected:
-        await prompts.verify_prompts_auth(request, Token=None, x_api_key=None, Authorization=None)
+        await prompts.verify_prompts_auth(owner)
     assert admin_rejected.value.status_code == 403  # nosec B101
