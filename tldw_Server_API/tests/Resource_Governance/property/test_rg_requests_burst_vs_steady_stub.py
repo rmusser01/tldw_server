@@ -1,9 +1,10 @@
-import os
 import pytest
-from hypothesis import given, strategies as st, settings, HealthCheck
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 pytestmark = pytest.mark.rate_limit
 
+from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
 from tldw_Server_API.app.core.Resource_Governance import RedisResourceGovernor, RGRequest
 
 
@@ -36,6 +37,9 @@ async def test_requests_burst_vs_steady_monotonic_retry_after_under_stub(monkeyp
     ft = FakeTime(0.0)
     ns = "rg_p_req_stub"
     rg = RedisResourceGovernor(policy_loader=_Loader(), time_source=ft, ns=ns)
+    # Force-stub smoothing alone still selects the memory fallback when a real
+    # Redis URL is configured. Exercise the sliding-window stub in every environment.
+    rg._client = InMemoryAsyncRedis()
     e = "user:req"
     pol = {"requests": {"units": 1}}
 
@@ -63,6 +67,7 @@ async def test_requests_burst_vs_steady_monotonic_retry_after_under_stub(monkeyp
     # Steady: rate spread at ~60/rpm seconds should not deny
     ft2 = FakeTime(0.0)
     rg2 = RedisResourceGovernor(policy_loader=_Loader(), time_source=ft2, ns=ns + "_steady")
+    rg2._client = InMemoryAsyncRedis()
     step = max(1, int(60 / max(1, rpm)))
     for _ in range(rpm):
         d, h = await rg2.reserve(RGRequest(entity=e, categories=pol, tags={"policy_id": "p"}))

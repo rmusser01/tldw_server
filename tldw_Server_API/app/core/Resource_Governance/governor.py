@@ -20,11 +20,12 @@ to the ResourceDailyLedger DAL through best-effort daily-cap helpers.
 import asyncio
 import contextlib
 import dataclasses
+import heapq
 import itertools
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, Generic, TypedDict, TypeVar
 
 from loguru import logger
 
@@ -58,7 +59,7 @@ TimeSource = Callable[[], float]
 _EVICT_IDLE_SEC = 600.0
 _EVICT_INTERVAL_SEC = 60.0
 _EVICT_BATCH = 5000
-# The idempotency-record purge scans every op; run it at most this often, not per call.
+# Replay reads validate their own deadline between batches of expired receipts.
 _OPS_PURGE_INTERVAL_SEC = 5.0
 
 
@@ -241,10 +242,44 @@ class _Bucket:
 # --- Concurrency leases ---
 
 
-@dataclass
-class _Lease:
-    lease_id: str
-    expires_at: float
+_BucketKey = tuple[str, str, str, str]
+_K = TypeVar("_K", str, tuple[_BucketKey, str])
+
+
+class _Deadlines(Generic[_K]):
+    """Index replaceable deadlines by time. Keys in one index are comparable."""
+
+    def __init__(self) -> None:
+        self._current: dict[_K, float] = {}
+        self._heap: list[tuple[float, _K]] = []
+
+    def schedule(self, key: _K, deadline: float) -> None:
+        self._current[key] = deadline
+        heapq.heappush(self._heap, (deadline, key))
+        self._compact()
+
+    def discard(self, key: _K) -> None:
+        self._current.pop(key, None)
+        self._compact()
+
+    def _compact(self) -> None:
+        # Bound stale entries left by early completions and frequent renewals.
+        if len(self._heap) > 2 * len(self._current) + 32:
+            self._heap = [(deadline, key) for key, deadline in self._current.items()]
+            heapq.heapify(self._heap)
+
+    def due(self, now: float, *, inclusive: bool = True) -> list[_K]:
+        expired: list[_K] = []
+        while self._heap:
+            deadline, key = self._heap[0]
+            if deadline > now or (not inclusive and deadline == now):
+                break
+            heapq.heappop(self._heap)
+            if self._current.get(key) == deadline:
+                del self._current[key]
+                expired.append(key)
+        self._compact()
+        return expired
 
 
 # --- Reservation handle ---
@@ -269,6 +304,7 @@ class _ReservationHandle:
     created_at: float
     expires_at: float
     daily_caps: dict[str, _DailyCapReservation] = field(default_factory=dict)
+    lease_keys: set[_BucketKey] = field(default_factory=set)
     state: str = "reserved"  # reserved|finalized
 
 
@@ -324,8 +360,10 @@ class MemoryResourceGovernor(ResourceGovernor):
 
         # Keyed by (policy_id, category, scope, entity_value)
         self._buckets: dict[tuple[str, str, str, str], _Bucket] = {}
-        # Concurrency: (policy_id, category, scope, entity_value) → {lease_id: _Lease}
-        self._leases: dict[tuple[str, str, str, str], dict[str, _Lease]] = {}
+        self._leases: dict[_BucketKey, set[str]] = {}
+        self._lease_deadlines = _Deadlines[tuple[_BucketKey, str]]()
+        self._handle_deadlines = _Deadlines[str]()
+        self._op_deadlines = _Deadlines[str]()
         # Handles and idempotency
         self._handles: dict[str, _ReservationHandle] = {}
         self._ops: dict[str, dict[str, Any]] = {}  # op_id → {type, handle_id}
@@ -394,7 +432,17 @@ class MemoryResourceGovernor(ResourceGovernor):
             if parameters is not None:
                 bucket.resize(*parameters, now)
 
-    def _get_bucket(self, policy_id: str, category: str, scope: str, entity_value: str, *, capacity: float, refill_per_sec: float) -> _Bucket:
+    def _get_bucket(
+        self,
+        policy_id: str,
+        category: str,
+        scope: str,
+        entity_value: str,
+        *,
+        capacity: float,
+        refill_per_sec: float,
+        persist: bool = True,
+    ) -> _Bucket:
         k = self._bucket_key(policy_id, category, scope, entity_value)
         b = self._buckets.get(k)
         now = self._time()
@@ -402,8 +450,11 @@ class MemoryResourceGovernor(ResourceGovernor):
             if self._published_policies is not None:
                 # A reservation can arrive here with a policy captured before daily-ledger I/O.
                 capacity, refill_per_sec = self._minute_bucket_limits(self._get_policy(policy_id), category)
-            b = _Bucket(capacity=capacity, refill_per_sec=refill_per_sec, tokens=capacity, last_refill=now, last_used=now)
-            self._buckets[k] = b
+            b = _Bucket(
+                capacity=capacity, refill_per_sec=refill_per_sec, tokens=capacity, last_refill=now, last_used=now
+            )
+            if persist:
+                self._buckets[k] = b
         elif self._published_policies is None:
             # Lookup-only loaders have no publication event; observe their changes on access.
             b.resize(capacity, refill_per_sec, now)
@@ -421,36 +472,42 @@ class MemoryResourceGovernor(ResourceGovernor):
             b = self._buckets.pop(k)
             if not (now - b.last_used >= _EVICT_IDLE_SEC and b.available(now) >= b.capacity):
                 self._buckets[k] = b
-        for k in list(itertools.islice(self._leases, max(_EVICT_BATCH, len(self._leases) // 10))):
-            m = self._leases.pop(k)
-            if m:
-                self._leases[k] = m
 
     # --- Leases ---
-    def _get_lease_map(self, policy_id: str, category: str, scope: str, entity_value: str) -> dict[str, _Lease]:
-        k = self._bucket_key(policy_id, category, scope, entity_value)
-        m = self._leases.get(k)
-        if m is None:
-            m = {}
-            self._leases[k] = m
-        return m
+    def _remove_lease(self, key: _BucketKey, lid: str) -> None:
+        leases = self._leases.get(key)
+        if leases is not None:
+            leases.discard(lid)
+            if not leases:
+                del self._leases[key]
 
-    def _purge_expired_leases(self, m: dict[str, _Lease], now: float) -> None:
-        expired = [lid for lid, l in m.items() if l.expires_at <= now]
-        for lid in expired:
-            del m[lid]
+    def _purge_expired_leases(self, now: float) -> None:
+        for key, lid in self._lease_deadlines.due(now):
+            self._remove_lease(key, lid)
 
-    def _purge_expired_handles(self, now: float) -> None:
-        expired = [hid for hid, h in self._handles.items() if h.expires_at <= now]
-        for hid in expired:
-            with contextlib.suppress(KeyError):
-                del self._handles[hid]
+    def _purge_expired(self, now: float) -> None:
+        for hid in self._handle_deadlines.due(now):
+            self._handles.pop(hid, None)
+        self._purge_expired_leases(now)
+        self._purge_expired_ops(now)
+        self._maybe_evict_idle(now)
+
+    def _remember_op(self, key: str, record: dict[str, Any]) -> None:
+        self._ops[key] = record
+        self._op_deadlines.schedule(key, record["created_at"] + self._op_ttl)
+
+    def owns_handle(self, handle_id: str | None) -> bool:
+        """Does this worker still hold the fallback reservation?"""
+        return handle_id is not None and handle_id in self._handles
 
     def _live_op(self, key: str | None, now: float) -> dict[str, Any] | None:
         """Return the idempotency record for ``key``; an expired one is dropped, never replayed."""
-        rec = self._ops.get(key) if key else None
+        if not key:
+            return None
+        rec = self._ops.get(key)
         if rec is not None and now - float(rec.get("created_at", now)) > self._op_ttl:
             del self._ops[key]
+            self._op_deadlines.discard(key)
             return None
         return rec
 
@@ -458,20 +515,8 @@ class MemoryResourceGovernor(ResourceGovernor):
         if now - self._last_ops_purge < _OPS_PURGE_INTERVAL_SEC:
             return
         self._last_ops_purge = now
-        ttl = self._op_ttl
-        expired: list[str] = []
-        for op_id, rec in self._ops.items():
-            try:
-                created_at = rec.get("created_at")
-                if created_at is None:
-                    continue
-                if (now - float(created_at)) > float(ttl):
-                    expired.append(op_id)
-            except (OverflowError, TypeError, ValueError):
-                continue
-        for op_id in expired:
-            with contextlib.suppress(KeyError):
-                del self._ops[op_id]
+        for key in self._op_deadlines.due(now, inclusive=False):
+            self._ops.pop(key, None)
 
     # --- Core evaluation ---
     def _category_limits(self, policy: dict[str, Any], category: str) -> dict[str, Any]:
@@ -513,7 +558,10 @@ class MemoryResourceGovernor(ResourceGovernor):
         remainings = []
         retry_after_candidates = []
         for sc, ev in scope_keys:
-            b = self._get_bucket(policy_id, category, sc, ev, capacity=capacity, refill_per_sec=refill_per_sec)
+            # A new bucket starts full. Only publish it when the admission succeeds.
+            b = self._get_bucket(
+                policy_id, category, sc, ev, capacity=capacity, refill_per_sec=refill_per_sec, persist=False
+            )
             avail = b.available(now)
             remaining = max(0, int(avail))
             remainings.append(remaining)
@@ -551,10 +599,9 @@ class MemoryResourceGovernor(ResourceGovernor):
 
         remainings = []
         retry_after_candidates = []
+        self._purge_expired_leases(now)
         for sc, ev in scope_keys:
-            m = self._get_lease_map(policy_id, category, sc, ev)
-            self._purge_expired_leases(m, now)
-            active = len(m)
+            active = len(self._leases.get(self._bucket_key(policy_id, category, sc, ev), ()))
             remaining = max(0, limit - active)
             remainings.append(remaining)
             retry_after_candidates.append(ttl_sec if remaining <= 0 else 0)
@@ -583,6 +630,7 @@ class MemoryResourceGovernor(ResourceGovernor):
     # --- Public API ---
     async def check(self, req: RGRequest) -> RGDecision:
         now = self._time()
+        self._purge_expired(now)
         policy_id = req.tags.get("policy_id") or "default"
         pol = self._get_policy(policy_id)
         daily_req = req  # Daily quotas charge original units; relief applies only to minute windows.
@@ -687,13 +735,13 @@ class MemoryResourceGovernor(ResourceGovernor):
                     check_replay(previous["fingerprint"], fingerprint)
                     return previous["decision"], previous["handle_id"]
                 decision, handle_id = await self._reserve_once(req, op_id)
-                self._ops[reserve_key] = {
+                self._remember_op(reserve_key, {
                     "type": "reserve",
                     "fingerprint": fingerprint,
                     "decision": decision,
                     "handle_id": handle_id,
                     "created_at": self._time(),
-                }
+                })
                 return decision, handle_id
         finally:
             # Count queued callers too, so a cancelled waiter cannot replace an
@@ -705,9 +753,7 @@ class MemoryResourceGovernor(ResourceGovernor):
     async def _reserve_once(self, req: RGRequest, op_id: str | None) -> tuple[RGDecision, str | None]:
         """Admit with any operation lock already held by the caller."""
         now_purge = self._time()
-        self._purge_expired_handles(now_purge)
-        self._purge_expired_ops(now_purge)
-        self._maybe_evict_idle(now_purge)
+        self._purge_expired(now_purge)
         daily_req = req
         dec = await self.check(req)
         if not dec.allowed:
@@ -772,8 +818,9 @@ class MemoryResourceGovernor(ResourceGovernor):
             if units <= 0:
                 continue
             if category in bounded_rates:
+                capacity, rate = self._minute_bucket_limits(pol, category)
                 for sc, ev in dict.fromkeys(scope_pairs(pol, entity_scope, entity_value)):
-                    bucket = self._buckets[self._bucket_key(policy_id, category, sc, ev)]
+                    bucket = self._get_bucket(policy_id, category, sc, ev, capacity=capacity, refill_per_sec=rate)
                     bucket.consume(units, now)
 
             elif category in ("streams", "jobs"):
@@ -782,10 +829,14 @@ class MemoryResourceGovernor(ResourceGovernor):
                 for sc, ev in lease_scopes:
                     if limit <= 0:
                         continue
-                    m = self._get_lease_map(policy_id, category, sc, ev)
+                    key = self._bucket_key(policy_id, category, sc, ev)
+                    h.lease_keys.add(key)
+                    m = self._leases.setdefault(key, set())
                     for i in range(units):
-                        lid = f"{handle_id}:{sc}:{ev}:{i}"
-                        m[lid] = _Lease(lease_id=lid, expires_at=now + ttl_sec)
+                        lid = f"{handle_id}:{i}"
+                        m.add(lid)
+                        self._lease_deadlines.schedule((key, lid), now + ttl_sec)
+                    h.expires_at = max(h.expires_at, now + ttl_sec)
                     # Gauge update (best-effort)
                     if get_metrics_registry:
                         get_metrics_registry().set_gauge(
@@ -795,12 +846,12 @@ class MemoryResourceGovernor(ResourceGovernor):
                         )
 
         self._handles[handle_id] = h
+        self._handle_deadlines.schedule(handle_id, h.expires_at)
         return dec, handle_id
 
     async def commit(self, handle_id: str, actuals: dict[str, int] | None = None, op_id: str | None = None) -> None:
         now_purge = self._time()
-        self._purge_expired_handles(now_purge)
-        self._purge_expired_ops(now_purge)
+        self._purge_expired(now_purge)
         # Idempotent per op_id
         commit_key = callback_key("commit", handle_id, op_id) if op_id else None
         rec = self._live_op(commit_key, now_purge)
@@ -859,27 +910,25 @@ class MemoryResourceGovernor(ResourceGovernor):
                             pass
                 # concurrency: nothing to refund here
 
-        # Release any concurrency leases
-        for category in list(h.categories.keys()):
-            if category in ("streams", "jobs"):
-                for sc, ev in scope_pairs(pol, entity_scope, entity_value):
-                    m = self._get_lease_map(h.policy_id, category, sc, ev)
-                    self._purge_expired_leases(m, now)
-                    # Remove leases for this handle
-                    to_del = [lid for lid in list(m.keys()) if lid.startswith(f"{handle_id}:")]
-                    for lid in to_del:
-                        del m[lid]
-                    if get_metrics_registry:
-                        get_metrics_registry().set_gauge(
-                            "rg_concurrency_active",
-                            float(len(m)),
-                            {"category": category, "scope": sc, "policy_id": h.policy_id},
-                        )
+        # Use the original charge scopes, including request-specific limits.
+        for key in h.lease_keys:
+            policy_id, category, scope, _ = key
+            for i in range(h.categories[category]):
+                lid = f"{handle_id}:{i}"
+                self._lease_deadlines.discard((key, lid))
+                self._remove_lease(key, lid)
+            if get_metrics_registry:
+                get_metrics_registry().set_gauge(
+                    "rg_concurrency_active",
+                    float(len(self._leases.get(key, ()))),
+                    {"category": category, "scope": scope, "policy_id": policy_id},
+                )
 
         h.state = "finalized"
         self._handles.pop(handle_id, None)
+        self._handle_deadlines.discard(handle_id)
         if commit_key:
-            self._ops[commit_key] = {"type": "commit", "handle_id": handle_id, "created_at": now}
+            self._remember_op(commit_key, {"type": "commit", "handle_id": handle_id, "created_at": now})
 
         # Finalize in memory before the first ledger await: duplicate callbacks
         # must not refund buckets again while durable settlement is in flight.
@@ -895,8 +944,7 @@ class MemoryResourceGovernor(ResourceGovernor):
 
     async def refund(self, handle_id: str, deltas: dict[str, int] | None = None, op_id: str | None = None) -> None:
         now_purge = self._time()
-        self._purge_expired_handles(now_purge)
-        self._purge_expired_ops(now_purge)
+        self._purge_expired(now_purge)
         # Idempotent per op_id
         refund_key = callback_key("refund", handle_id, op_id) if op_id else None
         rec = self._live_op(refund_key, now_purge)
@@ -950,24 +998,21 @@ class MemoryResourceGovernor(ResourceGovernor):
                         pass
 
         if refund_key:
-            self._ops[refund_key] = {"type": "refund", "handle_id": handle_id, "created_at": now}
+            self._remember_op(refund_key, {"type": "refund", "handle_id": handle_id, "created_at": now})
 
     async def renew(self, handle_id: str, ttl_s: int) -> None:
+        now = self._time()
+        self._purge_expired(now)
         h = self._handles.get(handle_id)
         if not h:
             return
-        now = self._time()
         h.expires_at = now + max(1, int(ttl_s))
-        entity_scope, entity_value = self._parse_entity(h.entity)
-        pol = self._get_policy(h.policy_id)
-        for category in list(h.categories.keys()):
-            if category in ("streams", "jobs"):
-                for sc, ev in scope_pairs(pol, entity_scope, entity_value):
-                    m = self._get_lease_map(h.policy_id, category, sc, ev)
-                    # Renew leases for this handle
-                    for lid, lease in list(m.items()):
-                        if lid.startswith(f"{handle_id}:"):
-                            lease.expires_at = now + max(1, int(ttl_s))
+        self._handle_deadlines.schedule(handle_id, h.expires_at)
+        for key in h.lease_keys:
+            for i in range(h.categories[key[1]]):
+                lid = f"{handle_id}:{i}"
+                if lid in self._leases.get(key, ()):
+                    self._lease_deadlines.schedule((key, lid), h.expires_at)
 
     async def release(self, handle_id: str) -> None:
         """Release all reserved categories explicitly, including daily charges."""
@@ -1013,7 +1058,9 @@ class MemoryResourceGovernor(ResourceGovernor):
                     capacity = per_min * max(1.0, burst)
                 remainings = []
                 for sc, ev in scope_pairs(pol, entity_scope, entity_value):
-                    b = self._get_bucket(policy_id, category, sc, ev, capacity=capacity, refill_per_sec=refill_per_sec)
+                    b = self._get_bucket(
+                        policy_id, category, sc, ev, capacity=capacity, refill_per_sec=refill_per_sec, persist=False
+                    )
                     remainings.append(int(b.available(now)))
                 out[category] = {"remaining": (min(remainings) if remainings else None), "reset": 0}
             else:
