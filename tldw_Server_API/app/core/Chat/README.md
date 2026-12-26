@@ -142,6 +142,12 @@ The client receives all indexed choices. Only choice zero supplies the saved ass
 
 ---
 
+## Reply topic monitoring
+
+Topic watchlists run independently of the output moderation switch. For nonstreaming replies, each nonempty choice goes to topic monitoring after self-monitoring and before any moderation redaction. Plain replies use their fallback text. Checking whether to save provider reasoning does not trigger a reply alert. Streaming checks retain the stream ID and chunk sequence.
+
+---
+
 ## Persistence & Document Generation
 - `chat_helpers.get_or_create_conversation` stores transcript metadata in `ChaChaNotes_DB`.
 - `chat_service.save_conversation_message` (see file) persists message payloads, with placeholder resolution and per-message metadata.
