@@ -129,7 +129,7 @@ class StubDB:
         return self.get_connection().execute(sql, params)
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, preserve_existing=False):
         """Record the commit/rollback boundary used by service-owned writes."""
         conn = self.get_connection()
         self._state.tx_depth += 1

@@ -30,18 +30,15 @@ import re
 import sqlite3
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
+from functools import cached_property
 from itertools import batched
+from math import ceil
 from typing import Any, Optional, Union
 
 import regex as _regex
 from loguru import logger
-
-try:
-    from tldw_Server_API.app.core.Utils.tokenizer import count_tokens as _count_tokens
-except ImportError:
-    from tldw_Server_API.app.core.utils.tokenizer import count_tokens as _count_tokens
 
 # Local imports
 # Import shared constants and helpers
@@ -62,12 +59,15 @@ from tldw_Server_API.app.core.Character_Chat.regex_safety import (
     validate_regex_safety as _validate_regex_safety,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConstraintViolationError
+from tldw_Server_API.app.core.DB_Management.chacha import world_book_reads
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.Utils.tokenizer import character_token_divisor
+from tldw_Server_API.app.core.Utils.tokenizer import count_tokens as _count_tokens
 
 _WORLD_BOOK_BATCH_SIZE = 200
 _ENTRY_INSERT = """
@@ -296,8 +296,10 @@ class WorldBookEntry:
         self.created_at = created_at
         self.last_modified = last_modified
 
-        # Compile patterns for efficient matching
-        self._patterns = self._compile_patterns()
+    @cached_property
+    def _patterns(self) -> list[tuple[Any, str]]:
+        """Compile on first match, leaving metadata reads and disabled entries alone."""
+        return self._compile_patterns()
 
     def _compile_patterns(self) -> list[tuple[Any, str]]:
         """
@@ -1020,23 +1022,22 @@ class WorldBookService:
             ):
                 raise CharactersRAGDBError("World Book cascading links require owner migration")
 
-    def _init_tables(self):
-        """Initialize world book tables in the user's database if they don't exist."""
+    def _init_tables(self) -> None:
+        """Skip schema writes on ready databases and recheck under the backend's writer lock."""
         backend_type = getattr(self.db, "backend_type", BackendType.SQLITE)
         try:
-            with self.db.transaction() as conn:
+            # SQLite transactions start BEGIN IMMEDIATE. Keep established readers out of the writer queue.
+            if backend_type == BackendType.SQLITE and world_book_reads.sqlite_schema_ready(self.db.get_connection()):
+                return
+            with self.db.transaction(preserve_existing=True) as conn, ExitStack() as migration:
                 if backend_type == BackendType.POSTGRESQL:
-                    authority = conn.execute(
-                        "SELECT CASE WHEN to_regclass('public.world_books') IS NULL "
-                        "THEN has_schema_privilege(current_user,'public','CREATE') "
-                        "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
-                        "WHERE oid=to_regclass('public.world_books')),'USAGE') END AS can_migrate"
-                    ).fetchone()
-                    if not authority or type(authority.get("can_migrate")) is not bool:
-                        raise CharactersRAGDBError("World Book schema authority is unavailable")
-                    if not authority["can_migrate"]:
-                        self._validate_postgres_runtime_schema(conn)
+                    if world_book_reads.postgres_schema_ready(conn, self._validate_postgres_runtime_schema):
                         return
+                elif world_book_reads.sqlite_schema_ready(conn):
+                    return
+                # Partial DDL must roll back even if an outer caller handles the exception and commits.
+                migration.enter_context(_batch_savepoint(conn))
+                if backend_type == BackendType.POSTGRESQL:
                     conn.execute("""
                         CREATE TABLE IF NOT EXISTS world_books (
                             id SERIAL PRIMARY KEY,
@@ -2663,6 +2664,39 @@ class WorldBookService:
             self._entry_cache_stamps = BoundedDict(MAX_ENTRY_CACHE_SIZE)
             self._book_cache = BoundedDict(MAX_BOOK_CACHE_SIZE)
             self._book_cache_stamps = BoundedDict(MAX_BOOK_CACHE_SIZE)
+
+    def get_entry_statistics(self, world_book_id: int) -> dict[str, int | float]:
+        """Count entries in one pass, preserving the token estimate of space-joined content."""
+        total = enabled = regex = case_sensitive = keywords = priority = length = tokens = 0
+        divisor = character_token_divisor()
+        with world_book_reads.statistics_cursor(self.db, world_book_id) as cursor:
+            while rows := cursor.fetchmany(64):
+                for row in rows:
+                    total += 1
+                    enabled += _coerce_metadata_bool(row["enabled"], default=True)
+                    regex += _coerce_metadata_bool(row["regex_match"])
+                    case_sensitive += _coerce_metadata_bool(row["case_sensitive"])
+                    keywords += len(safe_parse_json_list(row["keywords"], "keywords"))
+                    priority += int(row["priority"])
+                    content = row["content"]
+                    length += len(content)
+                    if divisor is None:
+                        # A space separator prevents tokens from spanning entries.
+                        tokens += len(content.split())
+        if divisor is not None and total:
+            # Include every separator, including those next to empty content, then round once.
+            tokens = ceil((length + total - 1) / divisor)
+        return {
+            "total_entries": total,
+            "enabled_entries": enabled,
+            "disabled_entries": total - enabled,
+            "total_keywords": keywords,
+            "regex_entries": regex,
+            "case_sensitive_entries": case_sensitive,
+            "average_priority": priority / total if total else 0.0,
+            "total_content_length": length,
+            "estimated_tokens": tokens,
+        }
 
     def get_statistics(self, world_book_id: Optional[int] = None) -> dict[str, Any]:
         """
