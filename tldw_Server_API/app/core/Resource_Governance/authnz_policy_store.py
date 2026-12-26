@@ -9,8 +9,19 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 
-_STORE_NONCRITICAL_EXCEPTIONS = (
+try:
+    import asyncpg
+except ImportError:  # pragma: no cover - optional Postgres driver
+    asyncpg = None  # type: ignore[assignment]
+
+_PG_STORE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    (asyncpg.PostgresError, asyncpg.InterfaceError) if asyncpg is not None else ()
+)
+
+_STORE_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    AuthNZDatabaseError,
     ConnectionError,
     OSError,
     RuntimeError,
@@ -18,6 +29,7 @@ _STORE_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     TypeError,
     ValueError,
+    *_PG_STORE_EXCEPTIONS,
 )
 _ROW_PARSE_EXCEPTIONS = (
     AttributeError,
@@ -34,7 +46,7 @@ class AuthNZPolicyStore:
     Read-only PolicyStore backed by the AuthNZ database.
 
     Expects a table `rg_policies(id TEXT PRIMARY KEY, payload JSON/JSONB or TEXT, version INT, updated_at TIMESTAMP)`
-    as documented in the PRD. If the table is missing, returns an empty policy set.
+    as documented in the PRD. A failed fetch must not replace an active snapshot with an empty policy set.
     """
 
     def __init__(self, pool: DatabasePool | None = None):
@@ -49,19 +61,11 @@ class AuthNZPolicyStore:
     async def get_latest_policy(self) -> tuple[int, dict[str, Any], dict[str, Any], float] | tuple[int, dict[str, Any], dict[str, Any], dict[str, Any], float]:
         try:
             pool = self._pool or await get_db_pool()
-        except _STORE_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning("AuthNZPolicyStore: failed to get DB pool: {}", e)
-            # Fallback to empty snapshot with current time
-            return 1, {}, {}, time.time()
-
-        try:
             rows = await pool.fetchall(
                 "SELECT id, payload, version, updated_at FROM rg_policies ORDER BY updated_at DESC"
             )
-        except _STORE_NONCRITICAL_EXCEPTIONS as e:
-            # Table may not exist yet; return empty
-            logger.debug("AuthNZPolicyStore: rg_policies fetch failed (likely missing table): {}", e)
-            return 1, {}, {}, time.time()
+        except _STORE_NONCRITICAL_EXCEPTIONS as exc:
+            raise RuntimeError("Policy store unavailable") from exc
 
         policies: dict[str, Any] = {}
         tenant: dict[str, Any] = {}

@@ -98,6 +98,13 @@ curl -X PUT \
   http://127.0.0.1:8000/api/v1/resource-governor/policy/embeddings.default
 ```
 
+A successful PUT or DELETE reports the result of refreshing the current worker in `refresh`.
+`active` means this worker loaded the DB snapshot. `inactive` means it uses file policies.
+`pending` means the write succeeded but the worker could not refresh its policies. The last
+working policy stays active. GET `/api/v1/resource-governor/policy` retries the refresh and
+reports the enforced store and version, including `refresh: pending` if the retry fails.
+Other workers refresh independently through polling.
+
 Verify snapshot and list:
 ```
 curl -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8000/api/v1/resource-governor/policy?include=ids
