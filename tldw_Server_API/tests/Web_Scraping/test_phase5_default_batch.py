@@ -115,6 +115,107 @@ def browser_outbound(batch, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_direct_scrape_reports_extraction_admission_failure(batch, monkeypatch):
+    """Surface a full or stopped pool as a stable per-page error."""
+    from tldw_Server_API.app.core.Web_Scraping.orchestration.article_models import ArticleFailure
+
+    async def saturated(*args, **kwargs):
+        raise ArticleFailure("extraction_error", "capacity")
+
+    monkeypatch.setattr(enhanced, "run_extraction_in_thread", saturated)
+    try:
+        url = BASE + "busy"
+        result = await batch.scraper.scrape_article(url, method="trafilatura")
+        assert result["url"] == url
+        assert result["extraction_successful"] is False
+        assert result["error"] == "extraction_error"
+        assert len(batch.calls) == 1
+    finally:
+        await batch.scraper.stop()
+
+
+@pytest.mark.asyncio
+async def test_multiline_service_defers_input_until_admission(batch):
+    """Keep URLs lazy and align titles with nonempty inputs through the real producer."""
+    from tldw_Server_API.app.services.enhanced_web_scraping_service import WebScrapingService
+
+    class Lines(str):
+        def split(self, *args, **kwargs):
+            pytest.fail("the service expanded the entire request")
+
+    service = WebScrapingService()
+    service.scraper = batch.scraper
+    batch.limits(page_attempts=2)
+    urls = Lines(f"  {BASE}one  \n \n{BASE}two\n" + f"{BASE}extra\n" * 10000)
+    try:
+        response = await service._scrape_individual_urls(
+            url_input=urls,
+            custom_titles=Lines("\nSecond\nUnused"),
+            summarize=False,
+            custom_prompt=None,
+            api_name=None,
+            api_key=None,
+            keywords="",
+            system_prompt=None,
+            temperature=0.0,
+            custom_cookies=None,
+            priority=enhanced.JobPriority.HIGH,
+            user_agent=None,
+            custom_headers=None,
+        )
+        assert [url for url, _ in batch.calls] == [BASE + "one", BASE + "two"]
+        assert response["articles"][1]["title"] == "Second"
+        assert response["crawl_outcome"]["stop_reason"] == "budget_exhausted"
+    finally:
+        await batch.scraper.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", ["default", "best_first"])
+@pytest.mark.parametrize("backend", ["httpx", "playwright"])
+@pytest.mark.parametrize("document", ["linked", "plain", "linkless"])
+async def test_crawl_discovers_only_the_acquired_document(
+    batch, browser_outbound, monkeypatch, strategy, backend, document
+):
+    """Neither rendered links nor linkless text should trigger a second fetch."""
+    from tldw_Server_API.app.core.Web_Scraping.orchestration.article_browser import GuardedArticleBrowser
+
+    seed, child = BASE + "seed", BASE + "child"
+
+    def page(url):
+        if document == "plain":
+            return PARAGRAPH * 12
+        link = '<a href="child">Child</a>' if url == seed and document == "linked" else ""
+        return HTML.replace("Researchers", "Writers" if url == child else "Researchers").replace(
+            "</article>", link + "</article>"
+        )
+
+    async def render(self, url, profile, limits):
+        browser_outbound.append(url)
+        return page(url)
+
+    def sent(url, options):
+        batch.body = page(url)
+
+    monkeypatch.setattr(GuardedArticleBrowser, "acquire", render)
+    batch.before_send = sent
+    batch.scraper.config["web_scraper_default_backend"] = backend
+    try:
+        results = await batch.scraper.recursive_scrape(
+            seed, max_pages=4, max_depth=2, crawl_strategy=strategy, allow_llm_extraction=False
+        )
+        expected = [seed, child] if document == "linked" else [seed]
+        assert [url for url, _ in batch.calls] == (expected if backend == "httpx" else [])
+        assert browser_outbound == (expected if backend == "playwright" else [])
+        if document == "linked":
+            assert [row["url"] for row in results] == expected
+            assert results[1]["metadata"]["depth"] == 1
+        assert all("_discovered_links" not in row for row in results)
+    finally:
+        await batch.scraper.stop()
+
+
+@pytest.mark.asyncio
 async def test_default_batch_stops_at_real_parent_network_limit(batch):
     batch.limits(network_requests=1)
     try:
@@ -591,5 +692,69 @@ async def test_default_batch_charges_one_page_per_actual_attempt_and_keeps_input
         snapshot = batch.contexts[0].snapshot()
         assert snapshot.page_attempts == snapshot.network_requests == len(batch.calls) == 2
         assert snapshot.transfer_bytes > 0
+    finally:
+        await batch.scraper.stop()
+
+
+@pytest.mark.asyncio
+async def test_public_web_scraping_service_does_not_eagerly_split_urls(monkeypatch):
+    """Public process_web_scraping_task must determine priority lazily without .split()."""
+    from tldw_Server_API.app.services import web_scraping_service
+
+    class Lines(str):
+        def split(self, *args, **kwargs):
+            pytest.fail("web_scraping_service eagerly expanded url_input")
+
+    captured: dict[str, object] = {}
+
+    class _StubService:
+        async def process_web_scraping_task(self, **kwargs):
+            captured.update(kwargs)
+            return {"status": "ok"}
+
+    monkeypatch.setattr(web_scraping_service, "get_web_scraping_service", lambda: _StubService())
+    urls = Lines("".join(f"{BASE}p{i}\n" for i in range(15)))
+    await web_scraping_service.process_web_scraping_task(
+        scrape_method="Individual URLs",
+        url_input=urls,
+        url_level=1,
+        max_pages=10,
+        max_depth=1,
+        summarize_checkbox=False,
+        custom_prompt=None,
+        api_name=None,
+        api_key=None,
+        keywords="",
+        custom_titles=None,
+        system_prompt=None,
+        temperature=0.0,
+        custom_cookies=None,
+        mode="ephemeral",
+    )
+    assert captured["priority"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_beautifulsoup_fallback_runs_off_event_loop_thread(batch, monkeypatch):
+    """When pipeline extraction returns extraction_successful=False, BS4 fallback runs off-loop."""
+    import threading
+
+    loop_thread = threading.get_ident()
+    bs_threads: list[int] = []
+    orig_bs = batch.scraper._extract_beautifulsoup_html
+
+    def fail_pipeline(*args, **kwargs):
+        return {"extraction_successful": False, "content": "", "extraction_trace": []}
+
+    def record_bs(html, url, pipeline_trace=None):
+        bs_threads.append(threading.get_ident())
+        return orig_bs(html, url, pipeline_trace)
+
+    monkeypatch.setattr(batch.scraper, "_extract_from_html_with_pipeline", fail_pipeline)
+    monkeypatch.setattr(batch.scraper, "_extract_beautifulsoup_html", record_bs)
+    try:
+        report = await batch.scraper._batch_report([BASE + "one"], method="beautifulsoup")
+        assert report.articles[0]["extraction_successful"]
+        assert bs_threads and all(tid != loop_thread for tid in bs_threads)
     finally:
         await batch.scraper.stop()

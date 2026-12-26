@@ -10,7 +10,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import datetime
@@ -305,6 +305,15 @@ def _as_float(v: Any, d: float) -> float:
         return float(v)
     except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
         return d
+
+
+def _input_lines(value: str) -> Iterator[str]:
+    """Yield newline-delimited fields lazily, preserving empty title slots."""
+    start = 0
+    while (end := value.find("\n", start)) != -1:
+        yield value[start:end]
+        start = end + 1
+    yield value[start:]
 
 
 class WebScrapingService:
@@ -725,18 +734,14 @@ class WebScrapingService:
         recursive_summarization: bool = False,
     ) -> dict[str, Any]:
         """Scrape individual URLs with enhanced features"""
-        # Parse URLs and titles
-        urls = [url.strip() for url in url_input.split("\n") if url.strip()]
-        titles = custom_titles.split("\n") if custom_titles else []
+        # The bounded producer pulls only the next window and one lookahead.
+        urls = (url for line in _input_lines(url_input) if (url := line.strip()))
 
         # Check if scraper is available
         if self.scraper is None:
             logger.warning("Enhanced scraper not available, falling back to basic scraping")
             # Return empty results or raise to trigger fallback
             raise RuntimeError("Enhanced scraper not initialized - Playwright may not be available")
-
-        logger.info(f"Starting to scrape {len(urls)} URLs with enhanced scraper")
-        logger.debug("URLs to scrape: {}", [redact_url_for_log(url) for url in urls])
 
         # Scrape with enhanced scraper
         report = await self.scraper._batch_report(
@@ -772,10 +777,10 @@ class WebScrapingService:
                 f"has_error={bool(result.get('error'))}"
             )
 
-        # Apply custom titles if provided
-        for i, result in enumerate(results):
-            if i < len(titles) and titles[i]:
-                result["title"] = titles[i]
+        if custom_titles:
+            for result, title in zip(results, _input_lines(custom_titles), strict=False):
+                if title:
+                    result["title"] = title
 
         return {
             "method": "Individual URLs",

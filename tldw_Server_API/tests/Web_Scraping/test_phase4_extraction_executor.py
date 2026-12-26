@@ -1010,3 +1010,35 @@ def test_generation_contract_uses_thread_neutral_capacity() -> None:
         generation.permits.release()
     finally:
         generation.executor.shutdown(wait=True, cancel_futures=False)
+
+
+@pytest.mark.asyncio
+async def test_legacy_extraction_uses_the_same_physical_slot(
+    managers: list[ExtractionExecutorManager], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled legacy caller cannot free capacity still held by its extractor."""
+    from tldw_Server_API.app.core.Web_Scraping.extraction_async import run_extraction_in_thread
+    from tldw_Server_API.app.core.Web_Scraping.orchestration import executor
+
+    manager = _own(managers, _manager())
+    monkeypatch.setattr(executor, "DEFAULT_EXTRACTION_EXECUTOR", manager)
+    started, release = threading.Event(), threading.Event()
+
+    def blocked() -> None:
+        started.set()
+        release.wait(5)
+
+    running = asyncio.create_task(run_extraction_in_thread(blocked))
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(running, 1)
+        generation = manager.current_generation
+        assert generation is not None
+        assert len(generation.outstanding) == 1
+        assert not generation.permits.acquire(blocking=False)
+    finally:
+        release.set()
+        await asyncio.gather(running, return_exceptions=True)
+    assert await asyncio.wait_for(manager.run(lambda: "released"), 1) == "released"
