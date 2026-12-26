@@ -60,11 +60,23 @@ def _replace_options(dsn: str, options: str | None) -> str:
     return urlunparse(p._replace(query=new_query))
 
 
+def _strip_password_from_netloc(netloc: str) -> str:
+    userinfo, sep, hostport = netloc.rpartition("@")
+    if not sep:
+        return netloc
+    username, _, _ = userinfo.partition(":")
+    return f"{username}@{hostport}" if username else hostport
+
+
 def _dsn_signature(dsn: str, fallbacks: tuple[str | None, ...]) -> bytes:
-    """Distinguish connection targets and fallback policies, ignoring query order."""
+    """Distinguish connection targets and fallback policies, ignoring query order and passwords."""
     parts = urlparse(dsn)
-    query = sorted(parse_qsl(parts.query, keep_blank_values=True))
-    canonical = urlunparse(parts._replace(query=urlencode(query)))
+    query = sorted(
+        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() != "password"
+    )
+    canonical = urlunparse(
+        parts._replace(netloc=_strip_password_from_netloc(parts.netloc), query=urlencode(query))
+    )
     return hashlib.sha256(repr((canonical, fallbacks)).encode()).digest()
 
 
@@ -92,6 +104,8 @@ def negotiate_pg_dsn(
     if not dsn or not dsn.strip().lower().startswith("postgres"):
         return dsn
 
+    has_explicit_options = "options" in dict(parse_qsl(urlparse(dsn).query, keep_blank_values=True))
+
     base = normalize_pg_dsn(
         dsn,
         connect_timeout_s=connect_timeout_s,
@@ -100,8 +114,11 @@ def negotiate_pg_dsn(
         idle_in_xact_timeout_ms=idle_in_xact_timeout_ms,
     )
 
-    statement = f"-c statement_timeout={int(max(1, statement_timeout_ms))}"
-    fallbacks = (f"{statement} -c lock_timeout={int(max(1, lock_timeout_ms))}", statement, None)
+    if has_explicit_options:
+        fallbacks: tuple[str | None, ...] = ()
+    else:
+        statement = f"-c statement_timeout={int(max(1, statement_timeout_ms))}"
+        fallbacks = (f"{statement} -c lock_timeout={int(max(1, lock_timeout_ms))}", statement, None)
     sig = _dsn_signature(base, fallbacks)
     with _OPTIONS_CACHE_LOCK:
         cached = _NEGOTIATED_OPTIONS_CACHE.get(sig)
