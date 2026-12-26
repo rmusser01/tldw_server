@@ -108,6 +108,7 @@ class IdentityProviderMappingPreviewRequest(BaseModel):
 class IdentityProviderMappingResult(BaseModel):
     subject: str | None = None
     email: str | None = None
+    email_verified: bool | None = None
     username: str | None = None
     groups: list[str] = Field(default_factory=list)
     derived_roles: list[str] = Field(default_factory=list)
@@ -174,6 +175,7 @@ class IdentityProviderDryRunResponse(BaseModel):
         "deny_missing_subject",
         "deny_missing_email_for_jit_create",
         "deny_email_collision",
+        "deny_unverified_email",
         "deny_inactive_user",
         "deny_unlinked_user",
     ]

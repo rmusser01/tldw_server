@@ -436,7 +436,7 @@ Auth Endpoints (summary):
 - `POST /api/v1/auth/reset-password` – Reset password with token (multi-user) — `tldw_Server_API.app.api.v1.endpoints.auth.reset_password`
 - `GET /api/v1/auth/verify-email` – Verify email (multi-user) — `tldw_Server_API.app.api.v1.endpoints.auth.verify_email`
 - `POST /api/v1/auth/resend-verification` – Resend verification email (multi-user) — `tldw_Server_API.app.api.v1.endpoints.auth.resend_verification`
-- `POST /api/v1/auth/mfa/setup` | `POST /mfa/verify` | `POST /mfa/disable` – MFA endpoints; MFA is available only in multi-user deployments with PostgreSQL — see `setup_mfa`, `verify_mfa_setup`, and `disable_mfa` in `tldw_Server_API.app.api.v1.endpoints.auth`
+- `POST /api/v1/auth/mfa/setup` | `POST /mfa/verify` | `POST /mfa/disable` – MFA endpoints; MFA needs multi-user mode, and Redis outside tests, for its challenge and setup storage; it works on SQLite and PostgreSQL — see `setup_mfa`, `verify_mfa_setup`, and `disable_mfa` in `tldw_Server_API.app.api.v1.endpoints.auth`
 - `POST /api/v1/auth/virtual-key` – Mint scoped virtual JWT; multi-user only — `tldw_Server_API.app.api.v1.endpoints.auth.mint_self_virtual_key`
 
 References:
