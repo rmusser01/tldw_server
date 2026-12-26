@@ -2496,7 +2496,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     WHERE {where_clause}
                     ORDER BY updated_at DESC, id DESC
                     LIMIT ? OFFSET ?
-                """.format_map(locals())  # nosec B608
+                """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                 params.extend([limit, offset])
                 cur = conn.execute(sql, params)
 
@@ -2517,7 +2517,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                         FROM kanban_lists
                         WHERE {list_where}
                         GROUP BY board_id
-                    """.format_map(locals())  # nosec B608
+                    """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                     list_counts = {
                         row["board_id"]: int(row["cnt"])
                         for row in conn.execute(list_sql, list_params).fetchall()
@@ -2535,7 +2535,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                         FROM kanban_cards
                         WHERE {card_where}
                         GROUP BY board_id
-                    """.format_map(locals())  # nosec B608
+                    """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                     card_counts = {
                         row["board_id"]: int(row["cnt"])
                         for row in conn.execute(card_sql, card_params).fetchall()
@@ -3111,6 +3111,39 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
             "version": row["version"]
         }
 
+    def _list_lists_conn(
+        self,
+        conn: Any,
+        board_id: int,
+        *,
+        include_archived: bool = False,
+        include_deleted: bool = False,
+        board: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        target_board = board if board is not None else self._get_board_by_id(conn, board_id)
+        if not target_board:
+            raise NotFoundError("Board not found", entity="board", entity_id=board_id)  # noqa: TRY003 -- structured NotFoundError message
+        if target_board["archived"] and not include_archived:
+            return []
+
+        conditions = ["l.board_id = ?"]
+        params: list[Any] = [board_id]
+        if not include_archived:
+            conditions.append("l.archived = 0")
+        if not include_deleted:
+            conditions.append("l.deleted = 0")
+        where_clause = " AND ".join(conditions)
+        sql = """
+            SELECT l.id, l.uuid, l.board_id, l.client_id, l.name, l.position,
+                   l.archived, l.archived_at, l.created_at, l.updated_at,
+                   l.deleted, l.deleted_at, l.version
+            FROM kanban_lists l
+            WHERE {where_clause}
+            ORDER BY l.position ASC
+        """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
+        cur = conn.execute(sql, params)
+        return [self._row_to_list_dict(row) for row in cur.fetchall()]
+
     def list_lists(
         self,
         board_id: int,
@@ -3131,37 +3164,40 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
         with self._lock:
             conn = self._connect()
             try:
-                # Verify board exists and belongs to user
-                board = self._get_board_by_id(conn, board_id)
-                if not board:
-                    raise NotFoundError("Board not found", entity="board", entity_id=board_id)  # noqa: TRY003
-                if board["archived"] and not include_archived:
-                    return []
-
-                conditions = ["l.board_id = ?"]
-                params: list[Any] = [board_id]
-
-                if not include_archived:
-                    conditions.append("l.archived = 0")
-                if not include_deleted:
-                    conditions.append("l.deleted = 0")
-
-                where_clause = " AND ".join(conditions)
-
-                sql = """
-                    SELECT l.id, l.uuid, l.board_id, l.client_id, l.name, l.position,
-                           l.archived, l.archived_at, l.created_at, l.updated_at,
-                           l.deleted, l.deleted_at, l.version
-                    FROM kanban_lists l
-                    WHERE {where_clause}
-                    ORDER BY l.position ASC
-                """.format_map(locals())  # nosec B608
-                cur = conn.execute(sql, params)
-
-                return [self._row_to_list_dict(row) for row in cur.fetchall()]
-
+                return self._list_lists_conn(
+                    conn,
+                    board_id,
+                    include_archived=include_archived,
+                    include_deleted=include_deleted,
+                )
             finally:
                 conn.close()
+
+    def list_lists_with_counts(
+        self,
+        board_id: int,
+        *,
+        include_archived: bool = False,
+        include_deleted: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Read a board's lists and their grouped card counts in one snapshot."""
+        with self._lock, self._transaction(write=False) as conn:
+            lists = self._list_lists_conn(
+                conn,
+                board_id,
+                include_archived=include_archived,
+                include_deleted=include_deleted,
+            )
+            counts = self._get_card_counts_for_list_ids_conn(
+                conn,
+                [int(lst["id"]) for lst in lists],
+                board_id=board_id,
+                include_archived=include_archived,
+                include_deleted=include_deleted,
+            )
+            for lst in lists:
+                lst["card_count"] = counts.get(int(lst["id"]), 0)
+            return lists
 
     def update_list(
         self,
@@ -3789,7 +3825,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     JOIN kanban_boards b ON c.board_id = b.id
                     JOIN kanban_lists l ON c.list_id = l.id
                     WHERE c.id IN ({placeholders}) AND b.user_id = ?
-                """.format_map(locals())  # nosec B608
+                """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                 params: list[Any] = list(card_ids) + [self.user_id]
 
                 if not include_deleted:
@@ -4127,7 +4163,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     FROM kanban_cards c
                     WHERE {where_clause}
                     ORDER BY c.position ASC
-                """.format_map(locals())  # nosec B608
+                """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                 cur = conn.execute(sql, params)
 
                 return [self._row_to_card_dict(row) for row in cur.fetchall()]
@@ -4175,7 +4211,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
             FROM kanban_cards c
             WHERE {where_clause}
             ORDER BY c.position ASC
-        """.format_map(locals())  # nosec B608
+        """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
         cur = conn.execute(sql, params)
         rows = cur.fetchall()
 
@@ -4203,7 +4239,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
             JOIN kanban_labels l ON l.id = cl.label_id
             WHERE cl.card_id IN ({placeholders})
             ORDER BY l.name ASC, l.id ASC
-        """.format_map(locals())  # nosec B608
+        """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
         label_rows = conn.execute(label_sql, card_ids).fetchall()
         labels_by_card: dict[int, list[dict[str, Any]]] = {}
         for row in label_rows:
@@ -4825,7 +4861,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                             {archived_scope_filter} {board_filter} {priority_filter} {label_filter_sql}
                             AND (c.title LIKE ? ESCAPE '\\' OR c.description LIKE ? ESCAPE '\\')
                         )
-                    """.format_map(locals())  # nosec B608
+                    """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                     # Build params: FTS part + archived LIKE part
                     count_params: list[Any] = [self.user_id]
                     if board_id is not None:
@@ -4880,7 +4916,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                         )
                         ORDER BY search_rank, updated_at DESC, id
                         LIMIT ? OFFSET ?
-                    """.format_map(locals())  # nosec B608
+                    """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                     search_params: list[Any] = [self.user_id]
                     if board_id is not None:
                         search_params.append(board_id)
@@ -4908,7 +4944,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                         WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0 AND c.archived = 0
                         {active_board_filter} {active_list_filter} {board_filter} {priority_filter} {label_filter_sql}
                         AND kanban_cards_fts MATCH ?
-                    """.format_map(locals())  # nosec B608
+                    """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                     count_params = [self.user_id]
                     if board_id is not None:
                         count_params.append(board_id)
@@ -4935,7 +4971,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                         AND kanban_cards_fts MATCH ?
                         ORDER BY rank, c.id
                         LIMIT ? OFFSET ?
-                    """.format_map(locals())  # nosec B608
+                    """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                     search_params = [self.user_id]
                     if board_id is not None:
                         search_params.append(board_id)
@@ -5112,7 +5148,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
             WHERE {where_clause}
             ORDER BY created_at DESC
             LIMIT ? OFFSET ?
-        """.format_map(locals())  # nosec B608
+        """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
         cur = conn.execute(sql, params + [limit, offset])
 
         activities = []
@@ -5371,51 +5407,112 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
         Returns:
             Board with nested lists, each containing their cards.
         """
-        with self._lock:
-            conn = self._connect()
-            try:
-                board = self._get_board_by_id(conn, board_id)
-                if not board:
-                    return None
+        with self._lock, self._transaction(write=False) as conn:
+            board = self._get_board_by_id(conn, board_id)
+            if not board:
+                return None
 
-                board["labels"] = self._list_labels_for_board(conn, board_id)
+            board["labels"] = self._list_labels_for_board(conn, board_id)
 
-                # Get lists
-                lists = self.list_lists(board_id, include_archived=include_archived)
+            # Get lists
+            lists = self._list_lists_conn(
+                conn, board_id, include_archived=include_archived, board=board
+            )
 
-                # Get cards for each list
-                for lst in lists:
-                    lst["cards"] = self._list_cards_with_summary_for_list(
-                        conn,
-                        lst["id"],
-                        include_archived=include_archived,
-                        include_deleted=False,
-                    )
-                    lst["card_count"] = len(lst["cards"])
-
-                board["lists"] = lists
-                board["total_cards"] = sum(lst["card_count"] for lst in lists)
-
-                return board
-
-            finally:
-                conn.close()
-
-    def get_card_count_for_list(self, list_id: int) -> int:
-        """Get the count of non-deleted, non-archived cards in a list."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                cur = conn.execute(
-                    "SELECT COUNT(*) as cnt FROM kanban_cards WHERE list_id = ? AND deleted = 0 AND archived = 0",
-                    (list_id,)
+            # Get cards for each list
+            for lst in lists:
+                lst["cards"] = self._list_cards_with_summary_for_list(
+                    conn,
+                    lst["id"],
+                    include_archived=include_archived,
+                    include_deleted=False,
                 )
-                return int(cur.fetchone()["cnt"])
-            finally:
-                conn.close()
+                lst["card_count"] = len(lst["cards"])
+
+            board["lists"] = lists
+            board["total_cards"] = sum(lst["card_count"] for lst in lists)
+
+            return board
+
+    def get_board_with_lists(
+        self,
+        board_id: int,
+        *,
+        include_lists: bool = True,
+        include_cards: bool = False,
+        include_archived: bool = False,
+    ) -> dict[str, Any] | None:
+        """Read board detail, labels, and optional lists/cards/counts in one snapshot."""
+        if include_lists and include_cards:
+            return self.get_board_with_lists_and_cards(board_id, include_archived=include_archived)
+        with self._lock, self._transaction(write=False) as conn:
+            board = self._get_board_by_id(conn, board_id)
+            if not board:
+                return None
+            board["labels"] = self._list_labels_for_board(conn, board_id)
+            if not include_lists:
+                board["lists"] = []
+                board["total_cards"] = 0
+                return board
+            lists = self._list_lists_conn(
+                conn, board_id, include_archived=include_archived, board=board
+            )
+            counts = self._get_card_counts_for_list_ids_conn(
+                conn,
+                [int(lst["id"]) for lst in lists],
+                board_id=board_id,
+                include_archived=include_archived,
+            )
+            for lst in lists:
+                lst["cards"] = []
+                lst["card_count"] = counts.get(int(lst["id"]), 0)
+            board["lists"] = lists
+            board["total_cards"] = sum(lst["card_count"] for lst in lists)
+            return board
+
+    def _get_card_counts_for_list_ids_conn(
+        self,
+        conn: Any,
+        list_ids: list[int],
+        *,
+        board_id: int | None = None,
+        include_archived: bool = False,
+        include_deleted: bool = False,
+    ) -> dict[int, int]:
+        unique_ids = list(dict.fromkeys(list_ids))
+        counts = dict.fromkeys(unique_ids, 0)
+        if not unique_ids:
+            return counts
+        for start in range(0, len(unique_ids), 900):
+            chunk = unique_ids[start:start + 900]
+            placeholders = ",".join("?" * len(chunk))
+            cur = conn.execute(
+                "SELECT c.list_id, COUNT(*) as cnt FROM kanban_cards c "
+                "JOIN kanban_lists l ON l.id = c.list_id AND l.board_id = c.board_id "
+                "JOIN kanban_boards b ON b.id = c.board_id "
+                f"WHERE c.list_id IN ({placeholders}) "  # nosec B608 - placeholders only
+                "AND b.user_id = ? AND (? IS NULL OR b.id = ?) "
+                "AND b.deleted = 0 "
+                "AND (? OR (c.deleted = 0 AND l.deleted = 0)) "
+                "AND (? OR (c.archived = 0 AND l.archived = 0 AND b.archived = 0)) "
+                "GROUP BY c.list_id",
+                (*chunk, self.user_id, board_id, board_id, include_deleted, include_archived),
+            )
+            for row in cur.fetchall():
+                counts[int(row["list_id"])] = int(row["cnt"])
+        return counts
+
+    def get_card_count_for_list(self, list_id: int, *, include_archived: bool = False) -> int:
+        """Get the count of visible cards in a list."""
+        return self.get_card_counts_for_list_ids([list_id], include_archived=include_archived).get(list_id, 0)
 
     def get_card_counts_for_list_ids(
-        self, list_ids: list[int], *, board_id: int | None = None, include_archived: bool = False
+        self,
+        list_ids: list[int],
+        *,
+        board_id: int | None = None,
+        include_archived: bool = False,
+        include_deleted: bool = False,
     ) -> dict[int, int]:
         """Count visible cards across the owner's requested lists in batches.
 
@@ -5423,26 +5520,18 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
         returns ``{}`` without querying.
         """
         unique_ids = list(dict.fromkeys(list_ids))
-        counts = dict.fromkeys(unique_ids, 0)
         if not unique_ids:
-            return counts
+            return {}
         with self._lock:
             conn = self._connect()
             try:
-                for start in range(0, len(unique_ids), 900):
-                    chunk = unique_ids[start:start + 900]
-                    placeholders = ",".join("?" * len(chunk))
-                    cur = conn.execute(
-                        "SELECT c.list_id, COUNT(*) as cnt FROM kanban_cards c "
-                        "JOIN kanban_boards b ON b.id = c.board_id "
-                        f"WHERE c.list_id IN ({placeholders}) AND c.deleted = 0 "  # nosec B608 - placeholders only
-                        "AND b.user_id = ? AND (? IS NULL OR b.id = ?) "
-                        "AND (? OR c.archived = 0) GROUP BY c.list_id",
-                        (*chunk, self.user_id, board_id, board_id, include_archived),
-                    )
-                    for row in cur.fetchall():
-                        counts[row["list_id"]] = row["cnt"]
-                return counts
+                return self._get_card_counts_for_list_ids_conn(
+                    conn,
+                    unique_ids,
+                    board_id=board_id,
+                    include_archived=include_archived,
+                    include_deleted=include_deleted,
+                )
             finally:
                 conn.close()
 
@@ -6689,7 +6778,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     WHERE {where_clause}
                     ORDER BY cm.created_at DESC
                     LIMIT ? OFFSET ?
-                """.format_map(locals())  # nosec B608
+                """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                 params.extend([limit, offset])
                 cur = conn.execute(sql, params)
 
@@ -7972,7 +8061,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     FROM kanban_cards c
                     JOIN kanban_lists l ON c.list_id = l.id
                     WHERE {where_clause}
-                """.format_map(locals())  # nosec B608
+                """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                 cur = conn.execute(count_sql, params)
                 total = cur.fetchone()["cnt"]
 
@@ -7983,7 +8072,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     WHERE {where_clause}
                     ORDER BY c.list_id, c.position
                     LIMIT ? OFFSET ?
-                """.format_map(locals())  # nosec B608
+                """.format_map(locals())  # nosec B608 -- fixed internal filter clauses with bound params
                 cur = conn.execute(query_sql, params + [limit, offset])
                 rows = cur.fetchall()
 

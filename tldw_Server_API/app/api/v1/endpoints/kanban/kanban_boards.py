@@ -167,34 +167,18 @@ def get_board(
     Use query parameters to control what's included.
     """
     try:
-        if include_lists and include_cards:
-            board = db.get_board_with_lists_and_cards(board_id, include_archived=include_archived)
-        else:
-            board = db.get_board(board_id)
+        board = db.get_board_with_lists(
+            board_id,
+            include_lists=include_lists,
+            include_cards=include_cards,
+            include_archived=include_archived,
+        )
 
         if not board:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Board {board_id} not found"
             )
-
-        if "labels" not in board:
-            board["labels"] = db.list_labels(board_id)
-
-        if not include_lists:
-            board["lists"] = []
-            board["total_cards"] = 0
-        elif not include_cards:
-            # Get lists without cards (one grouped COUNT query)
-            lists = db.list_lists(board_id, include_archived=include_archived)
-            card_counts = db.get_card_counts_for_list_ids(
-                [int(lst["id"]) for lst in lists], board_id=board_id, include_archived=include_archived
-            ) if lists else {}
-            for lst in lists:
-                lst["cards"] = []
-                lst["card_count"] = card_counts.get(int(lst["id"]), 0)
-            board["lists"] = lists
-            board["total_cards"] = sum(lst["card_count"] for lst in lists)
 
         return BoardWithListsResponse(**board)
     except (NotFoundError, KanbanDBError) as e:

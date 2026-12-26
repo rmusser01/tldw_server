@@ -579,6 +579,7 @@ class _NavigationCache:
     prefix: str = ""
     scope: str | None = None
     revision: str | None = None
+    user_id: int | str | None = None
 
     def read(self, suffix: str) -> Any:
         cached = _cache.get_cached_response(f"{self.prefix}:{suffix}") if self.prefix else None
@@ -594,7 +595,8 @@ def _navigation_cache(
     *, cache_provider: Callable[[], _cache.CacheClient | None],
 ) -> _NavigationCache:
     """A cache is usable only when this request can identify both authority and source state."""
-    disabled = _NavigationCache(media_id)
+    owner_user_id = getattr(user, "id", None)
+    disabled = _NavigationCache(media_id, user_id=owner_user_id)
     try:
         scope = _navigation_cache_scope(db, user)
         if scope is None:
@@ -609,12 +611,12 @@ def _navigation_cache(
         "uuid", "version", "last_modified", "type", "content_hash", "source_hash", "duration", "latest_transcription_run_id",
     )] + [children])
     if cache_provider() is None:
-        return _NavigationCache(media_id, revision=revision)
+        return _NavigationCache(media_id, revision=revision, user_id=owner_user_id)
     prefix = (
         f"cache:/api/v1/media/{media_id}:scope:{scope}:navigation:"
         f"{NAVIGATION_CACHE_VERSION}:{revision}:{int(include_generated)}"
     )
-    return _NavigationCache(media_id, prefix, scope, revision)
+    return _NavigationCache(media_id, prefix, scope, revision, user_id=owner_user_id)
 
 
 def _serialize_nodes_for_version(nodes: list[MediaNavigationNode]) -> list[dict[str, Any]]:
@@ -683,6 +685,8 @@ async def _extract_pdf_outline_nodes(
     media_id: int,
     db: MediaNavigationDb,
     media: dict[str, Any],
+    *,
+    user_id: int | str | None = None,
 ) -> list[dict[str, Any]]:
     media_type = str(media.get("type") or "").strip().lower()
     if media_type not in {"pdf", "document"}:
@@ -692,7 +696,7 @@ async def _extract_pdf_outline_nodes(
         return []
 
     try:
-        pdf_file = await load_pdf_original(db, media_id, media)
+        pdf_file = await load_pdf_original(db, media_id, media, user_id=user_id)
     except OriginalLookupError:
         logger.warning("Navigation source pdf_outline failed to fetch file record")
         return []
@@ -1376,13 +1380,15 @@ async def _select_source_nodes(
     db: MediaNavigationDb,
     media: dict[str, Any],
     include_generated_fallback: bool,
+    *,
+    user_id: int | str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     source_order_used: list[str] = []
     sparse_pdf_candidate: list[dict[str, Any]] | None = None
     for source in NAVIGATION_SOURCE_PRIORITY:
         source_order_used.append(source)
         if source == "pdf_outline":
-            nodes = await _extract_pdf_outline_nodes(media_id, db, media)
+            nodes = await _extract_pdf_outline_nodes(media_id, db, media, user_id=user_id)
             if nodes and _is_sparse_pdf_outline(nodes):
                 sparse_pdf_candidate = nodes
                 logger.debug("Navigation source pdf_outline produced sparse structure; trying fallback sources")
@@ -1446,7 +1452,11 @@ async def _navigation_snapshot(
         except (TypeError, ValueError):
             logger.debug("Ignoring invalid cached navigation snapshot")
     raw, sources = await _select_source_nodes(
-        media_id=cache.media_id, db=db, media=media, include_generated_fallback=include_generated,
+        media_id=cache.media_id,
+        db=db,
+        media=media,
+        include_generated_fallback=include_generated,
+        user_id=getattr(cache, "user_id", None),
     )
     nodes = _materialize_navigation_nodes(raw)
     pages = sorted({page for node in nodes if node.target_type == "page"

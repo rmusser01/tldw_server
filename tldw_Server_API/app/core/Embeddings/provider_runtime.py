@@ -845,6 +845,20 @@ def _chat_api_error_to_http_failure(provider: str, exc: ChatAPIError) -> tuple[i
     return status.HTTP_502_BAD_GATEWAY, f"{label} embeddings provider error"
 
 
+def effective_provider_batch_size(provider: str, default_max: int | None = None) -> int:
+    """Clamp outer batching to the registered provider adapter's max_batch_size capability."""
+    limit = MAX_BATCH_SIZE if default_max is None else default_max
+    try:
+        adapter = _embeddings_adapter_registry.get_embeddings_registry().get_adapter(provider)
+        caps = adapter.capabilities() if adapter is not None and callable(getattr(adapter, "capabilities", None)) else None
+        cap = caps.get("max_batch_size") if isinstance(caps, dict) else None
+        if type(cap) is int and cap > 0:
+            return min(limit, cap)
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        pass
+    return limit
+
+
 async def _embed_with_adapter(provider: str, request: dict[str, Any]) -> Any:
     """Run one batch through the registered adapter and return its unvalidated rows."""
     adapter = _embeddings_adapter_registry.get_embeddings_registry().get_adapter(provider)
@@ -1190,8 +1204,9 @@ async def create_embeddings_batch_async(
                     vec = vec / nrm
                 all_new_embeddings.append(vec.tolist())
         else:
-            for batch_start in range(0, len(uncached_texts), MAX_BATCH_SIZE):
-                batch_end = min(batch_start + MAX_BATCH_SIZE, len(uncached_texts))
+            effective_batch_size = effective_provider_batch_size(provider, MAX_BATCH_SIZE)
+            for batch_start in range(0, len(uncached_texts), effective_batch_size):
+                batch_end = min(batch_start + effective_batch_size, len(uncached_texts))
                 batch_texts = uncached_texts[batch_start:batch_end]
 
                 try:

@@ -129,32 +129,88 @@ def _json_dumps(value: Any) -> str:
     return json.dumps(value if value is not None else {}, sort_keys=True)
 
 
-async def shared_source_media_ids(db: Any, source_id: int) -> set[int]:
+async def shared_source_media_ids(
+    db: Any,
+    source_id: int,
+    candidate_media_ids: set[int] | list[int] | tuple[int, ...] | None = None,
+) -> set[int]:
     """Find this source's Media IDs claimed by multiple paths of the same owner.
 
     Include absent import-only members. Their bindings can become active again.
     """
-    media_id = (
-        "item.binding_json::jsonb ->> 'media_id'"
-        if db.backend == "postgres"
-        else "CAST(json_extract(item.binding_json, '$.media_id') AS TEXT)"
-    )
-    cursor = await db.execute(
-        f"""
-        SELECT media_id FROM (
-            SELECT item.source_id, {media_id} AS media_id
-              FROM ingestion_source_items item
-              JOIN ingestion_sources src ON src.id = item.source_id
-             WHERE src.sink_type = 'media'
-               AND src.user_id = (SELECT user_id FROM ingestion_sources WHERE id = ?)
-        ) claims
-        WHERE media_id IS NOT NULL
-        GROUP BY media_id
-        HAVING COUNT(*) > 1 AND MAX(CASE WHEN source_id = ? THEN 1 ELSE 0 END) = 1
-        """,  # nosec B608 - fixed JSON extraction per backend, bound source IDs.
-        (source_id, source_id),
-    )
-    return {int(row["media_id"]) for row in await cursor.fetchall()}
+    candidates: list[int] | None = None
+    if candidate_media_ids is not None:
+        candidates = sorted({int(mid) for mid in candidate_media_ids})
+        if not candidates:
+            return set()
+
+    if db.backend == "postgres":
+        media_id = (
+            "CASE WHEN item.binding_json IS NOT NULL"
+            " AND pg_catalog.pg_input_is_valid(item.binding_json, 'jsonb') THEN"
+            " CASE WHEN (item.binding_json::jsonb ->> 'media_id') ~ '^[0-9]+$'"
+            " THEN item.binding_json::jsonb ->> 'media_id' ELSE NULL END"
+            " ELSE NULL END"
+        )
+    else:
+        media_id = (
+            "CASE WHEN json_valid(item.binding_json) = 1"
+            " THEN CAST(json_extract(item.binding_json, '$.media_id') AS TEXT)"
+            " ELSE NULL END"
+        )
+
+    shared: set[int] = set()
+    if candidates is None:
+        cursor = await db.execute(
+            f"""
+            SELECT media_id FROM (
+                SELECT item.source_id, {media_id} AS media_id
+                  FROM ingestion_source_items item
+                  JOIN ingestion_sources src ON src.id = item.source_id
+                 WHERE src.sink_type = 'media'
+                   AND item.binding_json IS NOT NULL
+                   AND item.binding_json <> '{{}}'
+                   AND src.user_id = (SELECT user_id FROM ingestion_sources WHERE id = ?)
+            ) claims
+            WHERE media_id IS NOT NULL AND media_id <> ''
+            GROUP BY media_id
+            HAVING COUNT(*) > 1 AND MAX(CASE WHEN source_id = ? THEN 1 ELSE 0 END) = 1
+            """,  # nosec B608 - fixed JSON extraction per backend, bound source IDs.
+            (source_id, source_id),
+        )
+        for row in await cursor.fetchall():
+            try:
+                shared.add(int(row["media_id"]))
+            except (TypeError, ValueError):
+                continue
+        return shared
+
+    for start in range(0, len(candidates), 400):
+        chunk = [str(mid) for mid in candidates[start : start + 400]]
+        placeholders = ",".join("?" for _ in chunk)
+        cursor = await db.execute(
+            f"""
+            SELECT media_id FROM (
+                SELECT item.source_id, {media_id} AS media_id
+                  FROM ingestion_source_items item
+                  JOIN ingestion_sources src ON src.id = item.source_id
+                 WHERE src.sink_type = 'media'
+                   AND item.binding_json IS NOT NULL
+                   AND item.binding_json <> '{{}}'
+                   AND src.user_id = (SELECT user_id FROM ingestion_sources WHERE id = ?)
+            ) claims
+            WHERE media_id IN ({placeholders})
+            GROUP BY media_id
+            HAVING COUNT(*) > 1 AND MAX(CASE WHEN source_id = ? THEN 1 ELSE 0 END) = 1
+            """,  # nosec B608 - fixed JSON extraction per backend, bound source/candidate IDs.
+            (source_id, *chunk, source_id),
+        )
+        for row in await cursor.fetchall():
+            try:
+                shared.add(int(row["media_id"]))
+            except (TypeError, ValueError):
+                continue
+    return shared
 
 
 async def ingestion_source_belongs_to_user(db, *, source_id: int, user_id: int) -> bool:
