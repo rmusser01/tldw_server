@@ -94,7 +94,7 @@ async def test_search_email_messages_database_error_log_is_sanitized(monkeypatch
 async def test_list_email_sources_backend_error_log_is_sanitized(monkeypatch, captured_logs):
     monkeypatch.setitem(email_endpoint.settings, "EMAIL_GMAIL_CONNECTOR_ENABLED", True)
 
-    async def _raise_list_sources(_db, _user_id):
+    async def _raise_list_sources(_db, _user_id, *, provider):
         raise RuntimeError("connector backend failed at /private/connectors.db")
 
     monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.list_sources", _raise_list_sources)
@@ -155,12 +155,12 @@ async def test_trigger_email_source_sync_backend_error_log_is_sanitized(monkeypa
 @pytest.mark.asyncio
 async def test_list_email_sources_sync_state_log_is_sanitized(monkeypatch, captured_logs):
     class _BrokenSyncStateDb:
-        def get_email_sync_state(self, **_kwargs):
+        def get_email_sync_states(self, **_kwargs):
             raise DatabaseError("sync state failed at /private/email.db")
 
     monkeypatch.setitem(email_endpoint.settings, "EMAIL_GMAIL_CONNECTOR_ENABLED", True)
 
-    async def _list_sources(_db, _user_id):
+    async def _list_sources(_db, _user_id, *, provider):
         return [
             {
                 "id": 133770055,

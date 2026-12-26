@@ -2060,34 +2060,13 @@ async def create_source(
     return _source_row(r)
 
 
-async def list_sources(db, user_id: int) -> list[dict[str, Any]]:
+async def list_sources(db, user_id: int, *, provider: str | None = None) -> list[dict[str, Any]]:
+    """List an owner's sources, optionally limited to a single provider."""
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_sources
+
     await _ensure_tables(db)
-    # Join through accounts to enforce per-user scoping
-    is_pg = _is_postgres_connection(db)
-    if is_pg:
-        rows = await db.fetch(
-            """
-            SELECT s.id, s.account_id, s.provider, s.remote_id, s.type, s.path, s.options, s.enabled, s.last_synced_at
-            FROM external_sources s
-            JOIN external_accounts a ON s.account_id = a.id
-            WHERE a.user_id = $1
-            ORDER BY s.id DESC
-            """,
-            user_id,
-        )
-        return [_source_row(r) for r in rows]
-    cur = await db.execute(
-        """
-        SELECT s.id, s.account_id, s.provider, s.remote_id, s.type, s.path, s.options, s.enabled, s.last_synced_at
-        FROM external_sources s
-        JOIN external_accounts a ON s.account_id = a.id
-        WHERE a.user_id = ?
-        ORDER BY s.id DESC
-        """,
-        (user_id,),
-    )
-    rows = await cur.fetchall()
-    return [_source_row(r) for r in rows]
+    rows = await fetch_owner_sources(db, user_id, provider=provider, is_postgres=_is_postgres_connection(db))
+    return [_source_row(row) for row in rows]
 
 
 async def list_sources_with_health(db: Any, user_id: int) -> list[dict[str, Any]]:

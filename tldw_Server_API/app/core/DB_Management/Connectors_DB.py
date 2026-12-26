@@ -91,6 +91,31 @@ async def _mark_sources_needing_rescan(db, *, is_postgres: bool) -> None:
     )
 
 
+async def fetch_owner_sources(
+    db: Any, user_id: int, *, provider: str | None, is_postgres: bool
+) -> list[Any]:
+    """Return only this owner's requested connector rows in newest-first order."""
+    sql = """
+        SELECT s.id, s.account_id, s.provider, s.remote_id, s.type, s.path, s.options, s.enabled, s.last_synced_at
+        FROM external_sources s JOIN external_accounts a ON s.account_id = a.id
+        WHERE a.user_id = $1
+    """
+    params: list[Any] = [user_id]
+    if provider is not None:
+        from string import whitespace
+
+        # SQL TRIM defaults to spaces only. Keep legacy tabs and newlines readable.
+        sql += " AND LOWER(BTRIM(s.provider, $2)) = $3" if is_postgres else " AND LOWER(TRIM(s.provider, ?)) = ?"
+        params.extend((whitespace, provider.strip().lower()))
+    sql += " ORDER BY s.id DESC"
+    if is_postgres:
+        rows: list[Any] = await db.fetch(sql, *params)
+    else:
+        cursor = await db.execute(sql.replace("$1", "?"), tuple(params))
+        rows = await cursor.fetchall()
+    return rows
+
+
 async def fetch_owner_source_health(db: Any, user_id: int, *, is_postgres: bool) -> list[dict[str, Any]]:
     """Read owner sources, optional sync state and binding counts in one snapshot."""
     sql = """
