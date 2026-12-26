@@ -1,6 +1,6 @@
 import asyncio
-import threading
 import concurrent.futures
+import threading
 import time
 
 import pytest
@@ -431,7 +431,7 @@ async def test_stop_audit_service_instance_cancels_cross_loop_future_on_timeout(
         return future
 
     monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", _fake_run_coroutine_threadsafe)
-    monkeypatch.setattr(deps, "_STOP_CLEANUP_GRACE_S", 0.01, raising=False)
+    monkeypatch.setattr(deps, "_STOP_CLEANUP_GRACE_S", 0.01)
 
     stopped_ok, timeout_hit, error_message, exc = await deps._stop_audit_service_instance(
         _CrossLoopService(),

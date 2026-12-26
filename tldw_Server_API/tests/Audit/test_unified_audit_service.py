@@ -2466,6 +2466,66 @@ async def test_a_stop_cut_short_during_a_requested_flush_keeps_the_event_and_ref
         await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id="late")
 
 
+async def test_a_failed_stop_keeps_events_another_flush_has_taken(tmp_path):
+    """Another caller's flush can hold the accepted events when storage fails under a stop."""
+    service = UnifiedAuditService(
+        db_path=str(tmp_path / "audit.db"), buffer_size=2, flush_interval=60.0, inline_io=False
+    )
+    await service.initialize(start_background_tasks=False)
+    context = AuditContext(user_id="1")
+    failing, fail = asyncio.Event(), asyncio.Event()
+
+    async def disk_error(_db, _events):
+        failing.set()
+        await fail.wait()
+        raise sqlite3.OperationalError("disk I/O error")
+
+    service._filter_new_events = disk_error
+    await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id="first")
+    stopping = asyncio.create_task(service.stop())
+    await asyncio.wait_for(failing.wait(), 30)
+    for resource_id in ("second", "third"):
+        await service.log_event(event_type=AuditEventType.DATA_READ, context=context, resource_id=resource_id)
+    await asyncio.sleep(0.05)
+    other = asyncio.create_task(service.flush())
+    await asyncio.sleep(0.05)
+    fail.set()
+    with pytest.raises(AuditShutdownError):
+        await stopping
+    await other
+    saved = service._fallback_queue_path().read_text(encoding="utf-8")
+    assert all(f'"{resource_id}"' in saved for resource_id in ("first", "second", "third"))
+
+
+async def test_a_stop_cut_short_while_a_background_flush_runs_does_not_go_on(tmp_path):
+    """The limit must also count while stop() waits for its own periodic tasks."""
+    service = UnifiedAuditService(
+        db_path=str(tmp_path / "audit.db"), buffer_size=100, flush_interval=0.05, inline_io=False
+    )
+    await service.initialize()
+    flushing = asyncio.Event()
+
+    async def slow_to_cancel(**_kwargs):
+        flushing.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            await asyncio.sleep(0.2)
+
+    service.flush = slow_to_cancel
+    await service.log_event(
+        event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="periodic"
+    )
+    await asyncio.wait_for(flushing.wait(), 30)
+    stopping = asyncio.create_task(service.stop())
+    await asyncio.sleep(0.05)
+    stopping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(stopping, 20)
+    assert '"periodic"' in service._fallback_queue_path().read_text(encoding="utf-8")
+    assert service._db_pool is None
+
+
 def test_a_flush_requested_during_a_takeover_gets_a_worker(tmp_path, monkeypatch):
     """The dead loop's flush worker must be gone before the takeover waits, or an urgent event starts none."""
     db_path = tmp_path / "audit.db"

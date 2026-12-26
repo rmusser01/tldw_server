@@ -2173,18 +2173,18 @@ class UnifiedAuditService:
 
             task_loop = self._task_loop(task)
             if task_loop is None or task_loop is current_loop:
-                with suppress(asyncio.CancelledError):
-                    await task
-
-        # Cancel background tasks (await only when bound to the current loop).
-        await _cancel_and_await(self._flush_task)
-        self._flush_task = None
-        await _cancel_and_await(self._cleanup_task)
-        self._cleanup_task = None
-        await _cancel_and_await(self._replay_task)
-        self._replay_task = None
+                # Unlike awaiting the task itself, this lets a cancellation of stop() through.
+                await asyncio.wait({task})
 
         try:
+            # Cancel background tasks (await only when bound to the current loop).
+            await _cancel_and_await(self._flush_task)
+            self._flush_task = None
+            await _cancel_and_await(self._cleanup_task)
+            self._cleanup_task = None
+            await _cancel_and_await(self._replay_task)
+            self._replay_task = None
+
             await self._drain_requested_flush_task(current_loop)
             # Recheck: an overlapping stop() may have taken over already.
             if owner_closed and self._owner_loop_is_dead():
@@ -2206,15 +2206,16 @@ class UnifiedAuditService:
                 unsaved = [*self._in_flight, *self.event_buffer]
             if unsaved:
                 try:
-                    fb_path = await self._spill_events_to_fallback(unsaved)
-                    logger.warning("Audit stop was cut short; unsaved events kept in {}", fb_path)
+                    kept_in = await self._spill_events_to_fallback(unsaved)
+                    logger.warning("Audit stop was cut short; unsaved events kept in {}", kept_in)
                 except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
                     logger.error("Audit stop was cut short and its events could not be kept: {}", spill_error)
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
             await self._drain_requested_flush_task(current_loop)
             async with self.buffer_lock:
-                remaining = list(self.event_buffer)
+                # Another caller's flush can hold accepted events; the replay skips stored ones.
+                remaining = [*self._in_flight, *self.event_buffer]
             fb_path: Optional[Path] = None
             spill_exc: Optional[BaseException] = None
             if remaining:

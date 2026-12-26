@@ -182,7 +182,7 @@ async def _stop_audit_service_instance(
             with contextlib.suppress(Exception):
                 future.cancel()
         timeout_label = (
-            f"Audit service shutdown timed out after {timeout_s:.2f}s ({label})"
+            f"Audit service shutdown timed out (limit {timeout_s:.2f}s) ({label})"
             if timeout_s is not None
             else f"Audit service shutdown timed out ({label})"
         )

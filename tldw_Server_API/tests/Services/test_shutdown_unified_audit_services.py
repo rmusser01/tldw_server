@@ -180,3 +180,30 @@ def test_first_adapter_calls_made_at_once_share_one_running_loop(monkeypatch, pa
         assert asyncio.run_coroutine_threadsafe(asyncio.sleep(0, "ran"), loops[0]).result(10) == "ran"
     finally:
         adapter._stop_sync_loop()
+
+
+@pytest.mark.parametrize("package", ["Embeddings", "Evaluations"])
+def test_an_adapter_loop_that_is_slow_to_start_is_waited_for_not_replaced(monkeypatch, package: str) -> None:
+    """A caller that gave up on a slow thread must not make the next one start a second thread."""
+    adapter = importlib.import_module(f"tldw_Server_API.app.core.{package}.audit_adapter")
+    adapter._stop_sync_loop()
+    make_runner = asyncio.Runner
+    go = threading.Event()
+    started: list[int] = []
+
+    def _held_runner() -> asyncio.Runner:
+        """Start only when told to."""
+        started.append(1)
+        go.wait(30)
+        return make_runner()
+
+    monkeypatch.setattr(adapter.asyncio, "Runner", _held_runner)
+    try:
+        assert adapter._ensure_sync_loop() is None
+        go.set()
+        loop = next(filter(None, (adapter._ensure_sync_loop() for _ in range(30))))
+        assert asyncio.run_coroutine_threadsafe(asyncio.sleep(0, "ran"), loop).result(10) == "ran"
+        assert len(started) == 1
+    finally:
+        go.set()
+        adapter._stop_sync_loop()
