@@ -49,7 +49,7 @@ def redact_connection_url(url: str | None) -> str:
     misplaced = re.search(r"=|password|/.*:", shown, re.IGNORECASE)
     # Without an "@", "user:password" would sit where "host:port" belongs.
     mistyped = not at and not all(re.fullmatch(r"(\[.*\]|[^:]*)(:\d{0,5})?", host) for host in hosts.split(","))
-    if mistyped or misplaced or re.search(r"[?#]|password(=|%3D)", userinfo, re.IGNORECASE):
+    if mistyped or misplaced or re.search(r"[?#]|password\s*(=|%3D)", userinfo, re.IGNORECASE):
         return f"{scheme}://***"
     credentials = "***:***@" if ":" in userinfo else "***@"
     masked = re.sub(r"([?#&;]).*", r"\1***", location, flags=re.DOTALL)
@@ -63,18 +63,20 @@ def url_scheme(url: str) -> str:
 
 
 def is_mangled_connection_string(url: str) -> bool:
-    """Whether this holds credentials but no scheme, such as a URL still in quotes or a libpq "key=value" string.
+    """Whether this holds credentials but no usable scheme.
 
-    Code that takes anything without a scheme for a SQLite path would put the password in a file name.
+    Examples are a URL still in quotes, "user:password@host/db" and a libpq "key=value" string. Code that takes
+    anything unknown for a SQLite path would put the password in a file name.
     """
-    return not url_scheme(url) and bool(
-        re.search(r"://.*@|password\s*=|^[^/\\]+:.*@", url, re.IGNORECASE | re.DOTALL)
-    )
+    # Any "scheme://", SQLite, or a Windows drive.
+    if re.match(r"\s*([a-z][a-z0-9+.-]*://|sqlite(\+\w+)?:|file:|[a-z]:[/\\])", url, re.IGNORECASE):
+        return False
+    return bool(re.search(r"password\s*=|(^|//)[^/\\]*:.*@", url, re.IGNORECASE | re.DOTALL))
 
 
 def redact_sqlite_path(path: str) -> str:
     """Return a SQLite path for the log, masked when it is really a connection string for another database."""
     # "mysql://" becomes "mysql:/" once resolved as a path. A drive letter is a single character.
-    if re.search(r"[\w+]{2}:/|password\s*=", path, re.IGNORECASE):
+    if re.search(r"[\w+]{2}:/|password\s*=|[^/\\:]{2,}:[^:].*@|//?:.*@", path, re.IGNORECASE | re.DOTALL):
         return redact_connection_url(path)
     return path

@@ -34,7 +34,7 @@ A second Opus review, of the merged code, found that the new Jobs URL check refu
 
 A third Opus review, before queueing, found that the earlier notes claimed too much: a mysql:// DATABASE_URL was masked in db_config.py but still logged in full by UserDatabase_v2.py and backends/factory.py, and a DATABASE_URL in quotes or in "key=value" form was taken for a SQLite path and logged by several AuthNZ files. Fixed:
 - UserDatabase_v2.py, backends/factory.py and db_config.py mask a SQLite path that is really a connection string (redact_sqlite_path).
-- AuthNZ settings and the workflow scheduler now refuse a connection string with credentials but no scheme, and multi-user mode refuses a DATABASE_URL that is neither PostgreSQL nor SQLite. Before, the app started on a SQLite file whose path contained the password. Single-user mode still ignores other databases' URLs.
+- AuthNZ settings and the workflow scheduler now refuse a connection string with credentials but no usable scheme (in quotes, "key=value", or the scheme left out or mistyped), and multi-user mode refuses a DATABASE_URL that is neither PostgreSQL nor SQLite. Before, the app started on a SQLite file whose path contained the password. Single-user mode still ignores other databases' URLs, and UserDatabase now uses the same SQLite file as the connection pool there; before, it created a second one named after the URL.
 - redact_connection_url hides a misplaced password that contains "@" and digits too long for a port, and keeps file: and upper-case SQLite paths readable.
 - The migration lock error and the session manager's unknown-option error no longer quote the Redis client.
 - The embeddings A/B warning now has a test.

@@ -1,11 +1,13 @@
 """Database and Redis passwords stay out of the log. Every password here is made up."""
 
 import traceback
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import database
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
@@ -54,14 +56,20 @@ MISTYPED_URLS = [
     *(f"redis://cache.example:6379{c}password=FAKEone@FAKEtwo" for c in ",; &"),
     "postgresql://db.example/app;password=FAKEone@FAKEtwo",
     "postgresql://db.example/app%3FPassword%3DFAKEone@FAKEtwo",
+    "postgresql://db.example/app password = FAKEone@FAKEtwo",
     "sqlite+pysqlcipher://:FAKEone@/users.db",
 ]
-# What urlparse finds no scheme in, so it would be read as a SQLite path.
+# Without a usable scheme these would be read as a SQLite path.
 MANGLED_URLS = [
     '"postgresql://app:FAKEone@db.example/app"',
     "'postgresql://db.example/app?password=FAKEone'",
     "host=db.example password=FAKEone dbname=app",
     "app_user:FAKEone@db.example/app",
+    "app:FAKEone@db.example/app",
+    ":FAKEone@db.example/app",
+    "//app:FAKEone@db.example/app",
+    "postgresql//app:FAKEone@db.example/app",
+    "postgresql;//app:FAKEone@db.example/app",
 ]
 REDIS_URLS = [url.replace("postgresql://app:", "redis://:") for url in PG_URLS[:-3]] + [
     "redis://FAKEone@cache.example:6379/0",
@@ -226,16 +234,19 @@ def test_authnz_sqlite_config_hides_password_of_another_database(log):
 
 def test_authnz_sqlite_config_still_logs_the_file_path(log):
     config = object.__new__(AuthDatabaseConfig)
-    config.settings = SimpleNamespace(DATABASE_URL="sqlite:////data/me@home/users.db")
+    config.settings = SimpleNamespace(DATABASE_URL="sqlite:////data/me@home/users.db", AUTH_MODE="single_user")
     config._get_sqlite_config()
     assert "path=/data/me@home/users.db" in "".join(log)
 
 
-@pytest.mark.parametrize("url", ["mysql://app:FAKEone@db.example/app", *MANGLED_URLS[:-1]])
+# A leading "//" would be a path at the root of the disk, outside the test directory.
+@pytest.mark.parametrize(
+    "url", ["mysql://app:FAKEone@db.example/app", *(url for url in MANGLED_URLS if not url.startswith("//"))]
+)
 def test_authnz_database_setup_hides_password_in_every_line(url, tmp_path, monkeypatch, log):
     monkeypatch.chdir(tmp_path)  # The URL becomes a file name here.
     config = object.__new__(AuthDatabaseConfig)
-    config.settings = SimpleNamespace(DATABASE_URL=url)
+    config.settings = SimpleNamespace(DATABASE_URL=url, AUTH_MODE="multi_user")
     UserDatabase(config=config._get_sqlite_config())
     assert_hidden("".join(log), "UserDatabase initialized backend=sqlite")
 
@@ -269,6 +280,7 @@ def test_multi_user_settings_refuse_an_unsupported_database():
         ":memory:",
         "users.db",
         "/data/me@home/users.db",
+        "/data/a:b/me@home/users.db",
         "C:\\data\\me@home\\users.db",
         "file:/data/me@home/users.db",
         "SQLite:////data/me@home/users.db",
@@ -280,6 +292,19 @@ def test_multi_user_settings_refuse_an_unsupported_database():
 @pytest.mark.parametrize("mode", ["single_user", "multi_user"])
 def test_settings_accept_valid_database_urls(url, mode):
     assert Settings(AUTH_MODE=mode, DATABASE_URL=url).DATABASE_URL.strip() == url.strip()
+
+
+def test_single_user_mode_uses_the_pool_file_instead_of_another_database(monkeypatch):
+    # Outside tests, both halves of AuthNZ ignore the URL. Its password must not become a file name.
+    monkeypatch.setattr(database, "is_test_mode", lambda: False)
+    monkeypatch.setattr(database, "is_explicit_pytest_runtime", lambda: False)
+    url = "mysql://app:FAKEone@db.example/app"
+    config = object.__new__(AuthDatabaseConfig)
+    config.settings = SimpleNamespace(DATABASE_URL=url, AUTH_MODE="single_user")
+    pool_path = database.DatabasePool._resolve_sqlite_paths(
+        database._apply_single_user_fallback(url, auth_mode="single_user")
+    )[2]
+    assert config._get_sqlite_config().sqlite_path == str(Path(pool_path).resolve())
 
 
 def test_single_user_settings_still_accept_another_database():

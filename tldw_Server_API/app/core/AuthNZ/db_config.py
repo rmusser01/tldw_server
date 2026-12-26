@@ -103,7 +103,11 @@ class AuthDatabaseConfig:
         Returns:
             DatabaseConfig: SQLite-specific configuration
         """
-        raw_url = self.settings.DATABASE_URL
+        # Imported here because AuthNZ.database imports this module.
+        from tldw_Server_API.app.core.AuthNZ.database import _apply_single_user_fallback
+
+        # Use the same file as DatabasePool when single-user mode ignores another database's URL.
+        raw_url = _apply_single_user_fallback(self.settings.DATABASE_URL, auth_mode=self.settings.AUTH_MODE)
         # Extract path from sqlite:/// URL or use as-is
         parsed = urlparse(raw_url)
         scheme = (parsed.scheme or "").lower()
