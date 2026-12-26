@@ -105,10 +105,8 @@ async def test_eval_credential_resolution_uses_structured_static_snapshot(
 
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", FakeRuntime)
     monkeypatch.setattr(
-        eval_endpoint,
-        "resolve_byok_credentials",
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.resolve_byok_credentials",
         forbidden_low_level_resolver,
-        raising=False,
     )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
