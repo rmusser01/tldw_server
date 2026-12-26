@@ -12,7 +12,7 @@ Scheduler._contains_suspicious_content and _has_code_injection match fragments s
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An audio briefing whose items contain "requests.", "socket.", "../", "open(", an ellipsis before a line break or quote, or such a source URL is queued
+- [ ] #1 An audio briefing whose items contain "requests.", "socket.", "../", "open(", an ellipsis before a line break, quote or non-ASCII character, or such a source URL is queued
 - [ ] #2 Handler names, queue names and payload keys are still checked
 - [ ] #3 The owner has approved which payload text is no longer checked
 <!-- AC:END -->

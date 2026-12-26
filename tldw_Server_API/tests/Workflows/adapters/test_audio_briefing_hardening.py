@@ -210,9 +210,21 @@ async def test_persona_prompt_budget_error_is_stable_and_never_reaches_llm(monke
     llm.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("models", "persona_call", "main_call"),
+    [
+        ({"provider": "custom-openai-api", "model": ""}, ("custom-openai-api", None), ("custom-openai-api", None)),
+        ({"provider": "anthropic", "model": "main"}, ("anthropic", "main"), ("anthropic", "main")),
+        (
+            {"provider": "anthropic", "model": "main", "persona_provider": "openai"},
+            ("openai", None),
+            ("anthropic", "main"),
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_unset_model_reaches_the_provider_as_unset_so_its_default_applies():
-    """An empty model is refused, while None selects the provider's configured default."""
+async def test_unset_model_uses_the_default_of_its_own_provider(models, persona_call, main_call):
+    """An empty model is refused, and another provider's model name is unknown. None selects the default."""
     from tldw_Server_API.app.core.Workflows.adapters.content.audio_briefing import run_audio_briefing_compose_adapter
 
     with patch(
@@ -223,18 +235,17 @@ async def test_unset_model_reaches_the_provider_as_unset_so_its_default_applies(
         await run_audio_briefing_compose_adapter(
             {
                 "items": [{"id": 1, "title": "Item", "summary": "Fact"}],
-                "provider": "custom-openai-api",
-                "model": "",
                 "persona_summarize": True,
                 "persona_provider": "",
                 "persona_model": "",
                 "persona_id": "",
+                **models,
             },
             {"user_id": "1"},
         )
 
     calls = [(call.kwargs["api_provider"], call.kwargs["model"]) for call in llm.await_args_list]
-    assert calls == [("custom-openai-api", None)] * 2
+    assert calls == [persona_call, main_call]
 
 
 @pytest.mark.parametrize("item_count", [100, 1000])

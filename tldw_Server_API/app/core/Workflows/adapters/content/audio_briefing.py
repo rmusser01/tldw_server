@@ -972,7 +972,9 @@ async def run_audio_briefing_compose_adapter(config: dict[str, Any], context: di
 
     persona_summarize = bool(config.get("persona_summarize", False))
     persona_provider_cfg = config.get("persona_provider") or config.get("provider") or None
-    persona_model_cfg = config.get("persona_model") or config.get("model") or None
+    persona_model_cfg = config.get("persona_model") or None
+    if persona_model_cfg is None and persona_provider_cfg == (config.get("provider") or None):
+        persona_model_cfg = config.get("model") or None
     persona_id_cfg = config.get("persona_id")
     items = normalized_items
     if (
