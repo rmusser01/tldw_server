@@ -540,14 +540,18 @@ class SnapshotManager:
             Snapshot metadata dictionary or None if not found.
         """
         for directory in self._snapshot_dirs(session_id):
-            stem = self._snapshot_stem(directory, snapshot_id)
-            archive = self._storage_file(directory, f"{stem}.tar.gz")
-            sidecar = self._storage_file(directory, f"{stem}.meta.json")
-            if archive.is_file():
-                metadata = self._read_metadata(sidecar)
-                if metadata.get("snapshot_id") == snapshot_id and metadata.get("session_id", session_id) == session_id:
-                    metadata["size_bytes"] = archive.stat().st_size
-                    return metadata
+            try:
+                stem = self._snapshot_stem(directory, snapshot_id)
+                archive = self._storage_file(directory, f"{stem}.tar.gz")
+                sidecar = self._storage_file(directory, f"{stem}.meta.json")
+                if archive.is_file():
+                    metadata = self._read_metadata(sidecar)
+                    if metadata.get("snapshot_id") == snapshot_id and metadata.get("session_id", session_id) == session_id:
+                        metadata["size_bytes"] = archive.stat().st_size
+                        return metadata
+            except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("Unavailable snapshot info for {} in {}: {}", snapshot_id, directory, exc)
+                continue
         return None
 
     def get_total_size(self, session_id: str) -> int:
@@ -640,6 +644,8 @@ class SnapshotManager:
         *,
         max_snapshots: int,
         max_size_mb: int,
+        evict_orphans_only: bool = False,
+        remove_empty_dirs: bool = True,
     ) -> list[str | None]:
         """Evict unlisted archives first, then oldest pairs. An orphan has no public ID."""
         entries = [
@@ -653,6 +659,12 @@ class SnapshotManager:
         for metadata, archive_path, metadata_path in entries:
             if len(entries) - len(deleted) <= max_snapshots and total_size <= max_size_mb * 1024 * 1024:
                 break
+            if evict_orphans_only:
+                if metadata.get("snapshot_id"):
+                    break
+                # Re-verify sidecar did not appear concurrently while unlocked.
+                if self._read_metadata(metadata_path).get("snapshot_id"):
+                    continue
             try:
                 archive_path.unlink()
             except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as exc:
@@ -666,10 +678,11 @@ class SnapshotManager:
             except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning(f"Failed to delete snapshot metadata {metadata_path}: {exc}")
 
-        for snapshot_dir in snapshot_dirs:
-            with contextlib.suppress(_SNAPSHOTS_NONCRITICAL_EXCEPTIONS):
-                if snapshot_dir.exists() and not any(snapshot_dir.iterdir()):
-                    snapshot_dir.rmdir()
+        if remove_empty_dirs:
+            for snapshot_dir in snapshot_dirs:
+                with contextlib.suppress(_SNAPSHOTS_NONCRITICAL_EXCEPTIONS):
+                    if snapshot_dir.exists() and not any(snapshot_dir.iterdir()):
+                        snapshot_dir.rmdir()
         return deleted
 
     def _quota_groups(self, root: Path) -> list[tuple[str | None, list[Path]]]:
@@ -677,32 +690,41 @@ class SnapshotManager:
         groups: dict[str, list[Path]] = {}
         raw_ids: dict[str, str] = {}
         for directory in root.iterdir():
-            if (
-                directory.is_symlink()
-                or not directory.is_dir()
-                or not _SAFE_SNAPSHOT_COMPONENT_RE.fullmatch(directory.name)
-            ):
-                continue
-            entries = self._quota_entries_for_directory(directory)
-            if not entries:
-                continue
-            if _HASHED_SESSION_DIR.fullmatch(directory.name):
-                key = directory.name
-                for metadata, _, _ in entries:
-                    raw_id = str(metadata.get("session_id") or "").strip()
-                    if _SAFE_SNAPSHOT_COMPONENT_RE.fullmatch(raw_id) and self._snapshot_dir(raw_id) == directory:
-                        raw_ids[key] = raw_id
-                        break
-            else:
-                # Unknown directories must not become eviction targets solely by containing a tarball.
-                key = self._safe_storage_component(directory.name, label="session_id")
-                if not any(
-                    metadata.get("session_id") == directory.name or archive.name.startswith("snap-")
-                    for metadata, archive, _ in entries
+            try:
+                if (
+                    directory.is_symlink()
+                    or not directory.is_dir()
+                    or not _SAFE_SNAPSHOT_COMPONENT_RE.fullmatch(directory.name)
                 ):
                     continue
-                raw_ids[key] = directory.name
-            groups.setdefault(key, []).append(directory)
+                entries = self._quota_entries_for_directory(directory)
+                if not entries:
+                    continue
+                if _HASHED_SESSION_DIR.fullmatch(directory.name):
+                    key = directory.name
+                    for metadata, _, _ in entries:
+                        raw_id = str(metadata.get("session_id") or "").strip()
+                        if not _SAFE_SNAPSHOT_COMPONENT_RE.fullmatch(raw_id):
+                            continue
+                        try:
+                            if self._snapshot_dir(raw_id) == directory:
+                                raw_ids[key] = raw_id
+                                break
+                        except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as exc:
+                            logger.debug("Skipping unresolvable snapshot dir for {}: {}", raw_id, exc)
+                else:
+                    # Unknown directories must not become eviction targets solely by containing a tarball.
+                    key = self._safe_storage_component(directory.name, label="session_id")
+                    if not any(
+                        metadata.get("session_id") == directory.name or archive.name.startswith("snap-")
+                        for metadata, archive, _ in entries
+                    ):
+                        continue
+                    raw_ids[key] = directory.name
+                groups.setdefault(key, []).append(directory)
+            except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("Skipping snapshot directory {} during quota scan: {}", directory, exc)
+                continue
         return [(raw_ids.get(key), directories) for key, directories in groups.items()]
 
     def enforce_quota_all_sessions(
@@ -726,6 +748,7 @@ class SnapshotManager:
         with contextlib.suppress(_SNAPSHOTS_NONCRITICAL_EXCEPTIONS):
             for raw_session_id, snapshot_dirs in self._quota_groups(root):
                 scanned_sessions += 1
+                unlocked_orphan_only = lock_session is not None and raw_session_id is None
                 lock_context = (
                     lock_session(raw_session_id)
                     if lock_session is not None and raw_session_id is not None
@@ -736,6 +759,8 @@ class SnapshotManager:
                         snapshot_dirs,
                         max_snapshots=max_snapshots,
                         max_size_mb=max_size_mb,
+                        evict_orphans_only=unlocked_orphan_only,
+                        remove_empty_dirs=not unlocked_orphan_only,
                     )
                 if deleted:
                     evicted_sessions += 1

@@ -104,6 +104,7 @@ def test_lima_runtime_unavailable_includes_permission_denied_reason(monkeypatch)
 
 def test_lima_unsupported_image_admission_rejects_runs_and_sessions(monkeypatch) -> None:
     monkeypatch.delenv("TLDW_SANDBOX_LIMA_FAKE_EXEC", raising=False)
+    _stub_lima_preflight(monkeypatch, available=True)
     with _client(monkeypatch) as client:
         for endpoint, extras in (("runs", {"command": ["echo", "ok"]}), ("sessions", {})):
             response = client.post(

@@ -336,13 +336,13 @@ class SandboxPolicy:
         lima_available: bool = False,
         runtime_preflights: Mapping[RuntimeType, RuntimePreflightResult] | None = None,
     ) -> SessionSpec:
-        self._admit_lima_image(spec)
         spec.runtime = self.select_runtime(
             spec.runtime,
             firecracker_available,
             lima_available,
             runtime_preflights=runtime_preflights,
         )
+        self._admit_lima_image(spec)
 
         # Apply trust-level profile constraints
         trust = spec.trust_level or TrustLevel.standard
@@ -408,13 +408,13 @@ class SandboxPolicy:
         runtime_preflights: Mapping[RuntimeType, RuntimePreflightResult] | None = None,
     ) -> RunSpec:
         # Always go through selection to enforce availability on defaults
-        self._admit_lima_image(spec)
         spec.runtime = self.select_runtime(
             spec.runtime,
             firecracker_available,
             lima_available,
             runtime_preflights=runtime_preflights,
         )
+        self._admit_lima_image(spec)
 
         # Apply trust-level profile constraints
         trust = spec.trust_level or TrustLevel.standard

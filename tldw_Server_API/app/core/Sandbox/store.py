@@ -1487,12 +1487,26 @@ class SQLiteStore(SandboxStore):
                 );
                 CREATE INDEX IF NOT EXISTS idx_workspace_volumes_workspace
                     ON workspace_volumes(workspace_id);
-                DROP INDEX IF EXISTS idx_workspace_volumes_idempotency;
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency
-                    ON workspace_volumes(workspace_id, user_id, idempotency_key)
-                    WHERE idempotency_key IS NOT NULL;
                 """
             )
+            # Only recreate the partial unique index if missing or legacy (avoids unconditional
+            # DROP INDEX DDL on every worker startup).
+            idx_row = con.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_workspace_volumes_idempotency'"
+            ).fetchone()
+            idx_sql = str(idx_row[0] or "").lower() if idx_row else ""
+            if (
+                "unique" not in idx_sql
+                or "user_id" not in idx_sql
+                or "where" not in idx_sql
+                or "idempotency_key is not null" not in idx_sql
+            ):
+                con.execute("DROP INDEX IF EXISTS idx_workspace_volumes_idempotency")
+                con.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency "
+                    "ON workspace_volumes(workspace_id, user_id, idempotency_key) "
+                    "WHERE idempotency_key IS NOT NULL"
+                )
             # Backfill migrations for older schemas.
             def _ensure_sqlite_column(table: str, column: str, coltype: str) -> None:
                 try:
@@ -2898,6 +2912,17 @@ class PostgresStore(SandboxStore):
 
     def _init_db(self) -> None:
         with self._conn() as con, con.cursor() as cur:
+            # Serialize cross-process PostgreSQL schema bootstrap/migrations with a session advisory lock.
+            cur.execute("SELECT pg_advisory_lock(hashtextextended('tldw_sandbox_store_schema_init_v1', 0))")
+            try:
+                self._init_db_locked(cur)
+            finally:
+                try:
+                    cur.execute("SELECT pg_advisory_unlock(hashtextextended('tldw_sandbox_store_schema_init_v1', 0))")
+                except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
+                    logger.debug("Ignoring advisory unlock failure after PostgresStore._init_db")
+
+    def _init_db_locked(self, cur) -> None:
             cur.execute(
                 """
                     CREATE TABLE IF NOT EXISTS sandbox_runs (
@@ -3042,24 +3067,40 @@ class PostgresStore(SandboxStore):
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_workspace_volumes_workspace ON workspace_volumes(workspace_id)"
             )
-            cur.execute("DROP INDEX IF EXISTS idx_workspace_volumes_idempotency")
             cur.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency "
-                "ON workspace_volumes(workspace_id, user_id, idempotency_key) WHERE idempotency_key IS NOT NULL"
+                """
+                SELECT indexdef FROM pg_indexes
+                WHERE schemaname = current_schema() AND indexname = 'idx_workspace_volumes_idempotency'
+                """
             )
+            idx_row = cur.fetchone()
+            idx_def = ""
+            if idx_row:
+                idx_def = str(idx_row["indexdef"] if isinstance(idx_row, dict) else idx_row[0] or "").lower()
+            if (
+                "unique" not in idx_def
+                or "user_id" not in idx_def
+                or "where" not in idx_def
+                or "idempotency_key is not null" not in idx_def
+            ):
+                cur.execute("DROP INDEX IF EXISTS idx_workspace_volumes_idempotency")
+                cur.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency "
+                    "ON workspace_volumes(workspace_id, user_id, idempotency_key) WHERE idempotency_key IS NOT NULL"
+                )
             # Migrations: ensure new columns exist
             def _ensure_column(table: str, col: str, coltype: str) -> None:
                 try:
                     cur.execute(
                         """
                             SELECT 1 FROM information_schema.columns
-                            WHERE table_name=%s AND column_name=%s
+                            WHERE table_schema = current_schema() AND table_name=%s AND column_name=%s
                             """,
                         (table, col),
                     )
                     if cur.fetchone():
                         return
-                    cur.execute(f"ALTER TABLE {table} ADD COLUMN {col} {coltype}")
+                    cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {coltype}")
                 except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS as exc:
                     logger.exception(f"Postgres migration failed while adding {table}.{col}")
                     raise ClusterStoreUnavailable(
