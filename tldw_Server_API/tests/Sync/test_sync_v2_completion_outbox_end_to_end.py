@@ -29,6 +29,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import DEFAULT_CHA
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Chat import sync_outbox_arming
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2 import outbox
@@ -114,6 +115,7 @@ def client(
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
     sync_profile.service = sync_service
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(chat_endpoint.router, prefix="/api/v1/chat")
     app.dependency_overrides[chat_endpoint.get_chacha_db_for_user] = lambda: chat_db
     with TestClient(app) as test_client:

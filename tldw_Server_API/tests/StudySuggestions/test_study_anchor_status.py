@@ -6,6 +6,7 @@ from contextlib import closing
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.StudySuggestions import snapshot_service
@@ -295,6 +296,7 @@ def test_mounted_postgres_status_repairs_only_authenticated_owner(
     monkeypatch.setenv("JOBS_PG_RLS_ROLE", role)
     monkeypatch.setenv("JOBS_PG_RLS_ENABLE", "1")
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(api.router)
     app.dependency_overrides[api.get_request_user] = lambda: User(id=1, username="student", roles=["user"])
     app.dependency_overrides[api.get_chacha_db_for_user] = lambda: db

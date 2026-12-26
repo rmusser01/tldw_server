@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.workspaces import router as workspaces_router
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
 from tldw_Server_API.app.core.Workspaces import pty_terminal_manager
@@ -349,6 +350,7 @@ def test_workspace_file_endpoints_and_adr050_close_fence(
     )
 
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(workspaces_router, prefix="/api/v1/workspaces")
     fake_user = SimpleNamespace(id=7, id_int=7, username="tester", roles=["admin"], is_admin=True)
     app.dependency_overrides[get_request_user] = lambda: fake_user
@@ -402,6 +404,7 @@ def test_workspace_pty_security_gates_and_unsupported_platform(
     )
 
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(workspaces_router, prefix="/api/v1/workspaces")
     current_user_box = [SimpleNamespace(id=7, id_int=7, username="admin", roles=["admin"], is_admin=True)]
     app.dependency_overrides[get_request_user] = lambda: current_user_box[0]
@@ -594,6 +597,7 @@ def test_cross_workspace_idor_rejected_for_worktrees_and_terminals(
     monkeypatch.setattr(OrchestrationDB, "for_user", staticmethod(database_for_user))
 
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(workspaces_router, prefix="/api/v1/workspaces")
     fake_admin = SimpleNamespace(id=7, id_int=7, username="admin", roles=["admin"], is_admin=True)
     app.dependency_overrides[get_request_user] = lambda: fake_admin

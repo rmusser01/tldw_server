@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.api.v1.endpoints import flashcards as flashcards_endpoints
 from tldw_Server_API.app.api.v1.schemas.flashcards import (
     Flashcard,
@@ -258,6 +259,7 @@ async def test_study_pack_generation_service_forwards_byok_credentials(chacha_db
 
 def _build_flashcards_test_client(db: CharactersRAGDB, *, state_user_id: int | str | None = None) -> TestClient:
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
 
     @app.middleware("http")
     async def _attach_user_state(request, call_next):
