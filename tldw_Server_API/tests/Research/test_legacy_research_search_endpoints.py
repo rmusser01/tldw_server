@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user, get_single_user_instance
 from tldw_Server_API.app.api.v1.endpoints.research import router as research_router
 
 
@@ -15,7 +15,7 @@ mini_app.include_router(research_router, prefix="/api/v1/research")
 
 @pytest.fixture()
 def legacy_research_client():
-    mini_app.dependency_overrides[get_media_db_for_user] = lambda: object()
+    mini_app.dependency_overrides[get_request_user] = get_single_user_instance
     with TestClient(mini_app) as client:
         yield client
     mini_app.dependency_overrides.clear()

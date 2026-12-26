@@ -52,7 +52,7 @@ async def test_disconnect_watcher_is_drained_before_return(monkeypatch, outcome)
 
     async def invoke():
         try:
-            return await research.websearch_endpoint(payload, request=Request(), current_user=None, db=None)
+            return await research.websearch_endpoint(payload, request=Request(), current_user=None)
         finally:
             assert stopped.is_set()  # nosec B101
             assert watcher.done()  # nosec B101
