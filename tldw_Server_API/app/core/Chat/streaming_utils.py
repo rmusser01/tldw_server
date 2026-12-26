@@ -1585,8 +1585,26 @@ class StreamingResponseHandler:
         self.error_occurred = True
         return sse_data(payload)
 
+    @staticmethod
+    def _choice_index(choice: dict[str, Any], position: int) -> int:
+        raw_index = choice.get("index")
+        if raw_index is None:
+            return position
+        if type(raw_index) is int:
+            return raw_index
+        return -(position + 1)
+
+    def _transform_is_blocked(self) -> bool:
+        blocked_fn = getattr(self.text_transform, "is_blocked", None)
+        return bool(callable(blocked_fn) and blocked_fn())
+
     def _alternative_tails(self, choices: list[dict[str, Any]] | None = None) -> list[str]:
         """Release buffered alternatives before their finish frames or a bare DONE."""
+        if self._transform_is_blocked():
+            pending = getattr(self.text_transform, "alternatives", None)
+            if isinstance(pending, dict):
+                pending.clear()
+            return []
         pending = getattr(self.text_transform, "alternatives", None)
         if not isinstance(pending, dict) or not pending:
             return []
@@ -1594,7 +1612,7 @@ class StreamingResponseHandler:
             list(pending)
             if choices is None
             else [
-                choice.get("index", pos)
+                self._choice_index(choice, pos)
                 for pos, choice in enumerate(choices)
                 if choice.get("finish_reason") is not None
             ]
@@ -1773,18 +1791,21 @@ class StreamingResponseHandler:
             )
         return settlement
 
-    def _charge_strings(self, *values: str | None) -> bool:
+    def _charge_strings(self, *values: Any) -> bool:
         """Reserve UTF-8 payload bytes, including space to close retained reasoning."""
-        size = sum(len(value.encode("utf-8")) for value in values if value)
+        size = sum(len(value.encode("utf-8")) for value in values if isinstance(value, str) and value)
         closing = len("</think>") if self.reasoning_open else 0
         if self.response_size + size + closing > self.max_response_size:
             return False
         self.response_size += size
         return True
 
-    def _charge_tool(self, entry: dict[str, Any]) -> bool:
+    def _charge_tool(self, entry: Any) -> bool:
         """Count each transmitted field before retaining it, including repeated metadata."""
-        function = entry.get("function") or {}
+        if not isinstance(entry, dict):
+            return True
+        raw_function = entry.get("function")
+        function = raw_function if isinstance(raw_function, dict) else {}
         extra = entry.get("extra_content")
         google = extra.get("google") if isinstance(extra, dict) else None
         return self._charge_strings(
@@ -1798,10 +1819,21 @@ class StreamingResponseHandler:
         if not isinstance(delta, dict):
             return not isinstance(delta, str) or self._charge_strings(delta)
         legacy = delta.get("function_call")
+        raw_tool_calls = delta.get("tool_calls")
+        tool_calls = raw_tool_calls if isinstance(raw_tool_calls, list) else []
+        content = delta.get("content")
+        content_text = content if isinstance(content, str) else (str(content) if content is not None else None)
         return (
-            self._charge_strings(delta.get("content"))
-            and (not legacy or self._charge_tool({"function": legacy}))
-            and all(self._charge_tool(entry) for entry in delta.get("tool_calls") or [])
+            self._charge_strings(
+                content_text,
+                delta.get("reasoning_content"),
+                delta.get("thinking"),
+                delta.get("reasoning"),
+                delta.get("analysis"),
+                delta.get("refusal"),
+            )
+            and (not isinstance(legacy, dict) or self._charge_tool({"function": legacy}))
+            and all(self._charge_tool(entry) for entry in tool_calls)
         )
 
     def _accumulate_tool_calls(self, tool_calls: list[dict[str, Any]]) -> bool:
@@ -2224,7 +2256,7 @@ class StreamingResponseHandler:
                                         await canonical_provider_error("provider_unavailable")
                                     )
                                     return outputs, True
-                                index = choice.get("index", position)
+                                index = self._choice_index(choice, position)
                                 primary = index == 0
                                 if not primary and not self._charge_alternative(choice):
                                     return [response_size_error()], True
@@ -2257,10 +2289,9 @@ class StreamingResponseHandler:
                                 if delta.get("tool_calls") or delta.get("function_call"):
                                     self.semantic_output_seen = True
                                     first_output_pending = True
-                                    index = choice.get("index", 0)
                                     self.visual_calls.filter_delta(
                                         delta, assistant=(
-                                            len(choices) == 1 and type(index) is int and index == 0
+                                            len(choices) == 1 and primary
                                             and "event" not in data and not extra_reasoning and not has_thinking
                                         ),
                                     )
@@ -2317,7 +2348,7 @@ class StreamingResponseHandler:
                                         alternative = getattr(self.text_transform, "alternative", None)
                                         if not primary and callable(alternative):
                                             text_piece = await alternative(index, text_piece)
-                                            if finish_reason is not None:
+                                            if finish_reason is not None and not self._transform_is_blocked():
                                                 # Keep the held tail after the final content in this same frame.
                                                 pending = getattr(self.text_transform, "alternatives", None)
                                                 if isinstance(pending, dict):
@@ -2633,12 +2664,7 @@ class StreamingResponseHandler:
                 # Save the full response/tool calls if callback provided (only when not cancelled)
                 extra_events: list[dict[str, Any]] = []
                 has_output = self.has_accumulated_output()
-                if (
-                    not self.is_cancelled
-                    and save_callback
-                    and not self.error_occurred
-                    and has_output
-                ):
+                if not self.is_cancelled and save_callback and not self.error_occurred and has_output:
                     # The complete reply is being settled; a stop or timeout that
                     # arrives during the save must not also save it as a partial.
                     self._settlement_started = True

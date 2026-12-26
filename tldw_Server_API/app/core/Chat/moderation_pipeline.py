@@ -647,6 +647,7 @@ async def _out_transform_scoped(cst: StreamCall, s: str) -> str:
     from tldw_Server_API.app.core.Chat.chat_service import _CHAT_NONCRITICAL_EXCEPTIONS
 
     if cst.stream_mod_state.get("pending_stop_error") is not None:
+        cst.stream_holdback = ""
         return ""
     try:
         mon = None
