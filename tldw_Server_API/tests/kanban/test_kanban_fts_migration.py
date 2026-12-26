@@ -203,8 +203,11 @@ def test_writer_cannot_commit_inside_trigger_replacement(
                     paused.set()
                     resume.wait(15)
             elif paused.is_set() and sql == "BEGIN IMMEDIATE":
-                opener_waiting.set()
+                # Writes reserve the writer before their INSERT, so the card writer
+                # (the fixture's handle) blocks here too, not only the reopening store.
+                (writer_waiting if db is kanban_db else opener_waiting).set()
             elif sql.startswith("INSERT INTO KANBAN_CARDS "):
+                # Only reached first if card writes stop reserving with BEGIN IMMEDIATE.
                 writer_waiting.set()
 
         conn.set_trace_callback(trace)
