@@ -23,6 +23,7 @@ On PostgreSQL several claims endpoints answer 500, and review notifications are 
 - [x] #5 On PostgreSQL cluster links, review metrics and the analytics dashboard answer 200 with string timestamps
 - [x] #6 On PostgreSQL reviewing one claim creates its notification and the review webhook is delivered
 - [x] #7 Review metrics also work when an upgraded database holds report_date as DATE
+- [x] #8 On both databases a first config PATCH without email_recipients answers 200 and saves no recipients; rows already saved as {} read as no recipients
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -30,15 +31,15 @@ On PostgreSQL several claims endpoints answer 500, and review notifications are 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Bug fix inside the existing response contract; no new boundary, schema or policy.
 
-Every new test fails on PostgreSQL before its fix and passes on both databases after (Python 3.12, private PostgreSQL 18 in UTC). Live servers: dev on PostgreSQL answers 500 on the config, alerts, links, metrics and dashboard endpoints, and one claim review stores no notification and sends no webhook. This branch answers 200, stores the notification and delivers the webhook, on PostgreSQL and SQLite. Three Opus review rounds; every finding is fixed.
+Every new test fails on PostgreSQL before its fix and passes on both databases after (Python 3.12, private PostgreSQL 18 in UTC). Live servers: dev on PostgreSQL answers 500 on the config, alerts, links, metrics and dashboard endpoints, and one claim review stores no notification and sends no webhook. This branch answers 200, stores the notification and delivers the webhook, on PostgreSQL and SQLite.
 
-Separate old bug, not fixed: a first PATCH of the monitoring config without email_recipients, before any settings row exists, sends the default list to the database unencoded. SQLite answers 500; PostgreSQL stores {} which is later read as a recipient.
+Older bug fixed here at the owner's request: a first PATCH of the monitoring config without email_recipients, before any settings row existed, sent the default list to the database unencoded. SQLite answered 500; PostgreSQL stored {} which was later read as a recipient. The default is now NULL, and the shared recipient parser reads a stored {} as no recipients. Its tests fail on both databases before the fix.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Claims endpoints and review notifications work on PostgreSQL. One helper in claims_notifications.py converts dates and datetimes to ISO 8601 text; the monitoring, alert, link, metrics, dashboard and single-review paths use it, and the duplicate notification normalizer that broke the review webhook is gone. SQLite output is unchanged.
+Claims endpoints and review notifications work on PostgreSQL. One helper in claims_notifications.py converts dates and datetimes to ISO 8601 text; the monitoring, alert, link, metrics, dashboard and single-review paths use it, and the duplicate notification normalizer that broke the review webhook is gone. The first config PATCH without recipients works on both databases, and the two copies of the recipient parser are now one. SQLite output is otherwise unchanged.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
