@@ -134,6 +134,28 @@ def _library_edge_budget() -> int:
     return _bounded_by_operator(4 * _library_node_budget(), _CONFIGURED_MAX_EDGES())
 
 
+def graph_query_ceilings(*, focused: bool, heavy: bool) -> dict[str, int]:
+    """Return the traversal caps for an authorized request."""
+    multiplier = 2 if heavy else 1
+    nodes, edges = multiplier * MAX_NODES(), multiplier * MAX_EDGES()
+    if not focused:
+        # A library view can fit all eligible notes plus tags and sources (NL-11).
+        nodes = max(nodes, _library_node_budget())
+        edges = max(edges, _library_edge_budget())
+    return {"max_nodes": nodes, "max_edges": edges, "max_degree": multiplier * MAX_DEGREE()}
+
+
+def graph_admission_limits(*, focused: bool) -> dict[str, int]:
+    """Accept the library client's projection request without expanding traversal."""
+    limits = graph_query_ceilings(focused=focused, heavy=True)
+    if not focused:
+        nodes = _bounded_by_operator(_PROJECTION_QUERY_MAX_NOTES, _CONFIGURED_MAX_NODES())
+        edges = _bounded_by_operator(4 * nodes, _CONFIGURED_MAX_EDGES())
+        limits["max_nodes"] = max(limits["max_nodes"], nodes)
+        limits["max_edges"] = max(limits["max_edges"], edges)
+    return limits
+
+
 class GraphProjectionNotReadyError(InputError):
     """Raised when a derived graph read would observe an incomplete projection."""
 
@@ -531,6 +553,20 @@ class NoteGraphService:
         """Build one ordinary graph traversal under explicit internal caps."""
 
         t0 = time.monotonic()
+        # 1. Resolve effective limits before any graph expansion work.
+        resolved_max_nodes, resolved_max_edges, eff_max_degree, radius_cap_applied = (
+            self._resolve_effective_limits(req)
+        )
+        eff_max_nodes = (
+            resolved_max_nodes
+            if max_nodes_override is None
+            else min(max_nodes_override, _PROJECTION_QUERY_MAX_NOTES)
+        )
+        eff_max_edges = (
+            resolved_max_edges
+            if max_edges_override is None
+            else max_edges_override
+        )
         resolved_edge_types = req.resolved_edge_types
         wanted = set(resolved_edge_types) - {EdgeType.semantic}
         projection_store = self._projection_store()
@@ -549,20 +585,6 @@ class NoteGraphService:
                     "Derived Notes graph projection is rebuilding"
                 )
 
-        # 1. Resolve effective limits before any graph expansion work.
-        resolved_max_nodes, resolved_max_edges, eff_max_degree, radius_cap_applied = (
-            self._resolve_effective_limits(req)
-        )
-        eff_max_nodes = (
-            resolved_max_nodes
-            if max_nodes_override is None
-            else min(max_nodes_override, _PROJECTION_QUERY_MAX_NOTES)
-        )
-        eff_max_edges = (
-            resolved_max_edges
-            if max_edges_override is None
-            else max_edges_override
-        )
         active_note_count = self._db.count_user_notes(include_deleted=False)
         all_notes_note_cap = _all_notes_note_cap()
         ordinary_edge_types = [
@@ -894,21 +916,15 @@ class NoteGraphService:
         default_max_degree = MAX_DEGREE()
 
         heavy_allowed = bool(req.allow_heavy and self._allow_heavy_limits)
-        hard_max_nodes = default_max_nodes * 2 if heavy_allowed else default_max_nodes
-        hard_max_edges = default_max_edges * 2 if heavy_allowed else default_max_edges
-        if req.center_note_id is None:
-            # All notes, or a tag or source filter: room for every note under the cap (NL-11).
-            hard_max_nodes = max(hard_max_nodes, _library_node_budget())
-            hard_max_edges = max(hard_max_edges, _library_edge_budget())
-        hard_max_degree = default_max_degree * 2 if heavy_allowed else default_max_degree
+        ceilings = graph_query_ceilings(focused=req.center_note_id is not None, heavy=heavy_allowed)
 
         requested_max_nodes = req.max_nodes if req.max_nodes is not None else default_max_nodes
         requested_max_edges = req.max_edges if req.max_edges is not None else default_max_edges
         requested_max_degree = req.max_degree if req.max_degree is not None else default_max_degree
 
-        eff_max_nodes = min(requested_max_nodes, hard_max_nodes, _PROJECTION_QUERY_MAX_NOTES)
-        eff_max_edges = min(requested_max_edges, hard_max_edges)
-        eff_max_degree = min(requested_max_degree, hard_max_degree)
+        eff_max_nodes = min(requested_max_nodes, ceilings["max_nodes"], _PROJECTION_QUERY_MAX_NOTES)
+        eff_max_edges = min(requested_max_edges, ceilings["max_edges"])
+        eff_max_degree = min(requested_max_degree, ceilings["max_degree"])
 
         radius_cap_applied = False
         if req.radius == 2 and not heavy_allowed:

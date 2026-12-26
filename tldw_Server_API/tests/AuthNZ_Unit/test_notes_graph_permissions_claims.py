@@ -153,7 +153,7 @@ def _build_app_with_overrides(
             return []
 
         def get_notes_batch(self, note_ids, include_deleted=True):
-            return []
+            return [{"id": "n-1", "title": "Focus", "content": ""}] if "n-1" in note_ids else []
 
         def get_manual_edges_for_notes(self, user_id, note_ids):
             return []
@@ -465,3 +465,104 @@ async def test_notes_graph_delete_link_maps_db_error_to_500():
     # ed5da5ffff routed every link lifecycle error through one generic detail.
     assert resp.json()["detail"] == "Notes link operation failed"
     assert "delete backend unavailable" not in resp.text
+
+
+@pytest.mark.parametrize("path", ["/graph", "/n-1/neighbors"])
+@pytest.mark.parametrize("kind", ["user", "api_key"])
+@pytest.mark.parametrize(
+    ("permission", "profile_only", "heavy", "expected"),
+    [
+        (None, False, False, 422),
+        ("notes.graph.admin", False, False, 422),
+        (None, True, True, 403),
+        ("system.configure", False, True, 403),
+        ("notes.graph.admin", False, True, 200),
+        ("*", False, True, 200),
+    ],
+)
+def test_graph_budget_uses_verified_grants_before_opening_storage(
+    path, kind, permission, profile_only, heavy, expected, monkeypatch
+):
+    """A profile grant alone cannot increase either route's graph budget."""
+    monkeypatch.setenv("NOTES_GRAPH_MAX_NODES", "4")
+    claims = [NOTES_GRAPH_READ] + ([permission] if permission else [])
+    principal = _make_principal(kind=kind, permissions=claims, is_admin=profile_only)
+    app = _build_app_with_overrides(
+        principal, user_permissions=["notes.graph.admin"] if profile_only else []
+    )
+    opened = []
+    db_factory = app.dependency_overrides[notes_graph_mod.get_chacha_db_for_user]
+
+    async def open_db():
+        opened.append(True)
+        return await db_factory()
+
+    app.dependency_overrides[notes_graph_mod.get_chacha_db_for_user] = open_db
+    with TestClient(app) as client:
+        result = client.get(
+            "/api/v1/notes" + path, params={"max_nodes": 9, "allow_heavy": heavy}
+        )
+    assert result.status_code == expected, result.text
+    assert len(opened) == int(expected == 200)
+    if expected == 422:
+        assert result.json()["detail"]["error_code"] == "limits_exceeded"
+    if expected == 200:
+        assert result.json()["limits"]["max_nodes"] == 8
+
+
+@pytest.mark.parametrize("path", ["/graph", "/n-1/neighbors"])
+@pytest.mark.parametrize("field", ["max_nodes", "max_edges", "max_degree"])
+def test_graph_configured_boundary_precedes_dataset_and_projection_reads(
+    path, field, monkeypatch
+):
+    monkeypatch.setenv("NOTES_GRAPH_" + field.upper(), "5")
+    principal = _make_principal(permissions=[NOTES_GRAPH_READ])
+    app = _build_app_with_overrides(principal, user_permissions=[])
+    calls = []
+    db_factory = app.dependency_overrides[notes_graph_mod.get_chacha_db_for_user]
+
+    async def open_db():
+        calls.append("db")
+        return await db_factory()
+
+    def dataset(**kwargs):
+        calls.append("dataset")
+        return "legacy:1"
+
+    app.dependency_overrides[notes_graph_mod.get_chacha_db_for_user] = open_db
+    monkeypatch.setattr(notes_graph_mod, "_graph_dataset_key", dataset)
+    with TestClient(app) as client:
+        response = client.get("/api/v1/notes" + path, params={field: 11, "radius": 2})
+        assert response.status_code == 422
+        assert calls == []
+        accepted = client.get("/api/v1/notes" + path, params={field: 10, "radius": 2})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["limits"][field] == 5
+    assert calls == ["db", "dataset"]
+
+
+def test_library_budget_is_not_available_to_focused_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A library view has room for tags and sources beyond the focused budget."""
+    for setting in ("MAX_NODES", "MAX_EDGES", "ALL_NOTES_NOTE_CAP"):
+        monkeypatch.delenv("NOTES_GRAPH_" + setting, raising=False)
+    principal = _make_principal(permissions=[NOTES_GRAPH_READ])
+    app = _build_app_with_overrides(principal, user_permissions=[])
+    params = {"max_nodes": 1000, "max_edges": 4000}
+    with TestClient(app) as client:
+        library = client.get("/api/v1/notes/graph", params=params)
+        assert library.status_code == 200, library.text
+        assert library.json()["limits"]["max_nodes"] == 625
+        assert library.json()["limits"]["max_edges"] == 2500
+        for field, limit in params.items():
+            oversized = client.get("/api/v1/notes/graph", params={**params, field: limit + 1})
+            assert oversized.status_code == 422
+            assert oversized.json()["detail"] == {
+                "error_code": "limits_exceeded", "field": field, "limit": limit
+            }
+        for endpoint, query in (
+            ("/graph", {**params, "center_note_id": "n-1"}),
+            ("/n-1/neighbors", params),
+        ):
+            response = client.get("/api/v1/notes" + endpoint, params=query)
+            assert response.status_code == 422
+            assert response.json()["detail"]["limit"] == 600
