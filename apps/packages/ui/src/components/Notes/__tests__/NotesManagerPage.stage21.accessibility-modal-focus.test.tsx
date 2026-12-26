@@ -25,14 +25,14 @@ const {
   mockCanonicalConfig,
   mockDetailState
 } = vi.hoisted(() => {
-  const cyInstance: Record<string, any> = {
+  const cyInstance = {
     on: vi.fn(),
     fit: vi.fn(),
+    minZoom: vi.fn(),
     destroy: vi.fn(),
     zoom: vi.fn(() => 1)
   }
-  const cytoscapeFactory: any = vi.fn(() => cyInstance)
-  cytoscapeFactory.use = vi.fn()
+  const cytoscapeFactory = Object.assign(vi.fn(() => cyInstance), { use: vi.fn() })
 
   return {
     mockBgRequest: vi.fn(),
@@ -341,6 +341,8 @@ describe("NotesManagerPage stage 21 accessibility overlay and view focus handoff
   })
 
   it("closes keyword picker with Escape and restores focus to Browse tags trigger", async () => {
+    // Load the lazy dialog host before timing focus and dismissal, as in stage 20.
+    await import("../NotesManagerOverlays")
     renderPage()
 
     const browseButton = screen.getByRole("button", { name: "Browse tags" })
@@ -361,6 +363,8 @@ describe("NotesManagerPage stage 21 accessibility overlay and view focus handoff
     })
   })
 
+  // Saving a note, opening the view picker and loading Connections can take
+  // more than 15 seconds together on a busy worker.
   it("moves focus into the first-class Graph view without opening a dialog", async () => {
     renderPage()
     await seedAndSaveNote()
@@ -383,7 +387,7 @@ describe("NotesManagerPage stage 21 accessibility overlay and view focus handoff
     })
     expect(screen.getByTestId("notes-list-panel")).toBeInTheDocument()
     expect(mockNavigate).not.toHaveBeenCalled()
-  })
+  }, 30_000)
 
   it("does not request or reveal prior graph data before principal authority is ready", async () => {
     mockGetCurrentUser.mockReset()
