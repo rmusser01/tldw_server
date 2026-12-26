@@ -54,11 +54,6 @@
     "params": 8,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions:persist_streamed_assistant_message": {
-    "lines": 366,
-    "params": 5,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions:prompt_assembly_preview": {
     "lines": 315,
     "params": 4,
