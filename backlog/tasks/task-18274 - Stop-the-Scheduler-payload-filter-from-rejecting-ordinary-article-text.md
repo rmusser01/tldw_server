@@ -22,6 +22,7 @@ Scheduler._contains_suspicious_content and _has_code_injection match fragments s
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: yes, ADR-372.
 Scheduler.submit takes article_list, the keys leading to a list of articles. Their title, summary and url skip both pattern checks. Only trigger_audio_briefing passes it. Audio now sends only the article fields the script step reads, because an unused domain or tag could still be rejected.
+The Opus review found two older fallbacks where article text was not treated as plain text. The single-voice step rendered it as a template, and the system voice could read a title starting with "-" as an option, for example to read a server file aloud. The script step now removes braces, and the voice programs receive the text after "--". Tests cover both, and the real say and espeak-ng programs were tried. Other workflows that use the speech step: TASK-18310.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

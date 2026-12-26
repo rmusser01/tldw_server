@@ -800,7 +800,6 @@ async def _submit_audio(
                 source_counts=source_counts,
             ),
             "url": "",
-            "status_kind": "no_material_updates",
         }
     ]
     try:

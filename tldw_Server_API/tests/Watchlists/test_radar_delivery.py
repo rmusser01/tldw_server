@@ -223,7 +223,7 @@ async def test_stale_queued_audio_and_delivery_skip_before_workflow(daily, monke
     first = await academic_delivery.fulfill_radar_briefing(db, frozen, collections_db=outputs, scheduler=scheduler)
     audio_task, delivery_task = (call.kwargs["payload"] for call in scheduler.submit.await_args_list)
     assert audio_task["metadata"]["academic_briefing_id"] == frozen["id"]
-    assert audio_task["inputs"]["items"][0]["status_kind"] == "no_material_updates"
+    assert audio_task["inputs"]["items"][0]["title"] == "No material updates"
     db.set_job_schedule_id(frozen["job_id"], "g2")
     for handler, payload in (
         (workflows.workflow_run, audio_task),

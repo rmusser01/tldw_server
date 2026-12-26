@@ -309,7 +309,7 @@ async def test_zero_items_persists_text_and_requests_short_audio(
     metadata = json.loads(saved.metadata_json)
     assert metadata["no_material_updates"] is True
     assert metadata["source_counts"] == {"succeeded": 1, "failed": 1, "deferred": 1}
-    assert audio_requests[0]["items"][0]["status_kind"] == "no_material_updates"
+    assert audio_requests[0]["items"][0]["title"] == "No material updates"
     assert audio_requests[0]["items"][0]["summary"] == (
         "No qualifying new material was found. "
         "Sources succeeded: 1. Sources failed: 1. Sources deferred: 1. "

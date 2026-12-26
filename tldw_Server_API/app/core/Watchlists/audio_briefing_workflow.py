@@ -424,10 +424,10 @@ async def trigger_audio_briefing(
             }
         normalized_item = {
             "title": row.get("title", ""),
-            "summary": row.get("summary", row.get("snippet", "")),
-            "url": row.get("url", row.get("source_url", "")),
+            "summary": row.get("summary") or row.get("snippet") or "",
+            "url": row.get("url") or row.get("source_url") or "",
         }
-        for key in ("id", "source_id", "published_at", "status_kind"):
+        for key in ("id", "source_id", "published_at"):
             if row.get(key) is not None:
                 normalized_item[key] = row[key]
         normalized_items.append(normalized_item)

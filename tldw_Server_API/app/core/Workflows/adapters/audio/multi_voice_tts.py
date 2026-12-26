@@ -237,12 +237,13 @@ async def _synthesize_section_with_system_tts(text: str, fmt: str, speed: float,
     if not spoken_text:
         return 0
 
+    # "--" ends the options, so text that starts with "-" is spoken and not obeyed.
     if tts_path:
-        cmd = [tts_path, "-w", str(wav_path), "-s", str(words_per_minute), spoken_text]
+        cmd = [tts_path, "-w", str(wav_path), "-s", str(words_per_minute), "--", spoken_text]
         synth_path = wav_path
     else:
         synth_path = output_path.with_suffix(".system.aiff")
-        cmd = [str(say_path), "-o", str(synth_path), "-r", str(words_per_minute), spoken_text]
+        cmd = [str(say_path), "-o", str(synth_path), "-r", str(words_per_minute), "--", spoken_text]
     try:
         proc = await run_checked_async(cmd, timeout=120, check=False)
         if proc.returncode != 0 or not synth_path.exists():

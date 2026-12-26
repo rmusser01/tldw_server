@@ -450,7 +450,8 @@ def _remove_valid_ip_address(match: re.Match[str]) -> str:
 
 def _sanitize_spoken_text(text: str) -> str:
     """Remove hidden reasoning and speakable URLs while retaining link labels."""
-    sanitized = _strip_reasoning_blocks(text or "")
+    # A later speech step renders this text as a template. Drop braces first, so nothing below can rebuild one.
+    sanitized = _strip_reasoning_blocks((text or "").replace("{", "").replace("}", ""))
     sanitized = _MARKDOWN_LINK_RE.sub(r"\1", sanitized)
     sanitized = _SCHEMED_URI_RE.sub("", sanitized)
     sanitized = _PROTOCOL_RELATIVE_URL_RE.sub("", sanitized)
