@@ -264,8 +264,8 @@ class TestCaseIO:
             for row_idx, row in enumerate(reader):
                 try:
                     # Extract inputs and expected outputs
-                    inputs = {}
-                    expected_outputs = {}
+                    inputs: dict[str, object] = {}
+                    expected_outputs: dict[str, object] = {}
 
                     version = row.get("tldw_csv_version")
                     if version and version.startswith("tldw:") and version != "tldw:2":

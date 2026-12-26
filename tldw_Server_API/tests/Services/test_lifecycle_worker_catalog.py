@@ -255,6 +255,7 @@ TASK6_BACKGROUND_SPEC_NAMES = {
     "admin_byok_validation_jobs_task",
     "admin_maintenance_rotation_jobs_task",
     "recipe_run_jobs_task",
+    "monitoring_digest_task",
     "jobs_notifications_bridge_task",
     "evals_abtest_jobs_task",
     "ephemeral_cleanup_task",
