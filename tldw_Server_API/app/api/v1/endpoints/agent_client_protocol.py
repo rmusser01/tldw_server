@@ -3913,12 +3913,13 @@ async def acp_session_events(
 ) -> dict[str, Any]:
     """Query persisted ACP session events/messages."""
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="events")
-    _store, rec = await _require_persisted_session_access(
-        session_id=session_id, user_id=int(user.id), include_messages=True,
-    )
-
+    store = await get_acp_session_store()
+    page = await store.get_event_page(session_id, user_id=int(user.id), limit=limit, offset=offset)
+    if page is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
+    messages, total = page
     events: list[dict[str, Any]] = []
-    for idx, msg in enumerate(getattr(rec, "messages", []) or []):
+    for idx, msg in enumerate(messages, start=offset):
         if not isinstance(msg, dict):
             continue
         content = msg.get("content")
@@ -3946,8 +3947,6 @@ async def acp_session_events(
         }
         events.append(event)
 
-    total = len(events)
-    sliced = events[offset:offset + limit]
     _acp_record_audit_event(
         action="events_query",
         user_id=int(user.id),
@@ -3958,7 +3957,7 @@ async def acp_session_events(
         total=total,
         limit=limit,
         offset=offset,
-        count=len(sliced),
+        count=len(events),
     )
     return {
         "session_id": session_id,
@@ -3968,7 +3967,7 @@ async def acp_session_events(
         "pagination": pagination.model_dump(mode="json"),
         "has_more": pagination.has_more,
         "next_offset": pagination.next_offset,
-        "events": sliced,
+        "events": events,
     }
 
 
@@ -4048,6 +4047,40 @@ async def acp_session_events_stream(
     )
 
 
+def _message_artifacts(message: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read the structured envelope first, falling back to legacy display content."""
+    raw = message.get("raw_result") if message.get("role") == "assistant" else message.get("raw_prompt")
+    found: list[dict[str, Any]] = []
+    seen: set[str | int] = set()
+
+    def add(item: Any) -> None:
+        if not isinstance(item, dict):
+            return
+        key = item.get("id")
+        if isinstance(key, (str, int)):
+            if key in seen:
+                return
+            seen.add(key)
+        found.append(item)
+
+    def read_blocks(content: Any) -> None:
+        for block in content if isinstance(content, list) else [content]:
+            if not isinstance(block, dict):
+                continue
+            listed = block.get("artifacts")
+            if isinstance(listed, list):
+                for item in listed:
+                    add(item)
+            add(block.get("artifact"))
+
+    if isinstance(raw, dict):
+        read_blocks(raw.get("content"))
+        read_blocks(raw)
+    if not found:
+        read_blocks(message.get("content"))
+    return found
+
+
 @router.get(
     "/sessions/{session_id}/artifacts",
     dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.read"))],
@@ -4066,31 +4099,12 @@ async def acp_session_artifacts(
         session_id=session_id, user_id=int(user.id), include_messages=True,
     )
 
-    artifacts: list[dict[str, Any]] = []
-    for msg in getattr(rec, "messages", []) or []:
-        if not isinstance(msg, dict):
-            continue
-        content = msg.get("content")
-        if not isinstance(content, dict):
-            continue
-        listed = content.get("artifacts")
-        if isinstance(listed, list):
-            for artifact in listed:
-                if isinstance(artifact, dict):
-                    artifact_payload = dict(artifact)
-                    artifacts.append(
-                        _redact_acp_value(artifact_payload, key="artifact")
-                        if redacted
-                        else artifact_payload
-                    )
-        single = content.get("artifact")
-        if isinstance(single, dict):
-            single_payload = dict(single)
-            artifacts.append(
-                _redact_acp_value(single_payload, key="artifact")
-                if redacted
-                else single_payload
-            )
+    artifacts = [
+        _redact_acp_value(item, key="artifact") if redacted else item
+        for message in rec.messages
+        if isinstance(message, dict)
+        for item in _message_artifacts(message)
+    ]
 
     _acp_record_audit_event(
         action="artifacts_query",
