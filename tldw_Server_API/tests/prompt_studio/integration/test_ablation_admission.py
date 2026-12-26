@@ -86,6 +86,20 @@ async def launch(db, data, p, key="attempt-1"):
     ).data
 
 
+async def concurrent_launch(db, data, approved):
+    def submit():
+        try:
+            return asyncio.run(launch(db, data, approved))
+        finally:
+            # Each worker owns its post-admission receipt reader. Release its
+            # PostgreSQL read transaction before the fixture resets the tables.
+            db.close_connection()
+
+    with ThreadPoolExecutor(2) as pool:
+        loop = asyncio.get_running_loop()
+        return await asyncio.gather(*(loop.run_in_executor(pool, submit) for _ in range(2)))
+
+
 @pytest.mark.asyncio
 async def test_approved_revisions_and_scoped_replay(prompt_studio_dual_backend_db, monkeypatch):
     _, db = prompt_studio_dual_backend_db
@@ -162,13 +176,7 @@ async def test_lost_dispatch_concurrent_replay_and_access(prompt_studio_dual_bac
     assert error.value.detail["code"] == "dispatch_pending"
     oid = error.value.detail["optimization_id"]
     monkeypatch.delenv("TLDW_PS_ABLATION_ENABLED")
-    with ThreadPoolExecutor(2) as pool:
-        results = await asyncio.gather(
-            *(
-                asyncio.get_running_loop().run_in_executor(pool, lambda: asyncio.run(launch(db, data, p)))
-                for _ in range(2)
-            )
-        )
+    results = await concurrent_launch(db, data, p)
     assert {r["optimization"]["id"] for r in results} == {oid}
     assert len(set(calls)) == 1 and len(calls) >= 2
     assert db.list_optimizations(project_id=data["project_id"])["pagination"]["total"] == 1
@@ -261,12 +269,6 @@ async def test_concurrent_first_submission_and_signature_drift(prompt_studio_dua
     assert stale.value.status_code == 409 and not calls
     db.update_signature(sig, {"output_schema": [{"name": "owner"}]})
     fresh = await preview(db, data)
-    with ThreadPoolExecutor(2) as pool:
-        results = await asyncio.gather(
-            *(
-                asyncio.get_running_loop().run_in_executor(pool, lambda: asyncio.run(launch(db, data, fresh)))
-                for _ in range(2)
-            )
-        )
+    results = await concurrent_launch(db, data, fresh)
     assert len({r["optimization"]["id"] for r in results}) == len(set(calls)) == 1
     assert db.list_optimizations(project_id=data["project_id"])["pagination"]["total"] == 1
