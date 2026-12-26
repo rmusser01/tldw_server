@@ -34,6 +34,7 @@ from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
 from tldw_Server_API.app.api.v1.utils.media_navigation_policy import (
     MEDIA_NAVIGATION_ROUTE_POLICY,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_document_version,
     get_latest_transcript_row,
@@ -1699,6 +1700,8 @@ async def get_media_navigation(
 
     try:
         media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as exc:
         logger.error("Database error fetching media for navigation")
         raise HTTPException(
@@ -1776,6 +1779,8 @@ async def get_media_navigation_content(
 
     try:
         media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as exc:
         logger.error("Database error fetching media for navigation content")
         raise HTTPException(

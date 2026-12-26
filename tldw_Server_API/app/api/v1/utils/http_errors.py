@@ -143,7 +143,7 @@ except ImportError:
     pass
 
 
-def _no_connection_was_available(exc: BaseException | None) -> bool:
+def no_connection_was_available(exc: BaseException | None) -> bool:
     """Whether ``exc`` is a failed checkout, or a store's own error raised from one."""
     for _ in range(5):  # stores wrap it once per layer; the limit also stops an error that causes itself
         if isinstance(exc, ConnectionUnavailableError):
@@ -205,7 +205,7 @@ def map_db_error_to_http(
         message = f"{log_context}: {label}" if log_context else label
         logger.error(message, exc_info=True)
 
-    if _no_connection_was_available(exc):
+    if no_connection_was_available(exc):
         if log_error:
             logger.warning(f"{log_context or 'Request'}: no database connection was available")
         return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="database_unavailable")

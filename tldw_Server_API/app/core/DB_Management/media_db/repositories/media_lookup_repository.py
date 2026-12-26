@@ -13,7 +13,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.dedupe_urls import (
     media_dedupe_url_candidates,
     media_owner_identity,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError, wrapper_type
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
     LATEST_SOURCE_METADATA,
 )
@@ -218,7 +218,7 @@ class MediaLookupRepository:
                 exc,
                 exc_info=True,
             )
-            raise DatabaseError(f"Unexpected error fetching media by ID: {exc}") from exc  # noqa: TRY003
+            raise wrapper_type(exc)(f"Unexpected error fetching media by ID: {exc}") from exc  # noqa: TRY003
 
     def status_by_id(
         self,
@@ -257,7 +257,7 @@ class MediaLookupRepository:
                 exc,
                 exc_info=True,
             )
-            raise DatabaseError(f"Unexpected error fetching media status by ID: {exc}") from exc  # noqa: TRY003
+            raise wrapper_type(exc)(f"Unexpected error fetching media status by ID: {exc}") from exc  # noqa: TRY003
 
     def source_projection_by_id(
         self,

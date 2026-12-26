@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.db_migration import MigrationError
-from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError, DatabaseError, InputError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError, DatabaseError, InputError, wrapper_type
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
     MediaDbLike,
     require_media_database_like,
@@ -210,7 +210,7 @@ def permanently_delete_items(
                 deleted_ids_out.extend(deleted_ids)
         except (sqlite3.Error, BackendDatabaseError, DatabaseError) as exc:
             logger.error(f"Error permanently deleting media batch: {exc}", exc_info=True)
-            raise DatabaseError(f"Failed permanently delete batch: {exc}") from exc
+            raise wrapper_type(exc)(f"Failed permanently delete batch: {exc}") from exc
         except _MAINTENANCE_NONCRITICAL_EXCEPTIONS as exc:
             logger.error(f"Unexpected error permanently deleting media batch: {exc}", exc_info=True)
             raise DatabaseError(f"Unexpected permanent delete batch error: {exc}") from exc

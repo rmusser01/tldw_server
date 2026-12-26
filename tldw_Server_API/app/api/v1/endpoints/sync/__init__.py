@@ -121,6 +121,7 @@ from tldw_Server_API.app.api.v1.schemas.sync_v2_models import (
     SyncV2Envelope,
     SyncV2EnvelopeResponse,
 )
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http, no_connection_was_available
 from tldw_Server_API.app.core.DB_Management.notes_deletion_home import (
     NotesDeletionCleanupPending,
     require_unconfigured_default,
@@ -606,6 +607,8 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
                 "message": "Internal sync storage error while processing request.",
             },
         )
+    if no_connection_was_available(exc):
+        return map_db_error_to_http(exc)
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail={

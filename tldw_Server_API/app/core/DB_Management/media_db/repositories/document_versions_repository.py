@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InactiveMediaParentError,
     InputError,
+    wrapper_type,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
     update_version_safe_metadata_in_transaction,
@@ -275,7 +276,7 @@ class DocumentVersionsRepository:
             return dict(result)
         except (DatabaseError, sqlite3.Error) as exc:
             logger.error("Error retrieving {} from DB '{}': {}", log_msg, db.db_path_str, exc, exc_info=True)
-            raise DatabaseError(f"DB error retrieving version: {exc}") from exc  # noqa: TRY003
+            raise wrapper_type(exc)(f"DB error retrieving version: {exc}") from exc  # noqa: TRY003
         except Exception as exc:
             logger.error(
                 "Unexpected error retrieving {} from DB '{}': {}",
@@ -428,7 +429,7 @@ class DocumentVersionsRepository:
                 exc,
                 exc_info=True,
             )
-            raise DatabaseError(f"An unexpected error occurred: {exc}") from exc  # noqa: TRY003
+            raise wrapper_type(exc)(f"An unexpected error occurred: {exc}") from exc  # noqa: TRY003
 
     def soft_delete(self, version_uuid: str) -> bool:
         if not version_uuid:

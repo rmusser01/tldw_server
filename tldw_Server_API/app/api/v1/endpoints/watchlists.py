@@ -150,6 +150,7 @@ from tldw_Server_API.app.core.Watchlists.starter_lists import (
     normalize_starter_url as _normalize_starter_url,
 )
 from tldw_Server_API.app.core.Watchlists.stories import group_stories
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as _DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as _MediaDatabaseError
 from tldw_Server_API.app.services.outputs_service import (
@@ -1075,6 +1076,8 @@ def _resolve_collections_db_for_target_user(
         return current_db
     try:
         return CollectionsDatabase.for_user(user_id=target_user_id)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except _DatabaseError as exc:
         logger.error(
             "watchlists.resolve_target_collections_db failed for user={}: error_type={}",
@@ -7638,6 +7641,8 @@ async def create_output(
                     media_item_id=None,
                     retention_until=expires_at,
                 )
+            except ConnectionUnavailableError:
+                raise  # the app answers 503
             except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError) as exc:
                 logger.error("watchlists outputs: failed to insert output row")
                 raise HTTPException(status_code=500, detail="db_insert_failed") from exc
@@ -7778,7 +7783,7 @@ async def create_output(
                 variant_of=row.id,
                 template_id_override=None,
             )
-    except (HTTPException, asyncio.CancelledError):
+    except (HTTPException, asyncio.CancelledError, ConnectionUnavailableError):
         _cleanup_outputs()
         raise
     except OutputFileWriteError as exc:

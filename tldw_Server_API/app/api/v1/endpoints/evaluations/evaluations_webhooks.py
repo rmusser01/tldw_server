@@ -23,6 +23,7 @@ from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
     WebhookTestResponse,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.Evaluations.webhook_manager import (
     WebhookEvent,
     WebhookManager,
@@ -116,6 +117,8 @@ async def register_webhook(
             timeout_seconds=30 if request.timeout_seconds is None else request.timeout_seconds,
         ))
         return WebhookRegistrationResponse(**result)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Failed to register webhook")
         raise HTTPException(
@@ -136,6 +139,8 @@ async def list_webhooks(
         records = await _manager_result(wm.get_webhook_status(user_id=webhook_user_id))
         normalized = [_normalize_webhook_status_record(w) for w in records]
         return [WebhookStatusResponse(**w) for w in normalized]
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Failed to list webhooks")
         raise HTTPException(
@@ -157,6 +162,8 @@ async def unregister_webhook(
         # An already absent registration has the same public removal outcome.
         await _manager_result(wm.unregister_webhook(webhook_user_id, url))
         return {"status": "unregistered", "url": url}
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Failed to unregister webhook")
         raise HTTPException(
@@ -183,6 +190,8 @@ async def test_webhook(
         if isinstance(result, bool):
             return WebhookTestResponse(success=result)
         raise TypeError("Unexpected webhook test result")
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Failed to test webhook")
         raise HTTPException(

@@ -28,6 +28,7 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
 )
 from tldw_Server_API.app.api.v1.utils.cache import generate_etag, is_not_modified
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE, MEDIA_UPDATE
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     fetch_keywords_for_media as fetch_keywords_for_media,
     get_media_by_id,
@@ -548,7 +549,7 @@ async def update_media_keywords(
     try:
         updated_keywords = _api.patch_keywords_for_media(db, media_id, payload.keywords, mode=payload.mode)
         return MediaKeywordsResponse(media_id=media_id, keywords=updated_keywords)
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except (ConflictError, InputError, DatabaseError) as exc:
         raise _http_errors.map_db_error_to_http(

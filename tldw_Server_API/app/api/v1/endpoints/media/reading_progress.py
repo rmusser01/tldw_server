@@ -19,6 +19,7 @@ from tldw_Server_API.app.api.v1.schemas.reading_progress import (
     ViewMode,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 import tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository as _document_workspace_repository
 
 router = APIRouter(tags=["Document Workspace"])
@@ -76,6 +77,8 @@ async def get_reading_progress_batch(
     repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         rows_by_id = repo.get_reading_progress_batch(media_ids=clean_ids, user_id=user_id)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.exception(
             "Failed to fetch batch reading progress: user_id={} media_count={}",
@@ -155,6 +158,8 @@ async def get_reading_progress(
     repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         row = repo.get_reading_progress(media_id=media_id, user_id=user_id)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Error fetching reading progress")
         raise HTTPException(
@@ -247,6 +252,8 @@ async def update_reading_progress(
             percentage=body.percentage,
             last_read_at=now,
         )
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Error updating reading progress")
         raise HTTPException(
@@ -312,6 +319,8 @@ async def delete_reading_progress(
     repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         repo.delete_reading_progress(media_id=media_id, user_id=user_id)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Error deleting reading progress")
         raise HTTPException(

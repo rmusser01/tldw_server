@@ -10,6 +10,7 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user_if_present
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http, no_connection_was_available
 from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
@@ -36,6 +37,8 @@ def _failure(exc: Exception) -> HTTPException:
         return HTTPException(status_code=exc.status, detail=str(exc))
     if isinstance(exc, ConflictError):
         return HTTPException(status_code=409, detail="The native Study record changed. Retry the save.")
+    if no_connection_was_available(exc):
+        return map_db_error_to_http(exc)
     logger.error("Research Study output storage failed ({})", type(exc).__name__)
     return HTTPException(status_code=500, detail="Study output storage failed")
 

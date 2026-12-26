@@ -7,6 +7,7 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.media_response_models import DebugSchemaResponse
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.api import describe_media_schema
 
 router = APIRouter()
@@ -30,7 +31,7 @@ async def debug_schema(
     """
     try:
         return DebugSchemaResponse(**describe_media_schema(db))
-    except HTTPException:
+    except (HTTPException, ConnectionUnavailableError):
         raise
     except Exception as exc:
         logger.error("debug_schema failed")

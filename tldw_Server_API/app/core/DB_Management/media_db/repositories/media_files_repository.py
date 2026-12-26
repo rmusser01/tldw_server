@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, wrapper_type
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 
 
@@ -127,7 +127,7 @@ class MediaFilesRepository:
             rows = db.execute_query(sql, params).fetchall()
             return dict(rows[0]) if rows else None
         except Exception as exc:
-            raise DatabaseError(f"Failed to get MediaFile for media_id={media_id}: {exc}") from exc  # noqa: TRY003
+            raise wrapper_type(exc)(f"Failed to get MediaFile for media_id={media_id}: {exc}") from exc  # noqa: TRY003
 
     def list_for_media(
         self,

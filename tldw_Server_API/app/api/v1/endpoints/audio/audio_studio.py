@@ -131,7 +131,7 @@ from tldw_Server_API.app.core.Audio_Studio.section_wav import (
 )
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
 from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError, DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     AudioStudioArtifactRow,
     AudioStudioClipRow,
@@ -1144,6 +1144,8 @@ async def create_audio_studio_project(
             settings_json=settings_json,
         )
         return _project_response(project)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except DatabaseError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="audio_studio_project_create_failed") from exc
 
@@ -1355,6 +1357,8 @@ async def update_audio_studio_project(
         return _project_response(updated)
     except ValueError as exc:
         _raise_conflict_for_stale_base(exc)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except DatabaseError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="audio_studio_project_update_failed") from exc
 
@@ -1382,6 +1386,8 @@ async def archive_audio_studio_project(
         return {"project_id": archived.project_id, "archived": True, "current_revision_id": archived.current_revision_id}
     except ValueError as exc:
         _raise_conflict_for_stale_base(exc)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except DatabaseError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="audio_studio_project_archive_failed") from exc
 
@@ -1417,6 +1423,8 @@ async def upsert_audio_studio_section(
         return _section_response(row)
     except ValueError as exc:
         _raise_conflict_for_stale_base(exc)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except DatabaseError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="audio_studio_section_upsert_failed") from exc
 
@@ -1453,6 +1461,8 @@ async def upsert_audio_studio_track(
         return _track_response(row)
     except ValueError as exc:
         _raise_conflict_for_stale_base(exc)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except DatabaseError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="audio_studio_track_upsert_failed") from exc
 
@@ -1494,6 +1504,8 @@ async def upsert_audio_studio_clip(
         return _clip_response(row)
     except ValueError as exc:
         _raise_conflict_for_stale_base(exc)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except DatabaseError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="audio_studio_clip_upsert_failed") from exc
 
@@ -1557,6 +1569,8 @@ def _generate_audio(
         if str(exc) == "stale_target_revision":
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="stale_target_revision") from exc
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except DatabaseError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="audio_studio_generation_create_failed") from exc
 
@@ -1864,6 +1878,8 @@ async def create_audio_studio_render(
         if str(exc) in {"stale_target_revision", "stale_artifact_revision"}:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except DatabaseError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="audio_studio_render_create_failed") from exc
 
@@ -1955,6 +1971,8 @@ async def create_audio_studio_export(
         if str(exc) in {"stale_target_revision", "stale_artifact_revision"}:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except DatabaseError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="audio_studio_export_create_failed") from exc
 

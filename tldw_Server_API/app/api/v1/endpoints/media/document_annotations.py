@@ -26,6 +26,7 @@ from tldw_Server_API.app.api.v1.schemas.document_annotations import (
     CrossDocumentAnnotationResponse,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
 import tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository as _document_workspace_repository
 
@@ -126,6 +127,8 @@ async def list_all_annotations(
             limit=limit,
             offset=offset,
         )
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Error fetching cross-document annotations")
         raise HTTPException(
@@ -189,6 +192,8 @@ async def list_annotations(
     repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         rows = repo.list_annotations(media_id=media_id, user_id=user_id)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Error fetching annotations")
         raise HTTPException(
@@ -265,6 +270,8 @@ async def create_annotation(
             created_at=now,
             updated_at=now,
         )
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Error creating annotation")
         raise HTTPException(
@@ -308,6 +315,8 @@ async def update_annotation(
     repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     try:
         row = repo.get_annotation(annotation_id=annotation_id, media_id=media_id, user_id=user_id)
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Error fetching annotation")
         raise HTTPException(
@@ -339,6 +348,8 @@ async def update_annotation(
             updated_at=_now_iso(),
             **changes,
         )
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Error updating annotation")
         raise HTTPException(
@@ -393,6 +404,8 @@ async def delete_annotation(
             user_id=user_id,
             updated_at=now,
         )
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Error deleting annotation")
         raise HTTPException(
@@ -499,6 +512,8 @@ async def sync_annotations(
 
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail="Annotation creation intent changed or is no longer active") from exc
+    except ConnectionUnavailableError:
+        raise  # the app answers 503
     except Exception as e:
         logger.error("Error syncing annotations")
         raise HTTPException(
