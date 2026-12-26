@@ -429,13 +429,30 @@ class TTSInputValidator:
         configured = self._get_provider_setting(provider, "runtime")
         return resolve_qwen3_runtime_name(configured)
 
-    @staticmethod
-    def _decode_base64_payload(payload: str, *, maximum: int, label: str, allow_data_uri: bool) -> bytes:
+    _DATA_URI_PREFIX_MAX_LEN = 256
+    _DATA_URI_PREFIX_RE = re.compile(
+        r"^data:[a-zA-Z0-9.+/-]{0,127}(?:;[a-zA-Z0-9._-]+=[a-zA-Z0-9._-]+)*;base64$"
+    )
+
+    @classmethod
+    def _decode_base64_payload(cls, payload: str, *, maximum: int, label: str, allow_data_uri: bool) -> bytes:
         """Bound encoded data before slicing a URI or allocating a decoded buffer."""
-        start = payload.find(",") + 1 if allow_data_uri else 0
+        max_b64_len = 4 * ((maximum + 2) // 3)
+        start = 0
+        if allow_data_uri:
+            comma_idx = payload.find(",", 0, cls._DATA_URI_PREFIX_MAX_LEN + 1)
+            if comma_idx != -1:
+                prefix = payload[:comma_idx]
+                if not cls._DATA_URI_PREFIX_RE.fullmatch(prefix):
+                    raise TTSInvalidInputError(f"{label} must be valid base64 or base64 data URI")
+                start = comma_idx + 1
+            elif payload.startswith("data:") or len(payload) > max_b64_len:
+                if len(payload) > max_b64_len:
+                    raise TTSInvalidInputError(f"{label} too large (max {maximum} bytes)")
+                raise TTSInvalidInputError(f"{label} must be valid base64 or base64 data URI")
         length = len(payload) - start
         padding = 2 if payload.endswith("==") else int(payload.endswith("="))
-        if length > 4 * ((maximum + 2) // 3) or (length // 4) * 3 - padding > maximum:
+        if length > max_b64_len or (length // 4) * 3 - padding > maximum:
             raise TTSInvalidInputError(f"{label} too large (max {maximum} bytes)")
         try:
             decoded = base64.b64decode(payload[start:], validate=True)
@@ -766,11 +783,32 @@ class TTSInputValidator:
             logger.error(f"Unexpected validation error; exception_type={type(e).__name__}")
             return False, f"Validation failed: {str(e)}"
 
+    def _structural_max_text_length(self) -> int:
+        """Upper bound applied before provider resolution when global max_text_length is unset."""
+        global_max = self._coerce_int(self.max_text_length_override)
+        if global_max and global_max > 0:
+            return global_max
+        candidates = list(self.MAX_TEXT_LENGTHS.values())
+        if isinstance(self.config, dict):
+            providers_cfg = self.config.get("providers")
+            if isinstance(providers_cfg, dict):
+                for provider_cfg in providers_cfg.values():
+                    if isinstance(provider_cfg, dict):
+                        val = self._coerce_int(provider_cfg.get("max_text_length"))
+                        if val and val > 0:
+                            candidates.append(val)
+            for key, value in self.config.items():
+                if isinstance(key, str) and key.endswith("_max_text_length"):
+                    val = self._coerce_int(value)
+                    if val and val > 0:
+                        candidates.append(val)
+        return max(candidates)
+
     def validate_structure(self, request: TTSRequest) -> None:
         """Check raw inputs before voice enrichment, independently of adapter defaults."""
         if not request.text or not request.text.strip():
             raise TTSInvalidInputError("Text cannot be empty")
-        self._check_text_limits(request.text, None, self._coerce_int(self.max_text_length_override))
+        self._check_text_limits(request.text, None, self._structural_max_text_length())
         # The service resolves mix IDs after these checks and validates the
         # resulting recipe against the selected provider before synthesis.
         if request.voice and not MIX_ID_RE.fullmatch(str(request.voice)):

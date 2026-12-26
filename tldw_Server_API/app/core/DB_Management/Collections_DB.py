@@ -311,6 +311,10 @@ def _settings_project_id(settings_json: str | None) -> str:
     return value
 
 
+# Keep copied project_id values safely under PostgreSQL's 2704-byte B-tree limit.
+_MAX_INDEXED_AUDIOBOOK_PROJECT_ID_BYTES = 2048
+
+
 def _project_alias_key(value: str) -> str:
     """Keep the lookup key within PostgreSQL index limits even for oversized historical values."""
     return hashlib.sha256(value.encode("utf-8")).hexdigest() if value else ""
@@ -2372,29 +2376,33 @@ class CollectionsDatabase:
     def _index_audiobook_settings(self) -> None:
         """Fill pre-upgrade aliases in bounded pages without overwriting concurrent edits."""
         after_id = 0
-        while True:
-            rows = self.backend.execute(
-                "SELECT id, settings_json FROM audiobook_projects "
-                "WHERE user_id = ? AND settings_project_key IS NULL AND id > ? ORDER BY id LIMIT 250",
-                (self.user_id, after_id),
-            ).rows
-            if not rows:
-                return
-            self.backend.execute_many(
-                "UPDATE audiobook_projects SET settings_project_key = ? "
-                "WHERE user_id = ? AND id = ? AND settings_project_key IS NULL "
-                "AND COALESCE(settings_json, '') = ?",
-                [
-                    (
-                        _project_alias_key(_settings_project_id(row["settings_json"])),
-                        self.user_id, row["id"], row["settings_json"] or "",
-                    )
-                    for row in rows
-                ],
-            )
-            if len(rows) < 250:
-                return
-            after_id = rows[-1]["id"]
+        try:
+            while True:
+                rows = self.backend.execute(
+                    "SELECT id, settings_json FROM audiobook_projects "
+                    "WHERE user_id = ? AND settings_project_key IS NULL AND id > ? ORDER BY id LIMIT 250",
+                    (self.user_id, after_id),
+                ).rows
+                if not rows:
+                    return
+                self.backend.execute_many(
+                    "UPDATE audiobook_projects SET settings_project_key = ? "
+                    "WHERE user_id = ? AND id = ? AND settings_project_key IS NULL "
+                    "AND COALESCE(settings_json, '') = ?",
+                    [
+                        (
+                            _project_alias_key(_settings_project_id(row["settings_json"])),
+                            self.user_id, row["id"], row["settings_json"] or "",
+                        )
+                        for row in rows
+                    ],
+                )
+                if len(rows) < 250:
+                    return
+                after_id = rows[-1]["id"]
+        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug("collections: audiobook settings alias indexing unavailable: {}", type(exc).__name__)
+            return
 
     def _backfill_audiobook_project_ids(self) -> int:
         """Reconcile only this owner's previously unexamined settings revisions."""
@@ -2410,6 +2418,13 @@ class CollectionsDatabase:
         updated = 0
         for row in rows:
             project_id = _settings_project_id(row["settings_json"]) or None
+            if (
+                project_id is not None
+                and len(project_id.encode("utf-8")) > _MAX_INDEXED_AUDIOBOOK_PROJECT_ID_BYTES
+            ):
+                # Oversized historical project_ids cannot fit in PG B-tree indexes; rely on settings_project_key
+                # and still mark project_id_checked_at so init does not spin on the same row.
+                project_id = None
             try:
                 result = self.backend.execute(
                     "UPDATE audiobook_projects SET project_id = COALESCE(?, project_id), "  # nosec B608 -- constant index predicate, bound values
