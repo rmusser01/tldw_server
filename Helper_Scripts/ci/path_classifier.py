@@ -132,6 +132,7 @@ _RAG_NEW = "tldw_Server_API/tests/RAG_NEW/"
 _RAG_NEW_UNIT = [
     "test_batch_round2_flags",
     "test_evidence_chain_provider_isolation",
+    "test_followup_pass_source_scope",
     "test_generation_executor",
     "test_guardrail_evidence",
     "test_hyde",

@@ -8,7 +8,7 @@ labels:
 - backend
 - bug
 priority: high
-updated_date: 2026-12-25 23:29
+updated_date: 2026-12-26 15:19
 ---
 
 ## Description
@@ -52,6 +52,7 @@ Known skips and follow-ups
 - Not run against a live server or a real model; model calls are stubbed in the tests.
 - POST /api/v1/rag/batch silently drops include_media_ids, include_note_ids and collection_id, so a scoped batch searches the whole library.
 - post_generation_verifier.py uses a stand-in DataSource. If it is repaired, it must receive the include lists.
+CI lists (2026-12-26): the new test file was missing from the required rag-pipeline job's lists, so test_rag_pipeline_gate_lists_every_pipeline_test_file failed on this branch. It is now in path_classifier.py, backend-required.yml (both lists) and full_suite_shards.yml. The 314 CI workflow contract tests and the shard coverage check pass.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
