@@ -10,12 +10,14 @@ import json
 import os
 import re
 import traceback
-from collections.abc import Mapping
+import typing
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from typing import Any, Literal, Optional, Union, cast
 
 #
 # 3rd-party imports
+from cachetools import LRUCache
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
@@ -112,7 +114,10 @@ from .llm_providers import get_configured_providers
 router = APIRouter(dependencies=[Depends(require_expected_user_if_present)])
 
 _TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
-_MAX_DUPLICATE_NAME_ITERATIONS = 10000
+# Match the SQLite bind budget used by fetch_existing_prompt_ids.
+_PROMPT_BATCH_PAGE_SIZE = 900
+_Batch = typing.TypeVar("_Batch")
+_Result = typing.TypeVar("_Result")
 
 _PROMPTS_LOOKUP_EXCEPTIONS = (
     OSError,
@@ -372,16 +377,6 @@ def _prepare_prompt_storage_payload(
     payload["prompt_definition"] = None
     return payload
 
-
-def _generate_unique_prompt_name(base_name: str, used_names: set, name_counts: dict[str, int]) -> str:
-    count = name_counts.get(base_name, 0)
-    for _ in range(_MAX_DUPLICATE_NAME_ITERATIONS):
-        count += 1
-        candidate = f"duplicate {count} - {base_name}"
-        if candidate not in used_names:
-            name_counts[base_name] = count
-            return candidate
-    raise InputError(f"Could not generate unique name for '{base_name}' after {_MAX_DUPLICATE_NAME_ITERATIONS} attempts.")
 
 def _is_single_user_auth_mode() -> bool:
     # Legacy APP_MODE defaults must not override canonical authentication or
@@ -1270,6 +1265,16 @@ async def _reject_structured_legacy_input(request: Request) -> None:
                 raise HTTPException(status_code=400, detail="invalid_prompt_text") from None
 
 
+def _run_prompt_batch(
+    operation: Callable[[_Batch, PromptsDatabase], _Result], payload: _Batch, db: PromptsDatabase
+) -> _Result:
+    """One shared thread-pool slot and one thread-local handle per request, regardless of row count."""
+    try:
+        return operation(payload, db)
+    finally:
+        db.close_connection()
+
+
 # === Import Endpoints ===
 
 
@@ -1284,9 +1289,13 @@ async def _reject_structured_legacy_input(request: Request) -> None:
     ],
 )
 async def import_prompts_api(
-    payload: schemas.PromptImportRequest = Body(...),
-    db: PromptsDatabase = Depends(get_prompts_db_for_user)
+    payload: schemas.PromptImportRequest = Body(...), db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
+    return await run_in_threadpool(_run_prompt_batch, _import_prompts, payload, db)
+
+
+def _import_prompts(payload: schemas.PromptImportRequest, db: PromptsDatabase) -> schemas.PromptImportResponse:
+    """Validate the entire input before writing, then commit each successful row independently."""
     for prompt in payload.prompts:
         if not prompt.name.strip():
             raise HTTPException(
@@ -1299,70 +1308,41 @@ async def import_prompts_api(
                 detail="Each imported prompt must include content or details.",
             )
 
-    try:
+    # Only keep recent suffix hints. The database remains authoritative for
+    # every candidate, including names added by earlier rows and concurrent imports.
+    suffixes: typing.MutableMapping[str, int] = LRUCache(maxsize=_PROMPT_BATCH_PAGE_SIZE)
+    failed = skipped = 0
+    prompt_ids: list[int] = []
+    for prompt in payload.prompts:
+        name = prompt.name.strip()
         try:
-            used_names = set(db.fetch_all_prompt_names(include_deleted=True))
-        except _PROMPTS_DB_OPERATION_EXCEPTIONS as e:
-            logger.warning(f"Failed to fetch existing prompt names for import: {e}")
-            used_names = set()
-
-        name_counts: dict[str, int] = {}
-        imported = 0
-        failed = 0
-        skipped = 0
-        prompt_ids: list[int] = []
-
-        for prompt in payload.prompts:
-            base_name = prompt.name.strip()
-            details = prompt.details if prompt.details is not None else prompt.content
-
-            if base_name in used_names:
-                if payload.skip_duplicates:
-                    skipped += 1
-                    continue
-                candidate_name = _generate_unique_prompt_name(base_name, used_names, name_counts)
+            prompt_id, suffix = db.import_prompt(
+                name=name,
+                author=prompt.author,
+                details=prompt.details if prompt.details is not None else prompt.content,
+                system_prompt=prompt.system_prompt,
+                user_prompt=prompt.user_prompt,
+                keywords=prompt.keywords,
+                skip_duplicates=payload.skip_duplicates,
+                last_suffix=suffixes.get(name, 0),
+            )
+            if prompt_id is None:
+                skipped += 1
             else:
-                candidate_name = base_name
+                prompt_ids.append(prompt_id)
+                if suffix:
+                    suffixes[name] = suffix
+        except (InputError, DatabaseError) as exc:
+            logger.warning("Prompt import row failed ({})", type(exc).__name__)
+            failed += 1
+        except _PROMPTS_LOOKUP_EXCEPTIONS as exc:
+            logger.error("Unexpected error during import ({})", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Unexpected error during import",
+            ) from exc
 
-            used_names.add(candidate_name)
-            try:
-                p_id, _uuid, _msg = db.add_prompt(
-                    name=candidate_name,
-                    author=prompt.author,
-                    details=details,
-                    system_prompt=prompt.system_prompt,
-                    user_prompt=prompt.user_prompt,
-                    keywords=prompt.keywords or [],
-                    overwrite=False,
-                )
-                if p_id:
-                    imported += 1
-                    prompt_ids.append(int(p_id))
-                else:
-                    failed += 1
-            except ConflictError:
-                if payload.skip_duplicates:
-                    skipped += 1
-                else:
-                    failed += 1
-            except (InputError, DatabaseError) as e:
-                logger.warning(f"Import failed for prompt '{base_name}': {e}")
-                failed += 1
-
-        return schemas.PromptImportResponse(
-            imported=imported,
-            failed=failed,
-            skipped=skipped,
-            prompt_ids=prompt_ids
-        )
-    except HTTPException:
-        raise
-    except _PROMPTS_DB_OPERATION_EXCEPTIONS as e:
-        logger.error(f"Unexpected error during import: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Unexpected error during import"
-        ) from e
+    return schemas.PromptImportResponse(imported=len(prompt_ids), failed=failed, skipped=skipped, prompt_ids=prompt_ids)
 
 
 # === Template Processing Endpoints ===
@@ -1477,16 +1457,21 @@ async def convert_prompt_api(
 
 # === Bulk Operations Endpoints ===
 
+
 @router.post(
     "/bulk/delete",
     response_model=schemas.PromptBulkDeleteResponse,
     summary="Bulk delete prompts",
-    dependencies=[Depends(verify_prompts_user)]
+    dependencies=[Depends(verify_prompts_user)],
 )
 async def bulk_delete_prompts(
-    payload: schemas.PromptBulkDeleteRequest = Body(...),
-    db: PromptsDatabase = Depends(get_prompts_db_for_user)
+    payload: schemas.PromptBulkDeleteRequest = Body(...), db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
+    return await run_in_threadpool(_run_prompt_batch, _delete_prompts, payload, db)
+
+
+def _delete_prompts(payload: schemas.PromptBulkDeleteRequest, db: PromptsDatabase) -> schemas.PromptBulkDeleteResponse:
+    """Apply deletions in request order, including duplicate IDs."""
     deleted = 0
     failed_ids: list[int] = []
     for prompt_id in payload.prompt_ids:
@@ -1498,62 +1483,57 @@ async def bulk_delete_prompts(
         except (ConflictError, DatabaseError) as e:
             logger.warning(f"Bulk delete failed for prompt {prompt_id}: {e}")
             failed_ids.append(int(prompt_id))
-    return schemas.PromptBulkDeleteResponse(
-        deleted=deleted,
-        failed=len(failed_ids),
-        failed_ids=failed_ids
-    )
+    return schemas.PromptBulkDeleteResponse(deleted=deleted, failed=len(failed_ids), failed_ids=failed_ids)
 
 
 @router.post(
     "/bulk/keywords",
     response_model=schemas.PromptBulkKeywordsResponse,
     summary="Bulk update prompt keywords",
-    dependencies=[Depends(verify_prompts_user)]
+    dependencies=[Depends(verify_prompts_user)],
 )
 async def bulk_update_prompt_keywords(
-    payload: schemas.PromptBulkKeywordsRequest = Body(...),
-    db: PromptsDatabase = Depends(get_prompts_db_for_user)
+    payload: schemas.PromptBulkKeywordsRequest = Body(...), db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
+    return await run_in_threadpool(_run_prompt_batch, _update_prompt_keywords, payload, db)
+
+
+def _update_prompt_keywords(
+    payload: schemas.PromptBulkKeywordsRequest, db: PromptsDatabase
+) -> schemas.PromptBulkKeywordsResponse:
+    """Resolve and update one bounded page at a time, preserving request order."""
     if not payload.add_keywords and not payload.remove_keywords:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="At least one of add_keywords or remove_keywords must be provided."
+            detail="At least one of add_keywords or remove_keywords must be provided.",
         )
     updated = 0
     failed_ids: list[int] = []
 
-    # Batched existence check: one IN query over ids (no full prompt fetches),
-    # resolved in the DB layer so a soft-deleted prompt counts as absent.
-    prompt_ids = [int(pid) for pid in payload.prompt_ids]
-    try:
-        existing_ids = db.fetch_existing_prompt_ids(prompt_ids)
-    except (InputError, DatabaseError) as e:
-        logger.warning(f"Bulk keyword update existence check failed: {e}")
-        return schemas.PromptBulkKeywordsResponse(
-            updated=0,
-            failed=len(prompt_ids),
-            failed_ids=prompt_ids
-        )
-
-    for prompt_id in prompt_ids:
+    for start in range(0, len(payload.prompt_ids), _PROMPT_BATCH_PAGE_SIZE):
+        page = payload.prompt_ids[start : start + _PROMPT_BATCH_PAGE_SIZE]
         try:
+            existing_ids = db.fetch_existing_prompt_ids(page)
+        except (InputError, DatabaseError) as exc:
+            logger.warning("Bulk keyword existence check failed ({})", type(exc).__name__)
+            failed_ids.extend(page)
+            continue
+
+        for prompt_id in page:
             if prompt_id not in existing_ids:
                 failed_ids.append(prompt_id)
                 continue
-            db.update_keywords_for_prompt(prompt_id, payload.add_keywords, remove_keywords=payload.remove_keywords)
-            updated += 1
-        except (InputError, DatabaseError) as e:
-            logger.warning(f"Bulk keyword update failed for prompt {prompt_id}: {e}")
-            failed_ids.append(prompt_id)
-    return schemas.PromptBulkKeywordsResponse(
-        updated=updated,
-        failed=len(failed_ids),
-        failed_ids=failed_ids
-    )
+            try:
+                db.update_keywords_for_prompt(prompt_id, payload.add_keywords, remove_keywords=payload.remove_keywords)
+                updated += 1
+            except (InputError, DatabaseError) as exc:
+                logger.warning("Bulk keyword update failed for prompt {} ({})", prompt_id, type(exc).__name__)
+                failed_ids.append(prompt_id)
+    return schemas.PromptBulkKeywordsResponse(updated=updated, failed=len(failed_ids), failed_ids=failed_ids)
 
 
 # === Prompt Endpoints ===
+
 
 # Legacy-compatible create route for tests expecting /api/v1/prompts/create
 @router.post(

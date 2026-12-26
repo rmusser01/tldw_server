@@ -133,13 +133,18 @@ def test_waiting_bulk_edit_applies_intent_to_latest_committed_membership(stores)
     def edit_from_another_worker():
         writer = PromptsDatabase(path, client_id="other-worker")
         try:
-            conn = writer.get_connection()
+            original = writer.get_connection
 
             def signal_write(statement):
                 if statement.startswith("BEGIN IMMEDIATE"):
                     attempting_write.set()
 
-            conn.set_trace_callback(signal_write)
+            def traced_connection():
+                conn = original()
+                conn.set_trace_callback(signal_write)
+                return conn
+
+            writer.get_connection = traced_connection
             worker_ready.set()
             assert begin.wait(5)
             return asyncio.run(update(writer, [prompt_id], ["worker"], ["old"]))

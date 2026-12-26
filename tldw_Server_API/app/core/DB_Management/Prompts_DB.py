@@ -1406,6 +1406,51 @@ class PromptsDatabase:
         """Apply one verified sync write in its native transaction with keyword links, FTS and history."""
         prompt_artifact_store.apply_artifact(self, conn, item_id, record)
 
+    def import_prompt(
+        self,
+        *,
+        name: str,
+        author: str | None,
+        details: str | None,
+        system_prompt: str | None,
+        user_prompt: str | None,
+        keywords: list[str],
+        skip_duplicates: bool,
+        last_suffix: int = 0,
+    ) -> tuple[int | None, int]:
+        """Reserve a free storage name and insert one row in the same write transaction.
+
+        Return the new ID (None for a skipped duplicate) and the suffix used.
+        Native Trash labels still occupy names, just as in fetch_all_prompt_names.
+        """
+        try:
+            with self.transaction() as conn:
+                # BEGIN IMMEDIATE serializes the indexed checks with competing writers.
+                # Try the base first, then the same 10,000 suffix budget as the legacy importer.
+                for attempt in range(10_001):
+                    suffix = last_suffix + attempt if attempt else 0
+                    candidate = f"duplicate {suffix} - {name}" if suffix else name
+                    if not conn.execute("SELECT 1 FROM Prompts WHERE name = ?", (candidate,)).fetchone():
+                        break
+                    if skip_duplicates:
+                        return None, 0
+                else:
+                    raise InputError("Could not generate a unique import name.")
+                prompt_id, _, _ = self.add_prompt(
+                    name=candidate,
+                    author=author,
+                    details=details,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    keywords=keywords,
+                    overwrite=False,
+                )
+                if not prompt_id:
+                    raise DatabaseError("Import did not create a prompt.")
+                return prompt_id, suffix
+        except sqlite3.Error as exc:
+            raise DatabaseError("Failed to import prompt.") from exc
+
     def add_prompt(self, name: str, author: Optional[str], details: Optional[str],
                    system_prompt: Optional[str] = None, user_prompt: Optional[str] = None,
                    prompt_format: str = "legacy",
