@@ -246,32 +246,6 @@ def _resolve_workflow_tts_defaults(audio_prefs: Mapping[str, Any]) -> tuple[str 
     return provider, model, voice
 
 
-def _get_scheduler_queue_worker_count(scheduler: Any, queue_name: str) -> int | None:
-    """Read current queue worker count without requiring Scheduler internals."""
-    worker_pool = getattr(scheduler, "worker_pool", None)
-    get_status = getattr(worker_pool, "get_status", None)
-    if not callable(get_status):
-        return None
-    status = get_status()
-    if not isinstance(status, dict):
-        return None
-    workers_by_queue = status.get("workers_by_queue")
-    if not isinstance(workers_by_queue, dict):
-        return None
-    raw_count = workers_by_queue.get(queue_name)
-    if isinstance(raw_count, int):
-        return raw_count
-    return None
-
-
-async def _ensure_workflows_queue_has_worker(scheduler: Any) -> int:
-    """Ensure the workflows queue has at least one worker without downscaling it."""
-    current_count = _get_scheduler_queue_worker_count(scheduler, "workflows")
-    if current_count is not None and current_count >= 1:
-        return current_count
-    return await scheduler.scale_workers(1, "workflows")
-
-
 def _new_audio_request_id() -> str:
     """Create an opaque Watchlists audio request ID for retries and artifacts."""
     return f"wla_{uuid4().hex}"
@@ -499,10 +473,15 @@ async def trigger_audio_briefing(
         )
         return AudioBriefingTriggerResult(status="queue_unavailable", reason="scheduler_unavailable")
 
+    from tldw_Server_API.app.core.Scheduler import ensure_schedule_queue_worker
+    from tldw_Server_API.app.core.Scheduler.base.exceptions import SchedulerError
+
     try:
-        worker_count = await _ensure_workflows_queue_has_worker(scheduler)
+        await ensure_schedule_queue_worker(scheduler, "workflows")
     except asyncio.CancelledError:
         raise
+    except SchedulerError:
+        return AudioBriefingTriggerResult(status="queue_unavailable", reason="workflows_queue_has_no_workers")
     except Exception as exc:
         logger.warning(
             "Audio briefing: workflows queue unavailable for run {} (error_type={})",
@@ -510,9 +489,6 @@ async def trigger_audio_briefing(
             type(exc).__name__,
         )
         return AudioBriefingTriggerResult(status="queue_unavailable", reason="workflows_queue_scale_failed")
-
-    if worker_count < 1:
-        return AudioBriefingTriggerResult(status="queue_unavailable", reason="workflows_queue_has_no_workers")
 
     try:
         metadata = {

@@ -215,7 +215,7 @@ async def test_stale_queued_audio_and_delivery_skip_before_workflow(daily, monke
     frozen["omitted_count"] = 0
     frozen["output_prefs"] = academic_delivery.output_preferences({"audio": True, "chatbook": True})
     monkeypatch.setattr(audio, "_resolve_workflow_tts_defaults", lambda _: ("local", "voice", "test"))
-    monkeypatch.setattr(audio, "_ensure_workflows_queue_has_worker", AsyncMock(return_value=1))
+    scheduler.worker_pool = None
     monkeypatch.setattr(WatchlistsDatabase, "for_user", lambda owner: db)
     monkeypatch.setattr(CollectionsDatabase, "for_user", lambda owner: outputs)
     monkeypatch.setattr(workflows, "_get_wf_db", Mock())
