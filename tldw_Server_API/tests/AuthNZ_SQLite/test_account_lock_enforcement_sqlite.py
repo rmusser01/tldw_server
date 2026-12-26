@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from typing import Any
 
+import httpx
 import pyotp
 import pytest
 from argon2 import PasswordHasher
-from fastapi import Depends
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -17,7 +19,8 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_password_service_dep,
     require_expected_user,
 )
-from tldw_Server_API.app.api.v1.endpoints import auth
+from tldw_Server_API.app.api.v1.API_Deps.guardian_deps import get_guardian_db_for_user_id
+from tldw_Server_API.app.api.v1.endpoints import auth, family_wizard
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
 from tldw_Server_API.app.core.AuthNZ import api_key_audit
 from tldw_Server_API.app.core.AuthNZ import mfa_service as mfa_module
@@ -564,6 +567,70 @@ async def test_registration_and_magic_link_refuse_an_address_another_account_jus
 
     ctx.client.portal.call(_admin_creates)
     assert ctx.client.portal.call(_users_with_email, old) == 1
+
+
+def _household_invite(bob_id: int) -> tuple[Any, str]:
+    guardian = get_guardian_db_for_user_id(str(bob_id))
+    draft_id = guardian.create_household_draft(owner_user_id=str(bob_id), mode="family", name="Home")
+    member_id = guardian.add_household_member_draft(
+        draft_id, role="dependent", display_name="Carol", email="carol@example.com", account_mode="invite_new"
+    )
+    invite_id = guardian.create_household_member_invite(
+        household_draft_id=draft_id,
+        member_draft_id=member_id,
+        delivery_channel="email",
+        delivery_target="carol@example.com",
+    )
+    return guardian, guardian.get_household_member_invite(invite_id)["invite_token"]
+
+
+async def _redeem(body: dict) -> tuple[int, dict]:
+    """Redeem a household invite through the real route on its own small app.
+
+    The main app mounts the guardian routes only when it is first imported inside a test, and this must run on
+    ``ctx.client.portal``, the loop that owns the AuthNZ pool: a second TestClient would start its own loop, and
+    on PostgreSQL ``get_db_pool`` would rebuild the pool for it. ASGITransport re-raises an unhandled app
+    exception, so a 500 surfaces as the exception.
+    """
+    app = FastAPI()
+    app.include_router(family_wizard.router, prefix="/api/v1/guardian")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/v1/guardian/wizard/invites/accept/register", json=body)
+    return response.status_code, response.json()
+
+
+def _registration(monkeypatch, *, enabled: bool = True, code_required: bool = False) -> None:
+    monkeypatch.setenv("ENABLE_REGISTRATION", "true" if enabled else "false")
+    monkeypatch.setenv("REQUIRE_REGISTRATION_CODE", "true" if code_required else "false")
+    reset_settings()
+    monkeypatch.setattr(registration_service, "_registration_service", None)
+
+
+async def test_household_invite_answers_registration_refusals_as_register_does(two_user_client, monkeypatch) -> None:
+    """Each refusal answers what /register answers, not 500, and the invite stays redeemable (TASK-16141)."""
+    ctx = two_user_client
+    guardian, token = _household_invite(ctx.bob_id)
+    old = ctx.client.portal.call(_move_alices_address, ctx.alice_id)
+
+    def redeem(username: str, email: str, password: str = NEW_PASSWORD) -> tuple[int, dict]:
+        body = {"token": token, "username": username, "email": email, "password": password}
+        return ctx.client.portal.call(_redeem, body)
+
+    _registration(monkeypatch)
+    taken = redeem("carol", "Bob@Example.com")
+    released = redeem("dave", old)
+    weak = redeem("carol", "carol@example.com", "weakpassword")
+    _registration(monkeypatch, code_required=True)
+    no_code = redeem("carol", "carol@example.com")
+    _registration(monkeypatch, enabled=False)
+    closed = redeem("carol", "carol@example.com")
+
+    assert [taken, released] == [(409, {"detail": "Username or email already exists."})] * 2
+    assert weak == (400, {"detail": "Password does not meet requirements."})
+    assert no_code == (400, {"detail": "Invalid registration code."})
+    assert closed == (400, {"detail": "Registration failed."})
+    assert guardian.get_household_member_invite_by_token(token)["status"] == "ready"
+    assert [ctx.client.portal.call(_users_with_email, a) for a in (old, "carol@example.com")] == [0, 0]
 
 
 async def test_capped_insert_refuses_a_locked_user(two_user_client) -> None:

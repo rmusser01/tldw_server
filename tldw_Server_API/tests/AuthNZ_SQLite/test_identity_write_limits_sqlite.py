@@ -9,6 +9,7 @@ import pytest
 
 from tldw_Server_API.app.core.AuthNZ import account_lock
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login
 
 pytestmark = pytest.mark.asyncio
@@ -17,6 +18,7 @@ WRONG = "Wrong-Pass-2026!"
 NEW_PASSWORD = "N3w-Harbor-Quartz!"
 TOO_MANY_PASSWORDS = "Too many wrong passwords. Try again later."
 WRONG_PASSWORD_ANSWER = (401, {"detail": "Current password is incorrect"})
+IN_USE = "This address is already used by another account."
 
 
 def _change_password(ctx, headers: dict, current: str):
@@ -171,6 +173,67 @@ async def test_the_email_change_cap_lifts_after_a_day(two_user_client):
     assert [change.json()["email"] for change in changes] == ["one@example.com", "two@example.com"]
     assert third.json()["email"] == "three@example.com"
     assert _stored_email(ctx, alice) == "three@example.com"
+
+
+def _in_use(key: str) -> dict:
+    """The 409 body of every email_in_use refusal; ``key`` names the refused field (TASK-16023)."""
+    return {"error_code": "email_in_use", "detail": IN_USE, "errors": [{"key": key, "message": "email_in_use"}]}
+
+
+async def test_email_change_to_an_address_in_use_is_refused_on_every_route(two_user_client):
+    """409 email_in_use on PUT and both PATCH versions; nothing is stored and the cap is not used (TASK-16023)."""
+    ctx = two_user_client
+    alice = bearer(login(ctx.client, "alice", ctx.password))
+    wrong = _put_email(ctx, alice, "Bob@Example.com", "not-the-password")  # the password check comes first
+    put = _put_email(ctx, alice, "Bob@Example.com", ctx.password)
+    v1 = _patch_email(ctx, alice, "Bob@Example.com", ctx.password)
+    v2 = _patch_email(ctx, alice, "Bob@Example.com", ctx.password, version="v2")
+    stored = _stored_email(ctx, alice)
+    free = _put_email(ctx, alice, "one@example.com", ctx.password)
+
+    assert (wrong.status_code, wrong.json()["error_code"]) == (403, "current_password_invalid")
+    assert _answer(put) == (409, _in_use("email"))
+    assert _answer(v1) == (409, _in_use("identity.email"))
+    assert _answer(v2) == (409, {"detail": _in_use("identity.email")})
+    assert stored == "alice@example.com"
+    assert (free.status_code, free.json()["email"]) == (200, "one@example.com")
+
+
+async def _as_admin(ctx) -> dict:
+    """bob, given the admin role, signed in; the headers to send."""
+    await AuthnzUsersRepo(await get_db_pool()).assign_role_if_missing(user_id=ctx.bob_id, role_name="admin")
+    return bearer(login(ctx.client, "bob", ctx.password))
+
+
+async def test_admin_email_change_to_an_address_in_use_answers_409(two_user_client):
+    """PUT /admin/users/{id}, the administrator's own id included, answers PUT /users/me's 409 (TASK-16023)."""
+    ctx = two_user_client
+    bob = await _as_admin(ctx)
+    step_up = {"reason": "owner asked for it", "admin_password": ctx.password}
+    own = ctx.client.put(f"/api/v1/admin/users/{ctx.bob_id}", json={"email": "alice@example.com", **step_up}, headers=bob)
+    other = ctx.client.put(f"/api/v1/admin/users/{ctx.alice_id}", json={"email": "Bob@Example.com"}, headers=bob)
+    bare = ctx.client.put(f"/api/v1/admin/users/{ctx.bob_id}", json={"email": "alice@example.com"}, headers=bob)
+    stored = [_stored_email(ctx, bob), _stored_email(ctx, bearer(login(ctx.client, "alice", ctx.password)))]
+    free = ctx.client.put(f"/api/v1/admin/users/{ctx.alice_id}", json={"email": "carol@example.com"}, headers=bob)
+
+    assert [_answer(own), _answer(other)] == [(409, _in_use("email"))] * 2
+    assert _answer(bare) == (400, {"detail": "Reason is required for this action"})  # step-up first
+    assert stored == ["bob@example.com", "alice@example.com"]
+    assert _answer(free) == (200, {"message": f"User {ctx.alice_id} updated successfully", "details": None})
+
+
+async def test_admin_profile_patch_to_an_address_in_use_answers_409(two_user_client):
+    """PATCH /admin/users/{id}/profile of another user answers the v1 self-service PATCH's 409 (TASK-16023)."""
+    ctx = two_user_client
+    bob = await _as_admin(ctx)
+    path = f"/api/v1/admin/users/{ctx.alice_id}/profile"
+    taken = ctx.client.patch(path, json={"updates": [{"key": "identity.email", "value": "Bob@Example.com"}]}, headers=bob)
+    stored = _stored_email(ctx, bearer(login(ctx.client, "alice", ctx.password)))
+    free = ctx.client.patch(path, json={"updates": [{"key": "identity.email", "value": "carol@example.com"}]}, headers=bob)
+
+    assert _answer(taken) == (409, _in_use("identity.email"))
+    assert stored == "alice@example.com"
+    assert (free.status_code, free.json()["applied"]) == (200, ["identity.email"])
 
 
 # The sign-in lockout stands on the same counter (MAX_LOGIN_ATTEMPTS 5, LOCKOUT_DURATION_MINUTES 15).

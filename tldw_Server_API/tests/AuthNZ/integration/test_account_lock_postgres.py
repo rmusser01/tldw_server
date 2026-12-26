@@ -32,6 +32,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_endpoint_sqlite impor
     test_lock_holds_when_mail_fails,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite import (  # noqa: F401 - collected here
+    test_household_invite_answers_registration_refusals_as_register_does,
     test_impersonation_token_minted_before_a_take_back_completed_is_refused,
     test_registration_and_magic_link_refuse_an_address_another_account_just_released,
     test_virtual_key_minted_by_a_request_checked_before_a_take_back_is_refused,
@@ -42,6 +43,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_a_reset_token_read_unused_by_two_redemptions_is_applied_once,
     test_a_second_take_back_to_the_restored_address_still_replaces_the_password,
     test_a_take_back_cancelled_during_its_wait_stays_unlocked,
+    test_address_in_use_is_refused_in_any_letter_case,
     test_blocked_owner_ids_lists_locked_and_deactivated_users,
     test_capped_insert_refuses_a_credential_checked_before_a_take_back,
     test_capped_insert_refuses_a_sign_in_that_read_the_account_while_the_take_backs_lock_crossed_a_second,

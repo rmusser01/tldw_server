@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_registration_service_dep, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.guardian_deps import (
@@ -37,7 +38,12 @@ from tldw_Server_API.app.api.v1.schemas.family_wizard_schemas import (
     ResendPendingInvitesResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.guardian_schemas import DetailResponse
-from tldw_Server_API.app.core.AuthNZ.exceptions import RegistrationError
+from tldw_Server_API.app.core.AuthNZ.exceptions import (
+    DuplicateUserError,
+    InvalidRegistrationCodeError,
+    RegistrationError,
+    WeakPasswordError,
+)
 from tldw_Server_API.app.core.DB_Management.Guardian_DB import (
     GuardianDB,
     InviteConflict,
@@ -208,6 +214,18 @@ def _invite_errors() -> Iterator[None]:
         raise HTTPException(status_code=410, detail=str(exc)) from exc
     except InviteConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _registration_refusal(exc: RegistrationError) -> HTTPException:
+    """The answers /register gives (endpoints/auth.py register), not 500 (TASK-16141)."""
+    if isinstance(exc, DuplicateUserError):
+        return HTTPException(status.HTTP_409_CONFLICT, "Username or email already exists.")
+    if isinstance(exc, WeakPasswordError):
+        return HTTPException(status.HTTP_400_BAD_REQUEST, "Password does not meet requirements.")
+    if isinstance(exc, InvalidRegistrationCodeError):
+        return HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid registration code.")
+    logger.warning("Household invite registration failed: {}", exc)
+    return HTTPException(status.HTTP_400_BAD_REQUEST, "Registration failed.")
 
 
 def _guardian_db_for_invite_token(token: str) -> GuardianDB:
@@ -411,10 +429,10 @@ async def accept_household_invite_register(
                 account = await registration_service.register_user(
                     **identity, registration_code=None, reserved_user_uuid=registration.user_uuid,
                 )
-            except RegistrationError:
+            except RegistrationError as exc:
                 # Only an unambiguous first rejection releases the identity binding.
                 rejected = not registration.retry
-                raise
+                raise _registration_refusal(exc) from exc
             user_id = str(account["user_id"])
         response = _complete_household_invite_acceptance(db, invite, user_id, registration=registration)
         completed = True

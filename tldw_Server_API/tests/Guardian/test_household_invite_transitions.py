@@ -214,8 +214,9 @@ async def test_registration_rejection_leaves_token_usable(home):
         async def register_user(self, **kwargs):
             raise DuplicateUserError("username")
 
-    with pytest.raises(DuplicateUserError):
+    with pytest.raises(HTTPException) as exc:
         await _register(home, Reject())
+    assert (exc.value.status_code, exc.value.detail) == (409, "Username or email already exists.")
     assert _claim(home, "existing").user_id == "existing"
 
 
