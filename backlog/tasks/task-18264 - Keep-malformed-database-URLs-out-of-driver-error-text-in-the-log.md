@@ -44,9 +44,10 @@ A later review of the whole change found six more points, all handled:
 
 After TASK-18040 was merged into this branch, another review of the merged code led to these changes:
 - A URL that urlparse rejects, such as one with a full-width "?" in the password, is refused for DATABASE_URL, WORKFLOWS_SCHEDULER_DATABASE_URL, SYNC_V2_DATABASE_URL and the Jobs URL. The urlparse error quoted the password.
-- The server's console log sinks (app/main.py) set diagnose=False. By default Loguru prints the value of each variable in a traceback, which showed whole URLs, valid ones included.
 - The migration lock names a refused Redis URL in its own message and no longer chains that error.
 - When the AuthNZ pool cannot start on PostgreSQL, the log says to check DATABASE_URL and to percent-encode the password. The pool itself uses asyncpg, which this check does not cover: it still looks up part of a misread password as a host name, but nothing of it is logged.
+
+Known limit until PR 6035 lands: the server's console log sinks (app/main.py) print the value of each variable in a traceback, which can show a whole URL, a valid one included. PR 6035 sets diagnose=False there; this change leaves the sinks alone.
 
 Accepted limits, where a URL reads the same either way:
 - "user:one@two/three@host", without a port or a database name, is accepted, because a database can be named "three@host".

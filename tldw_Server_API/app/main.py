@@ -45,8 +45,7 @@ from tldw_Server_API.app.core.startup_logging import startup_log_level as _start
 _log_level = _startup_log_level()
 with suppress(ValueError):  # Loguru's default sink may already be gone on reload.
     logger.remove(0)
-    # diagnose prints the value of each variable in a traceback, passwords included.
-    logger.add(sys.stderr, level=_log_level, diagnose=False)
+    logger.add(sys.stderr, level=_log_level)
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
@@ -950,7 +949,6 @@ _ROOT_LOGGER.add(
     format=_safe_log_format,
     colorize=_use_color,
     filter=_ensure_log_extra_fields,
-    diagnose=False,
     enqueue=False,
 )
 logger = _ROOT_LOGGER.patch(_trace_log_patcher)

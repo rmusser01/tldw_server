@@ -1,6 +1,5 @@
 """Database and Redis passwords stay out of the log. Every password here is made up."""
 
-import ast
 import time
 import traceback
 from pathlib import Path
@@ -901,19 +900,6 @@ async def test_authnz_pool_error_says_how_to_fix_a_misread_url(log):
         await pool.initialize()
     assert_traceback_hidden(error, "Database initialization failed")
     assert_hidden("".join(log), "percent-encode special characters")
-
-
-def test_server_log_does_not_print_variables_in_tracebacks():
-    """By default, Loguru prints the value of each variable, such as a URL that a caller passed on."""
-    source = Path(__file__).parents[2] / "app" / "main.py"
-    sinks = [
-        node
-        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
-        if isinstance(node, ast.Call) and ast.unparse(node.func) in {"logger.add", "_ROOT_LOGGER.add"}
-    ]
-    assert len(sinks) >= 3
-    for sink in sinks:
-        assert "diagnose=False" in [ast.unparse(keyword) for keyword in sink.keywords], f"main.py:{sink.lineno}"
 
 
 @pytest.mark.parametrize("url", UNPARSEABLE_URLS)
