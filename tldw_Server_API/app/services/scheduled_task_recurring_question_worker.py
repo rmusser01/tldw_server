@@ -344,12 +344,11 @@ def _owner_id_from_payload(*, job: dict[str, Any], payload: dict[str, Any]) -> i
     """Only the persisted job owner selects whose library is searched. A wrong owner ends the job for good."""
     try:
         owner = int(str(job.get("owner_user_id")))
-        payload_owner = int(str(payload.get("owner_user_id", owner)))
     except ValueError:
-        owner = payload_owner = 0
+        owner = 0
     if owner <= 0:
         raise RecurringQuestionRAGError("owner_missing", retryable=False)
-    if payload_owner != owner:
+    if str(payload.get("owner_user_id", owner)) != str(owner):
         raise RecurringQuestionRAGError("owner_mismatch", retryable=False)
     return owner
 

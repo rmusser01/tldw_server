@@ -79,21 +79,22 @@ def _job(definition_id: str, run_id: str) -> dict[str, Any]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancelled_at", [None, "now"])
 @pytest.mark.parametrize(
-    ("job_owner", "payload_owner"),
+    ("job_owner", "payload_owner", "code"),
     [
-        (None, None),
-        (None, "0"),
-        (None, str(OWNER_ID)),
-        ("", str(OWNER_ID)),
-        ("0", None),
-        ("0", str(OWNER_ID)),
-        ("-1", "-1"),
-        ("x", str(OWNER_ID)),
-        (str(OWNER_ID), None),
-        (str(OWNER_ID + 1), str(OWNER_ID)),
+        (None, None, "owner_missing"),
+        (None, "0", "owner_missing"),
+        (None, str(OWNER_ID), "owner_missing"),
+        ("", str(OWNER_ID), "owner_missing"),
+        ("0", None, "owner_missing"),
+        ("0", str(OWNER_ID), "owner_missing"),
+        ("-1", "-1", "owner_missing"),
+        ("x", str(OWNER_ID), "owner_missing"),
+        (str(OWNER_ID), None, "owner_mismatch"),
+        (str(OWNER_ID), "x", "owner_mismatch"),
+        (str(OWNER_ID + 1), str(OWNER_ID), "owner_mismatch"),
     ],
 )
-async def test_worker_refuses_a_missing_or_conflicting_owner(tmp_path, job_owner, payload_owner, cancelled_at):
+async def test_worker_refuses_a_missing_or_conflicting_owner(tmp_path, job_owner, payload_owner, code, cancelled_at):
     """Only the job's own owner decides whose library is searched and whose run changes, so a wrong one must stop it for good."""
     repo, definition, run = _create_definition_and_run(tmp_path)
     job = _job(definition.id, run.id)
@@ -103,10 +104,11 @@ async def test_worker_refuses_a_missing_or_conflicting_owner(tmp_path, job_owner
     async def _rag_executor(_request):
         raise AssertionError("searched without a valid owner")
 
-    with pytest.raises(RecurringQuestionRAGError, match="owner_missing|owner_mismatch") as caught:
+    with pytest.raises(RecurringQuestionRAGError) as caught:
         await handle_recurring_question_run_job(job, repository=repo, rag_executor=_rag_executor)
 
-    assert caught.value.retryable is False  # nosec B101
+    # The job runner stores ``failure_code`` with the failed job.
+    assert (caught.value.failure_code, caught.value.retryable) == (code, False)  # nosec B101
     assert repo.get_run(owner_id=OWNER_ID, run_id=run.id).status == run.status  # nosec B101
 
 

@@ -236,7 +236,9 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                                     prompt_template=state.generation_prompt,
                                                     max_tokens=rcfg.generation.max_generation_tokens,
                                                 )
-                                                if isinstance(regen, dict) and regen.get("answer"):
+                                                if isinstance(regen, dict) and regen.get("provider") == "fallback":
+                                                    pass  # the model call failed: keep the answer it gave before
+                                                elif isinstance(regen, dict) and regen.get("answer"):
                                                     state.result.generated_answer = regen.get("answer")
                                                     state.citation_candidate_answer = state.result.generated_answer
                                                     state.answer_declined = False

@@ -1234,6 +1234,53 @@ async def test_standard_numeric_retry_provider_failure_degrades_and_stops(monkey
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_numeric_retry_keeps_the_answer_when_the_second_model_call_fails(monkeypatch):
+    """A canned fallback text must not replace the answer that the model did give."""
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+
+    doc = Document(id="base", content="The value is 42.", metadata={}, source=DataSource.MEDIA_DB, score=0.9)
+    outputs = [
+        {"answer": "The model's answer contains 99.", "provider": "openai"},
+        {"answer": "Based on the available information ...", "provider": "fallback"},
+    ]
+
+    class _Retriever:
+        def __init__(self, *args, **kwargs):
+            self.retrievers = {}
+
+        async def retrieve(self, *args, **kwargs):
+            return [doc]
+
+    class _Generator:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def generate(self, **kwargs):
+            return outputs.pop(0)
+
+    numeric = SimpleNamespace(present=set(), missing=("99",), union_source_numbers={"42"})
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", _Retriever)
+    monkeypatch.setattr(unified_pipeline, "AnswerGenerator", _Generator)
+    monkeypatch.setattr(unified_pipeline, "check_numeric_fidelity", lambda *args, **kwargs: numeric)
+
+    result = await unified_pipeline.unified_rag_pipeline(
+        query="numeric retry",
+        sources=["media_db"],
+        media_db_path="media.db",
+        adaptive_hybrid_weights=False,
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_numeric_fidelity=True,
+        numeric_fidelity_behavior="retry",
+    )
+
+    assert outputs == []
+    assert result.generated_answer == "The model's answer contains 99."
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_additional_evidence_provider_failure_degrades_callback_locally(monkeypatch):
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
     from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
