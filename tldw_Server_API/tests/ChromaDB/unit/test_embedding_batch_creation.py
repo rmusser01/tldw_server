@@ -1,34 +1,41 @@
-"""
-Unit test for embedding batch creation logic that uses patching to simulate
-provider batch limits. Kept separate from integration tests (no mocks).
-"""
+"""Verify ordered batching at the current provider dispatch boundary."""
+
+from unittest.mock import AsyncMock
 
 import pytest
-from unittest.mock import patch
-pytestmark = [pytest.mark.unit, pytest.mark.skip(reason="Batch creation internals use embedder methods; skipping in current API")]
 
-from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import create_embeddings_batch
-
-
-def test_embedding_batch_creation_with_patched_provider():
+from tldw_Server_API.app.core.Embeddings import request_execution as execution
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ResolvedByokCredentials
 
 
-    """Verify create_embeddings_batch respects max_batch_size via patched provider call."""
-    texts = ["text1", "text2", "text3", "text4", "text5"]
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_embedding_batch_creation_with_patched_provider(monkeypatch):
+    """Split a request without reordering rows or marking the same usage twice."""
+    touch = AsyncMock()
+    credentials = ResolvedByokCredentials(
+        provider="openai",
+        api_key=None,
+        app_config=None,
+        credential_fields={},
+        source="server",
+        allowlisted=True,
+        _touch_cb=touch,
+    )
+    texts = [str(i) for i in range(5)]
+    provider = AsyncMock(side_effect=lambda **kw: [[float(t), 1.0] for t in kw["texts"]])
+    monkeypatch.setattr(execution._runtime, "MAX_BATCH_SIZE", 2)
+    monkeypatch.setattr(execution._runtime, "create_embeddings_batch_async", provider)
 
-    with patch('tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings') as mock_create:
-        def create_small_batch(batch_texts, *args, **kwargs):
-            return [[0.1] * 384 for _ in batch_texts]
+    vectors = await execution._create_owned_provider_batches(
+        texts,
+        provider="openai",
+        model="text-embedding-ada-002",
+        dimensions=2,
+        credentials=credentials,
+        metadata=None,
+    )
 
-        mock_create.side_effect = create_small_batch
-
-        embeddings = create_embeddings_batch(
-            texts,
-            provider="openai",
-            model="text-embedding-ada-002",
-            max_batch_size=2
-        )
-
-        assert len(embeddings) == 5
-        # Should be called 3 times (2+2+1)
-        assert mock_create.call_count == 3
+    assert [c.kwargs["texts"] for c in provider.await_args_list] == [texts[:2], texts[2:4], texts[4:]]
+    assert vectors == [[float(i), 1.0] for i in range(5)]
+    touch.assert_awaited_once()

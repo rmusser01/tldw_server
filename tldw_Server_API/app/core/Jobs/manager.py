@@ -9050,7 +9050,7 @@ class JobManager:
                                             "request_id": d.get("request_id"),
                                         },
                                         s,
-                                        datetime.utcnow(),
+                                        datetime.now(_tz.utc).replace(tzinfo=None),
                                     ),
                                     {},
                                 )
