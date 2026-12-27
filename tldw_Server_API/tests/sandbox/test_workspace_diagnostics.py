@@ -8,8 +8,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunStatus, RuntimeType
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 
 
 def _force_docker_preflight_available(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -231,7 +231,7 @@ def test_workspace_diagnostics_uses_thread_for_blocking_run_queries(monkeypatch)
         response = client.get("/api/v1/sandbox/workspaces/workspace-threaded/diagnostics")
 
     assert response.status_code == 200
-    assert called == ["list_runs", "count_runs"]
+    assert called == ["_sandbox_workspace_runtime_state", "list_runs", "count_runs"]
 
 
 @pytest.mark.unit
@@ -251,11 +251,11 @@ def test_workspace_diagnostics_does_not_suppress_cancelled_error(monkeypatch) ->
 @pytest.mark.unit
 def test_workspace_diagnostics_response_models_are_documented() -> None:
     from tldw_Server_API.app.api.v1.schemas.sandbox_schemas import (
-        SandboxWorkspaceDiagnosticState,
         SandboxWorkspaceDiagnosticsLinks,
         SandboxWorkspaceDiagnosticsResponse,
         SandboxWorkspaceDiagnosticsRunList,
         SandboxWorkspaceDiagnosticsRunSummary,
+        SandboxWorkspaceDiagnosticState,
     )
 
     for model in (
