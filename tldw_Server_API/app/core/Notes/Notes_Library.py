@@ -66,6 +66,7 @@ class NotesInteropService:
         # Backward-compatible lock naming expected by tests
         self._lock = threading.Lock()
         self._db_lock = self._lock  # alias used internally
+        self.base_db_directory: Optional[Path] = None
         self._resolved_base_db_directory: Optional[Path] = None
 
         if borrowed_db is not None:
@@ -123,7 +124,7 @@ class NotesInteropService:
         # Slow path: acquire lock and double-check
         with self._db_lock:
             if user_id not in self._db_instances:
-                user_dir = self.base_db_directory / user_id
+                user_dir = (self.base_db_directory or db_directory_resolved) / user_id
                 try:
                     user_dir.mkdir(parents=True, exist_ok=True)
                 except OSError as exc:

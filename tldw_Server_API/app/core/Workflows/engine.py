@@ -754,9 +754,10 @@ class WorkflowEngine:
 
         # Identity and inputs come from the same persisted run snapshot.
         _user_id = run.user_id
+        run_tenant_id = str(run.tenant_id or self.config.tenant_id)
         context: dict[str, Any] = {
             "inputs": inputs,
-            "tenant_id": run.tenant_id or self.config.tenant_id,
+            "tenant_id": run_tenant_id,
         }
         try:
             meta = definition.get("metadata") if isinstance(definition, dict) else None
@@ -815,7 +816,7 @@ class WorkflowEngine:
                         assigned_to = self._resolve_assigned_to(step_type, step_cfg, context)
                         self.db.create_step_run(
                             step_run_id=step_run_id,
-                            tenant_id=str(context.get("tenant_id") or self.config.tenant_id),
+                            tenant_id=run_tenant_id,
                             run_id=run_id,
                             step_id=step_id,
                             name=step_name,
@@ -881,7 +882,7 @@ class WorkflowEngine:
                             step_id=str(step_id),
                             step_type=step_type,
                             attempt_number=attempt,
-                            tenant_id=str(context.get("tenant_id") or self.config.tenant_id),
+                            tenant_id=run_tenant_id,
                         )
                         # Honor pause before attempting execution
                         await self._wait_if_paused(run_id, step_run_id)
@@ -1006,6 +1007,10 @@ class WorkflowEngine:
                     # Store outputs by step_id so later steps can reference
                     # prior outputs via template expressions like {{ compose_script.sections }}
                     context[step_id] = last_outputs
+                    # Keep persisted run identity pinned even if a step ID is named user_id or tenant_id.
+                    context["tenant_id"] = run_tenant_id
+                    if _user_id is not None:
+                        context["user_id"] = _user_id
                     # If adapter returned special status
                     status_flag = last_outputs.get("__status__") if isinstance(last_outputs, dict) else None
                     if status_flag in {"waiting_human", "waiting_approval"}:
@@ -1280,7 +1285,7 @@ class WorkflowEngine:
 
     async def _start_continuation_step(
         self, *, run_id: str, after_step_id: str, sid: str, stype: str, name: str, config: dict,
-        context: dict, reserved_step: ReservedResearchStep | None,
+        context: dict, reserved_step: ReservedResearchStep | None, tenant_id: str | None = None,
     ) -> tuple[str, str | None] | None:
         """Create a normal step or accept the durable first attempt of a research continuation."""
         first_attempt_id = None
@@ -1300,7 +1305,7 @@ class WorkflowEngine:
                 assigned_to = self._resolve_assigned_to(stype, config, context)
                 self.db.create_step_run(
                     step_run_id=step_run_id,
-                    tenant_id=str(context.get("tenant_id") or self.config.tenant_id),
+                    tenant_id=tenant_id or str(context.get("tenant_id") or self.config.tenant_id),
                     run_id=run_id,
                     step_id=sid,
                     name=name,
@@ -1396,13 +1401,17 @@ class WorkflowEngine:
             reserved_step.link["workflow_run_id"] != run_id or next_step_id not in id_to_idx
         ):
             return
+        run_tenant_id = str(getattr(run, "tenant_id", None) or self.config.tenant_id)
+        run_user_id = getattr(run, "user_id", None)
         context = {
             "inputs": json.loads(run.inputs_json or "{}"),
-            "tenant_id": getattr(run, "tenant_id", None) or self.config.tenant_id,
+            "tenant_id": run_tenant_id,
             "run_id": run_id,
-            "user_id": getattr(run, "user_id", None),
+            "user_id": run_user_id,
         }
         recovered_last = self._recover_successful_step_outputs(run_id, id_to_idx, start_idx, context)
+        context["tenant_id"] = run_tenant_id
+        context["user_id"] = run_user_id
         try:
             meta = definition.get("metadata") if isinstance(definition, dict) else None
             if isinstance(meta, dict):
@@ -1456,7 +1465,7 @@ class WorkflowEngine:
             context["last"] = last
             started = await self._start_continuation_step(
                 run_id=run_id, after_step_id=after_step_id, sid=sid, stype=stype, name=sname, config=scfg,
-                context=context, reserved_step=reserved_step,
+                context=context, reserved_step=reserved_step, tenant_id=run_tenant_id,
             )
             if started is None:
                 return
@@ -1507,7 +1516,7 @@ class WorkflowEngine:
                     step_id=str(sid),
                     step_type=stype,
                     attempt_number=attempt,
-                    tenant_id=str(context.get("tenant_id") or self.config.tenant_id),
+                    tenant_id=run_tenant_id,
                 )
                 first_attempt_id = None
                 await self._wait_if_paused(run_id, step_run_id)
@@ -1604,6 +1613,8 @@ class WorkflowEngine:
             last = outputs or {}
             context.update({"last": last})
             context[sid] = last
+            context["tenant_id"] = run_tenant_id
+            context["user_id"] = run_user_id
             if last.get("__status__") in {"waiting_human", "waiting_approval"}:
                 wait_status = str(last["__status__"])
                 self._complete_step_attempt_record(

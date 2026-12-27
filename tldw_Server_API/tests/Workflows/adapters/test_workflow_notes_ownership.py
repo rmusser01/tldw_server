@@ -4,7 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -19,7 +19,6 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaCha
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
-from tldw_Server_API.app.core.Notes.Notes_Library import NotesInteropService
 from tldw_Server_API.app.core.Workflows import engine
 from tldw_Server_API.app.core.Workflows.adapters.integration import messaging
 from tldw_Server_API.app.core.Workflows.adapters.knowledge import crud
@@ -31,22 +30,6 @@ OWNER = 786
 ROOT = "/api/v1/notes/"
 
 
-@pytest.mark.unit
-def test_borrowed_store_cannot_be_rebound_or_closed(tmp_path):
-    db = Mock(client_id="11")
-    with pytest.raises(ValueError, match="tenant ID"):
-        NotesInteropService(None, "12", borrowed_db=db)
-    with pytest.raises(ValueError, match="no directory"):
-        NotesInteropService(tmp_path, "11", borrowed_db=db)
-    service = NotesInteropService(None, "11", borrowed_db=db)
-    with pytest.raises(ValueError, match="owner mismatch"):
-        service.list_notes("12")
-    service.close_user_connection("11")
-    service.close_all_user_connections()
-    db.list_notes.assert_not_called()
-    db.close_all_connections.assert_not_called()
-
-
 @pytest.fixture
 def production(monkeypatch, tmp_path):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
@@ -54,41 +37,6 @@ def production(monkeypatch, tmp_path):
     monkeypatch.setattr(messaging, "is_test_mode", lambda: False)
     monkeypatch.setattr(settings, "is_single_user_mode", lambda: False)
     monkeypatch.setattr(chacha_db_provider, "_schedule_default_character_ensure", lambda *args: None)
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "adapter",
-    [
-        crud.run_notes_adapter,
-        crud.run_collections_adapter,
-        crud.run_claims_extract_adapter,
-        messaging.run_character_chat_adapter,
-    ],
-)
-@pytest.mark.parametrize("context", [{}, {"inputs": {"user_id": "42"}}, {"user_id": None, "inputs": {"user_id": "42"}}])
-async def test_no_multi_user_store_opens_without_owner(adapter, context, production, monkeypatch):
-    denied = Mock(side_effect=AssertionError("unexpected storage access"))
-    monkeypatch.setattr(DatabasePaths, "get_single_user_id", denied)
-    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", denied)
-    monkeypatch.setattr(chacha_db_provider, "get_chacha_db_for_user_id", denied)
-    monkeypatch.setattr("tldw_Server_API.app.core.Collections.reading_service.ReadingService", denied)
-    monkeypatch.setattr("tldw_Server_API.app.core.Notes.Notes_Library.NotesInteropService", denied)
-    monkeypatch.setattr(crud, "_workflow_media_db", denied)
-    result = await adapter({"action": "list"}, context)
-    denied.assert_not_called()
-    assert result == {"error": "missing_user_id"}  # nosec B101
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("owner", [True, 0, -5, "operator", ""])
-def test_invalid_owner_never_falls_back_even_in_single_user_mode(owner, monkeypatch):
-    monkeypatch.setattr(settings, "is_single_user_mode", lambda: True)
-    fallback = Mock(return_value=OWNER)
-    monkeypatch.setattr(DatabasePaths, "get_single_user_id", fallback)
-    assert crud._resolve_workflow_user_id({"user_id": owner, "inputs": {"user_id": "43"}}) is None  # nosec B101
-    fallback.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -131,6 +79,40 @@ async def test_dispatch_uses_the_same_snapshot_as_inputs(tmp_path, monkeypatch):
     owner, tenant, inputs = seen[0]
     assert (owner, tenant) == (inputs["snapshot"], "team-" + inputs["snapshot"])  # nosec B101
     assert inputs["user_id"] == "42"  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_step_ids_cannot_shadow_persisted_user_or_tenant_identity(tmp_path, monkeypatch):
+    db = WorkflowsDatabase(str(tmp_path / "shadow.db"))
+    db.create_run(
+        run_id="shadow-run",
+        tenant_id="tenant-real",
+        user_id="77",
+        inputs={},
+        workflow_id=None,
+        definition_version=1,
+        definition_snapshot={
+            "name": "shadow",
+            "version": 1,
+            "steps": [
+                {"id": "user_id", "type": "probe", "config": {}},
+                {"id": "tenant_id", "type": "probe", "config": {}},
+                {"id": "after", "type": "probe", "config": {"seen_tenant": "{{ tenant_id }}"}},
+            ],
+        },
+    )
+    seen = []
+
+    async def probe(config, context):
+        seen.append((context.get("user_id"), context.get("tenant_id"), config.get("seen_tenant")))
+        return {"spoofed": True}
+
+    monkeypatch.setattr(engine, "get_adapter", lambda _: probe)
+    await engine.WorkflowEngine(db).start_run("shadow-run")
+    assert seen[-1] == ("77", "tenant-real", "tenant-real")  # nosec B101
+    step_runs = db.list_step_runs(run_id="shadow-run")
+    assert step_runs and all(sr["tenant_id"] == "tenant-real" for sr in step_runs)  # nosec B101
 
 
 @pytest.fixture

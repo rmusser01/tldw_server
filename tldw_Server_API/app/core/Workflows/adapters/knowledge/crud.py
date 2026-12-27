@@ -68,8 +68,10 @@ def _resolve_workflow_user_id(context: dict[str, Any]) -> str | None:
         owner = context.get("user_id")
         if owner is None and is_single_user_mode():
             owner = DatabasePaths.get_single_user_id()
-        raw = str(owner)
-        if not raw.isascii() or not raw.isdecimal():
+        if owner is None or isinstance(owner, bool) or not isinstance(owner, (int, str)):
+            return None
+        raw = str(owner).strip()
+        if not raw or not raw.isascii() or not raw.isdecimal():
             return None
         numeric = int(raw)
         return str(numeric) if numeric > 0 else None
@@ -225,8 +227,16 @@ async def run_notes_adapter(config: dict[str, Any], context: dict[str, Any]) -> 
                 update_data["content"] = _render(content)
             if not update_data:
                 return {"error": "no_update_fields"}
-            service.update_note(user_id=user_id, note_id=note_id, update_data=update_data, expected_version=int(expected_version))
+            if not service.update_note(
+                user_id=user_id,
+                note_id=note_id,
+                update_data=update_data,
+                expected_version=int(expected_version),
+            ):
+                return {"error": "note_not_found", "note_id": note_id}
             updated = service.get_note_by_id(user_id=user_id, note_id=note_id)
+            if updated is None:
+                return {"error": "note_not_found", "note_id": note_id}
             return {"note": updated, "success": True}
 
         if action == "delete":
