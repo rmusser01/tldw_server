@@ -80,7 +80,7 @@ def settings() -> AdminWebhookSettings:
     )
 
 
-class TestRepositoryFixture(Protocol):
+class DeliveryRepositoryFixture(Protocol):
     repository: AdminWebhookRepository
 
     async def execute(self, query: str, *params: object) -> None: ...
@@ -103,7 +103,7 @@ class EgressRecorder:
 
 
 async def seed_ready_registration(
-    fixture: TestRepositoryFixture,
+    fixture: DeliveryRepositoryFixture,
     *,
     active: bool = False,
 ) -> tuple[object, WebhookKeyRing]:
@@ -226,7 +226,7 @@ def test_internal_test_contracts_are_frozen_bounded_and_repr_safe() -> None:
 
 
 async def exercise_test_service_success_and_terminal_replay(
-    fixture: TestRepositoryFixture,
+    fixture: DeliveryRepositoryFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     delivery_module = importlib.import_module(
@@ -370,7 +370,7 @@ async def exercise_test_service_success_and_terminal_replay(
 
 
 async def exercise_processing_replay_and_conflict_precede_current_state(
-    fixture: TestRepositoryFixture,
+    fixture: DeliveryRepositoryFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     delivery_module = importlib.import_module(
@@ -481,7 +481,7 @@ async def exercise_processing_replay_and_conflict_precede_current_state(
 
 
 async def exercise_retry_class_terminalization_and_completion_audit_failure(
-    fixture: TestRepositoryFixture,
+    fixture: DeliveryRepositoryFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     delivery_module = importlib.import_module(
@@ -586,7 +586,7 @@ async def exercise_retry_class_terminalization_and_completion_audit_failure(
 
 
 async def exercise_post_start_semantic_and_rekey_races(
-    fixture: TestRepositoryFixture,
+    fixture: DeliveryRepositoryFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     delivery_module = importlib.import_module(
@@ -910,7 +910,7 @@ async def exercise_post_start_semantic_and_rekey_races(
 
 
 async def exercise_start_races_and_accepted_audit_rollback(
-    fixture: TestRepositoryFixture,
+    fixture: DeliveryRepositoryFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     delivery_module = importlib.import_module(
@@ -1275,7 +1275,7 @@ async def exercise_start_races_and_accepted_audit_rollback(
 
 
 async def exercise_commit_failure_correlated_audit(
-    fixture: TestRepositoryFixture,
+    fixture: DeliveryRepositoryFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     delivery_module = importlib.import_module(
@@ -1383,7 +1383,7 @@ async def exercise_commit_failure_correlated_audit(
 
 
 async def exercise_concurrent_exact_test_start(
-    fixture: TestRepositoryFixture,
+    fixture: DeliveryRepositoryFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     delivery_module = importlib.import_module(
@@ -1496,7 +1496,7 @@ async def exercise_concurrent_exact_test_start(
 
 
 async def exercise_prestart_rejections_are_no_io(
-    fixture: TestRepositoryFixture,
+    fixture: DeliveryRepositoryFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     delivery_module = importlib.import_module(

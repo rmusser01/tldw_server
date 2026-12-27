@@ -73,6 +73,8 @@ class EvaluationCreateRepository:
                     conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                     yield conn
             else:
+                if self.db.backend is None:
+                    raise RuntimeError("PostgreSQL backend unavailable")
                 with self.db.backend.transaction(conn._conn):
                     conn.execute("SELECT set_config('app.current_user_id', ?, true)", (self.owner,))
                     yield conn
@@ -129,7 +131,7 @@ class EvaluationCreateRepository:
             if receipt["request_digest"] is None
             else receipt["request_digest"] == self.digest
         )
-        if not compatible:
+        if row is None or not compatible:
             raise CreateConflict("Idempotency key conflicts with this request.")
         return Creation(row, True, bool(receipt["dispatch_pending"]) and row.get("status") == "pending")
 

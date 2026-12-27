@@ -6,8 +6,6 @@ Provides PostgreSQL test database isolation with transaction rollback.
 import os
 import json
 import contextlib
-import shutil
-import subprocess
 import pytest
 import pytest_asyncio
 import asyncio
@@ -99,6 +97,13 @@ class _StubAuditService:
     async def log_login(self, *args, **kwargs) -> None:
         return None
 
+    # Routes that must save their audit record before answering call these.
+    async def flush(self, *, raise_on_failure: bool = False) -> bool:
+        return True
+
+    async def flush_event(self, event_id: str) -> None:
+        return None
+
     async def shutdown(self) -> None:
         return None
 
@@ -146,32 +151,12 @@ async def _ensure_postgres_available(host: str, port: int, user: str, password: 
         logger.info("Docker not found in PATH; cannot auto-start Postgres for tests")
         return False
 
-    image = os.getenv("TLDW_TEST_PG_IMAGE", "postgres:18")
-    container = os.getenv("TLDW_TEST_PG_CONTAINER_NAME", "tldw_postgres_test")
+    from tldw_Server_API.tests._plugins.postgres import start_postgres_container
 
-    # Stop and remove an existing container with same name (best-effort)
     try:
-        await asyncio.to_thread(subprocess.run, [docker_bin, "rm", "-f", container], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        _ = None
-
-    envs = [
-        "-e", f"POSTGRES_USER={user}",
-        "-e", f"POSTGRES_PASSWORD={password}",
-        # Create a default DB; per-test DBs will be created later as needed
-        "-e", f"POSTGRES_DB={default_db}",
-    ]
-    ports = ["-p", f"{port}:5432"]
-
-    run_cmd = [docker_bin, "run", "-d", "--name", container, *envs, *ports, image]
-    logger.info(f"Attempting to start Postgres test container: {' '.join(run_cmd)}")
-    try:
-        res = await asyncio.to_thread(subprocess.run, run_cmd, check=False, capture_output=True, text=True)
-        if res.returncode != 0:
-            logger.warning(f"Docker run failed (code {res.returncode}): {res.stderr.strip()}")
-            # If container already running under same name, try to reuse without starting
-    except Exception as e:
-        logger.warning(f"Failed to start Docker Postgres: {e}")
+        await asyncio.to_thread(start_postgres_container, docker_bin, port, user, password, default_db)
+    except OSError as exc:
+        logger.warning("Could not start test PostgreSQL container ({})", type(exc).__name__)
         return False
 
     # Wait up to ~30 seconds for readiness, trying to connect
@@ -491,7 +476,7 @@ async def reset_singletons(request):
     from tldw_Server_API.app.services.org_invite_service import reset_invite_service
     from tldw_Server_API.app.core.Billing.enforcement import reset_billing_enforcer
     from tldw_Server_API.app.core.Billing.subscription_service import reset_subscription_service
-    from tldw_Server_API.app.core.Audit.unified_audit_service import shutdown_audit_service
+    from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import shutdown_all_audit_services
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import reset_api_key_manager
     from tldw_Server_API.app.core.DB_Management.Users_DB import reset_users_db
     from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import close_all_chacha_db_instances
@@ -525,7 +510,7 @@ async def reset_singletons(request):
         await _reset_storage_service()
     except Exception:
         _ = None
-    await shutdown_audit_service()
+    await shutdown_all_audit_services()
     await reset_api_key_manager()
     await reset_users_db()
 
@@ -619,7 +604,7 @@ async def reset_singletons(request):
         await reset_invite_service()
         await reset_subscription_service()
         reset_billing_enforcer()
-        await shutdown_audit_service()
+        await shutdown_all_audit_services()
         await reset_api_key_manager()
         await reset_users_db()
         try:
@@ -1371,7 +1356,7 @@ async def _isolated_auth_test_client(
     from tldw_Server_API.app.core.AuthNZ.rate_limiter import reset_rate_limiter
     from tldw_Server_API.app.core.AuthNZ.lockout_tracker import reset_lockout_tracker
     from tldw_Server_API.app.services.registration_service import reset_registration_service
-    from tldw_Server_API.app.core.Audit.unified_audit_service import shutdown_audit_service
+    from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import shutdown_all_audit_services
     from tldw_Server_API.app.core.DB_Management.Users_DB import reset_users_db
     from tldw_Server_API.app.core.Utils.app_services import app_services
     from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
@@ -1386,7 +1371,7 @@ async def _isolated_auth_test_client(
     reset_settings()
     app_services().jwt_service = None
     await reset_registration_service()
-    await shutdown_audit_service()
+    await shutdown_all_audit_services()
     await reset_users_db()
 
     # Run the same Postgres compatibility DDL used by production bootstrap,
@@ -1425,7 +1410,7 @@ async def _isolated_auth_test_client(
         except Exception:
             _ = None
         await reset_registration_service()
-        await shutdown_audit_service()
+        await shutdown_all_audit_services()
         await reset_users_db()
 
 

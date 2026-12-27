@@ -6,7 +6,6 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from uuid import uuid4
 
 import pytest
 
@@ -221,7 +220,7 @@ def acquire_after_enqueue(manager, settings=EXACT):
         ("resource_authority_uuid", "bad"),
         ("resource_settings_json", "{}"),
         ("resource_settings_fingerprint", "0" * 64),
-        ("uuid", str(uuid4())),
+        ("uuid", "abcdef12-3456-4789-8abc-def012345678"),
         ("worker_id", "other"),
         ("lease_id", "other"),
     ],
@@ -793,3 +792,19 @@ async def test_official_restricted_media_worker_nonadmin_owner_scope(manager, pg
             assert output(handle)[0]["canonical_claim_text"] == "Own"
     finally:
         handle.close_connection()
+
+
+async def test_embedding_worker_preserves_queued_v1_and_uses_inclusive_v2(manager, db, monkeypatch):
+    seed(db, text="First")
+    seed(db, text="Second")
+
+    @contextmanager
+    def reader(**kwargs):
+        yield lambda ids: dict.fromkeys(ids, (1.0, 0.0))
+
+    monkeypatch.setattr(handlers, "open_claim_cluster_vector_reader", reader)
+    for version, expected_clusters in ((1, 0), (2, 1)):
+        job = enqueue(manager, settings=ClusterRebuildSettings(1, "embeddings", 2, 1.0, version)).job
+        await run_worker(manager)
+        assert manager.get_job(job["id"])["status"] == "completed"
+        assert len(output(db)) == expected_clusters

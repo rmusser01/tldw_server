@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections import Counter, deque
+from collections import Counter
 from dataclasses import dataclass
-from difflib import SequenceMatcher
 from functools import lru_cache
 from math import ceil
 
@@ -234,7 +233,13 @@ def _exact_or_normalized_span(source_text: str, claim_text: str) -> AlignmentRes
 
 
 def _fuzzy_token_span(source_text: str, claim_text: str, threshold: float) -> AlignmentResult | None:
-    """Find a fuzzy token span using overlap-gated sliding windows."""
+    """Find the highest multiset overlap, breaking ties by width and then start.
+
+    A matching block consumes occurrences from both multisets, so the total
+    block length cannot exceed their overlap. For each right endpoint, keep
+    the shortest window attaining the maximum overlap at that endpoint.
+    Each source token enters once and leaves at most once.
+    """
     claim_tokens = _extract_word_tokens_with_offsets(claim_text)
     source_tokens = _extract_source_tokens_with_offsets(source_text)
     if not claim_tokens or not source_tokens:
@@ -249,46 +254,45 @@ def _fuzzy_token_span(source_text: str, claim_text: str, threshold: float) -> Al
     source_norm = [_normalize_token(tok, counterpart_tokens=query_set) for tok in raw_source]
     query_len = len(query)
     max_window = _max_fuzzy_window_size(query_len, len(source_tokens))
-    query_counter = Counter(query_norm)
     clamped_threshold = max(0.0, min(1.0, float(threshold)))
-    min_overlap = int(query_len * clamped_threshold)
     min_window = max(1, ceil(query_len * clamped_threshold))
     if min_window > max_window:
         return None
-    matcher = SequenceMatcher(None, [], query_norm, autojunk=False)
 
-    best: AlignmentResult | None = None
-    for window_size in range(min_window, max_window + 1):
-        window_norm = deque(source_norm[0:window_size])
-        window_counts = Counter(window_norm)
+    # Query count minus window count. Negative entries are surplus copies.
+    balance = Counter(query_norm)
+    start = overlap = 0
+    best_start, best_width, best_overlap = 0, 0, -1
+    for end, token in enumerate(source_norm, start=1):
+        balance[token] -= 1
+        if balance[token] >= 0:
+            overlap += 1
 
-        for start in range(0, len(source_tokens) - window_size + 1):
-            overlap = sum((query_counter & window_counts).values())
-            if overlap >= min_overlap:
-                matcher.set_seq1(list(window_norm))
-                matched_token_count = sum(size for _, _, size in matcher.get_matching_blocks())
-                ratio = matched_token_count / max(1, query_len)
-                overlap_ratio = overlap / max(1, query_len)
-                score = max(ratio, overlap_ratio)
-                if best is None or score > best.score:
-                    span = (source_tokens[start][1], source_tokens[start + window_size - 1][2])
-                    best = AlignmentResult(span=span, method="fuzzy", score=float(score))
+        if end - start > max_window:
+            outgoing = source_norm[start]
+            balance[outgoing] += 1
+            if balance[outgoing] > 0:
+                overlap -= 1
+            start += 1
 
-            if start + window_size < len(source_tokens):
-                old_token = window_norm.popleft()
-                window_counts[old_token] -= 1
-                if window_counts[old_token] <= 0:
-                    del window_counts[old_token]
+        # The later copies of a surplus token will remain eligible at least
+        # as long as its leading copy, so no future match needs that prefix.
+        while end - start > min_window and balance[source_norm[start]] < 0:
+            balance[source_norm[start]] += 1
+            start += 1
 
-                new_token = source_norm[start + window_size]
-                window_norm.append(new_token)
-                window_counts[new_token] += 1
+        width = end - start
+        if width < min_window:
+            continue
+        # Equal widths arrive in source order. Keep the first on an exact tie.
+        if overlap > best_overlap or (overlap == best_overlap and width < best_width):
+            best_start, best_width, best_overlap = start, width, overlap
 
-    if best is None:
+    score = best_overlap / query_len
+    if score < clamped_threshold:
         return None
-    if best.score < clamped_threshold:
-        return None
-    return best
+    span = (source_tokens[best_start][1], source_tokens[best_start + best_width - 1][2])
+    return AlignmentResult(span=span, method="fuzzy", score=score)
 
 
 def align_claim_span(

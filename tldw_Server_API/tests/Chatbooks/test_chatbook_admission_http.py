@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.endpoints import chatbooks
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Chatbooks.exceptions import DispatchUnconfirmed, QuotaExceededError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 pytestmark = pytest.mark.integration
 
@@ -24,7 +25,7 @@ def _app(service: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     app.dependency_overrides[chatbooks.get_chatbook_service] = lambda: service
     app.dependency_overrides[chatbooks.get_request_user] = lambda: User(id=1, username="tester", is_active=True)
     app.dependency_overrides[chatbooks.get_audit_service_for_user] = lambda: None
-    monkeypatch.setattr(chatbooks, "_setup_secure_temp_directory", lambda _user_id: tmp_path)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     return app
 
 
@@ -81,7 +82,8 @@ def test_rejected_chatbook_admission(
     assert response.status_code == 429, response.text
     assert response.json()["detail"] == detail
     if route == "import":
-        assert not list(tmp_path.iterdir())
+        temp_dir = DatabasePaths.get_user_chatbooks_temp_dir("1")
+        assert not list(temp_dir.iterdir())
 
 
 @pytest.mark.parametrize("unconfirmed", [True, False])

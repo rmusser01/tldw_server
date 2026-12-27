@@ -25,10 +25,12 @@ def workers(
     """Hold separate handles on the same owner's store."""
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     services = []
+    backends = []
     try:
         for _ in range(3):
             if request.param == "postgres":
                 backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+                backends.append(backend)
                 db = CharactersRAGDB(":memory:", client_id="123", backend=backend)
             else:
                 db = CharactersRAGDB(str(tmp_path / "owner.db"), client_id="123")
@@ -44,6 +46,8 @@ def workers(
     finally:
         for service in services:
             service.db.close_all_connections()
+        for backend in backends:
+            backend.get_pool().close_all()
 
 
 def enable(monkeypatch: pytest.MonkeyPatch, **limits: int) -> None:
@@ -220,7 +224,7 @@ async def test_restart_reconciles_interrupted_dispatch_by_jobs_uuid(workers, mon
     class Interrupted(BaseException):
         """Exit after local admission and before the queue acknowledgment."""
 
-    original._core_jobs.create_job.side_effect = Interrupted()
+    original._core_jobs.create_job.side_effect = Interrupted
     with pytest.raises(Interrupted):
         await original.create_chatbook("queued", "test", {}, async_mode=True)
     dispatch = original._core_jobs.create_job.call_args.kwargs

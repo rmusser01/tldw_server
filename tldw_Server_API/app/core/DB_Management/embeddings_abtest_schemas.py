@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 SignificanceMetric = Literal["ndcg", "recall_at_k", "mrr", "hit_at_k"]
 
@@ -14,6 +14,14 @@ class ABTestArm(BaseModel):
     provider: str = Field(description="Embedding provider id, e.g., 'openai' or 'huggingface'")
     model: str = Field(description="Embedding model id")
     dimensions: int | None = Field(default=None, description="Requested output dimensions if supported")
+
+    @field_validator("dimensions", mode="before")
+    @classmethod
+    def positive_dimensions(cls, value: object) -> int | None:
+        """Accept only positive integers or null, before coercing booleans, strings or floats."""
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError("dimensions must be a positive integer")
+        return value
 
 
 class ABTestChunking(BaseModel):

@@ -243,3 +243,29 @@ async def test_org_scoped_registration_uses_registration_writer_on_same_pg_conne
         team_id,
         payload["user_id"],
     ) == "member"
+
+
+@pytest.mark.asyncio
+async def test_invite_registration_recovers_by_reserved_uuid_postgres(
+    isolated_test_environment, fresh_services, tmp_path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An interrupted response can only resume the user created by this invite."""
+    from uuid import uuid4
+
+    _, db_name = isolated_test_environment
+    pool = await get_db_pool()
+    assert await pool.fetchval("SELECT current_database()") == db_name
+    service = RegistrationService(
+        db_pool=pool,
+        settings=_registration_settings(tmp_path, org_scoped=False),
+    )
+    monkeypatch.setattr(service, "_create_user_directories", lambda _user_id: True)
+    identity = {
+        "username": "pg-child",
+        "email": "pg-child@example.com",
+        "password": service.password_service.generate_secure_password(username="pg-child"),
+    }
+    reservation = str(uuid4())
+    user = await service.register_user(**identity, reserved_user_uuid=reservation)
+    assert await service.registered_user_id(reservation, **identity) == str(user["user_id"])
+    assert await service.registered_user_id(str(uuid4()), **identity) is None
