@@ -1,5 +1,6 @@
 """Database and Redis passwords stay out of the log. Every password here is made up."""
 
+import asyncio
 import time
 import traceback
 from pathlib import Path
@@ -39,7 +40,7 @@ from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
 from tldw_Server_API.app.core.Scheduler.migrations import migrate
 from tldw_Server_API.app.core.security_utils import check_pg_conninfo, redact_connection_url
 from tldw_Server_API.app.core.startup_preflight import check_database_connectivity
-from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreConfigurationError
 from tldw_Server_API.app.services import startup_core_initialization, startup_resource_governor
 
 pytestmark = pytest.mark.unit
@@ -904,9 +905,81 @@ async def test_authnz_pool_error_says_how_to_fix_a_misread_url(log):
 
 @pytest.mark.parametrize("url", UNPARSEABLE_URLS)
 def test_sync_storage_error_hides_password(url, tmp_path):
-    with pytest.raises(SyncStoreError) as error:
+    with pytest.raises(SyncStoreConfigurationError) as error:
         parse_sync_storage_target(url, "", tmp_path / "sync.db")
     assert_traceback_hidden(error, "SYNC_V2_DATABASE_URL is malformed")
+
+
+def content_connection(url):
+    PostgreSQLBackend(DatabaseConfig(backend_type=BackendType.POSTGRESQL, connection_string=url)).connect()
+
+
+def content_pool(url):
+    PostgreSQLConnectionPool(DatabaseConfig(backend_type=BackendType.POSTGRESQL, connection_string=url))
+
+
+def jobs_manager(url):
+    JobManager(backend="postgres", db_url=url)
+
+
+def sandbox_store_from_settings(url):
+    sandbox_store.get_store()
+
+
+def sync_redis(url):
+    redis_factory.create_sync_redis_client(preferred_url=url, fallback_to_fake=False)
+
+
+def async_redis(url):
+    asyncio.run(redis_factory.create_async_redis_client(preferred_url=url, fallback_to_fake=False))
+
+
+@pytest.mark.parametrize(
+    ("connect", "url"),
+    [
+        (content_connection, "postgresql://app:FAKEone@FAKEtwo@127.0.0.1:1/app"),
+        (content_pool, "postgresql://app:FAKEone@FAKEtwo@127.0.0.1:1/app"),
+        (jobs_manager, "postgresql://app:FAKEone@FAKEtwo@127.0.0.1:1/app"),
+        (sandbox_store_from_settings, "postgresql://app:FAKEone@FAKEtwo@127.0.0.1:1/app"),
+        (sync_redis, "redis://FAKEone/FAKEtwo@127.0.0.1:1/0"),
+        (async_redis, "redis://FAKEone/FAKEtwo@127.0.0.1:1/0"),
+    ],
+)
+def test_refusal_hides_password_when_tracebacks_show_values(connect, url, monkeypatch):
+    """A log sink with Loguru's defaults prints the value of each variable in a traceback."""
+    pytest.importorskip("psycopg")
+    monkeypatch.setenv("SANDBOX_STORE_BACKEND", "cluster")
+    monkeypatch.setattr(sandbox_store, "_resolve_pg_dsn", lambda: url)
+    with pytest.raises(Exception) as error:  # noqa: B017  # each path has its own type
+        connect(url)
+    tb = error.value.__traceback__
+    while tb and Path(tb.tb_frame.f_code.co_filename) == Path(__file__):
+        tb = tb.tb_next  # this file's own frames hold the URL
+    lines = []
+    sink = logger.add(lines.append, format="{message}\n{exception}", backtrace=False, diagnose=True)
+    try:
+        logger.opt(exception=(type(error.value), error.value, tb)).error("refused")
+    finally:
+        logger.remove(sink)
+    text = "".join(lines)
+    assert_hidden(text)
+    assert "malformed" in text or "Invalid Redis URL" in text
+
+
+def test_authnz_pool_error_on_sqlite_does_not_blame_the_ignored_url(monkeypatch, log):
+    # Outside tests, single-user mode ignores this URL and uses a SQLite file.
+    url = "postgresql://app:FAKEone@db.example/app"
+
+    def fail(*_args, **_kwargs):
+        raise OSError("no directory")
+
+    monkeypatch.setattr(database, "_apply_single_user_fallback", fail)
+    pool = database.DatabasePool(SimpleNamespace(DATABASE_URL=url, AUTH_MODE="single_user"))
+    monkeypatch.setattr(pool, "_should_use_postgres", lambda: False)
+    with pytest.raises(AuthDatabaseError):
+        asyncio.run(pool.initialize())
+    assert_hidden("".join(log), "Failed to initialize database pool")
+    assert "percent-encode" not in "".join(log)
 
 
 def test_migration_lock_error_still_names_the_cause_for_a_valid_url(tmp_path):

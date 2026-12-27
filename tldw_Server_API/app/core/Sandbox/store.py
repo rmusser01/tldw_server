@@ -4461,6 +4461,11 @@ def _require_cluster_ready() -> str:
         raise ClusterStoreUnavailable(
             "SANDBOX_STORE_BACKEND=cluster requires psycopg to be installed."
         ) from exc
+    try:
+        # PostgresStore checks this too, but the frames down to it hold the URL, which a log can print.
+        check_pg_conninfo(dsn)
+    except ValueError as exc:
+        raise ClusterStoreUnavailable(f"Cannot connect to the sandbox database: {exc}") from None
     return dsn
 
 

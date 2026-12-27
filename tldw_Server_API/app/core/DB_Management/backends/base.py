@@ -123,7 +123,8 @@ class BackendFeatures:
 class DatabaseConfig:
     """Configuration for a database backend."""
     backend_type: BackendType
-    connection_string: Optional[str] = None
+    # Not in the repr, which a traceback can show.
+    connection_string: Optional[str] = field(default=None, repr=False)
     # Optional client identifier for logging/telemetry correlation (non-functional)
     client_id: Optional[str] = None
 
@@ -143,7 +144,7 @@ class DatabaseConfig:
     pg_port: int = 5432
     pg_database: Optional[str] = None
     pg_user: Optional[str] = None
-    pg_password: Optional[str] = None
+    pg_password: Optional[str] = field(default=None, repr=False)
     pg_sslmode: str = "prefer"
 
     # Common settings

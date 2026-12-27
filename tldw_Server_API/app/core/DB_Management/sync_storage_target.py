@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBack
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
-from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreConfigurationError, SyncStoreError
 
 SYNC_DB_FILENAME = "Sync_v2.db"
 
@@ -82,14 +82,14 @@ def parse_sync_storage_target(database_url: str, sqlite_path: str, default_path:
             url = urlparse(database_url)
         except ValueError:
             # The text can quote the password.
-            raise SyncStoreError(
+            raise SyncStoreConfigurationError(
                 "SYNC_V2_DATABASE_URL is malformed; percent-encode special characters in the password"
             ) from None
         scheme = url.scheme.lower().split("+", 1)[0]
         if scheme in {"postgres", "postgresql"}:
             return SyncStorageTarget(BackendType.POSTGRESQL, database_url, True)
         if scheme not in {"sqlite", "file", ""}:
-            raise SyncStoreError(f"Unsupported SYNC_V2_DATABASE_URL scheme for Sync v2: {scheme}")
+            raise SyncStoreConfigurationError(f"Unsupported SYNC_V2_DATABASE_URL scheme for Sync v2: {scheme}")
         if scheme == "file":
             uri_target = SyncStorageTarget(BackendType.SQLITE, database_url, True)
             if uri_target.in_memory:

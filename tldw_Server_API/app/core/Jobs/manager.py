@@ -657,7 +657,12 @@ class JobManager:
                 pass
             skip_schema = JobManager._is_truthy(os.getenv("JOBS_PG_SKIP_SCHEMA_INIT"))
             if not skip_schema:
-                ensure_jobs_tables_pg(self.db_url)
+                try:
+                    ensure_jobs_tables_pg(self.db_url)
+                except RuntimeError as exc:
+                    if exc.__cause__ is None:  # a refused URL, which the frames hold and a log can print
+                        raise exc.with_traceback(None) from None
+                    raise
             self.db_path = Path(":memory:")  # unused
         else:
             # Prefer explicit db_path, then env override for tests (JOBS_DB_PATH), otherwise default

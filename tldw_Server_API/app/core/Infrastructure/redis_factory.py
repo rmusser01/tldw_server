@@ -249,6 +249,8 @@ async def create_async_redis_client(
             # A TypeError names an unknown option, which can be the part of a password after a "?".
             if isinstance(exc, ValueError) or (isinstance(exc, TypeError) and "?" in url):
                 raise ValueError(INVALID_REDIS_URL) from None
+            if str(exc) == INVALID_REDIS_URL:
+                raise exc.with_traceback(None) from None  # the frames hold the URL, which a log can print
             raise
         logger.warning(
             "Redis unavailable at {url} for {context}; using in-memory stub. Error: {err}",
@@ -346,6 +348,8 @@ def create_sync_redis_client(
             # A TypeError names an unknown option, which can be the part of a password after a "?".
             if isinstance(exc, ValueError) or (isinstance(exc, TypeError) and "?" in url):
                 raise ValueError(INVALID_REDIS_URL) from None
+            if str(exc) == INVALID_REDIS_URL:
+                raise exc.with_traceback(None) from None  # the frames hold the URL, which a log can print
             raise
         logger.warning(
             "Redis unavailable at {url} for {context}; using in-memory stub. Error: {err}",

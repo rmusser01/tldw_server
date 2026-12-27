@@ -76,7 +76,6 @@ from tldw_Server_API.app.core.exceptions import (
     TransactionPassthroughError,
     exception_type_chain,
 )
-from tldw_Server_API.app.core.security_utils import url_scheme
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime, is_test_mode
 from tldw_Server_API.app.core.Utils.app_services import app_services
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
@@ -1003,8 +1002,10 @@ class DatabasePool:
             if self._initialized:
                 return
 
+            use_postgres = False
             try:
-                if self._should_use_postgres():
+                use_postgres = self._should_use_postgres()
+                if use_postgres:
                     # PostgreSQL with connection pooling
                     logger.info("Initializing PostgreSQL connection pool...")
 
@@ -1110,7 +1111,7 @@ class DatabasePool:
                     + (
                         # asyncpg takes the rest of the password after an unescaped "@" or "/" for the host or port.
                         "; check DATABASE_URL and percent-encode special characters in its password"
-                        if url_scheme(self.settings.DATABASE_URL).startswith("postgres")
+                        if use_postgres
                         else ""
                     )
                 )
