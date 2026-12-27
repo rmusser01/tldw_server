@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from cachetools import TTLCache  # type: ignore[import-untyped]  # The pinned environment omits types-cachetools.
+from cachetools import TTLCache
 
 _segments: TTLCache[bytes, bytes] = TTLCache(maxsize=64, ttl=900)
 _lock = Lock()
