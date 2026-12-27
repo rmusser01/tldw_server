@@ -5,6 +5,7 @@ Security-related utilities for redacting secrets in logs.
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
 from tldw_Server_API.app.core.exceptions import InvalidSecretRedactionParametersError
 
@@ -104,11 +105,16 @@ def url_scheme(url: str) -> str:
 
 
 def is_mangled_connection_string(url: str) -> bool:
-    """Whether this holds credentials but no usable scheme.
+    """Whether this holds credentials but no usable scheme, or cannot be parsed.
 
     Examples are a URL still in quotes, "user:password@host/db" and a libpq "key=value" string. Code that takes
-    anything unknown for a SQLite path would put the password in a file name.
+    anything unknown for a SQLite path would put the password in a file name. For a URL that cannot be parsed, such
+    as one with a full-width "?" in the password, the error of urlparse quotes part of it.
     """
+    try:
+        urlsplit(url)
+    except ValueError:
+        return True
     # Any "scheme://", SQLite, or a Windows drive.
     if re.match(r"\s*([a-z][a-z0-9+.-]*://|sqlite(\+\w+)?:|file:|[a-z]:[/\\])", url, re.IGNORECASE):
         return False

@@ -184,7 +184,8 @@ class WorkflowsSchedulerDB:
         if custom_url:
             if is_mangled_connection_string(custom_url):
                 raise ValueError(
-                    "WORKFLOWS_SCHEDULER_DATABASE_URL is malformed: remove any quotes and use a full URL. "
+                    "WORKFLOWS_SCHEDULER_DATABASE_URL is malformed: remove any quotes, use a full URL and percent-encode "
+                    "special characters in the password. "
                     "Schedules saved with it may be in a SQLite file named after it, in the user's workflows directory "
                     "(see TASK-18040 in CHANGELOG.md)"
                 )

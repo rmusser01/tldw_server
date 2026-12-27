@@ -83,6 +83,11 @@ MANGLED_URLS = [
     "postgresql//app:FAKEone@db.example/app",
     "postgresql;//app:FAKEone@db.example/app",
 ]
+# urlparse raises for these, and quotes part of the URL.
+UNPARSEABLE_URLS = [
+    "postgresql://app:FAKEone\uff1fFAKEtwo@db.example/app",
+    "postgresql://app:p@[FAKEone]@db.example/app",
+]
 REDIS_URLS = [url.replace("postgresql://app:", "redis://:") for url in PG_URLS[:-3]] + [
     "redis://FAKEone@cache.example:6379/0",
     "redis://cache.example:6379/0?password=FAKEone",
@@ -271,7 +276,7 @@ def test_user_database_still_logs_the_file_path(tmp_path, log):
 
 
 @pytest.mark.parametrize("mode", ["single_user", "multi_user"])
-@pytest.mark.parametrize("url", MANGLED_URLS)
+@pytest.mark.parametrize("url", MANGLED_URLS + UNPARSEABLE_URLS)
 def test_settings_refuse_a_mangled_database_url(url, mode):
     with pytest.raises(ValueError) as error:
         Settings(AUTH_MODE=mode, DATABASE_URL=url)
@@ -417,7 +422,7 @@ def test_single_user_settings_still_accept_another_database():
     assert url == settings.DATABASE_URL
 
 
-@pytest.mark.parametrize("url", MANGLED_URLS)
+@pytest.mark.parametrize("url", MANGLED_URLS + UNPARSEABLE_URLS)
 def test_workflows_scheduler_refuses_a_mangled_database_url(url, monkeypatch):
     monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", url)
     with pytest.raises(ValueError) as error:
