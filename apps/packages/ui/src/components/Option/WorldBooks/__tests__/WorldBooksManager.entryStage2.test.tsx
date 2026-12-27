@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { WorldBooksManager } from "../Manager"
+import { pressEnter } from "@/test-utils/pressEnter"
 
 const {
   useQueryMock,
@@ -217,9 +218,12 @@ describe("WorldBooksManager entry drawer stage-2 authoring controls", () => {
     await screen.findByRole("columnheader", { name: "Keywords" })
 
     const addKeywordInput = screen.getByRole("combobox", { name: "Keywords" })
-    await user.type(addKeywordInput, "entry-alpha{enter}entry-beta{enter}")
-    expect(screen.getByText("entry-alpha", { selector: ".ant-tag" })).toBeInTheDocument()
-    expect(screen.getByText("entry-beta", { selector: ".ant-tag" })).toBeInTheDocument()
+    for (const keyword of ["entry-alpha", "entry-beta"]) {
+      await user.type(addKeywordInput, keyword)
+      pressEnter(addKeywordInput)
+    }
+    expect(await screen.findByText("entry-alpha", { selector: ".ant-tag" })).toBeInTheDocument()
+    expect(await screen.findByText("entry-beta", { selector: ".ant-tag" })).toBeInTheDocument()
 
     const keywordsHeader = screen.getByRole("columnheader", { name: "Keywords" })
     const tableWrapper = keywordsHeader.closest(".ant-table-wrapper")
@@ -276,7 +280,8 @@ describe("WorldBooksManager entry drawer stage-2 authoring controls", () => {
     await user.click(regexSwitch)
 
     const addKeywordInput = screen.getByRole("combobox", { name: "Keywords" })
-    await user.type(addKeywordInput, "(broken{enter}")
+    await user.type(addKeywordInput, "(broken")
+    pressEnter(addKeywordInput)
     await user.type(screen.getByRole("textbox", { name: "Content" }), "Body content")
     await user.click(screen.getByRole("button", { name: "Add Entry" }))
 

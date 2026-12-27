@@ -163,7 +163,7 @@ class SQLiteBackend(QueueBackend):
 
         except Exception as e:
             logger.bind(exception_type=type(e).__name__).error("Failed to connect to SQLite")
-            raise ConnectionError("SQLite connection failed") from None
+            raise ConnectionError(f"SQLite connection failed ({type(e).__name__})") from None
 
     async def disconnect(self) -> None:
         """Stop admission, wake queued readers, and drain active leases before closing."""
