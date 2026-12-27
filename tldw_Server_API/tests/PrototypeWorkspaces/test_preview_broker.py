@@ -1,7 +1,10 @@
 """Task 4 coverage for brokered preview handles and revocation."""
+
 from __future__ import annotations
 
+import gc
 import importlib
+import weakref
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -105,6 +108,30 @@ async def test_preview_broker_keeps_one_active_target_per_scope(repo, prototype_
     assert not second["preview_handle"].startswith("http")
     assert refreshed_session["preview_handle"] == second["preview_handle"]
     assert refreshed_session["preview_status"] != "uninitialized"
+
+
+@pytest.mark.asyncio
+async def test_preview_rotations_release_metadata(repo, prototype_db, preview_broker):
+    class Payload(dict):
+        """JSON-serializable metadata whose lifetime we can observe."""
+
+    workspace, _actor, session = await _seed_preview_scope(repo, prototype_db)
+    payload_refs = []
+    for version in range(64):
+        payload = Payload(version=version, data="x" * 4096)
+        payload_refs.append(weakref.ref(payload))
+        await preview_broker.issue_preview_grant(
+            prototype_workspace_id=workspace["id"],
+            prototype_session_id=session["id"],
+            snapshot_id="snap_preview_base",
+            runtime_target_url=f"runtime://preview/{version}",
+            metadata={"payload": payload},
+        )
+    del payload
+    gc.collect()
+    active = await repo.get_active_preview_handle_for_scope(f"session:{session['id']}")
+    assert active["metadata"]["payload"]["version"] == 63
+    assert sum(ref() is not None for ref in payload_refs) == 0
 
 
 @pytest.mark.asyncio
@@ -219,7 +246,7 @@ async def test_preview_broker_replaces_active_handle_when_runtime_profile_versio
 
 
 @pytest.mark.asyncio
-async def test_preview_broker_recovers_preview_record_after_memory_clear(repo, prototype_db, preview_broker):
+async def test_new_broker_recovers_persisted_preview_record(repo, prototype_db, preview_broker):
     module = importlib.import_module("tldw_Server_API.app.core.Prototype_Workspaces.preview_broker")
     broker_cls = _load_attr(module, "PrototypePreviewBroker", "PrototypeWorkspacePreviewBroker")
     workspace, _actor, session = await _seed_preview_scope(repo, prototype_db)
@@ -233,8 +260,6 @@ async def test_preview_broker_recovers_preview_record_after_memory_clear(repo, p
     query = parse_qs(parsed.query)
     exp = int(query["exp"][0])
 
-    broker_cls._records.clear()
-    broker_cls._active_scope_handles.clear()
     recovered_broker = broker_cls(repo=repo)
 
     renewed = await recovered_broker.renew_preview_grant(grant["preview_handle"])
@@ -391,12 +416,6 @@ async def test_failed_preview_persistence_does_not_restore_previous_after_concur
     preview_broker,
     monkeypatch,
 ):
-    models_module = importlib.import_module("tldw_Server_API.app.core.Prototype_Workspaces.models")
-    record_cls = _load_attr(models_module, "PrototypePreviewHandleRecord")
-    preview_scope = _load_attr(models_module, "PrototypePreviewScope")
-    preview_scope_id = _load_attr(models_module, "preview_scope_id")
-    broker_module = importlib.import_module("tldw_Server_API.app.core.Prototype_Workspaces.preview_broker")
-    broker_cls = _load_attr(broker_module, "PrototypePreviewBroker", "PrototypeWorkspacePreviewBroker")
     workspace, _actor, session = await _seed_preview_scope(repo, prototype_db)
     first = await preview_broker.issue_preview_grant(
         prototype_workspace_id=workspace["id"],
@@ -404,16 +423,13 @@ async def test_failed_preview_persistence_does_not_restore_previous_after_concur
         snapshot_id="snap_preview_base",
         runtime_target_url="http://127.0.0.1:9019",
     )
-    scope_id = preview_scope_id(
-        preview_scope="session",
-        prototype_workspace_id=workspace["id"],
-        prototype_session_id=session["id"],
-    )
+    scope_id = f"session:{session['id']}"
 
     async def fail_update(*_args: Any, **_kwargs: Any) -> None:
-        replacement = record_cls(
-            handle_id="pph_concurrent_active",
-            preview_scope=preview_scope.SESSION,
+        # A different worker publishes a replacement before this update fails.
+        await repo.replace_active_preview_handle_record(
+            preview_handle="pph_concurrent_active",
+            preview_scope="session",
             scope_id=scope_id,
             prototype_workspace_id=workspace["id"],
             prototype_session_id=session["id"],
@@ -421,14 +437,7 @@ async def test_failed_preview_persistence_does_not_restore_previous_after_concur
             target_ref="http://127.0.0.1:9020",
             runtime_policy_profile="locked_collab",
             metadata={"snapshot_id": "snap_preview_base"},
-            created_at=datetime.now(timezone.utc).isoformat(),
         )
-        with broker_cls._lock:
-            previous = broker_cls._records[first["preview_handle"]]
-            previous.is_active = False
-            previous.revoked_at = "concurrent-revocation"
-            broker_cls._records[replacement.handle_id] = replacement
-            broker_cls._active_scope_handles[scope_id] = replacement.handle_id
         return None
 
     monkeypatch.setattr(repo, "update_session_state", fail_update)
@@ -441,8 +450,10 @@ async def test_failed_preview_persistence_does_not_restore_previous_after_concur
             runtime_target_url="http://127.0.0.1:9021",
         )
 
-    assert broker_cls._active_scope_handles[scope_id] == "pph_concurrent_active"
-    assert broker_cls._records[first["preview_handle"]].is_active is False
+    active = await repo.get_active_preview_handle_for_scope(scope_id)
+    previous = await preview_broker.get_preview_record_async(first["preview_handle"])
+    assert active["preview_handle"] == "pph_concurrent_active"
+    assert previous["is_active"] is False
 
 
 @pytest.mark.asyncio
@@ -452,10 +463,6 @@ async def test_failed_preview_persistence_does_not_resurrect_handle_revoked_in_d
     preview_broker,
     monkeypatch,
 ):
-    models_module = importlib.import_module("tldw_Server_API.app.core.Prototype_Workspaces.models")
-    preview_scope_id = _load_attr(models_module, "preview_scope_id")
-    broker_module = importlib.import_module("tldw_Server_API.app.core.Prototype_Workspaces.preview_broker")
-    broker_cls = _load_attr(broker_module, "PrototypePreviewBroker", "PrototypeWorkspacePreviewBroker")
     workspace, _actor, session = await _seed_preview_scope(repo, prototype_db)
 
     first = await preview_broker.issue_preview_grant(
@@ -466,14 +473,9 @@ async def test_failed_preview_persistence_does_not_resurrect_handle_revoked_in_d
     )
     parsed = urlparse(first["preview_url"])
     exp = int(parse_qs(parsed.query)["exp"][0])
-    scope_id = preview_scope_id(
-        preview_scope="session",
-        prototype_workspace_id=workspace["id"],
-        prototype_session_id=session["id"],
-    )
+    scope_id = f"session:{session['id']}"
 
     assert await repo.revoke_preview_handle_record(first["preview_handle"]) is True
-    assert broker_cls._active_scope_handles.get(scope_id) == first["preview_handle"]
 
     async def fail_update(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -492,7 +494,6 @@ async def test_failed_preview_persistence_does_not_resurrect_handle_revoked_in_d
     assert persisted is not None
     assert persisted["is_active"] is False
     assert await repo.get_active_preview_handle_for_scope(scope_id) is None
-    assert broker_cls._active_scope_handles.get(scope_id) is None
     assert (
         await preview_broker.validate_preview_grant(
             preview_handle=first["preview_handle"],

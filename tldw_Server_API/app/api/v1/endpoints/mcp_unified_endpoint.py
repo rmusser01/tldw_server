@@ -1773,6 +1773,16 @@ async def list_prompts(
 # Authentication endpoints
 
 
+def _demo_principal() -> TokenData:
+    """Resolve current development-only grants after the demo route guard."""
+    return TokenData(
+        sub=os.getenv("MCP_DEMO_AUTH_SUBJECT", "admin_user"),
+        username=os.getenv("MCP_DEMO_AUTH_USER", "admin"),
+        roles=[UserRole.ADMIN.value],
+        permissions=["*"],
+    )
+
+
 @router.post("/auth/token", response_model=AuthTokenResponse)
 async def create_token(
     auth_request: AuthTokenRequest,
@@ -1796,23 +1806,21 @@ async def create_token(
             detail="Invalid demo auth secret.",
         )
 
-    allowed_user = os.getenv("MCP_DEMO_AUTH_USER", "admin")
-    username = auth_request.username or allowed_user
-    if username != allowed_user:
+    principal = _demo_principal()
+    if auth_request.username and auth_request.username != principal.username:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid demo auth username.",
         )
 
-    subject = os.getenv("MCP_DEMO_AUTH_SUBJECT", "admin_user")
     jwt_manager = _jwt_manager.get_jwt_manager()
     access_token = jwt_manager.create_access_token(
-        subject=subject,
-        username=username,
-        roles=[UserRole.ADMIN.value],
-        permissions=["*"],
+        subject=principal.sub,
+        username=principal.username,
+        roles=principal.roles,
+        permissions=principal.permissions,
     )
-    refresh_token, _ = jwt_manager.create_refresh_token(subject)
+    refresh_token, _ = jwt_manager.create_refresh_token(principal.sub, demo_username=principal.username)
 
     logger.warning(
         "Issued demo MCP token for development/testing use only.",
@@ -1861,7 +1869,9 @@ async def refresh_token(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
 
     try:
-        new_access, new_refresh, _new_tid = jwt_manager.rotate_refresh_token(refresh_token_value, resolved_token_id)
+        new_access, new_refresh, _new_tid = jwt_manager.rotate_refresh_token(
+            refresh_token_value, resolved_token_id, demo_principal=_demo_principal()
+        )
     except HTTPException:
         raise
     except _MCP_UNIFIED_NONCRITICAL_EXCEPTIONS as e:
@@ -1895,14 +1905,13 @@ async def health_check(
             detail="Server not initialized",
         )
 
-    server_status = await server.get_status()
+    status_value = getattr(server, "liveness_status", None)
+    if status_value is None:
+        # Older injected servers may report an independent top-level status.
+        server_status = await server.get_status()
+        status_value = server_status.get("status") if isinstance(server_status, dict) else None
 
-    status_value = "unhealthy"
-    if isinstance(server_status, dict):
-        raw_status = server_status.get("status", "unhealthy")
-        status_value = raw_status if isinstance(raw_status, str) else "unhealthy"
-
-    if status_value != "healthy":
+    if not isinstance(status_value, str) or status_value != "healthy":
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MCP server is not healthy",

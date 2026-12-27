@@ -63,7 +63,7 @@ class _CoreSchedulerStub:
         self.leader_election.config.leader_ttl_seconds = 60
 
     def get_status(self) -> dict[str, Any]:
-        return {"workers_by_queue": {"workflows": 1, "watchlists": 1}}
+        return {"workers_by_queue": {"workflows": 1, "watchlists": 1, "acp": 1}}
 
     async def submit(self, *args: Any, **kwargs: Any) -> str:
         self.submissions.append((args, kwargs))
@@ -899,6 +899,8 @@ async def test_run_acp_schedule_logs_malformed_acp_config_json(monkeypatch):
             return None
 
     class _StubScheduler:
+        worker_pool = None
+
         async def submit(self, *args: Any, **kwargs: Any) -> str:
             captured["payload"] = kwargs.get("payload")
             return "task-bad-acp-json"

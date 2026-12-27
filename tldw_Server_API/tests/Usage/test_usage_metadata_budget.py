@@ -75,7 +75,14 @@ async def test_nonstream_chat_to_ledger_normalizes_once(monkeypatch: pytest.Monk
     monkeypatch.setattr(usage_tracker, "_get_tokens_daily_ledger", AsyncMock(return_value=None))
     sink = AsyncMock()
     monkeypatch.setattr(usage_tracker, "AuthnzUsageRepo", lambda pool: sink)
-    state = SimpleNamespace(request=None, metrics=Mock(), cleaned_args={}, final_conversation_id=None)
+    state = SimpleNamespace(
+        request=None,
+        metrics=Mock(),
+        cleaned_args={},
+        final_conversation_id=None,
+        round_token_totals=None,
+        selected_durable_text_only=False,
+    )
     usage = {
         "prompt_tokens": 14,
         "completion_tokens": 7,

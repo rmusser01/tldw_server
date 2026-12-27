@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatab
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Scheduler import Scheduler, SchedulerConfig
 from tldw_Server_API.app.core.Scheduler.base.exceptions import SchedulerError
+from tldw_Server_API.app.core.Scheduler.base.registry import TaskRegistry
 from tldw_Server_API.app.core.Scheduler.handlers import workflows as handler
 from tldw_Server_API.app.core.Usage import quota_checks
 from tldw_Server_API.app.core.Watchlists import briefing_delivery
@@ -159,6 +160,96 @@ async def test_existing_workflows_workers_are_not_downscaled(service, owned_db, 
         await wait_for(lambda: owned_db.get_run(runs[0].run_id).status == "succeeded")
         assert core.get_status()["worker_pool"]["workers_by_queue"]["workflows"] == 2  # nosec B101 # pytest behavior oracle, not production authorization
         assert json.loads(owned_db.get_run(runs[0].run_id).outputs_json)["text"] == MARKER  # nosec B101 # pytest behavior oracle, not production authorization
+    finally:
+        await core.stop()
+
+
+def _routed_schedule(service, queue: str) -> str:
+    return service.create(
+        tenant_id="default",
+        user_id="1",
+        workflow_id=None if queue == "acp" else 1,
+        name=f"scheduled-{queue}",
+        cron="* * * * *",
+        timezone="UTC",
+        inputs={"watchlist_job_id": "test"} if queue == "watchlists" else {},
+        run_mode="async",
+        validation_mode="block",
+        enabled=True,
+        acp_config_json=json.dumps({"prompt": "test"}) if queue == "acp" else None,
+    )
+
+
+@pytest.mark.parametrize("workers", [True, False], ids=["local", "submit-only"])
+async def test_recurring_queues_cold_start(service, tmp_path, workers: bool) -> None:
+    """Exercise routing, persistence and real workers with isolated, offline handlers."""
+    core = Scheduler(
+        SchedulerConfig(
+            database_url=f"sqlite:///{tmp_path}/tasks.db",
+            base_path=tmp_path / "scheduler",
+            min_workers=1,
+            max_workers=4,
+            write_buffer_flush_interval=0.01,
+        )
+    )
+    core.registry = TaskRegistry()
+    handlers = {"default": "marker", "workflows": "workflow_run", "watchlists": "watchlist_run", "acp": "acp_run"}
+    completed = []
+
+    def register(name: str) -> None:
+        async def record(payload: dict) -> dict:
+            completed.append(name)
+            return {"handled": name}
+
+        core.registry.register(name, record)
+
+    for name in handlers.values():
+        register(name)
+    await core.start(start_workers=workers)
+    service._core_scheduler = core
+    try:
+        await core.submit("marker", payload={"marker": MARKER}, metadata={"user_id": "1"})
+        for queue in ("workflows", "watchlists", "acp"):
+            schedule_id = _routed_schedule(service, queue)
+            submit = service._run_acp_schedule if queue == "acp" else service._run_schedule
+            await submit(schedule_id, user_id=1)
+            assert service.get(schedule_id).last_status == "queued"  # nosec B101
+
+        if workers:
+            pool = core.worker_pool
+            assert pool.get_status()["workers_by_queue"] == dict.fromkeys(handlers, 1)  # nosec B101
+            await wait_for(lambda: pool.get_status()["total_tasks_processed"] == 4)
+            assert sorted(completed) == sorted(handlers.values())  # nosec B101
+        else:
+            assert core.worker_pool is None  # nosec B101
+            await core.write_buffer.flush()
+            for queue, name in handlers.items():
+                (task_id,) = await core.backend.get_ready_tasks(queue)
+                task = await core.get_task(task_id)
+                assert task is not None and task.handler == name  # nosec B101
+    finally:
+        await core.stop()
+
+
+async def test_acp_does_not_enqueue_without_capacity(service, tmp_path) -> None:
+    core = Scheduler(
+        SchedulerConfig(
+            database_url=f"sqlite:///{tmp_path}/tasks.db",
+            base_path=tmp_path / "scheduler",
+            min_workers=1,
+            max_workers=1,
+            write_buffer_flush_interval=0.01,
+        )
+    )
+    await core.start()
+    service._core_scheduler = core
+    try:
+        schedule_id = _routed_schedule(service, "acp")
+        await service._run_acp_schedule(schedule_id, user_id=1)
+        assert service.get(schedule_id).last_status == "error"  # nosec B101
+        await core.write_buffer.flush()
+        assert await core.backend.get_ready_tasks("acp") == []  # nosec B101
+        assert core.worker_pool.get_status()["workers_by_queue"] == {"default": 1}  # nosec B101
     finally:
         await core.stop()
 
