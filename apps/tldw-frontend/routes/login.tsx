@@ -211,14 +211,15 @@ const LoginPage = () => {
     let cancelled = false
     void (async () => {
       try {
-        const { tldwClient } = await import("@/services/tldw/TldwApiClient")
-        const config = await tldwClient.getConfig()
+        const { tldwConfigService } = await import("@/services/tldw/config-service")
+        const config = await tldwConfigService.getConfig()
         let multiUser = config?.authMode === "multi-user"
         if (config?.serverUrl && !multiUser && !config.apiKey && config.authSource !== "cookie-session") {
           try {
+            const { tldwClient } = await import("@/services/tldw/TldwApiClient")
             const metadata = await tldwClient.getFirstRunMetadata()
             if (!cancelled && metadata.auth_mode === "multi_user") {
-              await tldwClient.updateConfig({ authMode: "multi-user" })
+              await tldwConfigService.updateConfig({ authMode: "multi-user" })
               multiUser = true
             }
           } catch {

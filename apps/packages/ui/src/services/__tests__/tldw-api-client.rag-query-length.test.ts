@@ -474,13 +474,14 @@ describe("TldwApiClient RAG query length guard", () => {
     expect(mocks.tldwRequest).toHaveBeenCalledTimes(1)
   })
 
-  it("uses canonical stream parsing and sanitization at the Base boundary", async () => {
+  it("uses canonical stream parsing and sanitization at the mixin boundary", async () => {
     mocks.bgStream.mockImplementation(async function* () {
       yield "not-json"
     })
 
-    const next = new TldwApiClientBase()
-      .ragSearchStream("base stream failure")
+    // The chat mixin is the only implementation of the stream; its base copy was removed.
+    const next = chatRagMethods.ragSearchStream
+      .call(new TldwApiClientBase(), "base stream failure")
       .next()
 
     await expect(next).rejects.toMatchObject({
