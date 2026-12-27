@@ -476,6 +476,58 @@ async def _qwen3_mlx_runtime(monkeypatch, gate: _Gate):
 
 @pytest.mark.asyncio
 @CANCEL_MODES
+async def test_qwen3_mlx_generation_keeps_model_until_worker_returns(monkeypatch, via_anyio_scope):
+    gate = _Gate()
+    runtime = await _qwen3_mlx_runtime(monkeypatch, gate)
+    runtime._model = object()
+    runtime._model_id = runtime._resolve_backend_model_id("auto")
+
+    def generate(model, **kwargs):
+        gate.enter("mlx")
+        return np.zeros(128, dtype=np.int16), 24000
+
+    monkeypatch.setattr(runtime, "_run_generation", generate)
+
+    async def call():
+        request = TTSRequest(text="Hello", voice="Vivian", format=AudioFormat.PCM, stream=False)
+        return await runtime.generate(request, "auto", "custom_voice")
+
+    await _assert_cancelled_call_keeps_the_engine(
+        call, gate, lock=lambda: tts_utils.tts_generation_lock(runtime._model), via_anyio_scope=via_anyio_scope,
+    )
+
+
+@pytest.mark.asyncio
+@CANCEL_MODES
+@pytest.mark.parametrize("fallback", [False, True], ids=["pipeline", "module"])
+async def test_qwen3_generation_locks_actual_backend_across_aliases(fallback, via_anyio_scope):
+    from tldw_Server_API.app.core.TTS.adapters.qwen3_tts_adapter import Qwen3TTSAdapter
+
+    gate = _Gate()
+
+    def generate(text, **kwargs):
+        gate.enter("generate")
+        return np.zeros(128, dtype=np.int16)
+
+    owner = types.SimpleNamespace(generate_custom_voice=generate)
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu"})
+    adapter._backend_module = owner if fallback else None
+    adapter._pipeline_builders = [("unused", lambda _: pytest.fail("expected cached pipeline"))]
+    models = (adapter.MODEL_CUSTOMVOICE_06B, adapter.MODEL_CUSTOMVOICE_17B)
+    adapter._pipelines = {key: object() if fallback else owner for key in models}
+    aliases = iter(models)
+
+    async def call():
+        request = TTSRequest(text="Hello", voice="Vivian", format=AudioFormat.PCM, stream=False)
+        return await adapter._generate_pcm_for_text(request, next(aliases), request.text)
+
+    await _assert_cancelled_call_keeps_the_engine(
+        call, gate, lock=lambda: tts_utils.tts_generation_lock(owner), via_anyio_scope=via_anyio_scope,
+    )
+
+
+@pytest.mark.asyncio
+@CANCEL_MODES
 async def test_qwen3_mlx_model_load_keeps_the_lock_until_the_load_returns(monkeypatch, via_anyio_scope):
     gate = _Gate()
     runtime = await _qwen3_mlx_runtime(monkeypatch, gate)
@@ -778,6 +830,83 @@ def _new_neutts_load(monkeypatch, tmp_path, gate):
     return lambda: NeuTTSAdapter({}).ensure_initialized()
 
 
+@pytest.mark.asyncio
+@CANCEL_MODES
+@pytest.mark.parametrize("first_stream", [False, True], ids=["buffered", "stream"])
+@pytest.mark.parametrize("second_stream", [False, True], ids=["to-buffered", "to-stream"])
+async def test_index_tts_generation_keeps_engine_until_worker_returns(first_stream, second_stream, via_anyio_scope):
+    """A second adapter sharing the same engine must wait even after disconnect."""
+    from tldw_Server_API.app.core.TTS.adapters.index_tts_adapter import IndexTTS2Adapter
+
+    gate = _Gate()
+
+    def infer(speaker, text, output, *, stream_return, **kwargs):
+        gate.enter("stream" if stream_return else "buffered")
+        samples = np.zeros(128, dtype=np.int16)
+        return iter([samples]) if stream_return else (22050, samples)
+
+    engine = types.SimpleNamespace(infer=infer)
+    modes = iter([first_stream, second_stream])
+
+    async def call():
+        adapter = IndexTTS2Adapter({})
+        adapter._initialized = True
+        adapter._engine = engine
+        request = TTSRequest(
+            text="Read a sentence", voice="demo", format=AudioFormat.WAV,
+            voice_reference=_WAV_HEADER, stream=next(modes),
+        )
+        response = await adapter.generate(request)
+        if request.stream:
+            return b"".join([chunk async for chunk in response.audio_stream])
+        return response.audio_data
+
+    await _assert_cancelled_call_keeps_the_engine(
+        call, gate, lock=lambda: tts_utils.tts_generation_lock(engine), via_anyio_scope=via_anyio_scope,
+    )
+
+
+@pytest.mark.asyncio
+@CANCEL_MODES
+async def test_index_tts_late_pull_failure_after_disconnect_is_observed(via_anyio_scope):
+    """A late next() error cannot escape the disconnected request or strand the next stream."""
+    from tldw_Server_API.app.core.TTS.adapters.index_tts_adapter import IndexTTS2Adapter
+
+    gate = _Gate()
+    adapter = IndexTTS2Adapter({})
+    adapter._initialized = True
+
+    def infer(*args, **kwargs):
+        yield np.zeros(64, dtype=np.int16)
+        gate.enter("second pull")
+        if len(gate.started) == 1:
+            raise RuntimeError("late worker failure")
+
+    adapter._engine = types.SimpleNamespace(infer=infer)
+
+    async def call():
+        response = await adapter.generate(TTSRequest(
+            text="Read", voice="demo", format=AudioFormat.WAV, voice_reference=_WAV_HEADER, stream=True,
+        ))
+        async for _ in response.audio_stream:
+            pass
+
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    errors = []
+    loop.set_exception_handler(lambda _loop, context: errors.append(context))
+    try:
+        await _assert_cancelled_call_keeps_the_engine(
+            call, gate, lock=lambda: tts_utils.tts_generation_lock(adapter._engine),
+            via_anyio_scope=via_anyio_scope,
+        )
+        gc.collect()
+        await asyncio.sleep(0)
+        assert not errors
+    finally:
+        loop.set_exception_handler(previous)
+
+
 def _new_index_tts_load(monkeypatch, tmp_path, gate):
     from tldw_Server_API.app.core.TTS.adapters.index_tts_adapter import IndexTTS2Adapter
 
@@ -799,7 +928,563 @@ def _new_supertonic_load(monkeypatch, tmp_path, gate, version):
     return call
 
 
+def _stub_cold_start(monkeypatch, stage, on_load, registrations):
+    """Use real initialization and registration, gating only the selected native operation."""
+    from tldw_Server_API.app.core.TTS.adapters import dia_adapter, higgs_adapter
+
+    loop_thread = threading.get_ident()
+
+    def register_model(**kwargs):
+        assert threading.get_ident() == loop_thread
+        registrations.append(kwargs)
+
+    async def manager():
+        return types.SimpleNamespace(
+            memory_monitor=types.SimpleNamespace(is_memory_critical=lambda: False),
+            register_model=register_model,
+        )
+
+    if stage.startswith("dia"):
+        module = dia_adapter
+        adapter_cls = module.DiaAdapter
+        device = "cpu"
+
+        def processor(path, **kwargs):
+            if stage == "dia-processor":
+                on_load(path)
+            return object()
+
+        def weights(path, **kwargs):
+            if stage == "dia-weights":
+                on_load(path)
+            model = types.SimpleNamespace(to=lambda device: model, eval=lambda: None)
+            return model
+
+        monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(
+            AutoProcessor=types.SimpleNamespace(from_pretrained=processor),
+            AutoModelForCausalLM=types.SimpleNamespace(from_pretrained=weights),
+        ))
+    else:
+        module = higgs_adapter
+        adapter_cls = module.HiggsAdapter
+        device = "mps" if stage == "higgs-mps-tokenizer" else "cpu"
+
+        def engine(model_name_or_path, **kwargs):
+            if stage == "higgs-engine":
+                on_load(model_name_or_path)
+            return types.SimpleNamespace(audio_num_codebooks=4)
+
+        def tokenizer(path, *, device):
+            assert device == "cpu"
+            on_load(path)
+            return types.SimpleNamespace(tps=25, sampling_rate=24000)
+
+        monkeypatch.setitem(sys.modules, "boson_multimodal.serve.serve_engine",
+                            types.SimpleNamespace(HiggsAudioServeEngine=engine))
+        monkeypatch.setitem(sys.modules, "boson_multimodal.audio_processing.higgs_audio_tokenizer",
+                            types.SimpleNamespace(load_higgs_audio_tokenizer=tokenizer))
+
+    monkeypatch.setattr(module, "get_resource_manager", manager)
+    monkeypatch.setattr(module, "_get_torch", lambda **kwargs: object())
+    monkeypatch.setattr(module, "_torch_cuda_available", lambda **kwargs: False)
+    provider = stage.split("-")[0]
+
+    def create(path):
+        return adapter_cls({
+            f"{provider}_model_path": str(path), f"{provider}_device": device,
+            f"{provider}_auto_download": False, "higgs_tokenizer_path": str(path),
+        })
+
+    return create
+
+
+def _new_cold_start(monkeypatch, tmp_path, gate, stage):
+    registrations = []
+    adapters = []
+    create = _stub_cold_start(monkeypatch, stage, gate.enter, registrations)
+
+    async def call():
+        adapter = create(tmp_path)
+        adapters.append(adapter)
+        assert await adapter.ensure_initialized()
+        abandoned, current = adapters
+        assert abandoned.model is None and getattr(abandoned, "processor", None) is None
+        assert getattr(abandoned, "serve_engine", None) is None
+        assert not abandoned._initialized
+        assert len(registrations) == 1
+        assert registrations[0]["model_instance"] is getattr(current, "serve_engine", current.model)
+        if stage == "higgs-mps-tokenizer":
+            assert current.serve_engine.hamming_window_len == 7680
+
+    return call
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["dia-processor", "dia-weights", "higgs-engine", "higgs-mps-tokenizer"])
+async def test_cold_start_leaves_loop_and_other_models_free(monkeypatch, tmp_path, stage):
+    loop_thread = threading.get_ident()
+    threads = []
+    gate = _Gate()
+
+    def load(path):
+        threads.append(threading.get_ident())
+        if path == str(tmp_path) and threads[-1] != loop_thread:
+            gate.enter(path)
+
+    other = tmp_path / "other"
+    other.mkdir()
+    create = _stub_cold_start(monkeypatch, stage, load, [])
+    first = asyncio.create_task(create(tmp_path).ensure_initialized())
+    try:
+        await _until(lambda: gate.started or first.done(), "the first native load")
+        assert threads and loop_thread not in threads
+        assert await asyncio.wait_for(create(other).ensure_initialized(), 2)
+        assert len(threads) == 2 and loop_thread not in threads
+        assert not first.done()
+    finally:
+        gate.release.set()
+        assert await asyncio.wait_for(first, 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["dia-weights", "higgs-engine"])
+async def test_cold_start_failure_does_not_publish_partial_model(monkeypatch, tmp_path, stage):
+    registrations = []
+    attempts = iter([False, True])
+
+    def fail_once(path):
+        if not next(attempts):
+            raise RuntimeError("load failed")
+
+    adapter = _stub_cold_start(monkeypatch, stage, fail_once, registrations)(tmp_path)
+    assert not await adapter.ensure_initialized()
+    assert not registrations
+    assert adapter.model is None and getattr(adapter, "processor", None) is None
+    assert getattr(adapter, "serve_engine", None) is None
+    assert await adapter.ensure_initialized()
+    assert len(registrations) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["dia-weights", "higgs-engine"])
+async def test_cold_start_eviction_during_registration_keeps_adapter_unready(monkeypatch, tmp_path, stage):
+    adapter = _stub_cold_start(monkeypatch, stage, lambda path: None, [])(tmp_path)
+
+    async def evict(manager, **kwargs):
+        assert not tts_utils.tts_model_load_lock(adapter.provider_key, str(tmp_path)).locked()
+        await kwargs["cleanup_callback"]()
+
+    monkeypatch.setattr(adapter, "_register_managed_model", evict)
+    assert not await adapter.ensure_initialized()
+    assert not adapter._initialized
+    assert adapter.status is ProviderStatus.EVICTED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["dia-weights", "higgs-engine"])
+async def test_cold_start_close_invalidates_pending_result(monkeypatch, tmp_path, stage):
+    gate = _Gate()
+    registrations = []
+    adapter = _stub_cold_start(monkeypatch, stage, gate.enter, registrations)(tmp_path)
+    pending = asyncio.create_task(adapter.ensure_initialized())
+    try:
+        await _until(lambda: gate.started, "model construction")
+        await asyncio.wait_for(adapter.close(), 2)
+    finally:
+        gate.release.set()
+    assert not await asyncio.wait_for(pending, 5)
+    assert not registrations and not adapter._initialized
+    assert adapter.model is None and getattr(adapter, "serve_engine", None) is None
+    assert await adapter.ensure_initialized()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["dia-weights", "higgs-engine"])
+async def test_cold_start_late_failure_does_not_poison_retry(monkeypatch, tmp_path, stage):
+    gate = _Gate()
+    registrations = []
+
+    def load(path):
+        gate.enter(path)
+        if len(gate.started) == 1:
+            raise RuntimeError("abandoned load")
+
+    adapter = _stub_cold_start(monkeypatch, stage, load, registrations)(tmp_path)
+    first = asyncio.create_task(adapter.ensure_initialized())
+    try:
+        await _until(lambda: gate.started, "model construction")
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(first, 2)
+        assert not registrations
+    finally:
+        gate.release.set()
+    assert await asyncio.wait_for(adapter.ensure_initialized(), 5)
+    assert len(registrations) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["dia", "higgs"])
+async def test_cold_start_torch_preflight_off_loop(monkeypatch, provider):
+    from tldw_Server_API.app.core.TTS.adapters import dia_adapter, higgs_adapter
+
+    module, cls = (dia_adapter, dia_adapter.DiaAdapter) if provider == "dia" else (higgs_adapter, higgs_adapter.HiggsAdapter)
+    adapter = cls({f"{provider}_device": "cpu"})
+    threads = []
+
+    def missing_torch(*, allow_import):
+        threads.append(threading.get_ident())
+        return None
+
+    monkeypatch.setattr(module, "_get_torch", missing_torch)
+    assert not await adapter.initialize()
+    assert adapter.status is ProviderStatus.NOT_CONFIGURED
+    assert threads and threading.get_ident() not in threads
+
+
+_CHAT_FAMILIES = {
+    "multi": ("mtl_tts", "ChatterboxMultilingualTTS", "multilingual"),
+    "en": ("tts", "ChatterboxTTS", "standard"),
+    "turbo": ("tts_turbo", "ChatterboxTurboTTS", "turbo"),
+    "vc": ("vc", "ChatterboxVC", None),
+}
+
+
+def _stub_manager(monkeypatch, module, registrations):
+    async def register_model(**kwargs):
+        registrations.append(kwargs)
+
+    async def manager():
+        return types.SimpleNamespace(
+            memory_monitor=types.SimpleNamespace(is_memory_critical=lambda: False),
+            register_model=register_model,
+        )
+
+    monkeypatch.setattr(module, "get_resource_manager", manager)
+
+
+def _chat_loader(monkeypatch, tag, enter, registrations):
+    from tldw_Server_API.app.core.TTS import tts_resource_manager
+    from tldw_Server_API.app.core.TTS.adapters.chatterbox_adapter import ChatterboxAdapter
+
+    _stub_manager(monkeypatch, tts_resource_manager, registrations)
+    module, name, family = _CHAT_FAMILIES[tag]
+
+    def load(*, device):
+        enter(tag)
+        return types.SimpleNamespace(sr=22050, watermarker=None)
+
+    runtime = types.SimpleNamespace(from_pretrained=load)
+    monkeypatch.setitem(sys.modules, f"chatterbox.{module}", types.SimpleNamespace(**{name: runtime}))
+
+    def create():
+        adapter = ChatterboxAdapter({"chatterbox_device": "cpu", "chatterbox_auto_download": True})
+        adapter._initialized = True
+        return adapter, adapter._get_vc_model if not family else lambda: adapter._get_model("en", family)
+
+    return create
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", _CHAT_FAMILIES)
+async def test_chatterbox_concurrent_getters_share_one_registration(monkeypatch, tag):
+    registrations, threads, keys = [], [], []
+    from tldw_Server_API.app.core.TTS.adapters import chatterbox_adapter
+
+    def lock(provider, key):
+        keys.append(key)
+        return tts_utils.tts_model_load_lock(provider, key)
+
+    monkeypatch.setattr(chatterbox_adapter, "tts_model_load_lock", lock, raising=False)
+    adapter, get = _chat_loader(monkeypatch, tag, lambda _: threads.append(threading.get_ident()), registrations)()
+    a, b = await asyncio.wait_for(asyncio.gather(get(), get()), 3)
+    assert len(threads) == 1 and threading.get_ident() not in threads
+    assert a is b is await get()
+    assert adapter.sample_rate == 22050
+    assert set(keys) == {f"{tag}:{adapter.device}"}
+    assert [entry["model_key"] for entry in registrations] == [keys[0]]
+    await registrations[0]["cleanup_callback"]()
+    assert getattr(adapter, f"model_{tag}") is None
+
+
+def _vibe_files(path):
+    path.mkdir(parents=True, exist_ok=True)
+    for name in ("config.json", "model.safetensors", "tokenizer_config.json", "vibe_encoder.pt"):
+        (path / name).write_bytes(b"fixture")
+
+
+def _vibe_loader(monkeypatch, root, stage, enter, registrations):
+    import contextlib
+    from pathlib import Path
+
+    from tldw_Server_API.app.core.TTS.adapters import vibevoice_adapter as mod
+
+    _stub_manager(monkeypatch, mod, registrations)
+    torch = types.SimpleNamespace(no_grad=contextlib.nullcontext, is_tensor=lambda _: False,
+                                  float32="float32", bfloat16="bf16")
+    def get_torch(*, allow_import):
+        if stage == "torch" and allow_import:
+            enter("torch")
+        return torch
+
+    monkeypatch.setattr(mod, "_get_torch", get_torch)
+    monkeypatch.setattr(mod, "_torch_cuda_available", lambda **kwargs: False)
+
+    class Processor:
+        tokenizer = object()
+
+        @classmethod
+        def from_pretrained(cls, path):
+            assert Path(path).is_dir()
+            if stage == "processor":
+                enter(path)
+            return cls()
+
+        def __call__(self, **kwargs):
+            return {}
+
+    class Model:
+        @classmethod
+        def from_pretrained(cls, path, **kwargs):
+            if "quantization_config" in kwargs and stage == "fallback":
+                raise ImportError("no bitsandbytes")
+            if stage in ("weights", "quantized", "fallback"):
+                assert ("quantization_config" in kwargs) == (stage == "quantized")
+                enter(path)
+            return cls()
+
+        def eval(self):
+            self.evaluated = True
+
+        def set_ddpm_inference_steps(self, *, num_steps):
+            self.steps = num_steps
+
+        def generate(self, **kwargs):
+            if stage == "warmup":
+                enter("warmup")
+            return types.SimpleNamespace(speech_outputs=[types.SimpleNamespace(
+                cpu=lambda: types.SimpleNamespace(numpy=lambda: np.zeros(2400, dtype=np.float32))
+            )])
+
+    def snapshot(*, local_dir, **kwargs):
+        enter(local_dir)
+        _vibe_files(Path(local_dir))
+        return local_dir
+
+    for module, attr, obj in [
+        ("vibevoice.processor.vibevoice_processor", "VibeVoiceProcessor", Processor),
+        ("vibevoice.modular.modeling_vibevoice_inference", "VibeVoiceForConditionalGenerationInference", Model),
+        ("transformers", "BitsAndBytesConfig", types.SimpleNamespace),
+        ("huggingface_hub", "snapshot_download", snapshot),
+    ]:
+        monkeypatch.setitem(sys.modules, module, types.SimpleNamespace(**{attr: obj}))
+
+    config = {
+        "vibevoice_device": "cuda" if stage in ("quantized", "fallback") else "cpu",
+        "vibevoice_use_quantization": True,
+        "vibevoice_enable_warmup_forward": stage == "warmup",
+        "vibevoice_model_dir": str(root),
+        "vibevoice_cache_dir": str(root / "cache"),
+        "vibevoice_attention_type": "eager",
+        "vibevoice_auto_download": True,
+    }
+    if stage != "snapshot":
+        _vibe_files(root / "local")
+        config["vibevoice_model_path"] = str(root / "local")
+    return lambda **kwargs: mod.VibeVoiceAdapter({**config, **kwargs})
+
+
+def _new_lazy_load(monkeypatch, tmp_path, gate, stage):
+    adapters, registrations = [], []
+    loop_thread = threading.get_ident()
+
+    def enter(path):
+        if threading.get_ident() == loop_thread:
+            gate.started.append("blocked loop")
+            return
+        gate.enter(path)
+        if stage == "snapshot" and len(gate.started) == 1:
+            raise OSError("interrupted snapshot")
+
+    chat = stage in _CHAT_FAMILIES
+    create = (_chat_loader(monkeypatch, stage, enter, registrations) if chat else
+              _vibe_loader(monkeypatch, tmp_path, stage, enter, registrations))
+
+    async def call():
+        if chat:
+            adapter, get = create()
+        else:
+            adapter = create()
+            get = adapter.ensure_initialized
+        adapters.append(adapter)
+        assert await get()
+        assert "blocked loop" not in gate.started
+        assert len(registrations) == 1
+        if chat:
+            assert getattr(adapters[0], f"model_{stage}") is None
+        else:
+            assert adapters[0].model is adapters[0].processor is None
+            assert adapter.model.evaluated and adapter.model.steps == 20
+            assert adapter.use_quantization == (stage == "quantized")
+
+    return call
+
+
+@pytest.mark.asyncio
+async def test_vibevoice_snapshot_identity_and_offline_policy(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    downloads = []
+    create = _vibe_loader(monkeypatch, tmp_path, "snapshot", downloads.append, [])
+    _vibe_files(tmp_path)  # ambiguous legacy root
+    assert not await create(vibevoice_auto_download=False).initialize()
+    local = create(vibevoice_auto_download=False, vibevoice_model_path=str(tmp_path))
+    assert await local.initialize()
+    first = create(vibevoice_model_revision="one")
+    assert await first.initialize()
+    assert Path(first.model_path).parent == tmp_path
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    cached = create(vibevoice_model_dir=str(alias), vibevoice_model_revision="one", vibevoice_auto_download=False)
+    source = cached.model_path
+    assert cached._check_model_files() and cached.model_path == source
+    assert await cached.initialize() and cached.model_path == first.model_path
+    assert len(downloads) == 1
+    for options in (
+        {"vibevoice_model_revision": "two"},
+        {"vibevoice_variant": "7B", "vibevoice_model_revision": "one", "vibevoice_model_path": source},
+    ):
+        assert not await create(**options, vibevoice_auto_download=False).initialize()
+        assert await create(**options).initialize()
+    assert len(set(downloads)) == 3
+    (Path(first.model_path) / "config.json").unlink()
+    assert not await create(vibevoice_model_revision="one", vibevoice_auto_download=False).initialize()
+    assert not await create(vibevoice_model_path=str(tmp_path / "missing")).initialize()
+    assert len(downloads) == 3
+
+
+@pytest.mark.asyncio
+async def test_vibevoice_incomplete_snapshot_never_becomes_loadable(monkeypatch, tmp_path):
+    def fail(path):
+        from pathlib import Path
+        _vibe_files(Path(path))
+        raise OSError("interrupted")
+
+    registrations = []
+    create = _vibe_loader(monkeypatch, tmp_path, "snapshot", fail, registrations)
+    assert not await create().initialize()
+    assert not await create(vibevoice_auto_download=False).initialize()
+    assert not registrations
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["detach", "load", "register"])
+async def test_vibevoice_cancelled_switch_is_retryable(monkeypatch, tmp_path, phase):
+    gate = _Gate()
+    loop_thread = threading.get_ident()
+    registrations = []
+
+    def load(path):
+        if phase == "load" and path == str(tmp_path / "large") and threading.get_ident() != loop_thread:
+            gate.enter(path)
+
+    adapter = _vibe_loader(monkeypatch, tmp_path, "weights", load, registrations)()
+    _vibe_files(tmp_path / "large")
+    monkeypatch.setitem(adapter.MODEL_VARIANTS["7B"], "path", str(tmp_path / "large"))
+    assert await adapter.ensure_initialized()
+    method = "_unregister_managed_model" if phase == "detach" else "_register_managed_model"
+    original = getattr(adapter, method)
+
+    async def block(*args, **kwargs):
+        await original(*args, **kwargs)
+        gate.started.append(phase)
+        await asyncio.Event().wait()
+
+    if phase != "load":
+        monkeypatch.setattr(adapter, method, block)
+    switch = asyncio.create_task(adapter._ensure_model_variant("7B"))
+    try:
+        await _until(lambda: gate.started or switch.done(), "switch")
+        assert gate.started
+        switch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(switch, 2)
+        assert adapter.model is adapter.processor is None
+        assert not adapter._initialized and not adapter._managed_model_registrations
+        monkeypatch.setattr(adapter, method, original)
+        await asyncio.wait_for(adapter._ensure_model_variant("1.5B"), 3)
+        current = adapter.model
+        assert current is not None and adapter.processor is not None
+    finally:
+        gate.release.set()
+    if phase == "load":
+        lock = tts_utils.tts_model_load_lock(adapter.provider_key, f"7B:{tmp_path / 'large'}")
+        await _until(lambda: not lock.locked(), "abandoned variant")
+    assert adapter.model is current and adapter.variant == "1.5B"
+    request = TTSRequest(text="Speaker 1: hello", format=AudioFormat.PCM, stream=True)
+    async def generate():
+        return [chunk async for chunk in adapter._stream_audio_vibevoice(
+            request, "speaker_1", 1, gen_config={"model_variant": "7B"})]
+
+    assert await asyncio.wait_for(generate(), 4)
+    assert adapter.variant == "7B" and adapter.model is not current
+    adapter.processor = None
+    assert await asyncio.wait_for(generate(), 4)
+    assert adapter.processor is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["chatterbox", "vibevoice", "dia", "higgs"])
+@pytest.mark.parametrize("event", ["evict", "cancel"])
+async def test_lazy_load_registration_interruption(monkeypatch, tmp_path, provider, event):
+    from tldw_Server_API.app.core.TTS.tts_exceptions import TTSModelLoadError
+
+    registrations = []
+    if provider == "chatterbox":
+        adapter, load = _chat_loader(monkeypatch, "en", lambda _: None, registrations)()
+        slot = "model_en"
+    elif provider in ("dia", "higgs"):
+        stage = "dia-weights" if provider == "dia" else "higgs-engine"
+        adapter = _stub_cold_start(monkeypatch, stage, lambda _: None, registrations)(tmp_path)
+        load = adapter.ensure_initialized
+        slot = "model" if provider == "dia" else "serve_engine"
+    else:
+        adapter = _vibe_loader(monkeypatch, tmp_path, "weights", lambda _: None, registrations)()
+        load, slot = adapter.ensure_initialized, "model"
+
+    register = adapter._register_managed_model
+
+    async def interrupt(*args, **kwargs):
+        await register(*args, **kwargs)
+        if event == "cancel":
+            raise asyncio.CancelledError
+        await kwargs["cleanup_callback"]()
+
+    monkeypatch.setattr(adapter, "_register_managed_model", interrupt)
+    if event == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await load()
+    elif provider == "chatterbox":
+        with pytest.raises(TTSModelLoadError):
+            await load()
+    else:
+        assert not await load()
+    assert getattr(adapter, slot) is None
+    assert getattr(adapter, "processor", None) is None
+    assert not adapter._managed_model_registrations
+    monkeypatch.setattr(adapter, "_register_managed_model", register)
+    assert await asyncio.wait_for(load(), 3)
+    assert len(registrations) == 2
+
+
 _NEW_INSTANCE_LOADS = {
+    **{f"chatterbox-{tag}": lambda m, t, g, s=tag: _new_lazy_load(m, t, g, s) for tag in _CHAT_FAMILIES},
+    **{f"vibevoice-{stage}": lambda m, t, g, s=stage: _new_lazy_load(m, t, g, s)
+       for stage in ("torch", "processor", "weights", "quantized", "fallback", "warmup", "snapshot")},
+    "dia-processor": lambda m, t, g: _new_cold_start(m, t, g, "dia-processor"),
+    "dia-weights": lambda m, t, g: _new_cold_start(m, t, g, "dia-weights"),
+    "higgs-engine": lambda m, t, g: _new_cold_start(m, t, g, "higgs-engine"),
+    "higgs-mps-tokenizer": lambda m, t, g: _new_cold_start(m, t, g, "higgs-mps-tokenizer"),
     "kokoro-onnx": lambda m, t, g: _new_kokoro_load(m, t, g, "onnx"),
     "kokoro-pytorch": lambda m, t, g: _new_kokoro_load(m, t, g, "pytorch"),
     "echo_tts": _new_echo_load,

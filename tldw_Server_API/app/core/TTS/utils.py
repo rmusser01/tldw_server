@@ -178,6 +178,24 @@ async def hold_tts_engine(
             last_call.add_done_callback(functools.partial(_release_engine_lock, lock))
 
 
+_GENERATION_LOCKS: weakref.WeakValueDictionary[tuple[asyncio.AbstractEventLoop, int], asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
+
+
+def tts_generation_lock(engine: object) -> asyncio.Lock:
+    """Serialize generation by live engine identity, including aliases and unhashable engines.
+
+    Keep the engine pinned through the call and any iterator cleanup. An adapter slot
+    may be replaced while the old engine is still in use by a deferred stream.
+    """
+    key = (asyncio.get_running_loop(), id(engine))
+    lock = _GENERATION_LOCKS.get(key)
+    if lock is None:
+        lock = _GENERATION_LOCKS[key] = asyncio.Lock()
+    return lock
+
+
 _MODEL_LOAD_LOCKS: weakref.WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str, str], asyncio.Lock] = (
     weakref.WeakValueDictionary()
 )

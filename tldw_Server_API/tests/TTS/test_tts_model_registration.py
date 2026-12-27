@@ -225,6 +225,7 @@ async def test_chatterbox_eviction_preserves_other_families_and_reloads_only_vic
 async def test_qwen_reloaded_pipeline_with_same_name_keeps_new_generation(manager, monkeypatch):
     from tldw_Server_API.app.core.TTS import tts_resource_manager
     from tldw_Server_API.app.core.TTS.adapters.qwen3_tts_adapter import Qwen3TTSAdapter
+    from tldw_Server_API.app.core.TTS.utils import tts_generation_lock
 
     adapter = Qwen3TTSAdapter({"device": "cpu"})
     calls = []
@@ -232,12 +233,19 @@ async def test_qwen_reloaded_pipeline_with_same_name_keeps_new_generation(manage
     models = iter([first, second])
     adapter._pipeline_builders = [("test", lambda _: next(models))]
     monkeypatch.setattr(tts_resource_manager, "get_resource_manager", AsyncMock(return_value=manager))
-    await adapter._get_pipeline("variant")
-    adapter._pipelines.clear()
-    await adapter._get_pipeline("variant")
-    assert calls == ["first"]
-    assert await adapter._get_pipeline("variant") is second
-    await manager.shutdown()
+    assert await adapter._get_pipeline("variant") is first
+
+    async with asyncio.timeout(5):
+        async with tts_generation_lock(first):
+            adapter._pipelines.clear()
+            assert await adapter._get_pipeline("variant") is second
+            assert not calls
+            assert id(first) in adapter._retiring
+        await adapter._retiring[id(first)]
+        assert calls == ["first"]
+        assert await adapter._get_pipeline("variant") is second
+        await manager.shutdown()
+        await adapter._cleanup_resources()
     assert calls == ["first", "second"]
 
 
@@ -413,7 +421,7 @@ async def test_registry_get_adapter_reloads_evicted_single_engine_adapter(monkey
 
 
 @pytest.mark.asyncio
-async def test_vibevoice_variant_switch_releases_superseded_model_cache_entry(monkeypatch):
+async def test_vibevoice_variant_switch_releases_superseded_model_cache_entry(monkeypatch, tmp_path):
     from tldw_Server_API.app.core.TTS import tts_resource_manager as rm_mod
     from tldw_Server_API.app.core.TTS.adapters import vibevoice_adapter as vv_mod
     from tldw_Server_API.app.core.TTS.adapters.vibevoice_adapter import VibeVoiceAdapter
@@ -431,31 +439,25 @@ async def test_vibevoice_variant_switch_releases_superseded_model_cache_entry(mo
     monkeypatch.setattr(rm_mod, "get_resource_manager", AsyncMock(return_value=manager))
     monkeypatch.setattr(vv_mod, "get_resource_manager", AsyncMock(return_value=manager))
 
-    adapter = VibeVoiceAdapter({"vibevoice_variant": "1.5B", "vibevoice_device": "cpu"})
     created_models = (FakeModel(tag) for tag in ("1.5B", "7B"))
 
-    async def fake_initialize():
-        rm = await vv_mod.get_resource_manager()
-        adapter.model = next(created_models)
-        adapter.processor = object()
-        await adapter._register_managed_model(
-            rm,
-            provider=adapter.provider_name.lower(),
-            model_instance=adapter.model,
-            cleanup_callback=adapter._model_slot_cleanup("model", adapter._release_evicted_model),
-            model_key=f"{adapter.variant}:{adapter.model_path}",
-        )
-        adapter._initialized = True
-        return True
+    for variant in ("1.5B", "7B"):
+        local = tmp_path / variant
+        local.mkdir()
+        for name in ("config.json", "model.safetensors", "tokenizer_config.json", "vibe_encoder.pt"):
+            (local / name).write_bytes(b"fixture")
+        monkeypatch.setitem(VibeVoiceAdapter.MODEL_VARIANTS[variant], "path", str(local))
+    adapter = VibeVoiceAdapter({"vibevoice_variant": "1.5B", "vibevoice_device": "cpu"})
 
-    monkeypatch.setattr(adapter, "initialize", fake_initialize)
-    assert await adapter.initialize()
-    old_key = f"1.5B:{adapter.MODEL_VARIANTS['1.5B']['path']}"
-    new_key = f"7B:{adapter.MODEL_VARIANTS['7B']['path']}"
+    monkeypatch.setattr(vv_mod, "_get_torch", lambda **kwargs: object())
+    monkeypatch.setattr(adapter, "_build_runtime", lambda opts, torch: (next(created_models), object(), False))
+    assert await adapter.ensure_initialized()
+    old_key = f"1.5B:{tmp_path / '1.5B'}"
+    new_key = f"7B:{tmp_path / '7B'}"
     old_model_ref = weakref.ref(adapter.model)
     assert manager.touch_model("vibevoice", old_key)
 
-    await adapter._reload_model_for_variant("7B")
+    await adapter._ensure_model_variant("7B")
     gc.collect()
 
     assert old_model_ref() is None

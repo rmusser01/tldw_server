@@ -38,7 +38,7 @@ from ..tts_exceptions import (
     TTSInvalidVoiceReferenceError,
     TTSModelLoadError,
 )
-from ..utils import parse_bool, run_tts_blocking_call
+from ..utils import hold_tts_engine, parse_bool, run_tts_blocking_call, tts_model_load_lock
 
 # Local Imports
 from .base import AudioFormat, ProviderStatus, TTSAdapter, TTSCapabilities, TTSRequest, TTSResponse, VoiceInfo
@@ -304,6 +304,8 @@ class ChatterboxAdapter(TTSAdapter):
 
         # Model instances (lazy-loaded based on language)
         self.model_en = None  # ChatterboxTTS
+        self._load_epoch = 0
+        self._slot_locks: dict[str, asyncio.Lock] = {}
         self.model_multi = None  # ChatterboxMultilingualTTS
         self.model_turbo = None  # ChatterboxTurboTTS
         self.model_vc = None  # ChatterboxVC
@@ -1342,6 +1344,7 @@ class ChatterboxAdapter(TTSAdapter):
 
     async def _cleanup_resources(self):
         """Adapter-specific cleanup invoked by base.close()."""
+        self._load_epoch += 1
         # Clear commonly used attributes to satisfy tests and free memory
         for attr in ("model", "vocoder", "tokenizer", "processor"):
             if hasattr(self, attr):
@@ -1374,108 +1377,82 @@ class ChatterboxAdapter(TTSAdapter):
             )
         family = ChatterboxModelFamily(family)
 
-        if family is ChatterboxModelFamily.MULTILINGUAL:
-            if self.model_multi is None:
-                from chatterbox.mtl_tts import ChatterboxMultilingualTTS
-                logger.info(f"{self.provider_name}: Loading multilingual model on {self.device}")
-                self.model_multi = self._load_chatterbox_runtime(
-                    ChatterboxMultilingualTTS,
-                    model_path=self._configured_model_path(ChatterboxModelFamily.MULTILINGUAL),
-                )
-                # Disable watermark if configured
-                if self.disable_watermark and hasattr(self.model_multi, 'watermarker'):
-                    self.model_multi.watermarker = _NoopWatermarker()
-                self.sample_rate = int(getattr(self.model_multi, 'sr', 24000))
-                # Register model with resource manager (best-effort)
-                try:
-                    from ..tts_resource_manager import get_resource_manager
-                    resource_manager = await get_resource_manager()
-                    await self._register_managed_model(
-                        resource_manager,
-                        provider=self.provider_name.lower(),
-                        model_instance=self.model_multi,
-                        cleanup_callback=self._model_slot_cleanup("model_multi", lambda: self._drop_family_conditionals(family)),
-                        model_key=f"multi:{self.device}",
-                    )
-                except _CHATTERBOX_RUNTIME_EXCEPTIONS:
-                    pass
-            return self.model_multi
-        elif family is ChatterboxModelFamily.TURBO:
-            if self.model_turbo is None:
-                from chatterbox.tts_turbo import ChatterboxTurboTTS
-                logger.info(f"{self.provider_name}: Loading Turbo model on {self.device}")
-                self.model_turbo = self._load_chatterbox_runtime(
-                    ChatterboxTurboTTS,
-                    model_path=self._configured_model_path(ChatterboxModelFamily.TURBO),
-                )
-                if self.disable_watermark and hasattr(self.model_turbo, 'watermarker'):
-                    self.model_turbo.watermarker = _NoopWatermarker()
-                self.sample_rate = int(getattr(self.model_turbo, 'sr', 24000))
-                try:
-                    from ..tts_resource_manager import get_resource_manager
-                    resource_manager = await get_resource_manager()
-                    await self._register_managed_model(
-                        resource_manager,
-                        provider=self.provider_name.lower(),
-                        model_instance=self.model_turbo,
-                        cleanup_callback=self._model_slot_cleanup("model_turbo", lambda: self._drop_family_conditionals(family)),
-                        model_key=f"turbo:{self.device}",
-                    )
-                except _CHATTERBOX_RUNTIME_EXCEPTIONS:
-                    pass
-            return self.model_turbo
-        else:
-            if self.model_en is None:
-                from chatterbox.tts import ChatterboxTTS
-                logger.info(f"{self.provider_name}: Loading English model on {self.device}")
-                self.model_en = self._load_chatterbox_runtime(
-                    ChatterboxTTS,
-                    model_path=self._configured_model_path(ChatterboxModelFamily.STANDARD),
-                )
-                if self.disable_watermark and hasattr(self.model_en, 'watermarker'):
-                    self.model_en.watermarker = _NoopWatermarker()
-                self.sample_rate = int(getattr(self.model_en, 'sr', 24000))
-                # Register model with resource manager (best-effort)
-                try:
-                    from ..tts_resource_manager import get_resource_manager
-                    resource_manager = await get_resource_manager()
-                    await self._register_managed_model(
-                        resource_manager,
-                        provider=self.provider_name.lower(),
-                        model_instance=self.model_en,
-                        cleanup_callback=self._model_slot_cleanup("model_en", lambda: self._drop_family_conditionals(family)),
-                        model_key=f"en:{self.device}",
-                    )
-                except _CHATTERBOX_RUNTIME_EXCEPTIONS:
-                    pass
-            return self.model_en
+        return await self._lazy_runtime(family)
 
     async def _get_vc_model(self):
         """Get or load the upstream Chatterbox voice conversion model."""
-        if self.model_vc is None:
-            from chatterbox.vc import ChatterboxVC
+        return await self._lazy_runtime(None)
 
-            logger.info(f"{self.provider_name}: Loading voice conversion model on {self.device}")
-            self.model_vc = self._load_chatterbox_runtime(
-                ChatterboxVC,
-                model_path=self._configured_vc_model_path(),
-            )
-            if self.disable_watermark and hasattr(self.model_vc, 'watermarker'):
-                self.model_vc.watermarker = _NoopWatermarker()
-            self.sample_rate = int(getattr(self.model_vc, 'sr', 24000))
-            try:
-                from ..tts_resource_manager import get_resource_manager
-                resource_manager = await get_resource_manager()
+    def _build_runtime(self, family: Optional[ChatterboxModelFamily]):
+        """Construct a private runtime; only the event loop can install it."""
+        if family is None:
+            from chatterbox.vc import ChatterboxVC as Runtime
+        elif family is ChatterboxModelFamily.MULTILINGUAL:
+            from chatterbox.mtl_tts import ChatterboxMultilingualTTS as Runtime
+        elif family is ChatterboxModelFamily.TURBO:
+            from chatterbox.tts_turbo import ChatterboxTurboTTS as Runtime
+        else:
+            from chatterbox.tts import ChatterboxTTS as Runtime
+
+        path = self._configured_vc_model_path() if family is None else self._configured_model_path(family)
+        model = self._load_chatterbox_runtime(Runtime, model_path=path)
+        if self.disable_watermark and hasattr(model, "watermarker"):
+            model.watermarker = _NoopWatermarker()
+        return model, int(getattr(model, "sr", 24000))
+
+    async def _lazy_runtime(self, family: Optional[ChatterboxModelFamily]):
+        """Serialize cold loads by registration key, including across adapter retries."""
+        tag = {
+            None: "vc",
+            ChatterboxModelFamily.STANDARD: "en",
+            ChatterboxModelFamily.MULTILINGUAL: "multi",
+            ChatterboxModelFamily.TURBO: "turbo",
+        }[family]
+        epoch = self._load_epoch
+        async with self._slot_locks.setdefault(tag, asyncio.Lock()):
+            if epoch != self._load_epoch:
+                raise TTSModelLoadError("Chatterbox closed before load", provider=self.provider_name)
+            return await self._load_slot(tag, family, epoch)
+
+    async def _load_slot(self, tag: str, family: Optional[ChatterboxModelFamily], epoch: int):
+        slot = f"model_{tag}"
+        key = f"{tag}:{self.device}"
+        async with hold_tts_engine(tts_model_load_lock(self.provider_key, key)) as run:
+            model = getattr(self, slot)
+            if model is not None:
+                return model
+            if epoch != self._load_epoch:
+                raise TTSModelLoadError("Chatterbox closed before load", provider=self.provider_name)
+            model, rate = await run(self._build_runtime, family)
+            if epoch != self._load_epoch:
+                raise TTSModelLoadError("Chatterbox closed during load", provider=self.provider_name)
+            self.sample_rate = rate
+            setattr(self, slot, model)
+
+        try:
+            from ..tts_resource_manager import get_resource_manager
+
+            manager = await get_resource_manager()
+            if getattr(self, slot) is model:
+                cleanup = None if family is None else lambda: self._drop_family_conditionals(family)
                 await self._register_managed_model(
-                    resource_manager,
+                    manager,
                     provider=self.provider_name.lower(),
-                    model_instance=self.model_vc,
-                    cleanup_callback=self._model_slot_cleanup("model_vc"),
-                    model_key=f"vc:{self.device}",
+                    model_instance=model,
+                    cleanup_callback=self._model_slot_cleanup(slot, cleanup),
+                    model_key=key,
                 )
-            except _CHATTERBOX_RUNTIME_EXCEPTIONS:
-                pass
-        return self.model_vc
+        except asyncio.CancelledError:
+            if getattr(self, slot) is model:
+                setattr(self, slot, None)
+            await self._unregister_managed_model(self.provider_name.lower(), key, model_instance=model)
+            raise
+        except _CHATTERBOX_RUNTIME_EXCEPTIONS:
+            logger.debug("Chatterbox model registration unavailable")
+        if getattr(self, slot) is not model:
+            await self._unregister_managed_model(self.provider_name.lower(), key, model_instance=model)
+            raise TTSModelLoadError("Chatterbox evicted during load", provider=self.provider_name)
+        return model
 
 #
 # End of chatterbox_adapter.py

@@ -2,31 +2,79 @@
 # Description: Mock/Unit tests for Kokoro TTS adapter
 #
 # Imports
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import MagicMock, patch
+
 import pytest
-pytestmark = pytest.mark.unit
-import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
-import os
-#
-# Local Imports
+
+from tldw_Server_API.app.core.TTS.adapters import kokoro_adapter as k
+from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, ProviderStatus, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters.kokoro_adapter import KokoroAdapter
+from tldw_Server_API.app.core.TTS.tts_exceptions import TTSProviderNotConfiguredError
 from tldw_Server_API.app.core.TTS.tts_validation import ProviderLimits
-from tldw_Server_API.app.core.TTS.adapters.base import (
-    TTSRequest,
-    TTSResponse,
-    AudioFormat,
-    ProviderStatus
-)
-from tldw_Server_API.app.core.TTS.tts_exceptions import (
-    TTSModelNotFoundError,
-    TTSModelLoadError,
-    TTSGenerationError,
-    TTSProviderNotConfiguredError
-)
+
+pytestmark = pytest.mark.unit
 #
 #######################################################################################################################
 #
 # Mock Tests for Kokoro Adapter
+
+
+def test_device_probe_timeout_shares_pending_work_and_recovers(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def probe():
+        calls.append(True)
+        entered.set()
+        if not release.wait(5):
+            pytest.fail("test did not release the device probe")
+        return True, False
+
+    monkeypatch.setattr(k, "_probe_devices", probe)
+    config = {"kokoro_device": "cuda", "kokoro_device_probe_timeout_sec": 0.05}
+    with ThreadPoolExecutor(max_workers=1) as callers:
+        try:
+            first = callers.submit(KokoroAdapter, config)
+            assert entered.wait(2)
+            adapter = first.result(timeout=1)
+            assert adapter.device == "cpu"
+            assert callers.submit(KokoroAdapter, config).result(timeout=1).device == "cpu"
+            assert len(calls) == 1
+        finally:
+            release.set()
+            if k._pending_probe is not None:
+                k._pending_probe.result(timeout=2)
+    assert adapter.device == "cpu"
+    assert KokoroAdapter({"kokoro_device": "cuda"}).device == "cuda"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("raw", [0, -1, "nan", "inf", "1e100", "invalid"])
+def test_device_probe_rejects_invalid_timeout(monkeypatch, raw):
+    monkeypatch.setenv("KOKORO_DEVICE_PROBE_TIMEOUT_SEC", "0.25")
+    adapter = KokoroAdapter({"kokoro_device": "cpu", "kokoro_device_probe_timeout_sec": raw})
+    assert adapter.device_probe_timeout_sec == 2.0
+
+
+def test_device_probe_cpu_bypass_and_accelerator_preferences(monkeypatch):
+    monkeypatch.setenv("KOKORO_DEVICE_PROBE_TIMEOUT_SEC", "1.5")
+    monkeypatch.setattr(k, "_probe_devices", lambda: pytest.fail("CPU must bypass device probing"))
+    cpu = KokoroAdapter({"kokoro_device": "cpu"})
+    assert cpu.device == "cpu"
+    assert cpu.device_probe_timeout_sec == 1.5
+    monkeypatch.setattr(k, "_probe_devices", lambda: (True, True))
+    assert KokoroAdapter({"kokoro_device": "mps"}).device == "mps"
+    monkeypatch.setattr(k, "_probe_devices", lambda: (True, False))
+    assert KokoroAdapter({"kokoro_device": "mps"}).device == "cuda"
+
+    def unavailable():
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(k, "_probe_devices", unavailable)
+    assert KokoroAdapter({"kokoro_device": "cuda"}).device == "cpu"
+
 
 @pytest.mark.asyncio
 class TestKokoroAdapterMock:
@@ -128,7 +176,7 @@ class TestKokoroAdapterMock:
 
     async def test_phoneme_processing(self):
         """Test phoneme processing support"""
-        adapter = KokoroAdapter({})
+        KokoroAdapter({})
 
         # Test that phoneme input is accepted
         phoneme_text = "[ˈhɛloʊ ˈwɝld]"

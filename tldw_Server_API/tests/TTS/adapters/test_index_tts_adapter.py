@@ -7,9 +7,11 @@ import wave
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import anyio
 import numpy as np
 import pytest
 
+from tldw_Server_API.app.core.TTS.adapter_registry import TTSAdapterRegistry, TTSProvider
 from tldw_Server_API.app.core.TTS.adapters import index_tts_adapter as index_tts_mod
 from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, ProviderStatus, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters.index_tts_adapter import IndexTTS2Adapter
@@ -19,7 +21,6 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSUnsupportedFormatError,
     TTSValidationError,
 )
-from tldw_Server_API.app.core.TTS.adapter_registry import TTSAdapterRegistry, TTSProvider
 
 
 def _make_wav_bytes(duration_seconds: float = 0.2, sample_rate: int = 16000) -> bytes:
@@ -358,6 +359,97 @@ async def test_generate_failure_log_sanitizes_exception_text(adapter):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("via_anyio_scope", [False, True], ids=["task-cancel", "anyio-scope"])
+async def test_stream_holds_only_its_engine_through_cancelled_close(adapter, monkeypatch, via_anyio_scope):
+    closing, release, closed = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+    samples = np.zeros(256, dtype=np.int16)
+
+    loop_thread = threading.get_ident()
+
+    def chunks():
+        try:
+            yield samples
+        finally:
+            assert threading.get_ident() != loop_thread
+            closing.set()
+            assert release.wait(5)
+            closed.set()
+
+    def infer(*args, stream_return, **kwargs):
+        calls.append(stream_return)
+        return chunks() if stream_return else (22050, samples)
+
+    engine = adapter._engine
+    engine.infer = infer
+    # WAV buffers until finalization. Emit the first converted chunk immediately
+    # so the consumer can disconnect while the native iterator is suspended.
+    monkeypatch.setattr(index_tts_mod.StreamingAudioWriter, "write_chunk", lambda self, pcm: pcm.tobytes())
+    stream = (await adapter.generate(_reference_request(stream=True))).audio_stream
+    assert calls == []
+    lock = index_tts_mod.tts_generation_lock(engine)
+    assert not lock.locked()
+    async with asyncio.timeout(5):
+        assert await stream.__anext__() == samples.tobytes()
+        # Another engine on the same adapter must not wait for the paused stream.
+        adapter._engine = MagicMock()
+        adapter._engine.infer.return_value = (22050, samples)
+        assert (await adapter.generate(_reference_request(stream=False))).audio_data
+        adapter._engine = engine
+
+        waiter = asyncio.create_task(adapter.generate(_reference_request(stream=False)))
+        await asyncio.sleep(0)
+        assert lock._waiters
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+
+        scope = anyio.CancelScope()
+
+        async def close_stream():
+            if via_anyio_scope:
+                with scope:
+                    await stream.aclose()
+            else:
+                await stream.aclose()
+
+        retry = asyncio.create_task(adapter.generate(_reference_request(stream=False)))
+        closer = asyncio.create_task(close_stream())
+        try:
+            assert await asyncio.to_thread(closing.wait, 2)
+            if via_anyio_scope:
+                scope.cancel()
+                await closer
+                assert scope.cancelled_caught
+            else:
+                closer.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await closer
+            assert calls == [True]
+            assert not retry.done()
+            assert lock.locked() and lock._waiters
+        finally:
+            release.set()
+        assert (await retry).audio_data
+        assert closed.is_set()
+        assert calls == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_failed_stream_pull_releases_engine_for_retry(adapter):
+    def broken():
+        raise ValueError("failed pull")
+        yield
+
+    adapter._engine.infer.return_value = broken()
+    stream = (await adapter.generate(_reference_request(stream=True))).audio_stream
+    with pytest.raises(TTSGenerationError):
+        await stream.__anext__()
+    adapter._engine.infer.return_value = (22050, np.zeros(128, dtype=np.int16))
+    assert (await asyncio.wait_for(adapter.generate(_reference_request(stream=False)), 5)).audio_data
+
+
+@pytest.mark.asyncio
 async def test_generate_streaming_wav(adapter, monkeypatch):
     voice_bytes = _make_wav_bytes()
 
@@ -370,12 +462,7 @@ async def test_generate_streaming_wav(adapter, monkeypatch):
 
         assert kwargs.get("stream_return") is True
 
-        def iterator():
-
-            for chunk in chunks:
-                yield chunk
-
-        return iterator()
+        return iter(chunks)
 
     adapter._engine.infer = fake_infer
 

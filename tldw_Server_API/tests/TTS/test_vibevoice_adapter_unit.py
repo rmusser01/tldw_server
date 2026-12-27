@@ -206,23 +206,25 @@ async def test_generate_canonicalizes_lowercase_requested_variant(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_reload_model_for_q8_variant_recomputes_quantization(monkeypatch):
+async def test_reload_model_for_q8_variant_recomputes_quantization(monkeypatch, tmp_path):
     """Verify Q8 variant reload disables external quantization flags."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.TTS.adapters import vibevoice_adapter as mod
+
     adapter = VibeVoiceAdapter({"vibevoice_device": "cuda", "vibevoice_use_quantization": True})
-    adapter.use_quantization = True
-
-    async def fake_cleanup_resources():
-        """Pretend cleanup completed before reinitialization."""
-        return None
-
-    async def fake_initialize():
-        """Pretend model initialization completed after reload."""
-        return True
-
-    monkeypatch.setattr(adapter, "_cleanup_resources", fake_cleanup_resources)
-    monkeypatch.setattr(adapter, "initialize", fake_initialize)
-
-    await adapter._reload_model_for_variant("7B-Q8")
+    assert adapter.use_quantization
+    for name in ("config.json", "model.safetensors", "tokenizer_config.json", "vibe_encoder.pt"):
+        (tmp_path / name).write_bytes(b"fixture")
+    monkeypatch.setitem(adapter.MODEL_VARIANTS["7B-Q8"], "path", str(tmp_path))
+    manager = SimpleNamespace(memory_monitor=SimpleNamespace(is_memory_critical=lambda: False),
+                              register_model=AsyncMock())
+    monkeypatch.setattr(mod, "get_resource_manager", AsyncMock(return_value=manager))
+    monkeypatch.setattr(mod, "_get_torch", lambda **kwargs: object())
+    monkeypatch.setattr(mod, "_torch_cuda_available", lambda **kwargs: False)
+    monkeypatch.setattr(adapter, "_build_runtime", lambda opts, torch: (object(), object(), opts.quantize))
+    await adapter._ensure_model_variant("7B-Q8")
 
     assert adapter.variant == "7B-Q8"
     assert adapter.use_quantization is False

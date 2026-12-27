@@ -537,6 +537,26 @@ class TTSAdapter(ABC):
             self._weak_identity_token(cleanup_callback),
         )
 
+    async def _register_loaded_slot(self, manager: Any, slot: str, model_key: str) -> bool:
+        """Register a single-engine adapter, rolling back interrupted publication."""
+        engine = getattr(self, slot)
+        provider = self.provider_name.lower()
+        release = self._model_slot_cleanup(slot, self._release_evicted_model)
+        registered = False
+        try:
+            await self._register_managed_model(
+                manager, provider=provider, model_instance=engine,
+                cleanup_callback=release, model_key=model_key,
+            )
+            registered = getattr(self, slot) is engine
+            return registered
+        finally:
+            if not registered:
+                # Eviction may already have detached this engine. The callback
+                # checks identity before releasing its related resources.
+                await release()
+                await self._unregister_managed_model(provider, model_key, model_instance=engine)
+
     async def _unregister_managed_model(
         self,
         provider: str,
