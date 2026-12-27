@@ -49,7 +49,7 @@ def reference_judgment_score(comparison: object) -> float | None:
 def _summary_judgment_unavailable(sample: dict[str, Any]) -> bool:
     """Read explicit outcomes and the raw-score format persisted by older workers."""
     if "judgment_status" in sample:
-        return sample["judgment_status"] == "error"
+        return bool(sample["judgment_status"] == "error")
     # Earlier workers saved a supplied reference without comparing against it.
     if sample.get("reference_summary"):
         return True

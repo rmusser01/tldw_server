@@ -7,7 +7,6 @@ from copy import deepcopy
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from tldw_Server_API.app.core.Sync.v2 import notes_moodboard_studio_contract as contract_module
 from tldw_Server_API.app.core.Sync.v2.notes_moodboard_studio_contract import (
     JS_SAFE_INTEGER_MAX,
     MoodboardCanvasV1,
@@ -30,6 +29,7 @@ from tldw_Server_API.app.core.Sync.v2.notes_moodboard_studio_contract import (
     placement_object_id,
     studio_result_hash,
 )
+from tldw_Server_API.app.core.Utils.sync_wire import notes_moodboard_studio_contract as contract_module
 
 MOODBOARD_ID = "253fbb6d-8bc9-4e7f-bce0-56ac1fd46227"
 NOTE_ID = "28467075-bde3-4478-883c-125a5672873c"
@@ -908,7 +908,7 @@ def test_credential_grammar_atom_work_is_linear_in_total_key_characters(
         )
     )
 
-    assert atom_checks <= atom_budget
+    assert 0 < atom_checks <= atom_budget
 
 
 def test_sections_only_studio_state_is_valid_and_acceptance_is_server_bound() -> None:

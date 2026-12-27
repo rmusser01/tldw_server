@@ -330,8 +330,8 @@ def test_cold_worker_waits_for_schema_owner_beyond_ddl_lock_budget(
 
     def observe_apply_v4(ctx: object, conn: object) -> None:
         """The acquisition budget must not leak into the first schema write."""
-        if isinstance(ctx.db, ObservedBootstrap):  # type: ignore[attr-defined]
-            settings = ctx.backend.execute(  # type: ignore[attr-defined]
+        if isinstance(ctx.db, ObservedBootstrap):  # type: ignore[attr-defined]  # The migration callback receives the bootstrap context through its opaque parameter.
+            settings = ctx.backend.execute(  # type: ignore[attr-defined]  # Use that context’s live backend to read the connection timeout settings.
                 "SELECT current_setting('lock_timeout') AS lock_timeout, "
                 "current_setting('statement_timeout') AS statement_timeout",
                 connection=conn,

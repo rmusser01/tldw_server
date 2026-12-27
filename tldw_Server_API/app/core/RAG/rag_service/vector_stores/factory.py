@@ -6,6 +6,7 @@ vector store adapter based on configuration.
 """
 
 import inspect
+from collections.abc import Mapping
 from typing import Any, Optional
 
 from loguru import logger
@@ -102,14 +103,14 @@ class VectorStoreFactory:
     @classmethod
     def create_from_settings(
         cls,
-        settings: dict,
+        settings: Mapping[str, Any],
         user_id: str = "0"
     ) -> Optional[VectorStoreAdapter]:
         """
         Create an adapter from application settings.
 
         Args:
-            settings: Application settings dictionary
+            settings: Application settings mapping
             user_id: User identifier for multi-tenant scenarios
 
         Returns:
@@ -173,7 +174,7 @@ class UnsupportedVectorStoreError(ValueError):
         )
 
 
-def create_from_settings_for_user(settings: dict, user_id: str = "0") -> Optional[VectorStoreAdapter]:
+def create_from_settings_for_user(settings: Mapping[str, Any], user_id: str = "0") -> Optional[VectorStoreAdapter]:
     """
     Helper that adapts to runtime monkeypatches of create_from_settings.
 

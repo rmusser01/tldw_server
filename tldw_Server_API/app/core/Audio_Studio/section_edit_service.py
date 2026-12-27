@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
-from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import (
+from tldw_Server_API.app.core.Audio_Studio.contracts import (
     AudioStudioArtifactResponse,
     PublishSectionMix,
     SavedSectionEdit,
@@ -143,6 +143,8 @@ def save_section_edit(
                     raise ValueError("section_audio_artifact_changed")
                 info = existing_info[ref.artifact_id]
             else:
+                if ref.stage_id is None:
+                    raise ValueError("section_audio_invalid_source")
                 upload = stage(ref.stage_id)
                 if upload.state != "promoted" and (upload.state in {"retired", "expired"} or upload.expires_at <= now):
                     raise ValueError("section_audio_stage_expired")

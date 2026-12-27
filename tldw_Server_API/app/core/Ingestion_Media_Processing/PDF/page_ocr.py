@@ -45,7 +45,7 @@ def process_ocr_pages(
 
     pool = ThreadPoolExecutor(max_workers=capacity)
     try:
-        for index, page in enumerate(document, start=1):
+        for index, page in enumerate(iter(document), start=1):
             if len(pending) == capacity:
                 drain_completed()
             if checkpoint:

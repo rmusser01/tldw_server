@@ -3,7 +3,7 @@
 import json
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -530,7 +530,7 @@ async def test_workspace_hub_preview_uses_one_snapshot_for_ceiling_and_candidate
     assignment = await _assignment(repo, approval_policy_id=approval_id)
     personal = await _assignment(repo, scope="user", owner=7)
     candidate = await _profile(repo, scope="user", owner=7)
-    original = McpHubRepo.list_policy_assignments
+    original = McpHubRepo.list_applicable_policy_assignments
     committed = False
 
     async def read_then_commit(snapshot_repo, **filters):
@@ -563,7 +563,7 @@ async def test_workspace_hub_preview_uses_one_snapshot_for_ceiling_and_candidate
                 )
         return rows
 
-    monkeypatch.setattr(McpHubRepo, "list_policy_assignments", read_then_commit)
+    monkeypatch.setattr(McpHubRepo, "list_applicable_policy_assignments", read_then_commit)
     first = await read_workspace_hub_preview_policy(
         repo, owner_user_id=7, metadata={}, candidate_profile_id=candidate["id"]
     )
@@ -769,6 +769,143 @@ async def test_create_assignment_readback_matches_nullable_owner_and_target(
     assert created["override_active"] is False
 
 
+def _track_assignment_reads(repo: McpHubRepo, monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, list[int]]]:
+    """Record bind counts and returned IDs before any filtering in the resolver."""
+    fetchall = repo.db_pool.fetchall
+    reads = []
+
+    async def track(query, params):
+        rows = await fetchall(query, params)
+        if "from mcp_policy_assignments" in query.lower():
+            reads.append((len(params), [row["id"] for row in rows]))
+        return rows
+
+    monkeypatch.setattr(repo.db_pool, "fetchall", track)
+    return reads
+
+
+@pytest.mark.parametrize("matches", [True, False])
+async def test_policy_resolution_batches_all_36_scope_target_pairs(repo, monkeypatch, matches):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import McpHubPolicyResolver
+
+    scopes = [("global", None), ("org", 1), ("org", 2), *(("team", i) for i in range(3, 11)), ("user", 11)]
+    targets = [("default", None), ("group", "ops"), ("persona", "reader")]
+    context = {
+        "user_id": 11,
+        "metadata": {
+            "mcp_policy_context_enabled": True,
+            "org_id": 1,
+            "org_ids": [2, 1],
+            "team_id": 3,
+            "team_ids": list(range(3, 11)),
+            "group_id": " ops ",
+            "persona_id": "reader",
+        },
+    }
+    # Crossed IDs should never match, even though each ID occurs in a different pair.
+    for scope, owner, target, target_id in (
+        ("org", 3, "default", None),
+        ("team", 2, "default", None),
+        ("user", 1, "default", None),
+        ("global", None, "group", "reader"),
+        ("global", None, "persona", "ops"),
+    ):
+        await _assignment(repo, scope=scope, owner=owner, target=target, target_id=target_id)
+    inactive = await _assignment(repo)
+    await repo.update_policy_assignment(inactive["id"], is_active=False, actor_id=None)
+
+    if matches:
+        # Insert in reverse precedence to exercise the resolver's final sort, including same-type ID ties.
+        for target, target_id in reversed(targets):
+            for scope, owner in reversed(scopes):
+                row = await _assignment(
+                    repo,
+                    scope=scope,
+                    owner=owner,
+                    target=target,
+                    target_id=target_id,
+                    document={"approval_mode": "allow_silently", "allowed_tools": [f"{scope}-{owner}-{target}"]},
+                )
+                if (scope, target) == ("user", "persona"):
+                    await repo.upsert_policy_override(
+                        row["id"],
+                        override_policy_document={"approval_mode": "ask_every_time"},
+                        broadens_access=False,
+                        grant_authority_snapshot={},
+                        actor_id=None,
+                    )
+
+    # Compute a reference result using the management list and the original target/scope/ID ordering.
+    scalar = []
+    for target, target_id in targets:
+        for scope, owner in scopes:
+            rows = await repo.list_policy_assignments(
+                owner_scope_type=scope, owner_scope_id=owner, target_type=target, target_id=target_id
+            )
+            scalar.extend(row for row in rows if row["is_active"])
+    scalar.sort(
+        key=lambda row: (
+            ["default", "group", "persona"].index(row["target_type"]),
+            ["global", "org", "team", "user"].index(row["owner_scope_type"]),
+            row["id"],
+        )
+    )
+    reference = McpHubPolicyResolver(repo)
+    monkeypatch.setattr(reference, "_load_applicable_assignments", AsyncMock(return_value=scalar))
+    expected = await reference.resolve_for_context(**context)
+    reads = _track_assignment_reads(repo, monkeypatch)
+    actual = await McpHubPolicyResolver(repo).resolve_for_context(**context)
+    assert actual == expected
+    assert len(actual["sources"]) == (36 if matches else 0)
+    assert actual["approval_mode"] == ("ask_every_time" if matches else None)
+    assert len(reads) == 1
+    assert sorted(reads[0][1]) == sorted(row["id"] for row in scalar)
+
+
+async def test_policy_resolution_bounds_large_membership_reads(repo, monkeypatch):
+    from tldw_Server_API.app.services.mcp_hub_policy_resolver import McpHubPolicyResolver
+
+    last = await _assignment(repo, scope="team", owner=2100)
+    first = await _assignment(repo, scope="team", owner=1)
+    global_row = await _assignment(repo)
+    await _assignment(repo, scope="org", owner=2100)
+    reads = _track_assignment_reads(repo, monkeypatch)
+    result = await McpHubPolicyResolver(repo).resolve_for_context(
+        user_id=None,
+        metadata={"mcp_policy_context_enabled": True, "team_ids": list(range(1, 2101))},
+    )
+    assert [row["assignment_id"] for row in result["sources"]] == [global_row["id"], last["id"], first["id"]]
+    assert 1 <= len(reads) <= 6
+    assert max(count for count, _ in reads) <= 999
+    assert sum(len(ids) for _, ids in reads) == 3
+
+
+async def test_applicable_assignments_preserve_global_and_default_id_wildcards(repo):
+    # Legacy rows can carry IDs even when the corresponding type does not require them.
+    legacy = await _assignment(repo, owner=12, target_id="legacy")
+    await _assignment(repo, scope="org", owner=12)
+    await _assignment(repo, target="group", target_id="legacy")
+    scopes = [("global", None)]
+    targets = [("default", None)]
+    scalar = await repo.list_policy_assignments(owner_scope_type="global", target_type="default")
+    assert scalar == [legacy]
+    assert await repo.list_applicable_policy_assignments(owner_scopes=scopes, targets=targets) == scalar
+    assert await repo.list_applicable_policy_assignments(owner_scopes=[], targets=targets) == []
+    assert await repo.list_applicable_policy_assignments(owner_scopes=scopes, targets=[]) == []
+
+
+@pytest.mark.parametrize("repo", ["sqlite"], indirect=True)
+async def test_assignment_activity_keeps_sqlite_text_boolean_semantics(repo):
+    active = await _assignment(repo)
+    inactive = await _assignment(repo)
+    for row, flag in [(active, "yes"), (inactive, "no")]:
+        await repo.db_pool.execute("UPDATE mcp_policy_assignments SET is_active = ? WHERE id = ?", (flag, row["id"]))
+    scalar = await repo.list_policy_assignments(owner_scope_type="global", target_type="default")
+    assert await repo.list_applicable_policy_assignments(
+        owner_scopes=[("global", None)], targets=[("default", None)]
+    ) == [row for row in scalar if row["is_active"]]
+
+
 async def test_lists_preserve_owner_target_filters_order_and_none_semantics(repo):
     profiles = [
         await _profile(repo, scope=scope, owner=owner, name=name)
@@ -867,3 +1004,73 @@ async def test_assignment_readback_preserves_existing_override_activity(repo, ac
     assert fetched["has_override"] is True
     assert fetched["override_active"] is active
     assert await repo.list_policy_assignments(target_type="default") == [fetched]
+
+
+async def test_approval_lookup_bounds_history_and_preserves_one_shot_claims(repo, monkeypatch):
+    """Only the latest usable decision may cross the database boundary."""
+    now = datetime(2031, 1, 1, tzinfo=timezone.utc)
+    keys = {
+        "approval_policy_id": None,
+        "context_key": "account",
+        "conversation_id": None,
+        "tool_name": "search",
+        "scope_key": "docs",
+    }
+    reusable = await repo.create_approval_decision(**keys, decision="approved")
+    denied = await repo.create_approval_decision(**keys, decision="denied")
+    for n in range(32):
+        await repo.create_approval_decision(
+            **keys, decision="approved", expires_at=now - timedelta(seconds=n),
+        )
+        consumed = await repo.create_approval_decision(**keys, decision="approved", consume_on_match=True)
+        claimed = await repo.consume_active_approval_decision(**keys, now=now)
+        assert claimed["id"] == consumed["id"]
+    await repo.create_approval_decision(**{**keys, "conversation_id": "other"}, decision="approved")
+    await repo.create_approval_decision(**{**keys, "context_key": "other"}, decision="approved")
+
+    if repo.db_pool.pool is None:
+        for value in ("not-a-timeZ", "2032-01-01T00:00:00"):
+            await repo.create_approval_decision(**keys, decision="approved", expires_at=value)
+
+    transferred = []
+    fetchall = repo.db_pool.fetchall
+    fetchone = repo._conn_fetchone
+
+    async def record_many(*args, **kwargs):
+        rows = await fetchall(*args, **kwargs)
+        transferred.extend(rows)
+        return rows
+
+    async def record_one(conn, query, params):
+        # Materialize the actual SQL result to catch a missing LIMIT even if
+        # the driver's fetch-one API would hide the extra rows.
+        rows = await repo._conn_fetchall(conn, query, params)
+        assert len(rows) <= 1
+        row = await fetchone(conn, query, params)
+        if row:
+            transferred.append(row)
+        return row
+
+    monkeypatch.setattr(repo.db_pool, "fetchall", record_many)
+    monkeypatch.setattr(repo, "_conn_fetchone", record_one)
+    match = await repo.find_active_approval_decision(**keys, decision=" Approved ", now=now)
+    assert match["id"] == reusable["id"]
+    assert len(transferred) == 1
+    latest = await repo.find_active_approval_decision(**keys, now=now)
+    assert latest["id"] == denied["id"]
+    await repo.expire_approval_decision(reusable["id"], expires_at=now)
+    transferred.clear()
+    assert await repo.find_active_approval_decision(**keys, decision="approved", now=now) is None
+    assert not transferred
+    offset = timezone(timedelta(hours=-7))
+    one_shot = await repo.create_approval_decision(
+        **keys, decision="approved", consume_on_match=True,
+        expires_at=(now + timedelta(microseconds=1)).astimezone(offset),
+    )
+    pending = await repo.find_active_approval_decision(**keys, now=now)
+    assert pending["id"] == one_shot["id"]
+    assert pending["consume_on_match"] and pending["consumed_at"] is None
+    claimed = await repo.consume_active_approval_decision(**keys, now=now)
+    assert claimed["id"] == one_shot["id"]
+    assert await repo.consume_active_approval_decision(**keys, now=now) is None
+    assert await repo.find_active_approval_decision(**keys, decision="approved", now=now) is None

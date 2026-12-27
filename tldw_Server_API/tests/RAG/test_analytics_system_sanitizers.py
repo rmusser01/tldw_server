@@ -403,7 +403,7 @@ async def test_unified_feedback_implicit_personalization_skip_log_is_sanitized(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _InvalidPersonalizationStore:
-        def __init__(self, _user_id: str) -> None:
+        def __init__(self, _user_id: str, *, load_snapshot: bool) -> None:
             raise ValueError(f"backend exploded at {_SECRET_PATH}?token={_SECRET_TOKEN}")
 
     _install_personalization_module(monkeypatch, _InvalidPersonalizationStore)
@@ -413,16 +413,16 @@ async def test_unified_feedback_implicit_personalization_skip_log_is_sanitized(
     records, sink_id = _capture_log_records("DEBUG")
 
     try:
-        result = await system.record_implicit_interaction(
-            user_id=_SECRET_USER_ID,
-            query="reset auth",
-            doc_id="doc-1",
-            event_type="click",
-        )
+        with pytest.raises(analytics_system.PersonalizationPersistenceError):
+            await system.record_implicit_interaction(
+                user_id=_SECRET_USER_ID,
+                query="reset auth",
+                doc_id="doc-1",
+                event_type="click",
+            )
     finally:
         analytics_system.logger.remove(sink_id)
 
-    assert result is None
     _assert_sanitized_records(records, "Personalization store update skipped")
 
 
@@ -431,7 +431,7 @@ async def test_unified_feedback_implicit_personalization_failure_log_is_sanitize
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _BrokenPersonalizationStore:
-        def __init__(self, _user_id: str) -> None:
+        def __init__(self, _user_id: str, *, load_snapshot: bool) -> None:
             pass
 
         def record_event(self, **_kwargs: Any) -> None:
@@ -444,31 +444,27 @@ async def test_unified_feedback_implicit_personalization_failure_log_is_sanitize
     records, sink_id = _capture_log_records("DEBUG")
 
     try:
-        result = await system.record_implicit_interaction(
-            user_id=_SECRET_USER_ID,
-            query="reset auth",
-            doc_id="doc-1",
-            event_type="copy",
-        )
+        with pytest.raises(analytics_system.PersonalizationPersistenceError):
+            await system.record_implicit_interaction(
+                user_id=_SECRET_USER_ID,
+                query="reset auth",
+                doc_id="doc-1",
+                event_type="copy",
+            )
     finally:
         analytics_system.logger.remove(sink_id)
 
-    assert result is None
     _assert_sanitized_records(records, "Personalization store update failed")
 
 
 @pytest.mark.asyncio
 async def test_unified_feedback_implicit_outer_failure_log_is_sanitized(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
 ) -> None:
-    class _WorkingPersonalizationStore:
-        def __init__(self, _user_id: str) -> None:
-            pass
+    from tldw_Server_API.app.core.RAG.rag_service.user_personalization_store import UserPersonalizationStore
 
-        def record_event(self, **_kwargs: Any) -> None:
-            pass
-
-    _install_personalization_module(monkeypatch, _WorkingPersonalizationStore)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    path = UserPersonalizationStore(_SECRET_USER_ID).path
     system = UnifiedFeedbackSystem.__new__(UnifiedFeedbackSystem)
     system.enable_analytics = True
     system.analytics = _FailingImplicitAnalytics()
@@ -486,6 +482,7 @@ async def test_unified_feedback_implicit_outer_failure_log_is_sanitized(
         analytics_system.logger.remove(sink_id)
 
     assert result is None
+    assert path.is_file()
     _assert_sanitized_records(records, "Implicit interaction recording failed")
 
 

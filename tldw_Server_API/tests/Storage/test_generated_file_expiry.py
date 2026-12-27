@@ -41,7 +41,8 @@ UTC = timezone.utc
 async def store(request, tmp_path, monkeypatch):
     backend = request.param
     if backend == "postgres":
-        url = request.getfixturevalue("pg_temp_db")["dsn"] + "?timezone=Pacific%2FHonolulu"
+        # setup_database opens this URL with asyncpg and psycopg, and only asyncpg accepts ?timezone=.
+        url = request.getfixturevalue("pg_temp_db")["dsn"] + "?options=-c%20timezone%3DPacific%2FHonolulu"
     else:
         url = f"sqlite:///{tmp_path / 'auth.db'}"
     monkeypatch.setenv("DATABASE_URL", url)
@@ -151,10 +152,15 @@ async def test_expiry_scan_orders_historical_offsets_and_ignores_live_or_deleted
             ) as client:
                 response = await client.get(f"/api/v1/storage/files/{malformed['id']}")
                 assert response.status_code == 200 and response.json()["file"]["expires_at"] is None
-    else:
-        assert await repo.db_pool.fetchval("SELECT current_setting('TimeZone')") == "Pacific/Honolulu"
-    assert [row["id"] for row in await repo.get_expired_files(limit=1)] == [rows["earliest"]]
-    assert [row["id"] for row in await repo.get_expired_files()] == [rows["earliest"], rows["later-due"]]
+    async with repo.db_pool.transaction() as conn:
+        bound = AuthnzGeneratedFilesRepo(_TransactionBoundPool(conn, postgres=backend == "postgres"))
+        if backend == "postgres":
+            # AuthNZ pins new sessions to UTC. Exercise a different zone only for this scan.
+            assert await conn.fetchval("SELECT current_setting('TimeZone')") == "UTC"
+            await conn.fetchval("SELECT set_config('TimeZone', 'Pacific/Honolulu', true)")
+            assert await conn.fetchval("SELECT current_setting('TimeZone')") == "Pacific/Honolulu"
+        assert [row["id"] for row in await bound.get_expired_files(limit=1)] == [rows["earliest"]]
+        assert [row["id"] for row in await bound.get_expired_files()] == [rows["earliest"], rows["later-due"]]
     assert await cleanup_expired_files(StorageQuotaService(db_pool=repo.db_pool), repo) == 2
     assert (tmp_path / "future").exists() and (tmp_path / "trashed").exists()
     assert not (tmp_path / "earliest").exists() and not (tmp_path / "later-due").exists()

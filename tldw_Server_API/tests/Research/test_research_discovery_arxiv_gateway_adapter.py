@@ -1487,21 +1487,23 @@ async def test_runtime_egress_legacy_and_result_link_tripwires_receive_zero_call
     from tldw_Server_API.app.core.Security import http_hop
     from tldw_Server_API.app.core.Third_Party import Arxiv
 
-    monkeypatch.setattr(socket, "create_connection", forbidden)
-    monkeypatch.setattr(socket.socket, "__new__", forbidden)
-    monkeypatch.setattr(http.client, "HTTPConnection", forbidden)
-    monkeypatch.setattr(http.client, "HTTPSConnection", forbidden)
-    monkeypatch.setattr(urllib.request, "urlopen", forbidden)
-    monkeypatch.setattr(http_client, "fetch", forbidden)
-    monkeypatch.setattr(http_client, "fetch_json", forbidden)
-    monkeypatch.setattr(http_hop, "request_http_hop", forbidden)
-    monkeypatch.setattr(Arxiv, "search_arxiv_custom_api", forbidden)
-    monkeypatch.setattr(Arxiv, "fetch_arxiv_xml", forbidden)
-    monkeypatch.setattr(Arxiv, "parse_arxiv_feed", forbidden)
+    # Restore socket construction before pytest starts its cleanup event loop.
+    with monkeypatch.context() as guard:
+        guard.setattr(socket, "create_connection", forbidden)
+        guard.setattr(socket.socket, "__new__", forbidden)
+        guard.setattr(http.client, "HTTPConnection", forbidden)
+        guard.setattr(http.client, "HTTPSConnection", forbidden)
+        guard.setattr(urllib.request, "urlopen", forbidden)
+        guard.setattr(http_client, "fetch", forbidden)
+        guard.setattr(http_client, "fetch_json", forbidden)
+        guard.setattr(http_hop, "request_http_hop", forbidden)
+        guard.setattr(Arxiv, "search_arxiv_custom_api", forbidden)
+        guard.setattr(Arxiv, "fetch_arxiv_xml", forbidden)
+        guard.setattr(Arxiv, "parse_arxiv_feed", forbidden)
 
-    result, dispatch, _group = await _invoke([_fixture("success")])
+        result, dispatch, _group = await _invoke([_fixture("success")])
 
-    assert len(result.candidates) == 1
-    assert result.candidates[0].record["url"] == "https://arxiv.org/abs/2601.01234v2"
-    assert result.candidates[0].record["pdf_url"] == "https://arxiv.org/pdf/2601.01234v2"
-    assert len(dispatch.calls) == 1
+        assert len(result.candidates) == 1
+        assert result.candidates[0].record["url"] == "https://arxiv.org/abs/2601.01234v2"
+        assert result.candidates[0].record["pdf_url"] == "https://arxiv.org/pdf/2601.01234v2"
+        assert len(dispatch.calls) == 1

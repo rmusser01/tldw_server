@@ -66,26 +66,31 @@ class _JSONMember(NamedTuple):
     end: int
 
 
-_JSON_WHITESPACE = re.compile(r"\s*").match
+_JSON_WHITESPACE = re.compile(r"\s*")
+
+
+def _skip_json_whitespace(source: str, start: int = 0) -> int:
+    match = _JSON_WHITESPACE.match(source, start)
+    return match.end() if match is not None else start
 
 
 def _json_members(source: str, start: int) -> Iterator[_JSONMember]:
     """Read member coordinates from one already validated JSON container."""
     decoder = json.JSONDecoder()
     is_object = source[start] == "{"
-    cursor = _JSON_WHITESPACE(source, start + 1).end()
+    cursor = _skip_json_whitespace(source, start + 1)
     while source[cursor] not in "]}":
         member_start = cursor
         key = None
         if is_object:
             key, after_key = decoder.raw_decode(source, cursor)
-            colon = _JSON_WHITESPACE(source, after_key).end()
-            cursor = _JSON_WHITESPACE(source, colon + 1).end()
+            colon = _skip_json_whitespace(source, after_key)
+            cursor = _skip_json_whitespace(source, colon + 1)
         end = decoder.raw_decode(source, cursor)[1]
         yield _JSONMember(key, member_start, cursor, end)
-        cursor = _JSON_WHITESPACE(source, end).end()
+        cursor = _skip_json_whitespace(source, end)
         if source[cursor] == ",":
-            cursor = _JSON_WHITESPACE(source, cursor + 1).end()
+            cursor = _skip_json_whitespace(source, cursor + 1)
 
 
 class JSONChunkingStrategy(BaseChunkingStrategy):
@@ -288,7 +293,7 @@ class JSONChunkingStrategy(BaseChunkingStrategy):
                 f"Got: {type(json_data).__name__}"
             )
 
-        start = _JSON_WHITESPACE(text).end()
+        start = _skip_json_whitespace(text)
         members = list(_json_members(text, start))
         method_opts = {"output_format": output_format}
         if isinstance(json_data, dict):

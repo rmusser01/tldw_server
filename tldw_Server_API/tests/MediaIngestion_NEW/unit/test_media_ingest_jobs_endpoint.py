@@ -1352,21 +1352,82 @@ def test_upload_admission_rejection_cleans_only_unpublished_file(staging_client,
     create = JobManager.create_job
     staged = []
 
-    def reject_second(manager, **kwargs):
-        staged.append(Path(kwargs["payload"]["source"]))
-        if len(staged) == 2:
-            raise BadRequestError("concurrent job limit")
+    def record_admission(manager, **kwargs):
+        staged.append((str(kwargs["job_uuid"]), Path(kwargs["payload"]["source"])))
         return create(manager, **kwargs)
 
-    monkeypatch.setattr(JobManager, "create_job", reject_second)
+    monkeypatch.setenv("JOBS_MAX_PER_USER", "1")
+    monkeypatch.setattr(JobManager, "create_job", record_admission)
     response = staging_client.post(
         _INGEST,
         data={"media_type": "document"},
         files=[("files", ("one.txt", b"one", "text/plain")), ("files", ("two.txt", b"two", "text/plain"))],
     )
     assert response.status_code == 429
-    assert staged[0].is_file()
-    assert not staged[1].parent.exists()
+    (accepted_uuid, accepted), (rejected_uuid, rejected) = staged
+    manager = JobManager()
+    assert manager.get_job_by_uuid(rejected_uuid) is None
+    assert not rejected.parent.exists()
+    claimed = manager.acquire_next_job(
+        domain="media_ingest", queue="default", worker_id="worker", lease_seconds=120,
+    )
+    assert claimed["uuid"] == accepted_uuid
+    assert Path(claimed["payload"]["source"]) == accepted
+    assert accepted.read_bytes() == b"one"
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["no-row", "unavailable-receipt"])
+def test_upload_cleanup_requires_a_confirmed_missing_job(staging_client, monkeypatch, committed):
+    """A failed receipt lookup cannot prove that the worker will never need this file."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    create = JobManager.create_job
+    sources = []
+
+    def interrupted_admission(manager, **kwargs):
+        sources.append(Path(kwargs["payload"]["source"]))
+        if committed:
+            create(manager, **kwargs)
+        raise OSError("private backend details")
+
+    def lookup_unavailable(*args, **kwargs):
+        raise OSError("private backend details")
+
+    monkeypatch.setattr(JobManager, "create_job", interrupted_admission)
+    if committed:
+        monkeypatch.setattr(JobManager, "get_job_or_archived_by_uuid", lookup_unavailable)
+    response = staging_client.post(
+        _INGEST,
+        data={"media_type": "document"},
+        files={"files": ("sample.txt", b"staged", "text/plain")},
+    )
+    assert response.status_code == 207, response.text
+    assert response.json()["jobs"] == []
+    assert "private backend details" not in response.text
+    assert sources[0].parent.exists() == committed
+    if committed:
+        assert sources[0].read_bytes() == b"staged"
+
+
+def test_upload_committed_before_admission_error_preserves_worker_source(staging_client, monkeypatch):
+    """The Jobs transaction has already committed when the facade emits events."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    def lose_receipt(*args, **kwargs):
+        raise OSError("admission acknowledgement lost")
+
+    monkeypatch.setattr(JobManager, "_emit_create_side_effects", lose_receipt)
+    response = staging_client.post(
+        _INGEST,
+        data={"media_type": "document"},
+        files={"files": ("sample.txt", b"committed", "text/plain")},
+    )
+    claimed = JobManager().acquire_next_job(
+        domain="media_ingest", queue="default", worker_id="worker", lease_seconds=120,
+    )
+    assert Path(claimed["payload"]["source"]).read_bytes() == b"committed"
+    assert response.status_code == 200, response.text
+    assert response.json()["jobs"][0]["uuid"] == claimed["uuid"]
 
 
 @pytest.mark.parametrize("route", ["single", "batch"])
