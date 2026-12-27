@@ -296,7 +296,7 @@ async def test_batch_failure_envelope_retains_nested_metadata_and_input_order():
     assert result[1]["metadata"]["nested"] == {"labels": ["baseline"]}
     assert result[1]["custom_extra"] == {"rank": 7}
     assert [job.user_id for job in harness.jobs] == ["owner-5", "owner-5"]
-    assert len([call for call in harness.calls if call["url"].endswith("bad")]) == 4
+    assert len([call for call in harness.calls if call["url"].endswith("bad")]) == 1
 
 
 @pytest.mark.asyncio

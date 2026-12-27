@@ -14,11 +14,11 @@ from tldw_Server_API.app.core.MCP_unified.external_servers.config_schema import 
     ExternalTransportType,
     ExternalWebSocketConfig,
 )
-from tldw_Server_API.app.core.MCP_unified.external_servers.transports.websocket_adapter import (
-    WebSocketExternalMCPAdapter,
-)
 from tldw_Server_API.app.core.MCP_unified.external_servers.transports.base import (
     BrokeredExternalCredential,
+)
+from tldw_Server_API.app.core.MCP_unified.external_servers.transports.websocket_adapter import (
+    WebSocketExternalMCPAdapter,
 )
 
 
@@ -324,6 +324,47 @@ async def test_websocket_adapter_resource_payloads_are_deep_copied() -> None:
 
     assert list_response["result"]["resources"][0]["metadata"]["nested"]["value"] == "original"
     assert read_response["result"]["contents"][0]["metadata"]["nested"]["value"] == "original"
+
+
+@pytest.mark.asyncio
+async def test_websocket_cancel_releases_unsent_requests_and_ignores_late_reply() -> None:
+    """Cancelling callers must leave the existing connection usable."""
+    ws = _FakeWebSocket()
+    ws.enqueue({"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    async def connector(**kwargs: object) -> _FakeWebSocket:
+        return ws
+
+    adapter = WebSocketExternalMCPAdapter(_server_config(), ws_connector=connector)
+    try:
+        await adapter.connect()
+        async with adapter._send_lock:
+            tasks = [asyncio.create_task(adapter.list_tools()) for _ in range(3)]
+            await asyncio.sleep(0)
+            waiting = list(adapter._pending.values())
+            assert len(waiting) == len(tasks)  # nosec B101
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert not adapter._pending and not ws.closed  # nosec B101
+            assert all(future.cancelled() for future in waiting)  # nosec B101
+
+        sent = asyncio.create_task(adapter.list_tools())
+        await _wait_for_sent(ws, 2)
+        sent.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sent
+        followup = asyncio.create_task(adapter.list_tools())
+        await _wait_for_sent(ws, 3)
+        ws.enqueue({"id": ws.sent_messages[1]["id"], "result": {"tools": [{"name": "late"}]}})
+        ws.enqueue({"id": ws.sent_messages[2]["id"], "result": {"tools": []}})
+        assert await followup == []  # nosec B101
+        assert not adapter._pending  # nosec B101
+    finally:
+        await adapter.close()
+    assert ws.closed  # nosec B101
 
 
 @pytest.mark.asyncio

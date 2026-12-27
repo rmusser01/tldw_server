@@ -165,7 +165,8 @@ class PersonaVideoStore:
                 (*identity, intent),
             ).fetchone()
             if receipt is not None:
-                return json.loads(receipt["result_json"])
+                result: dict[str, Any] = json.loads(receipt["result_json"])
+                return result
             if generation <= row["publication_generation"]:
                 raise ValueError("stale_conversion_publication")
             if row["consumed_at"] is not None or (row["retained_at"] is None and row["expires_at"] <= now):

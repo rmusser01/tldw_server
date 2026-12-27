@@ -96,7 +96,9 @@ async def test_magic_link_verify_creates_user_and_org(
         client.portal.call(seed_unverified_user)
 
     original_ensure_membership = auth._ensure_user_org_membership
-    original_mark_verified = auth._svc_mark_user_verified
+    from tldw_Server_API.app.services.auth_service import mark_user_verified
+
+    original_mark_verified = mark_user_verified
     verified_versions: dict[int, Any] = {}
 
     async def mark_verified_and_record_version(db: Any, user_id: int, now_utc: Any) -> None:
