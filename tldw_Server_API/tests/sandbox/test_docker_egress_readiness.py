@@ -69,13 +69,15 @@ class Host:
             return self.firewall.run(args, **kwargs)
         return SimpleNamespace(returncode=0, stdout="0")
 
-    def assert_clean(self):
-        assert not self.containers
-        assert not self.networks
-        assert self.firewall.chains == self.original
-        assert not docker.DockerRunner._active_cid
-        assert not docker.DockerRunner._egress_net
-        assert not docker.DockerRunner._egress_label
+
+def assert_clean(host: Host) -> None:
+    assert not host.containers
+    assert not host.networks
+    assert host.firewall.chains == host.original
+    assert not docker.DockerRunner._active_cid
+    assert not docker.DockerRunner._active_logs
+    assert not docker.DockerRunner._egress_net
+    assert not docker.DockerRunner._egress_label
 
 
 @pytest.fixture
@@ -87,7 +89,7 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setenv("SANDBOX_EGRESS_GRANULAR_ENFORCEMENT", "true")
     monkeypatch.setenv("SANDBOX_EGRESS_ALLOWLIST", "192.0.2.10")
     monkeypatch.setattr(policy, "_EGRESS_LOCK_PATH", tmp_path / "host.lock")
-    for name in ("_active_cid", "_egress_net", "_egress_label"):
+    for name in ("_active_cid", "_active_logs", "_egress_net", "_egress_label"):
         monkeypatch.setattr(docker.DockerRunner, name, {})
     for name in (
         "_resolve_cgroup_cpu_file_by_cid",
@@ -115,7 +117,7 @@ def test_invalid_command_leaves_no_network(host):
         docker.DockerRunner().start_run(
             "alpha", RunSpec(None, RuntimeType.docker, "image", [], network_policy="allowlist")
         )
-    host.assert_clean()
+    assert_clean(host)
 
 
 def test_network_creation_failure_cleans_staging_but_keeps_foreign_bridge(host, monkeypatch, tmp_path):
@@ -146,7 +148,7 @@ def test_docker_create_error_reclaims_bridge(host, monkeypatch, failure):
     with pytest.raises((OSError, ValueError), match="cannot launch"):
         start()
     assert launch.call_args.kwargs["stderr"] == docker.subprocess.DEVNULL
-    host.assert_clean()
+    assert_clean(host)
 
 
 def test_failed_termination_retains_ownership_without_admission(host, monkeypatch):
@@ -182,7 +184,7 @@ def test_provisioning_failure_never_releases_workload(host, monkeypatch, failure
         start()
 
     assert not host.released
-    host.assert_clean()
+    assert_clean(host)
 
 
 @pytest.mark.parametrize("fallback", [False, True])
@@ -224,4 +226,4 @@ def test_verified_policy_precedes_release_and_survives_peer_cleanup(host, monkey
             resume.set()
             host.finish.set()
         assert first.result().phase == RunPhase.completed
-    host.assert_clean()
+    assert_clean(host)
