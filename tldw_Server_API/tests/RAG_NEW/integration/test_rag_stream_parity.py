@@ -1138,7 +1138,7 @@ def test_rag_search_stream_names_the_providers_of_the_resolved_request(
     from fastapi import HTTPException
 
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
     from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402, refuse_llm_work
 
@@ -1155,7 +1155,7 @@ def test_rag_search_stream_names_the_providers_of_the_resolved_request(
         marked.append(current_llm_call_context().prechecked)
         raise HTTPException(status_code=418, detail="the quota check let the request through")
 
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", own_key)
     monkeypatch.setattr(rag_ep, "_apply_media_collection_scope", past_the_check)
     refuse_llm_work(monkeypatch)
 

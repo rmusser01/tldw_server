@@ -294,7 +294,7 @@ async def test_summarize_items_for_output_lets_a_quota_refusal_through(adapter: 
 async def test_summaries_run_on_the_handle_they_are_given(monkeypatch: pytest.MonkeyPatch) -> None:
     """Over the limit, every summary request carries the user's own-key handle, so the check at each call lets it
     run: their key, recorded as theirs (TASK-15426)."""
-    from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import users_own_key_credentials
+    from tldw_Server_API.app.core.Provider_Credentials.own_key import users_own_key_credentials
     from tldw_Server_API.app.core.LLM_Calls.adapter_registry import ChatProviderRegistry
     from tldw_Server_API.app.core.LLM_Calls.providers.base import ChatProvider
     from tldw_Server_API.app.core.Usage.llm_call_context import bind_llm_call_user, call_credential_source

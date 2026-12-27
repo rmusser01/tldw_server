@@ -9,13 +9,13 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_owner
-from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import users_own_key_credentials
 from tldw_Server_API.app.api.v1.schemas.study_packs import StudyPackCreateJobRequest
 from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_db_for_user_id
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Provider_Credentials import own_key as _own_key
 from tldw_Server_API.app.core.StudyPacks.generation_service import (
     StudyPackGenerationService,
     _resolve_generation_provider_and_model,
@@ -69,7 +69,7 @@ async def handle_study_pack_job(job: dict[str, Any]) -> dict[str, Any]:
                 return previous
             media_db = get_media_db_for_owner(owner_id)
             resolved_provider, resolved_model, _ = _resolve_generation_provider_and_model(None, None)
-            own_key = await users_own_key_credentials(
+            own_key = await _own_key.users_own_key_credentials(
                 owner_id,
                 resolved_provider,
                 model=resolved_model,

@@ -544,7 +544,7 @@ _SPEC = {"allowed_labels": ["A", "B"]}
 
 async def _own_key_run(monkeypatch, tmp_path):
     """A runner and a run config carrying the user's own-key handle for OpenAI (TASK-15426)."""
-    from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import users_own_key_credentials
+    from tldw_Server_API.app.core.Provider_Credentials.own_key import users_own_key_credentials
     from tldw_Server_API.tests.helpers.llm_quota import users_own_key
 
     users_own_key(monkeypatch, "openai")

@@ -78,7 +78,7 @@ def _listing_app(
             credential_fields={}, source="user", allowlisted=True,
         )
 
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps.users_own_key_serves", serves)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.own_key.users_own_key_serves", serves)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.resolve_byok_credentials", resolve
     )
@@ -313,7 +313,7 @@ def test_a_disabled_provider_gets_no_own_key_lookup(monkeypatch: pytest.MonkeyPa
         looked_up.append(provider)
         return provider == "openai"
 
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps.users_own_key_serves", serves)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.own_key.users_own_key_serves", serves)
     requester.user = 7
 
     entry = _openai_entry(client)

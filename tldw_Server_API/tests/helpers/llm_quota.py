@@ -45,7 +45,7 @@ def own_keys_for_every_provider(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     For a boundary whose LLM calls run on the server's key: it must refuse an over-limit user
     anyway, without asking (TASK-13956).
     """
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
 
     # ponytail: patches the module attribute, so code that imported users_own_key_serves by name at module
     # level still gets the real lookup (False in tests): such a regression passes. Patch that module too then.
@@ -56,7 +56,7 @@ def own_keys_for_every_provider(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         asked.append(provider)
         return True
 
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     return asked
 
 
@@ -68,7 +68,7 @@ def users_own_key(monkeypatch: pytest.MonkeyPatch, provider: str = "openai", api
     URL: a base URL another test left in the environment (``MOCK_OPENAI_BASE_URL``) would make it
     ``user_unmetered``. Every other provider resolves as before.
     """
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime as runtime_module
     from tldw_Server_API.app.core.Provider_Credentials.byok_config import PROVIDER_APP_CONFIG_KEYS
     from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ResolvedByokCredentials
@@ -92,7 +92,7 @@ def users_own_key(monkeypatch: pytest.MonkeyPatch, provider: str = "openai", api
             source="user", allowlisted=True,
         )
 
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     monkeypatch.setattr(runtime_module, "resolve_byok_credentials", _resolve)
     return asked
 

@@ -777,7 +777,7 @@ async def test_a_custom_metric_runs_both_calls_on_the_handle_it_is_given(evaluat
     for a benchmark formatter's (TASK-15426)."""
     from types import SimpleNamespace
 
-    from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import users_own_key_credentials
+    from tldw_Server_API.app.core.Provider_Credentials.own_key import users_own_key_credentials
     from tldw_Server_API.app.core.Evaluations.benchmark_registry import get_registry
     from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summarization
     from tldw_Server_API.app.core.Usage.llm_call_context import call_credential_source

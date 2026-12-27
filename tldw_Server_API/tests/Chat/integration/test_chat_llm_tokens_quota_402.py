@@ -125,7 +125,7 @@ def test_chat_completions_admits_an_over_limit_user_whose_provider_runs_on_their
     client, auth_token, mock_chacha_db, setup_dependencies, configure_for_mock_server, monkeypatch
 ):
     """Past the monthly token allowance, a user with their own key for the provider still gets a reply (TASK-13955)."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
 
     dispatched: list[str] = []
@@ -147,7 +147,7 @@ def test_chat_completions_admits_an_over_limit_user_whose_provider_runs_on_their
         }
 
     refuse_llm_work(monkeypatch)
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _dispatch)
 
     request_data = ChatCompletionRequest(
@@ -260,7 +260,7 @@ def test_the_hosted_plan_does_not_check_a_request_on_the_users_own_key(
         }
 
     _on_a_hosted_plan(client, monkeypatch)
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps.users_own_key_serves", _own_key)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.own_key.users_own_key_serves", _own_key)
     monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _dispatch)
 
     request_data = ChatCompletionRequest(
@@ -290,7 +290,7 @@ def test_a_hosted_over_limit_request_on_the_users_own_key_looks_the_key_up_once(
     client, auth_token, mock_chacha_db, setup_dependencies, configure_for_mock_server, monkeypatch
 ):
     """The hosted plan's skip and the per-user limits' admission share one own-key lookup (TASK-13955 review)."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
 
     asked: list[str] = []
@@ -313,8 +313,8 @@ def test_a_hosted_over_limit_request_on_the_users_own_key_looks_the_key_up_once(
 
     _on_a_hosted_plan(client, monkeypatch)
     refuse_llm_work(monkeypatch)
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps.users_own_key_serves", _own_key)
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.own_key.users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _dispatch)
 
     request_data = ChatCompletionRequest(

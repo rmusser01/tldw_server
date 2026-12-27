@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
 
 pytestmark = pytest.mark.asyncio
 
@@ -158,7 +159,7 @@ async def test_committed_study_job_replays_before_model_or_source_lookup(db, job
         pytest.fail("a committed job must be recovered before generation setup")
 
     monkeypatch.setattr(worker, "get_media_db_for_owner", unavailable)
-    monkeypatch.setattr(worker, "users_own_key_credentials", unavailable)
+    monkeypatch.setattr(own_key_module, "users_own_key_credentials", unavailable)
     monkeypatch.setattr(generation.StudySourceResolver, "resolve", unavailable)
     recovered = await worker.handle_study_pack_job(retry)
     assert recovered == first

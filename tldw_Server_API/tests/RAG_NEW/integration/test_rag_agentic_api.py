@@ -275,7 +275,7 @@ def test_rag_search_profile_without_explicit_generation_is_not_refused_by_the_ll
 def _over_the_limit_with_own_keys(monkeypatch, own: set[str]) -> tuple[list[str], list[bool]]:
     """An over-limit user with their own key for ``own``; the pipeline records whether it ran marked admitted."""
     import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
 
@@ -292,7 +292,7 @@ def _over_the_limit_with_own_keys(monkeypatch, own: set[str]) -> tuple[list[str]
         marked.append(current_llm_call_context().prechecked)
         return up.UnifiedSearchResult(documents=[], query=kwargs.get("query", ""), errors=[])
 
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", _fake_pipeline)
     refuse_llm_work(monkeypatch)
     return asked, marked

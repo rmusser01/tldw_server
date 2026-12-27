@@ -12,6 +12,7 @@ from tldw_Server_API.app.api.v1.endpoints import llm_providers as catalog
 from tldw_Server_API.app.core.AuthNZ import llm_provider_overrides as overrides
 from tldw_Server_API.app.core.AuthNZ.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import ModelDiscoveryResult
+from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
 
 
 @pytest.fixture
@@ -199,7 +200,7 @@ async def test_store_outage_during_own_key_lookup_keeps_only_local_models(invent
     async def unavailable(*_args, **_kwargs):
         raise ByokResolutionError("credential_store_unavailable", "stored-key")
 
-    monkeypatch.setattr(catalog._usage_quota_deps, "users_own_key_credentials", unavailable)
+    monkeypatch.setattr(own_key_module, "users_own_key_credentials", unavailable)
     result = await catalog._users_listing(42)
     assert result["error_code"] == "credential_store_unavailable"
     assert result["total_configured"] == 1

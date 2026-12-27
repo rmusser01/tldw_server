@@ -675,10 +675,10 @@ async def media_analysis_credentials(user_id: Any, form_data: Any) -> Any:
     Resolved whatever other LLM stage the request turns on, so the analysis runs on the user's key whenever they
     stored one; ``media_analysis_provider`` still names no provider to the quota for such a request (TASK-15426).
     """
-    from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import users_own_key_credentials
     from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as _own_key
 
-    return await users_own_key_credentials(user_id, canonical_provider_name(str(form_data.api_name)))
+    return await _own_key.users_own_key_credentials(user_id, canonical_provider_name(str(form_data.api_name)))
 
 
 async def admit_media_analysis(user_id: Any, form_data: Any) -> None:

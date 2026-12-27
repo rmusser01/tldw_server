@@ -1059,7 +1059,7 @@ def test_batch_evaluation_llm_quota_refuses_llm_types_and_admits_propositions(mo
 def _past_the_limit_on_own_keys(monkeypatch, own: set[str]) -> tuple[list[str], list[bool]]:
     """An over-limit user with their own key for the providers in ``own``; the rate limiter, next after
     the quota check, answers 418 and records whether the request was marked admitted."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
 
@@ -1075,7 +1075,7 @@ def _past_the_limit_on_own_keys(monkeypatch, own: set[str]) -> tuple[list[str], 
         marked.append(current_llm_call_context().prechecked)
         raise HTTPException(status_code=418, detail="the quota check let the request through")
 
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user", _limiter_reached)
     refuse_llm_work(monkeypatch)
     return asked, marked

@@ -145,7 +145,7 @@ def test_messages_refuses_an_over_quota_user_before_any_provider_call(client_use
 @pytest.mark.integration
 def test_messages_admits_an_over_quota_user_whose_provider_runs_on_their_own_key(client_user_only, monkeypatch):
     """Over the limit, a request whose provider runs on the user's own key still reaches the provider (TASK-13955)."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
@@ -159,7 +159,7 @@ def test_messages_admits_an_over_quota_user_whose_provider_runs_on_their_own_key
         return provider == "openai"
 
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _adapter_call)
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     refuse_llm_work(monkeypatch)
     payload = {"model": "openai/gpt-4", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10}
     response = client_user_only.post("/api/v1/messages", json=payload)

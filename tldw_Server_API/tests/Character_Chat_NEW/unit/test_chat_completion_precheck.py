@@ -114,7 +114,7 @@ def test_complete_v2_admits_an_over_limit_user_whose_reply_runs_on_their_own_key
     monkeypatch, test_client, auth_headers, populated_character_db
 ):
     """Past a limit, a reply whose provider runs on the user's own key is let through unmarked (TASK-13956)."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
 
     chat_id = _new_chat(test_client, auth_headers)
@@ -132,7 +132,7 @@ def test_complete_v2_admits_an_over_limit_user_whose_reply_runs_on_their_own_key
 
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _completion)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.is_model_known_for_provider", lambda *args: None)
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     refuse_llm_work(monkeypatch)
     response = test_client.post(
         f"/api/v1/chats/{chat_id}/complete-v2",
@@ -152,7 +152,7 @@ def test_complete_v2_answers_402_when_an_admitted_own_key_reply_is_refused_at_th
     monkeypatch, test_client, auth_headers, populated_character_db, stream
 ):
     """Admitted on their own key, a reply refused at the call is the user's limit: 402, not 502 (TASK-13956)."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
     from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402, refuse_llm_work
 
@@ -169,7 +169,7 @@ def test_complete_v2_answers_402_when_an_admitted_own_key_reply_is_refused_at_th
         )
 
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _refused_at_the_call)
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     refuse_llm_work(monkeypatch)
     response = test_client.post(
         f"/api/v1/chats/{chat_id}/complete-v2",
@@ -185,7 +185,7 @@ def test_complete_v2_still_refuses_an_own_key_turn_that_may_extract_memories(
     monkeypatch, test_client, auth_headers, populated_character_db
 ):
     """Memory extraction runs on the server's key, so a saved turn in a chat that has it on is refused (TASK-13956)."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.app.core.Character_Chat.modules import character_memory_extraction
     from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402, refuse_llm_work
 
@@ -204,7 +204,7 @@ def test_complete_v2_still_refuses_an_own_key_turn_that_may_extract_memories(
     monkeypatch.setattr(
         character_memory_extraction, "extract_character_memories", lambda **kwargs: extractions.append(kwargs)
     )
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     refuse_llm_work(monkeypatch)
     response = test_client.post(
         f"/api/v1/chats/{chat_id}/complete-v2",
@@ -272,7 +272,7 @@ def test_complete_v2_answers_402_when_the_refused_router_call_leaves_no_route(
 @pytest.mark.integration
 def test_complete_v2_asks_about_the_routed_provider(monkeypatch, test_client, auth_headers, populated_character_db):
     """With model auto, the quota check asks about the provider the auto-router chose (TASK-13956)."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
 
     chat_id = _new_chat(test_client, auth_headers)
@@ -306,7 +306,7 @@ def test_complete_v2_asks_about_the_routed_provider(monkeypatch, test_client, au
         },
     )
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _router_call)
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     refuse_llm_work(monkeypatch)
     response = test_client.post(
         f"/api/v1/chats/{chat_id}/complete-v2",

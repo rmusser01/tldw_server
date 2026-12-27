@@ -551,7 +551,7 @@ async def test_a_native_call_let_through_at_the_boundary_is_still_checked_when_n
     monkeypatch,
 ) -> None:
     """The boundary admits an over-limit user on their own key; a native call on another key is refused (TASK-13955)."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_calls
 
@@ -567,7 +567,7 @@ async def test_a_native_call_let_through_at_the_boundary_is_still_checked_when_n
         return NATIVE_RESPONSE
 
     _stub_endpoint(monkeypatch)
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     monkeypatch.setattr(messages_endpoint, "_native_post_json", _post)
     refuse_llm_calls(monkeypatch)
     with scoped_context(user_id=5), pytest.raises(LLMQuotaExceededError) as refused:
@@ -587,7 +587,7 @@ async def test_an_adapter_call_refused_at_the_call_after_an_own_key_admission_an
     monkeypatch, stream: bool
 ) -> None:
     """The real adapter dispatch refuses a server-key call the boundary let through; the client sees 402, not 502 (TASK-13955)."""
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.app.core.Provider_Credentials import own_key as own_key_module
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_calls
 
     async def _own_key(_uid: Any, _provider: str) -> bool:
@@ -595,7 +595,7 @@ async def test_an_adapter_call_refused_at_the_call_after_an_own_key_admission_an
         return True
 
     _stub_endpoint(monkeypatch)
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
+    monkeypatch.setattr(own_key_module, "users_own_key_serves", _own_key)
     refuse_llm_calls(monkeypatch)
     with scoped_context(user_id=5), pytest.raises(HTTPException) as refused:
         await messages_endpoint._handle_messages(

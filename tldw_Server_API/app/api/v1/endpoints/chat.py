@@ -293,7 +293,7 @@ async def _own_key_before_the_hosted_plan(current_user: Any, provider: str, bill
     """
     if not _enforcement.enforcement_enabled() or billing_org_id is None:
         return None
-    return await _usage_quota_deps.users_own_key_serves(getattr(current_user, "id", None), provider)
+    return await _own_key.users_own_key_serves(getattr(current_user, "id", None), provider)
 
 
 async def _override_error_before_the_key(
@@ -312,7 +312,7 @@ async def _override_error_before_the_key(
         error is not None
         and error.get("error_code") == "model_not_allowed"
         and not macro
-        and await _usage_quota_deps.users_own_key_serves(user_id, provider)
+        and await _own_key.users_own_key_serves(user_id, provider)
     ):
         return None
     return error
@@ -408,7 +408,6 @@ def _chat_connectors_enabled() -> bool:
 # Load configuration values from config
 import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
 import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
-import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
 import tldw_Server_API.app.core.AuthNZ.crypto_utils as _crypto_utils
 import tldw_Server_API.app.core.AuthNZ.rbac as _rbac
 import tldw_Server_API.app.core.Billing.enforcement as _enforcement
@@ -425,6 +424,7 @@ import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.LLM_Calls.routing as _routing
 import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
+import tldw_Server_API.app.core.Provider_Credentials.own_key as _own_key
 import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Chat import call_state as _call_state
 from tldw_Server_API.app.core.Chat import completion_settings as _completion_settings
