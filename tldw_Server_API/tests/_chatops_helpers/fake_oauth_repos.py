@@ -11,8 +11,11 @@ See ADR-054.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
+
 
 class FakeOAuthStateRepo:
     def __init__(self) -> None:
@@ -64,6 +67,13 @@ class FakeUserSecretRepo:
     def __init__(self) -> None:
         self.row: dict | None = None
 
+    @asynccontextmanager
+    async def installation_transaction(
+        self, registry: Any, *, user_id: int, provider: str
+    ) -> AsyncIterator[tuple[FakeUserSecretRepo, Any]]:
+        """Stand in for the transaction in mocked OAuth lifecycle tests."""
+        yield self, registry
+
     async def fetch_secret_for_user(self, user_id: int, provider: str, *, include_revoked: bool = False) -> dict | None:
         if not self.row:
             return None
@@ -103,7 +113,6 @@ class FakeUserSecretRepo:
     ) -> bool:
         self.row = None
         return True
-
 
 
 __all__ = ["FakeOAuthStateRepo", "FakeUserSecretRepo"]
