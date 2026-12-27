@@ -295,10 +295,10 @@ class PrivilegeTrendStore:
     @staticmethod
     def _org_bucket(scope: str, org_id: str | None) -> str:
         """Keep ambiguous legacy org/global history out of new baselines."""
-        if org_id is None:
+        raw = str(org_id).strip() if org_id is not None else ""
+        if not raw:
             return "__global_v2__" if scope == "org" else "__global__"
         # Preserve existing numeric/ordinary IDs, escaping reserved namespaces.
-        raw = str(org_id)
         return "__org__" + raw if raw.startswith("__") else raw
 
     @staticmethod

@@ -248,6 +248,7 @@ async def test_sqlite_trend_isolation(sqlite_pool):
     await _check_trend_isolation(sqlite_pool)
 
 
+@pytest.mark.postgres
 async def test_postgres_trend_isolation_and_scoped_query(isolated_test_environment, reports):
     pool = await get_db_pool()
     assert pool.pool is not None
