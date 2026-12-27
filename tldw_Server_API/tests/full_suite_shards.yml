@@ -890,6 +890,7 @@ shards:
       - tldw_Server_API/tests/MediaIngestion_NEW/unit/test_media_list_no_slash_redirect.py
       - tldw_Server_API/tests/MediaIngestion_NEW/unit/test_media_upload_failures.py
       - tldw_Server_API/tests/MediaIngestion_NEW/unit/test_original_file_replacement.py
+      - tldw_Server_API/tests/MediaIngestion_NEW/unit/test_radar_handoff.py
       - tldw_Server_API/tests/MediaIngestion_NEW/unit/test_research_discovery_handoff.py
       - tldw_Server_API/tests/MediaIngestion_NEW/unit/test_reused_transcript_llm_quota_refusal.py
       - tldw_Server_API/tests/MediaIngestion_NEW/unit/test_url_hint_for_display.py
@@ -1274,6 +1275,7 @@ shards:
       - tldw_Server_API/tests/Watchlists/test_perf_*.py
       - tldw_Server_API/tests/Watchlists/test_pipeline_*.py
       - tldw_Server_API/tests/Watchlists/test_preview_*.py
+      - tldw_Server_API/tests/Watchlists/test_radar_*.py
       - tldw_Server_API/tests/Watchlists/test_rate_*.py
       - tldw_Server_API/tests/Watchlists/test_rss_*.py
       - tldw_Server_API/tests/Watchlists/test_run_*.py
