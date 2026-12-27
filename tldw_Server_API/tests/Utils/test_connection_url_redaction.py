@@ -344,7 +344,7 @@ def test_workflows_scheduler_directory_error_hides_password(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("from_config_file", [True, False])
 def test_refused_start_hides_password_when_tracebacks_show_values(from_config_file, monkeypatch):
-    """The server's own log sink prints the value of each variable in a traceback."""
+    """Loguru sinks print the value of each variable in a traceback unless told not to."""
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("JWT_SECRET_KEY", "FAKEtwo" * 6)
     monkeypatch.setenv("DATABASE_URL", MANGLED_URLS[0])
