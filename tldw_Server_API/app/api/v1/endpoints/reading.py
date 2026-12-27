@@ -11,7 +11,6 @@ import zipfile
 from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import BinaryIO
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
@@ -1591,7 +1590,7 @@ async def export_reading_items(
             # Drop all rows and highlight groups before opening the next batch.
             yield from _batch_lines(item_ids[start : start + _EXPORT_BATCH_SIZE])
 
-    def _write_archive(output: BinaryIO) -> None:
+    def _write_archive(output: tempfile.SpooledTemporaryFile[bytes]) -> None:
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
             with archive.open("reading_export.jsonl", "w", force_zip64=True) as member:
                 for line in _iter_lines():
@@ -1784,7 +1783,7 @@ async def list_reading_digest_outputs(
         name = meta.get("schedule_name")
         count = meta.get("item_count")
         try:
-            item_count = int(count) if isinstance(count, (str, int, float)) else None
+            item_count = int(count) if type(count) in (str, int, float) else None
         except (ValueError, OverflowError):
             item_count = None
         page.append(

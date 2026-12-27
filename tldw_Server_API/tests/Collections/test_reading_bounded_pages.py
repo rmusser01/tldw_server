@@ -68,30 +68,34 @@ async def test_digest_page_only_decodes_and_builds_its_window(db, monkeypatch):
             for i in range(1, 10_001)
         ],
     )
-    calls = Mock(wraps=db.backend.execute)
-    loads = Mock(wraps=json.loads)
-    builds = Mock(wraps=reading.ReadingDigestOutput)
-    monkeypatch.setattr(db.backend, "execute", calls)
-    monkeypatch.setattr(reading, "json", SimpleNamespace(loads=loads))
-    monkeypatch.setattr(reading, "ReadingDigestOutput", builds)
+    execute = db.backend.execute
+    executed: list[tuple[str, int]] = []
+
+    def record_execute(query, *args, **kwargs):
+        result = execute(query, *args, **kwargs)
+        rows = getattr(result, "rows", None)
+        executed.append((str(query), len(rows) if rows is not None else 0))
+        return result
+
+    monkeypatch.setattr(db.backend, "execute", record_execute)
     for selected, remainder in [(schedule, 4), ("other", 5), ("17", 6), ("None", None), (None, None)]:
         expected = [i for i in range(10_000, 0, -1) if (i % 10 < 7 if remainder is None else i % 10 == remainder)]
         if selected == "None":
             # The original filter compared str(metadata.get("schedule_id")).
             expected = [i for i in expected if i % 10 in {0, 1, 2, 3}]
         for offset, limit in [(0, 1), (len(expected) - 3, 5), (len(expected), 1), (10**24, 1)]:
-            for spy in (calls, loads, builds):
-                spy.reset_mock()
+            executed.clear()
             page = await reading.list_reading_digest_outputs(selected, limit, offset, _OWNER, db)
             ids = expected[offset : offset + limit]
             assert page.total == page.pagination.total == len(expected)  # nosec B101
             assert [item.output_id for item in page.items] == ids  # nosec B101
             assert all(item.download_url == f"/api/v1/outputs/{item.output_id}/download" for item in page.items)  # nosec B101
             assert all(item.schedule_id == (None if selected == "None" else selected) for item in page.items)  # nosec B101
-            assert builds.call_count == len(ids) and loads.call_count <= len(ids)  # nosec B101
             # Older PostgreSQL sessions also prepare the local JSON parser once per request.
-            setup = sum("CREATE OR REPLACE FUNCTION pg_temp." in call.args[0] for call in calls.call_args_list)
-            assert setup <= 1 and calls.call_count - setup <= 2  # nosec B101
+            setup = sum("CREATE OR REPLACE FUNCTION pg_temp." in sql for sql, _ in executed)
+            data_rows = sum(count for sql, count in executed if "COUNT(*)" not in sql.upper() and "CREATE OR REPLACE FUNCTION pg_temp." not in sql)
+            assert data_rows == len(ids)  # nosec B101
+            assert setup <= 1 and len(executed) - setup <= 2  # nosec B101
 
 
 @pytest.mark.parametrize("schedule_id", [None, "weekly"])
@@ -256,9 +260,11 @@ async def test_zip_spool_closed_on_failed_send_or_serialization(db, monkeypatch)
     with pytest.raises(ClientDisconnect):
         await response({"type": "http", "asgi": {"spec_version": "2.4"}}, None, disconnect)
     assert len(files) == 1 and files[0].closed  # nosec B101
-    monkeypatch.setattr(
-        reading, "json", SimpleNamespace(loads=json.loads, dumps=Mock(side_effect=ValueError("encoding")))
-    )
+
+    def fail_hydrate(*_args, **_kwargs):
+        raise ValueError("encoding")
+
+    monkeypatch.setattr(db, "list_content_items", fail_hydrate)
     with pytest.raises(ValueError, match="encoding"):
         await _download(db, monkeypatch, format="zip")
     assert len(files) == 2 and files[1].closed  # nosec B101
