@@ -40,8 +40,8 @@ async def seed(conn, modern):
         " bytes_total INTEGER, latency_avg_ms REAL)",
         "INSERT INTO usage_daily VALUES ('2026-03-01',1,5,1,20,10), ('2026-03-01',2,1,0,10,5),"
         " ('2026-03-01',3,40,6,80,9)",
-        "CREATE TEMP TABLE api_keys (id INTEGER, name TEXT)",
-        "INSERT INTO api_keys VALUES (8,'key eight')",
+        "CREATE TEMP TABLE api_keys (id INTEGER, user_id INTEGER, name TEXT)",
+        "INSERT INTO api_keys VALUES (8, 1, 'key eight')",
         "CREATE TEMP TABLE llm_usage_log (id INTEGER, ts TIMESTAMP, user_id INTEGER, key_id INTEGER,"
         " provider TEXT, model TEXT, endpoint TEXT, operation TEXT, status INTEGER, latency_ms INTEGER,"
         " prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER, total_cost_usd REAL,"

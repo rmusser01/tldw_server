@@ -435,6 +435,8 @@ async def record_data_subject_request(
         sorted(set(principal.team_ids)),
         principal.active_org_id,
         principal.active_team_id,
+        bool(principal.impersonation),
+        principal.impersonated_by,
     )
     intake_scope = hashlib.sha256(json.dumps(scope).encode("utf-8")).hexdigest()
     try:
