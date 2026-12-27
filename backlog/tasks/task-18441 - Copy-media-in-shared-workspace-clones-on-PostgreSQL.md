@@ -16,16 +16,21 @@ Shared-workspace clones publish as succeeded/partial without documents when the 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each Media call of the clone job runs with the scope of the session's own user and is_admin false: source owner for source reads, recipient for target calls
-- [ ] #2 A PostgreSQL test runs the worker path under a NOSUPERUSER NOBYPASSRLS role with no surrounding scope, and fails without the fix
+- [x] #1 Each Media call of the clone job runs with the scope of the session's own user and is_admin false: source owner for source reads, recipient for target calls
+- [x] #2 A PostgreSQL test runs the worker path under a NOSUPERUSER NOBYPASSRLS role with no surrounding scope, and fails without the fix
 - [ ] #3 On a live server with a restricted role the recipient can read the copied documents, another user cannot, and permission removed mid-copy cleans up
-- [ ] #4 Other out-of-request callers of managed_media_db_for_owner are checked and any gap is listed as a follow-up
+- [x] #4 Other out-of-request callers of managed_media_db_for_owner are checked and any gap is listed as a follow-up
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The fix binds the existing content scope at the clone worker's existing Media session boundary; no new boundary, schema or policy.
+Fix: SharedWorkspaceCloneRuntime.open_media is the one place the clone job opens Media sessions; each of the seven clone calls runs in scoped_context(user_id=<session user>, is_admin=False). Anything else on the session is refused.
+Callers of managed_media_db_for_owner: no other out-of-request caller. study_pack_jobs_worker and the RAG resume path already set the owner's scope; Research quick-note sync opens the requesting user's own media.
+Follow-ups found by reading: (1) the recipient source list and source preview in sharing.py open the owner's Media session under the recipient's scope; (2) audio WebSocket transcript saving uses _resolve_media_db_for_user with no scope.
+Known limit, unchanged: a source document with team or org visibility is not visible in the owner-only scope, so its clone fails closed. No production caller that sets such visibility was found.
+CI: the two clone worker test files are not named in backend-required.yml; run them locally.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
