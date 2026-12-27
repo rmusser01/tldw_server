@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 from Helper_Scripts.ci.check_shard_coverage import is_covered
+from Helper_Scripts.ci.full_suite_shards import load_ci_workflow
 
 from tldw_Server_API.tests.CI.test_merge_queue_gate_workflows import _evaluate
 
@@ -15,6 +16,9 @@ BASH_REQUIRED = pytest.mark.skipif(shutil.which("bash") is None, reason="require
 
 
 def _workflow(name: str) -> dict:
+    """Parse a workflow; ci.yml comes with its shard selections from the data file merged in."""
+    if name == "ci":
+        return load_ci_workflow(Path("."))
     return yaml.safe_load(Path(f".github/workflows/{name}.yml").read_text())
 
 

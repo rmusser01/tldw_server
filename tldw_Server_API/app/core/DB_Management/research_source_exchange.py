@@ -6,13 +6,12 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.DB_Management import managed_media_originals as media_originals
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.Storage.storage_interface import StorageError
-from tldw_Server_API.app.core.Sync.v2 import media_originals
-from tldw_Server_API.app.core.Sync_Contracts.owned_workspaces import encoded, fingerprint
-from tldw_Server_API.app.core.Sync_Contracts.research_sources import (
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.Utils.sync_wire.owned_workspaces import encoded, fingerprint
+from tldw_Server_API.app.core.Utils.sync_wire.research_sources import (
     FEATURE,
     MAX_PAGE_BYTES,
     MAX_SOURCES,
@@ -26,7 +25,7 @@ if TYPE_CHECKING:
     from .media_db.runtime.session import MediaDbSession
 
 
-def _scope(db, conn, dataset, device, epoch, *, enroll=False):
+def _scope(db, conn, dataset, device, epoch, *, enroll=False) -> dict:
     scope, _ = parents._scope(db, conn, dataset, device, epoch, lock=True)
     args = (db.owner_user_id, dataset, device)
     if enroll:
@@ -73,8 +72,8 @@ def _target(media_conn, owner, *, native_id=None, portable=None):
         portable = str(mapped["uuid"])
     try:
         canonical_id(portable)
-        entry = media_originals._entry(media_conn, owner, portable)
-    except (ValueError, TypeError, OSError, StorageError) as exc:
+        entry = media_originals.entry(media_conn, owner, portable)
+    except (ValueError, TypeError, OSError) as exc:
         raise BookmarkConflict from exc
     if entry is None or entry[0]["record"]["state"] != "active":
         raise BookmarkConflict

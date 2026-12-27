@@ -134,6 +134,18 @@ def _get_kanban_db_for_user_id(user_id: int) -> KanbanDB:
     return KanbanDB(db_path=str(db_path), user_id=str(user_id))
 
 
+def _run_kanban_fts_maintenance(user_id: int, action: Literal["optimize", "rebuild"]) -> None:
+    """Open, maintain and close the user's Kanban database on one worker thread."""
+    db = _get_kanban_db_for_user_id(user_id)
+    try:
+        if action == "rebuild":
+            db.rebuild_fts()
+        else:
+            db.optimize_fts()
+    finally:
+        db.close()
+
+
 @router.post(
     "/kanban/fts/{action}",
     response_model=KanbanFtsMaintenanceResponse,
@@ -144,17 +156,9 @@ async def admin_kanban_fts_maintenance(
     user_id: int = Query(..., ge=1),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> KanbanFtsMaintenanceResponse:
-    db: KanbanDB | None = None
     try:
         await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
-        db = _get_kanban_db_for_user_id(user_id)
-        try:
-            if action == "rebuild":
-                db.rebuild_fts()
-            else:
-                db.optimize_fts()
-        finally:
-            db.close()
+        await asyncio.to_thread(_run_kanban_fts_maintenance, user_id, action)
     except InputError as exc:
         raise map_db_error_to_http(exc, default_detail="Kanban FTS maintenance failed") from exc
     except KanbanDBError as exc:
@@ -234,7 +238,10 @@ async def read_role_members(
     total, rows = await rbac_admin_repo.assigned_role_users(
         db, is_postgres=await _get_is_postgres_backend_fn()(), role_id=role_id, limit=limit, offset=offset
     )
-    return AssignedRoleUserPage(items=rows, total=total, limit=limit, offset=offset)
+    page: AssignedRoleUserPage = AssignedRoleUserPage.model_validate(
+        {"items": rows, "total": total, "limit": limit, "offset": offset}
+    )
+    return page
 
 
 @router.delete("/roles/{role_id}")
@@ -421,11 +428,10 @@ async def grant_tool_permissions_by_prefix(
     """Grant all existing tool permissions with names starting with the prefix."""
     try:
         is_pg = await _get_is_postgres_backend_fn()()
-        rows = await rbac_admin_repo.permissions_with_prefix(
-            db, is_postgres=is_pg, prefix=_normalize_tool_prefix(payload.prefix)
+        rows = await rbac_admin_repo.change_tool_permissions_by_prefix(
+            db, is_postgres=is_pg, role_id=role_id, prefix=_normalize_tool_prefix(payload.prefix),
+            revoke=False,
         )
-        for row in rows:
-            await rbac_admin_repo.grant_permission(db, is_postgres=is_pg, role_id=role_id, permission_id=int(row["id"]))
         return [ToolPermissionResponse(name=r["name"], description=r["description"], category=r["category"]) for r in rows]
     except _RBAC_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to grant tool permissions by prefix")
@@ -439,11 +445,10 @@ async def revoke_tool_permissions_by_prefix(
     """Revoke all tool permissions with names starting with the prefix from a role."""
     try:
         is_pg = await _get_is_postgres_backend_fn()()
-        rows = await rbac_admin_repo.permissions_with_prefix(
-            db, is_postgres=is_pg, prefix=_normalize_tool_prefix(payload.prefix)
+        rows = await rbac_admin_repo.change_tool_permissions_by_prefix(
+            db, is_postgres=is_pg, role_id=role_id, prefix=_normalize_tool_prefix(payload.prefix),
+            revoke=True,
         )
-        for row in rows:
-            await rbac_admin_repo.revoke_permission(db, is_postgres=is_pg, role_id=role_id, permission_id=int(row["id"]))
         names = [str(row["name"]) for row in rows]
         return {"revoked": names, "count": len(names)}
     except _RBAC_NONCRITICAL_EXCEPTIONS as e:

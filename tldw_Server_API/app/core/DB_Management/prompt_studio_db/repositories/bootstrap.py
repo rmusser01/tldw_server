@@ -110,8 +110,8 @@ def restore_snapshot(raw: str) -> dict:
 
 def _ablation_admission(snapshot: dict) -> tuple[str, str, dict]:
     """Prepare a versioned checkpoint and reserve terminal storage before any insert."""
-    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation import MAX_SNAPSHOT_BYTES
-    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_scores import ablation_report
+    from tldw_Server_API.app.core.DB_Management.prompt_studio_db.ablation_scores import ablation_report
+    from tldw_Server_API.app.core.DB_Management.prompt_studio_db.evaluation_evidence import MAX_SNAPSHOT_BYTES
 
     preview = snapshot["preview"]
     if preview["ready"] is not True:
@@ -227,7 +227,7 @@ class BootstrapRepository:
 
     def bounded_cases(self, ids: list[int]) -> list[dict]:
         """Bound memory before collecting an entire selection of large case documents."""
-        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation import MAX_SNAPSHOT_BYTES
+        from tldw_Server_API.app.core.DB_Management.prompt_studio_db.evaluation_evidence import MAX_SNAPSHOT_BYTES
 
         cases = []
         remaining = MAX_SNAPSHOT_BYTES
@@ -259,7 +259,7 @@ class BootstrapRepository:
         self, *, snapshot: dict, actor: str, key: str | None, digest: str, create_fields: dict, case_ids: list[int]
     ) -> dict:
         """Insert receipt, frozen sources, initial side allocation and dispatch intent together."""
-        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import held_out_report
+        from tldw_Server_API.app.core.DB_Management.prompt_studio_db.evaluation_evidence import held_out_report
 
         preview = snapshot["preview"]
         protocol = snapshot.get("protocol")
@@ -292,7 +292,8 @@ class BootstrapRepository:
         updates = {"test_case_ids": case_ids, "final_metrics": {"held_out": report}}
         if not preview["ready"]:
             updates.update(status="completed", optimized_prompt_id=snapshot["prompt"]["id"])
-        return self.db.update_optimization(record["id"], updates, set_completed_at=not preview["ready"])
+        updated: dict = self.db.update_optimization(record["id"], updates, set_completed_at=not preview["ready"])
+        return updated
 
     def acknowledge(self, optimization_id: int, job_id: str) -> None:
         """A distinct Jobs ID cannot overwrite the accepted dispatch receipt."""
@@ -366,7 +367,7 @@ class BootstrapRepository:
         return {**state, "status": row[1]}
 
     def _save(self, optimization_id: int, state: dict) -> None:
-        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import held_out_report
+        from tldw_Server_API.app.core.DB_Management.prompt_studio_db.evaluation_evidence import held_out_report
 
         if state.get("version") == 1:
             fields = ("version", "preview_digest", "attempt", "lease", "variant_ids", "provider_succeeded", "sides")
@@ -482,7 +483,7 @@ class BootstrapRepository:
             if state["candidate_id"] is None:
                 state.update(candidate_id=create()["id"], demonstrations=demonstrations)
                 self._save(optimization_id, state)
-            return state["candidate_id"]
+            return int(state["candidate_id"])
 
     def finish_without_candidate(
         self, optimization_id: int, *, attempt: int, lease: str, validate_lease: Callable[[], bool]
@@ -517,9 +518,9 @@ class BootstrapRepository:
             if side not in pair or outcome.get("outcome") not in ("failed", "graded"):
                 raise ValueError("Invalid held-out side checkpoint")
             if pair[side]["outcome"] != "not_run":
-                return pair[side] == outcome
+                return bool(pair[side] == outcome)
             if state.get("version") == 1:
-                from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_evidence import verify_cell
+                from tldw_Server_API.app.core.DB_Management.prompt_studio_db.ablation_evidence import verify_cell
 
                 seen = {
                     cell["run_id"] for row in state["sides"].values() for cell in row.values() if cell.get("run_id")

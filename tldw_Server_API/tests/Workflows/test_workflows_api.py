@@ -244,7 +244,7 @@ def test_workflow_write_endpoints_normalize_empty_tenant_to_default(
 
     app.dependency_overrides[get_request_user] = override_user
     app.dependency_overrides[wf_mod._get_db] = lambda: db
-    monkeypatch.setattr(wf_mod.WorkflowEngine, "submit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Workflows.WorkflowEngine.submit", lambda *_args, **_kwargs: None)
 
     definition = {
         "name": f"default-tenant-{tenant_id!r}",

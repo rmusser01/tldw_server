@@ -756,6 +756,8 @@ async def test_simple_endpoint_compat_strategy_uses_real_provider_boundaries(
     _label, db = prompt_studio_dual_backend_db
     _project, prompt, case = _seed_prompt_and_case(db)
     case_ids = [case["id"]]
+    if strategy == "iterative":
+        monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
     if strategy == "bootstrap":
         # Three distinct model-visible inputs make a runnable bootstrap launch.
         db.update_test_case(case["id"], {"expected_outputs": {"response": "not hello"}})
@@ -781,6 +783,8 @@ async def test_simple_endpoint_compat_strategy_uses_real_provider_boundaries(
                 if self.boundary == "executor"
                 else "not hello"
             )
+            if strategy == "iterative" and "Always answer with hello." in (request.get("system_message") or ""):
+                content = "hello"
             return {
                 "choices": [{"message": {"content": content}}],
                 "usage": {"total_tokens": 2},
@@ -864,6 +868,12 @@ async def test_simple_endpoint_compat_strategy_uses_real_provider_boundaries(
     assert row.get("status") == "completed"
     assert result.get("status") == "completed"
     assert int(result.get("iterations_completed") or 0) >= 1
+    if strategy == "iterative":
+        assert row["optimized_prompt_id"] != prompt["id"]
+        assert result["initial_score"] == row["initial_metrics"]["score"] == 0.5
+        assert result["final_score"] == row["final_metrics"]["score"] == 1.0
+        assert result["total_tokens"] == row["total_tokens"] == 2 * len(adapter_requests)
+        assert result["total_cost"] is row["total_cost"] is None
     expected_boundaries = (
         {"runner"}
         if strategy == "bootstrap"
@@ -1046,10 +1056,62 @@ async def test_worker_path_respects_cancelled_optimization_for_queued_and_runnin
 
 
 @pytest.mark.asyncio
+async def test_jobs_failure_write_losing_to_prompt_cancellation_cancels_exact_job(
+    prompt_studio_dual_backend_db, monkeypatch, optimization_runtime_boundary
+):
+    _, db = prompt_studio_dual_backend_db
+    project, prompt, case = _seed_prompt_and_case(db)
+
+    async def allow_access(*args, **kwargs):
+        return None
+
+    async def failed_provider(*args, **kwargs):
+        raise ValueError("test provider failed")
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access", allow_access
+    )
+    monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db))
+    monkeypatch.setattr(TestRunner, "run_single_test", failed_provider)
+    opt_id, job_id, _ = await _create_optimization_via_endpoint(
+        db,
+        {
+            "project_id": project["id"],
+            "initial_prompt_id": prompt["id"],
+            "optimization_config": {"optimizer_type": "mipro", "max_iterations": 1, "target_metric": "accuracy"},
+            "test_case_ids": [case["id"]],
+            "name": "Cancel before failure",
+        },
+    )
+    manager = jobs_worker._jobs_manager()
+    queued = _get_job_by_id(job_id)
+    acquired = manager.acquire_next_job(
+        domain="prompt_studio", queue=queued["queue"], lease_seconds=60, worker_id="last-write-cancel"
+    )
+    assert acquired["uuid"] == queued["uuid"]
+    update = db.update_optimization
+
+    def race(optimization_id, updates, **kwargs):
+        if updates.get("status") == "failed":
+            db.set_optimization_status(opt_id, "cancelled", mark_completed=True)
+        return update(optimization_id, updates, **kwargs)
+
+    monkeypatch.setattr(db, "update_optimization", race)
+    with pytest.raises(jobs_worker.PromptStudioJobError) as exc_info:
+        await jobs_worker._handle_job(acquired, job_manager=manager)
+
+    assert db.get_optimization(opt_id)["status"] == "cancelled"
+    assert exc_info.value.failure_code == "job_cancelled"
+    assert manager.get_job(acquired["id"])["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", ["mcts", "mipro"])
 async def test_generic_jobs_cancellation_stops_running_optimization_at_adapter_boundary(
     prompt_studio_dual_backend_db,
     monkeypatch,
     optimization_runtime_boundary,
+    strategy,
 ):
     monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
 
@@ -1093,7 +1155,7 @@ async def test_generic_jobs_cancellation_stops_running_optimization_at_adapter_b
             "project_id": project["id"],
             "initial_prompt_id": prompt["id"],
             "optimization_config": {
-                "optimizer_type": "mcts",
+                "optimizer_type": strategy,
                 "max_iterations": 10,
                 "target_metric": "accuracy",
                 "strategy_params": {
@@ -1146,6 +1208,8 @@ async def test_generic_jobs_cancellation_stops_running_optimization_at_adapter_b
     assert exc_info.value.retryable is False
     terminal_job = jobs_manager.get_job(int(acquired_job["id"])) or {}
     assert str(terminal_job.get("status")).lower() == "cancelled"
+    if strategy == "mipro":
+        assert "score" in (optimization.get("final_metrics") or {})
     assert len(adapter_requests) == 1
     assert adapter_requests[0]["api_key"] == "optimization-runtime-key"
     runtime = optimization_runtime_boundary["instances"][0]

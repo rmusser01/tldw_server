@@ -328,7 +328,7 @@ class CalendarService:
             and (
                 not (item.provider_owned or item.source_owner == CALENDAR_SOURCE_OWNER_PROVIDER)
                 or actor_user_id == context.calendar.owner_user_id
-                or owners.get(item.external_binding_id) == actor_user_id
+                or (item.external_binding_id is not None and owners.get(item.external_binding_id) == actor_user_id)
             )
         ]
 

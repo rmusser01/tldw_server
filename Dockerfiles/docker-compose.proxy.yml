@@ -5,7 +5,7 @@
 services:
   app:
     # Remove any host port bindings and just expose 8000 for internal networking
-    ports: []
+    ports: !reset []
     expose:
       - "8000"
     environment:
@@ -20,7 +20,7 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ./Samples/Caddy/Caddyfile.compose:/etc/caddy/Caddyfile:ro
+      - ../Helper_Scripts/Samples/Caddy/Caddyfile.compose:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
 

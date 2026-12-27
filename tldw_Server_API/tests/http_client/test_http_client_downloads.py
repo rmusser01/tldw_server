@@ -1,6 +1,7 @@
-import pytest
+import hashlib
 from pathlib import Path
 
+import pytest
 
 pytestmark = pytest.mark.unit
 
@@ -63,17 +64,23 @@ def test_download_resume_true_206(tmp_path: Path):
     from tldw_Server_API.app.core.http_client import download, create_client
 
     # First attempt: create a partial file, then resume with 206
-    start = (tmp_path / "f.bin.part").write_bytes(b"hello ")
+    (tmp_path / "f.bin.part").write_bytes(b"hello ")
 
     def handler(request: httpx.Request) -> httpx.Response:
         # Expect Range header and return remainder only
         assert request.headers.get("Range") == "bytes=6-"
-        return httpx.Response(206, request=request, content=b"world")
+        return httpx.Response(206, request=request, content=b"world", headers={"Content-Range": "bytes 6-10/11"})
 
     transport = httpx.MockTransport(handler)
     client = create_client(transport=transport)
     try:
-        out = download(url="http://93.184.216.34/file", dest=tmp_path / "f.bin", client=client, resume=True)
+        out = download(
+            url="http://93.184.216.34/file",
+            dest=tmp_path / "f.bin",
+            client=client,
+            resume=True,
+            checksum=hashlib.sha256(b"hello world").hexdigest(),
+        )
         assert out.read_bytes() == b"hello world"
     finally:
         client.close()
@@ -96,7 +103,13 @@ def test_download_resume_range_ignored_returns_200(tmp_path: Path):
     transport = httpx.MockTransport(handler)
     client = create_client(transport=transport)
     try:
-        out = download(url="http://93.184.216.34/file", dest=tmp_path / "f.bin", client=client, resume=True)
+        out = download(
+            url="http://93.184.216.34/file",
+            dest=tmp_path / "f.bin",
+            client=client,
+            resume=True,
+            checksum=hashlib.sha256(b"hello world").hexdigest(),
+        )
         # Server ignored Range; client should overwrite and produce full content
         assert out.read_bytes() == b"hello world"
         # Ensure Range header was sent

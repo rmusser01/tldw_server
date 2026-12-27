@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 import soundfile as sf
 from fastapi import HTTPException
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Audio import tokenizer_service
 
@@ -259,3 +261,26 @@ async def test_inference_capacity_remains_bounded_through_cancellation():
     assert first.cancelled()
     assert [job.result() for job in queued] == [42, 42, 42]
     assert await submit(lambda _request_id: 1) == 1
+
+
+@given(st.lists(st.integers(min_value=-(2**31), max_value=2**31 - 1), max_size=64))
+def test_int32_tokens_round_trip_through_either_representation(tokens):
+    for representation in ("list", "base64"):
+        encoded = tokenizer_service._serialize_tokens(tokens, representation)
+        decoded = tokenizer_service._coerce_tokens_payload(
+            encoded, max_tokens=len(tokens), max_payload_mb=1, request_id="round-trip",
+        )
+        assert decoded == tokens
+
+
+@pytest.mark.parametrize("binary", [True, False])
+def test_byte_limit_still_applies_with_token_limit_disabled(binary):
+    count = 1024 * 1024 // 4 + 1
+    # List conversion would fail on the first item if the byte check ran too late.
+    payload = tokenizer_service._serialize_tokens([1] * count, "base64") if binary else [None] * count
+    with pytest.raises(HTTPException) as rejection:
+        tokenizer_service._coerce_tokens_payload(
+            payload, max_tokens=0, max_payload_mb=1, request_id="byte-limit",
+        )
+    assert rejection.value.status_code == 413
+    assert rejection.value.detail["request_id"] == "byte-limit"
