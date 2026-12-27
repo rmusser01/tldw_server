@@ -167,7 +167,6 @@ async def test_arxiv_search_endpoint_sanitizes_unexpected_error_log(
         await research.arxiv_search_endpoint(
             search_params=ArxivSearchRequestForm(query="rag", page=1, results_per_page=10),
             Token=None,
-            db=object(),
         )
 
     assert exc_info.value.status_code == 500
@@ -234,7 +233,6 @@ async def test_websearch_endpoint_sanitizes_unexpected_error_log(
                 payload=WebSearchRequest(query="rag", engine="google"),
                 request=None,
                 current_user=object(),
-                db=object(),
             )
     finally:
         research.shutdown_websearch_executor(wait=True, cancel_futures=True)

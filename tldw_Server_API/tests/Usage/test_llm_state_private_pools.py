@@ -58,6 +58,6 @@ async def test_the_web_search_pool_sees_the_submitters_user(monkeypatch: pytest.
     monkeypatch.setattr(research, "generate_and_search", _probe)
     payload = WebSearchRequest(query="q", aggregate=False)
     with llm_call_context(user_id=7):
-        result = await research.websearch_endpoint(payload, request=None, current_user=None, db=None)
+        result = await research.websearch_endpoint(payload, request=None, current_user=None)
     assert seen == [7]
     assert result == phase1
