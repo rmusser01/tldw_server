@@ -659,7 +659,8 @@ async def _store_dimension(adapter: VectorStoreAdapter, store_id: str) -> int | 
         raise _StoreDimensionError(409, detail="Invalid vector store dimensions")
     if declared is not None and observed is not None and declared != observed:
         raise _StoreDimensionError(409, detail="Stored vectors disagree with the declared dimension")
-    return declared or observed
+    resolved = declared or observed
+    return int(resolved) if resolved is not None else None
 
 
 class _UpsertResult(TypedDict):
