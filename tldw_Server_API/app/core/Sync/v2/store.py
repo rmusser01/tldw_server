@@ -1821,11 +1821,14 @@ class SyncV2Store:
         *,
         since_cursor: int = 0,
         limit: int = 1000,
+        domains: Sequence[SyncDomain] | None = None,
     ) -> list[SyncEnvelope]:
         return self.db.list_accepted_envelopes_for_replay(
             dataset_id,
             since_cursor=since_cursor,
             limit=limit,
+            domains=domains,
+            connection=self._connection,
         )
 
     def update_device_cursor(self, cursor: SyncDeviceCursor) -> SyncDeviceCursor:
@@ -2320,8 +2323,13 @@ class SyncV2Store:
     ) -> SyncBlobUploadSession:
         return self.db.cancel_blob_upload_session(upload_id, dataset_id=dataset_id)
 
-    def record_blob_chunk(self, chunk: SyncBlobChunkCreate) -> SyncBlobChunk:
-        return self.db.record_blob_chunk(chunk)
+    def record_blob_chunk(
+        self,
+        chunk: SyncBlobChunkCreate,
+        *,
+        publish: Callable[[bool], None] | None = None,
+    ) -> SyncBlobChunk:
+        return self.db.record_blob_chunk(chunk, publish=publish)
 
     def get_blob_chunk(
         self,
@@ -2364,7 +2372,8 @@ class SyncV2Store:
         )
 
     def product_blob_binding(self, **binding) -> SyncBlobObject | None:
-        return self.db.product_blob_binding(**binding, connection=self._connection)
+        blob: SyncBlobObject | None = self.db.product_blob_binding(**binding, connection=self._connection)
+        return blob
 
     def get_blob_object(
         self,

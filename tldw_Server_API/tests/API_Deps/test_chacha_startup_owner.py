@@ -213,15 +213,15 @@ async def test_concurrent_rest_waiter_receives_owner_bound_tenant_handle(
     tasks = [first]
     try:
         assert await asyncio.to_thread(created.wait, 30)
-        event = get_chacha_runtime()._init_events[str(deps.DatabasePaths.get_user_base_directory(42))]
-        original_wait = event.wait
+        outcome = get_chacha_runtime()._initializations[str(deps.DatabasePaths.get_user_base_directory(42))]
+        original_add_callback = outcome.add_done_callback
 
-        def observed_wait(timeout: float | None = None) -> bool:
-            """Confirm REST is waiting on the existing initialization event."""
+        def observe_subscription(callback):
+            """Confirm REST has subscribed to the existing initialization outcome."""
+            original_add_callback(callback)
             waiting.set()
-            return original_wait(timeout)
 
-        monkeypatch.setattr(event, "wait", observed_wait)
+        monkeypatch.setattr(outcome, "add_done_callback", observe_subscription)
         rest = asyncio.create_task(deps.get_chacha_db_for_user(SimpleNamespace(id=42)))
         tasks.append(rest)
         assert await asyncio.to_thread(waiting.wait, 10)

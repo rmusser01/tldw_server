@@ -4,6 +4,7 @@ import types
 import pytest
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 
@@ -106,16 +107,51 @@ def testing_env(monkeypatch, tmp_path):
     app.dependency_overrides.clear()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", [True, False])
+async def test_adapter_uses_request_user_and_dimension(monkeypatch, configured):
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores import factory
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
+
+    base = VectorStoreConfig(
+        store_type=VectorStoreType.PGVECTOR,
+        connection_params={"database": "test"},
+        embedding_dim=384,
+        distance_metric="euclidean",
+        collection_prefix="team",
+    )
+    resolve = Mock(return_value=types.SimpleNamespace(config=base) if configured else None)
+    create = Mock()
+    monkeypatch.setattr(factory, "create_from_settings_for_user", resolve)
+    monkeypatch.setattr(factory.VectorStoreFactory, "create_adapter", create)
+
+    adapter = await vector_store_deps.get_adapter_for_user(types.SimpleNamespace(id=42), 768)
+
+    resolve.assert_called_once_with(vector_store_deps.settings, "42")
+    expected = VectorStoreConfig(
+        store_type=VectorStoreType.PGVECTOR if configured else VectorStoreType.CHROMADB,
+        connection_params={"database": "test"} if configured else {"use_default": True},
+        embedding_dim=768,
+        distance_metric="euclidean" if configured else "cosine",
+        collection_prefix="team" if configured else "user",
+        user_id="42",
+    )
+    create.assert_called_once_with(expected, initialize=False)
+    assert adapter is create.return_value
+    assert base.embedding_dim == 384
+
+
 @pytest.fixture()
 def client(monkeypatch):
     fake = FakeAdapter()
 
     # override adapter factory
-    import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
     async def fake_adapter_for_user(user, embedding_dim):
         fake.config.embedding_dim = embedding_dim
         return fake
-    monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_adapter_for_user)
 
     # override user dep
     async def override_user():

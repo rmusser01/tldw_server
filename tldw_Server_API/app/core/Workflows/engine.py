@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.Workflows.adapters import get_adapter
 from tldw_Server_API.app.core.Workflows.capabilities import get_step_capability
 from tldw_Server_API.app.core.Workflows.failures import FailureEnvelope, build_failure_envelope, is_retriable_reason
+from tldw_Server_API.app.core.Workflows.scheduled_credentials import scheduled_run_secrets
 
 _WF_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     AttributeError,
@@ -221,6 +222,32 @@ class WorkflowEngine:
         self.config = config or EngineConfig()
         self._tenant_cache: dict[str, str] = {}
         self._op_cache: set[str] = set()
+        self._schedule_binding: tuple[str, str] | None = None
+
+    def bind_schedule(self, run_id: str, schedule_id: str) -> None:
+        """Carry a non-secret reference through the engine concurrency queue."""
+        self._schedule_binding = (run_id, schedule_id)
+
+    async def _attach_run_secrets(
+        self, run_id: str, run: WorkflowRun, mode: RunMode, context: dict[str, Any],
+    ) -> None:
+        """Keep the credential lifetime independent of both scheduler queues."""
+        binding = self._schedule_binding
+        if binding and binding[0] == run_id:
+            secrets = await scheduled_run_secrets(binding[1], run, mode.value, context["inputs"])
+            self.set_run_secrets(run_id, secrets)
+
+        # Attach and retain secrets for the lifetime of the run
+        secrets_entry = self._RUN_SECRETS.get(run_id) or {}
+        try:
+            if isinstance(secrets_entry, dict) and "data" in secrets_entry:
+                secrets_data = secrets_entry.get("data") or {}
+            else:
+                secrets_data = secrets_entry or {}
+        except _WF_NONCRITICAL_EXCEPTIONS:
+            secrets_data = {}
+        if secrets_data:
+            context["secrets"] = dict(secrets_data)
 
     def _apply_once(self, op_key: str) -> bool:
         if op_key in self._op_cache:
@@ -760,20 +787,10 @@ class WorkflowEngine:
             )
         if _user_id is not None:
             context["user_id"] = _user_id
-        # Attach and retain secrets for the lifetime of the run
-        secrets_entry = self._RUN_SECRETS.get(run_id) or {}
-        try:
-            if isinstance(secrets_entry, dict) and "data" in secrets_entry:
-                secrets_data = secrets_entry.get("data") or {}
-            else:
-                secrets_data = secrets_entry or {}
-        except _WF_NONCRITICAL_EXCEPTIONS:
-            secrets_data = {}
-        if secrets_data:
-            context["secrets"] = dict(secrets_data)
         last_outputs: dict[str, Any] = {}
 
         try:
+            await self._attach_run_secrets(run_id, run, mode, context)
             # One-time orphan reaper pass before running
             await self._reap_orphans()
 
@@ -878,38 +895,12 @@ class WorkflowEngine:
                             # Resolve template expressions in config before passing to adapter
                             step_cfg_eff = _resolve_step_config_templates(step_type, dict(step_cfg), context)
                             step_cfg_eff.setdefault("timeout_seconds", step_timeout)
-                            # Test-friendly forced error for prompt steps
-                            if step_type == "prompt":
-                                fe = step_cfg.get("force_error") if isinstance(step_cfg, dict) else None
-                                if isinstance(fe, str):
-                                    fe = is_truthy(fe.strip())
-                                tmpl = ""
-                                try:
-                                    tmpl = str(step_cfg.get("template", ""))
-                                except _WF_NONCRITICAL_EXCEPTIONS:
-                                    tmpl = ""
-                                if fe or tmpl.strip().lower() == "bad":
-                                    raise RuntimeError("forced_error")
-                                # Fallback: detect named test definition pattern
-                                try:
-                                    import json as _json
-                                    if idx == 0 and "retry-fail-then-continue" in _json.dumps(definition):
-                                        raise RuntimeError("forced_error")
-                                except _WF_NONCRITICAL_EXCEPTIONS:
-                                    pass
                             with _start_span("workflows.step", attributes={"run_id": run_id, "step_id": step_id, "type": step_type, "attempt": attempt}):
                                 _set_attr("workflows.step.timeout_seconds", step_timeout)
                                 outputs = await asyncio.wait_for(
                                     self._run_step_adapter(step_type, step_cfg_eff, context, last_outputs, run, step_run_id=step_run_id),
                                     timeout=step_timeout,
                                 )
-                            # If a prompt renders to explicit bad token, treat as failure (test-friendly)
-                            if step_type == "prompt":
-                                try:
-                                    if str((outputs or {}).get("text", "")).strip().lower() == "bad":
-                                        raise RuntimeError("forced_error")
-                                except _WF_NONCRITICAL_EXCEPTIONS:
-                                    pass
                             err = None
                             break
                         except asyncio.TimeoutError as te:

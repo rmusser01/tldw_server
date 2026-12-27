@@ -2104,6 +2104,15 @@ def test_literal_import_overwrite_replays_raw_request_before_mutable_lookup(
     assert strategy_drift.status_code == 409, strategy_drift.text
 
 
+def _forbid_replay_reconciliation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail if replay attempts to repeat the original write's task reconciliation."""
+    monkeypatch.setattr(
+        notes_endpoint,
+        "_reconcile_note_tasks_after_save",
+        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
+    )
+
+
 def test_literal_import_create_durable_replay_skips_stale_reconciliation(
     monkeypatch: pytest.MonkeyPatch,
     client: TestClient,
@@ -2135,11 +2144,7 @@ def test_literal_import_create_durable_replay_skips_stale_reconciliation(
     )
     assert deleted.status_code == 204, deleted.text
 
-    monkeypatch.setattr(
-        notes_endpoint,
-        "_reconcile_note_tasks_after_save",
-        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
-    )
+    _forbid_replay_reconciliation(monkeypatch)
     replay = client.post("/api/v1/notes/import", headers=headers, json=body)
 
     assert replay.status_code == 200, replay.text
@@ -2283,11 +2288,7 @@ def test_inline_durable_create_replays_after_later_note_deletion(
     assert deleted.status_code == 204, deleted.text
     assert chacha_db.get_note_by_id(note_id) is None
 
-    monkeypatch.setattr(
-        notes_endpoint,
-        "_reconcile_note_tasks_after_save",
-        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
-    )
+    _forbid_replay_reconciliation(monkeypatch)
     replay = client.post("/api/v1/notes/", headers=headers, json=payload)
 
     assert replay.status_code == 201, replay.text
@@ -2325,11 +2326,7 @@ def test_inline_durable_update_replays_after_later_note_deletion(
     assert deleted.status_code == 204, deleted.text
     assert chacha_db.get_note_by_id(note_id) is None
 
-    monkeypatch.setattr(
-        notes_endpoint,
-        "_reconcile_note_tasks_after_save",
-        lambda **_kwargs: pytest.fail("durable replay must not reconcile"),
-    )
+    _forbid_replay_reconciliation(monkeypatch)
     replay = client.put(f"/api/v1/notes/{note_id}", headers=headers, json=payload)
 
     assert replay.status_code == 200, replay.text

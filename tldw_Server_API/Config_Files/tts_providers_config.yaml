@@ -349,6 +349,7 @@ providers:
         supertonic_m1: "M1.json"
         supertonic_f1: "F1.json"
       default_total_step: 5
+      max_total_step: 20  # Integer step limit (1-20), at least default_total_step
       default_speed: 1.05
       n_test: 1
 
@@ -365,6 +366,7 @@ providers:
         supertonic2_m1: "M1.json"
         supertonic2_f1: "F1.json"
       default_total_step: 5
+      max_total_step: 20  # Integer step limit (1-20), at least default_total_step
       default_speed: 1.05
       n_test: 1
 

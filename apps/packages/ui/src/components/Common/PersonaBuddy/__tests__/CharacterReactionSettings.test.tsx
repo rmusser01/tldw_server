@@ -87,19 +87,19 @@ afterEach(() => {
   useStoreMessageOption.setState(before)
 })
 async function open() {
-  const panel = screen.getByText("Buddy reactions").closest("details")!
+  const panel = screen.getByText("Avatar reactions").closest("details")!
   panel.open = true
   fireEvent(panel, new Event("toggle"))
   await screen.findByRole("option", { name: "Owl" })
-  fireEvent.change(screen.getByLabelText("Persona artwork"), {
+  fireEvent.change(screen.getByLabelText("Character artwork"), {
     target: { value: "p" }
   })
-  fireEvent.click(screen.getByRole("button", { name: "Link Persona" }))
+  fireEvent.click(screen.getByRole("button", { name: "Link artwork" }))
 }
 it("separates a verified link from sharing and revokes the explicit choice on model change", async () => {
   const page = render(view)
   await open()
-  await screen.findByRole("button", { name: "Unlink Persona" })
+  await screen.findByRole("button", { name: "Unlink artwork" })
   expect(data.getPersonaProfile).toHaveBeenCalledWith(
     "p",
     expect.objectContaining({ requestScope: data.owner.request_scope })
@@ -117,8 +117,8 @@ it("separates a verified link from sharing and revokes the explicit choice on mo
     useStoreMessageOption.setState({ selectedModel: "tldw:openai:gpt-4o" })
   )
   expect(shared()).toBe(false)
-  fireEvent.click(screen.getByRole("button", { name: "Unlink Persona" }))
-  expect(screen.getByRole("button", { name: "Link Persona" })).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Unlink artwork" }))
+  expect(screen.getByRole("button", { name: "Link artwork" })).toBeTruthy()
   page.unmount()
 })
 it("ignores late verification for another open view", async () => {
@@ -134,14 +134,14 @@ it("ignores late verification for another open view", async () => {
   await act(async () => {
     resolve(chat)
   })
-  expect(screen.queryByRole("button", { name: "Unlink Persona" })).toBeNull()
+  expect(screen.queryByRole("button", { name: "Unlink artwork" })).toBeNull()
   expect(shared()).toBe(false)
 })
 it("an independent Buddy takes priority and closing a view revokes consent", async () => {
   data.attached = true
   const page = render(view)
-  fireEvent.click(screen.getByText("Buddy reactions"))
-  expect(screen.queryByLabelText("Persona artwork")).toBeNull()
+  fireEvent.click(screen.getByText("Avatar reactions"))
+  expect(screen.queryByLabelText("Character artwork")).toBeNull()
   fireEvent.click(screen.getByRole("checkbox"))
   await screen.findByText(/Native streaming active/)
   expect(shared()).toBe(true)
@@ -164,7 +164,7 @@ it("links the exact saved fork without switching its snapshot to live native Cha
     <CharacterReactionSettings conversationId="c" characterId="snapshot:c" />
   )
   await open()
-  await screen.findByRole("button", { name: "Unlink Persona" })
+  await screen.findByRole("button", { name: "Unlink artwork" })
   expect(screen.queryByRole("checkbox")).toBeNull()
 })
 
@@ -172,6 +172,6 @@ it("withholds consent for an ambiguous unqualified model", () => {
   data.attached = true
   useStoreMessageOption.setState({ selectedModel: "tldw:gpt-4o-mini" })
   render(view)
-  fireEvent.click(screen.getByText("Buddy reactions"))
+  fireEvent.click(screen.getByText("Avatar reactions"))
   expect(screen.queryByRole("checkbox")).toBeNull()
 })

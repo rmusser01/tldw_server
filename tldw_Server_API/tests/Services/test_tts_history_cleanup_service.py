@@ -1,3 +1,5 @@
+import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -431,3 +433,231 @@ async def test_cleanup_loop_failure_log_is_sanitized(
             {"labels": {"component": "tts_history_cleanup", "event": "cleanup_failed"}},
         )
     ]
+
+
+def _skip_cleanup_delays(monkeypatch: pytest.MonkeyPatch, stop: asyncio.Event) -> None:
+    """Run one scheduled sweep without sleeping for an hour."""
+
+    async def skip_wait(coro, timeout: float) -> None:
+        coro.close()
+        if timeout == 60:
+            raise TimeoutError
+        stop.set()
+
+    monkeypatch.setattr(cleanup, "_resolve_cleanup_settings", lambda: (1, 14, 55))
+    monkeypatch.setattr(cleanup.asyncio, "wait_for", skip_wait)
+    monkeypatch.setattr(cleanup.DatabasePaths, "get_single_user_id", lambda: "1")
+    monkeypatch.setattr(cleanup.DatabasePaths, "get_media_db_path", lambda uid: uid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("backend", "failure"),
+    [("sqlite", "open"), ("sqlite", "purge"), ("sqlite", "close"), ("postgresql", "purge")],
+)
+async def test_sweep_keeps_loop_responsive_and_isolates_user_failures(
+    monkeypatch: pytest.MonkeyPatch, backend: str, failure: str
+) -> None:
+    """Each handle stays on one worker through enumeration, purge and close."""
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    stop = asyncio.Event()
+    _skip_cleanup_delays(monkeypatch, stop)
+    loop = asyncio.get_running_loop()
+    workers: set[int] = set()
+    opened: list[str] = []
+    closed: list[str] = []
+    purged: list[tuple[str, int, int]] = []
+    heartbeats: list[bool] = []
+    failures: list[str] = []
+
+    def users() -> list[str]:
+        workers.add(threading.get_ident())
+        return ["11", "22", "33"]
+
+    def open_db(path: str) -> SimpleNamespace:
+        workers.add(threading.get_ident())
+        if path == "22" and failure == "open":
+            raise DatabaseError("open failed")
+        opened.append(path)
+
+        def purge(*, user_id: str, retention_days: int, max_rows: int) -> int:
+            workers.add(threading.get_ident())
+            purged.append((user_id, retention_days, max_rows))
+            heartbeat = threading.Event()
+            loop.call_soon_threadsafe(heartbeat.set)
+            heartbeats.append(heartbeat.wait(timeout=1))
+            if user_id == "22" and failure == "purge":
+                raise DatabaseError("one inaccessible user")
+            return 2
+
+        def close() -> None:
+            workers.add(threading.get_ident())
+            closed.append(path)
+            if path == "22" and failure == "close":
+                raise DatabaseError("close failed")
+
+        return SimpleNamespace(
+            backend_type=SimpleNamespace(name=backend),
+            list_tts_history_user_ids=users,
+            purge_tts_history_for_user=purge,
+            close_connection=close,
+        )
+
+    monkeypatch.setattr(cleanup, "_create_cleanup_db", open_db)
+    monkeypatch.setattr(cleanup, "_enumerate_user_ids_from_fs", users)
+    monkeypatch.setattr(
+        cleanup,
+        "get_metrics_registry",
+        lambda: SimpleNamespace(increment=lambda name, labels: failures.append(labels["event"])),
+    )
+    await cleanup.run_tts_history_cleanup_loop(stop)
+
+    expected_users = ["11", "33"] if failure == "open" else ["11", "22", "33"]
+    assert heartbeats == [True] * len(expected_users)
+    assert threading.get_ident() not in workers
+    assert len(workers) == 1
+    assert purged == [(uid, 14, 55) for uid in expected_users]
+    assert opened == (["1"] if backend == "postgresql" else ["1", *expected_users])
+    assert closed == opened
+    assert failures == ["user_cleanup_failed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True], ids=["stop-event", "task-cancel"])
+@pytest.mark.parametrize("backend", ["sqlite", "postgresql"])
+async def test_shutdown_stops_before_next_user_and_excludes_overlapping_sweeps(
+    monkeypatch: pytest.MonkeyPatch, backend: str, cancel: bool
+) -> None:
+    """Cancellation leaves an in-flight purge and its handle owned by the same worker."""
+    stop = asyncio.Event()
+    _skip_cleanup_delays(monkeypatch, stop)
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    closed = asyncio.Event()
+    purged: list[str] = []
+    opened: list[str] = []
+
+    def purge(*, user_id: str, **_kwargs: int) -> int:
+        purged.append(user_id)
+        loop.call_soon_threadsafe(entered.set)
+        release.wait(timeout=5)
+        return 1
+
+    def open_db(path: str) -> SimpleNamespace:
+        opened.append(path)
+
+        def close() -> None:
+            if backend == "postgresql" or path != "1":
+                loop.call_soon_threadsafe(closed.set)
+
+        return SimpleNamespace(
+            backend_type=SimpleNamespace(name=backend),
+            list_tts_history_user_ids=lambda: ["11", "22"],
+            purge_tts_history_for_user=purge,
+            close_connection=close,
+        )
+
+    monkeypatch.setattr(cleanup, "_create_cleanup_db", open_db)
+    monkeypatch.setattr(cleanup, "_enumerate_user_ids_from_fs", lambda: ["11", "22"])
+    task = asyncio.create_task(cleanup.run_tts_history_cleanup_loop(stop))
+    try:
+        async with asyncio.timeout(3):
+            await entered.wait()
+            if cancel:
+                task.cancel()
+                await asyncio.sleep(0)
+                task.cancel()
+            else:
+                stop.set()
+                await asyncio.sleep(0)
+            replacement_stop = asyncio.Event()
+            _skip_cleanup_delays(monkeypatch, replacement_stop)
+            await cleanup.run_tts_history_cleanup_loop(replacement_stop)
+            assert not closed.is_set()
+            assert not task.done()
+    finally:
+        release.set()
+        async with asyncio.timeout(3):
+            await closed.wait()
+            if cancel:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                await task
+
+    assert purged == ["11"]
+    assert opened == (["1"] if backend == "postgresql" else ["1", "11"])
+
+
+@pytest.mark.parametrize(
+    "mode,failure",
+    [
+        ("sqlite", "open"),
+        ("sqlite", "close"),
+        ("postgresql", "open"),
+        ("postgresql", "list"),
+        ("postgresql", "close"),
+        ("forced-postgres", "open"),
+        ("unknown", "open"),
+    ],
+)
+def test_failed_default_probe_only_continues_for_confirmed_sqlite(
+    monkeypatch: pytest.MonkeyPatch, mode: str, failure: str
+) -> None:
+    """A broken default user's file must not block unrelated files or trigger a backend switch."""
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime import defaults
+
+    opened = []
+    closed = []
+    purged = []
+    failures = []
+    monkeypatch.setattr(defaults, "postgres_content_mode", mode == "postgresql")
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "unknown" if mode == "unknown" else "sqlite")
+    monkeypatch.setenv("CONTENT_DB_MODE", "postgres" if mode == "forced-postgres" else "")
+    monkeypatch.setattr(cleanup.DatabasePaths, "get_single_user_id", lambda: 1)
+    monkeypatch.setattr(cleanup.DatabasePaths, "get_media_db_path", str)
+    monkeypatch.setattr(cleanup, "_record_failure", failures.append)
+
+    def users() -> list[str]:
+        if mode != "sqlite":
+            pytest.fail("must not switch to local user stores")
+        return ["1", "22"]
+
+    def open_db(path: str) -> SimpleNamespace:
+        opened.append(path)
+
+        def check(stage: str) -> None:
+            if path == "1" and failure == stage:
+                raise cleanup.MediaDatabaseError("unavailable")
+
+        def list_users() -> list[str]:
+            check("list")
+            return []
+
+        def close() -> None:
+            closed.append(path)
+            check("close")
+
+        check("open")
+        return SimpleNamespace(
+            backend_type=SimpleNamespace(name=mode),
+            list_tts_history_user_ids=list_users,
+            purge_tts_history_for_user=lambda **kw: purged.append(kw["user_id"]) or 3,
+            close_connection=close,
+        )
+
+    monkeypatch.setattr(cleanup, "_create_cleanup_db", open_db)
+    monkeypatch.setattr(cleanup, "_enumerate_user_ids_from_fs", users)
+    if mode == "sqlite":
+        assert cleanup._sweep_history(14, 55, threading.Event()) == 3
+        assert purged == ["22"]
+        assert failures == ["user_cleanup_failed"]
+        assert opened == ["1", "22"]
+    else:
+        with pytest.raises(cleanup.MediaDatabaseError):
+            cleanup._sweep_history(14, 55, threading.Event())
+        assert opened == ["1"]
+        assert not purged
+    assert closed == (opened[1:] if failure == "open" else opened)

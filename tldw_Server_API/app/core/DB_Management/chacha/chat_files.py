@@ -40,6 +40,23 @@ def save_files(conn, message_id: str, files: list[dict]) -> None:
         image_index += int(image)
 
 
+def live_message_exists(conn: Any, message_id: str, chat_id: str) -> bool:
+    """Check the saved input on the same transaction as its originals."""
+    return conn.execute(
+        "SELECT id FROM messages WHERE id=? AND conversation_id=? AND deleted=?",
+        (message_id, chat_id, False),
+    ).fetchone() is not None
+
+
+def owns_live_message(conn: Any, message_id: str, chat_id: str, owner_id: str) -> bool:
+    """Require both the message and its owner-scoped conversation to be live."""
+    return conn.execute(
+        "SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id "
+        "WHERE m.id=? AND c.id=? AND c.client_id=? AND m.deleted=FALSE AND c.deleted=FALSE",
+        (message_id, chat_id, owner_id),
+    ).fetchone() is not None
+
+
 def read_files(conn, message_id: str) -> list[dict[str, Any]]:
     """Read one bounded native message, preserving ordered legacy images."""
     meta = [
@@ -135,7 +152,7 @@ def public_metadata(conn, message_ids: list[str]) -> dict[str, list[dict]]:
         f"WHERE message_id IN ({marks}) ORDER BY message_id,position",  # nosec B608: placeholders only
         tuple(message_ids),
     ).fetchall()
-    by_message = {}
+    by_message: dict[str, list[dict]] = {}
     for row in rows:
         metadata = dict(row)
         by_message.setdefault(metadata.pop("message_id"), []).append(metadata)

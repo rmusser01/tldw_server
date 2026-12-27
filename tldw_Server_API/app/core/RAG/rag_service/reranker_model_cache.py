@@ -64,7 +64,7 @@ class CachedRerankerModel:
                 self._changed.wait()
             future = self._entries.get(key)
             owner = future is None
-            if owner:
+            if future is None:
                 if len(self._entries) == _MODEL_CACHE_SIZE:
                     oldest = next(k for k, entry in self._entries.items() if entry.done())
                     del self._entries[oldest]

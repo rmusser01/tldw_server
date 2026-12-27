@@ -110,7 +110,7 @@ class _RecordingRuntime(ChaChaRuntimeManager):
         return factory()
 
 
-async def _no_default_character(*_args) -> None:
+async def _no_default_character(*_args, **_kwargs) -> None:
     return None
 
 

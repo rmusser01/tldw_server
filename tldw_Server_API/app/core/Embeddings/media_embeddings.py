@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from fastapi import status as http_status
 from loguru import logger
 
-from tldw_Server_API.app.core.Chunking.base import ChunkerConfig
+from tldw_Server_API.app.core.Chunking.base import ChunkerConfig, ChunkingMethod
 from tldw_Server_API.app.core.Chunking.chunker import Chunker
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -51,17 +51,20 @@ _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS = (
 
 def _policy_refusal_result(exc: HTTPException, chunks_processed: int) -> dict[str, Any]:
     """The error result for an admin denial: its code and message, as POST /embeddings answers (ADR-086)."""
+    detail: object = exc.detail
+    if not isinstance(detail, dict):
+        raise exc
     return {
         "status": "error",
-        "message": exc.detail["message"],
-        "error": exc.detail["error_code"],
+        "message": detail["message"],
+        "error": detail["error_code"],
         "embedding_count": 0,
         "chunks_processed": chunks_processed,
     }
 
 
 def _user_embedding_config() -> dict[str, Any]:
-    cfg = settings.get("EMBEDDING_CONFIG", {}).copy()
+    cfg: dict[str, Any] = settings.get("EMBEDDING_CONFIG", {}).copy()
     try:
         user_db_base_dir = str(DatabasePaths.get_user_db_base_dir())
     except Exception:
@@ -204,12 +207,15 @@ def chunk_media_content(text: str, chunk_size: int = 1000, overlap: int = 200, m
     Returns:
         List of chunk dictionaries with text and metadata
     """
-    # Initialize chunker with configuration
+    try:
+        default_method = ChunkingMethod(method)
+    except ValueError:
+        default_method = ChunkingMethod.WORDS
     config = ChunkerConfig(
-        default_method=method,
+        default_method=default_method,
         default_max_size=chunk_size,
         default_overlap=overlap,
-        language="en"  # TODO: Detect language from content
+        language="en"
     )
 
     chunker = Chunker(config=config)
@@ -278,6 +284,7 @@ async def generate_embeddings_for_media(
     *,
     media_generation: int | None = None,
     replace_media: bool = True,
+    collection_item: bool = False,
 ) -> dict[str, Any]:
     """Generate embeddings for media content"""
     unimplemented = unimplemented_provider_message(embedding_provider, embedding_model)
@@ -298,20 +305,48 @@ async def generate_embeddings_for_media(
     except HTTPException as exc:
         return _policy_refusal_result(exc, 0)
     config = _user_embedding_config()
+    if collection_item and (replace_media or media_generation is not None):
+        raise ValueError("Collection items cannot publish a Media generation")
     if replace_media and media_generation is None:
         media_generation = reserve_media_generation(user_id, config)
-    result = await _generate_media_vectors(
+    result: dict[str, Any] = await _generate_media_vectors(
         media_id, media_content, embedding_model, embedding_provider, chunk_size, chunk_overlap,
-        user_id, config, media_generation)
+        user_id, config, media_generation, collection_item)
     if media_generation is not None and result.get("status") == "error":
         with media_status_current(user_id, config, media_id, media_generation) as superseded:
             if superseded is not None:
-                return superseded
+                replacement: dict[str, Any] = superseded
+                return replacement
     return result
 
 
+def _store_collection_item(
+    manager: ChromaDBManager, user_id: str, item_id: int, texts: list[str],
+    embeddings: list[list[float]], metadatas: list[dict[str, Any]], model: str,
+) -> None:
+    """Upsert only this item's chunks. A Media link is descriptive, never a write target."""
+    if not texts:
+        return
+    for metadata in metadatas:
+        metadata.pop("media_id")
+        metadata["item_id"] = str(item_id)
+        extra = metadata.get("extra", {})
+        for key in ("origin", "source", "url", "canonical_url", "linked_media_id"):
+            if extra.get(key) is not None:
+                metadata[key] = extra[key]
+    ids = [f"item_{item_id}_chunk_{i}" for i in range(len(texts))]
+    collection = manager.store_in_chroma(
+        f"user_{user_id}_collection_items", texts, embeddings, ids, metadatas, model
+    )
+    # Retire old tail chunks only after the replacement upsert succeeded.
+    previous = collection.get(where={"item_id": str(item_id)}, include=[])["ids"]
+    stale = set(previous).difference(ids)
+    if stale:
+        collection.delete(ids=list(stale))
+
+
 async def _generate_media_vectors(media_id, media_content, embedding_model, embedding_provider, chunk_size,
-                                  chunk_overlap, user_id, config, media_generation):
+                                  chunk_overlap, user_id, config, media_generation, collection_item=False):
     request_metadata = {"user_id": str(user_id)}
     try:
         from tldw_Server_API.app.core.Embeddings.provider_runtime import (
@@ -322,9 +357,11 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
         def publish(*, texts, embeddings, metadatas, model):
             manager = ChromaDBManager(user_id=str(user_id), user_embedding_config=config)
             try:
+                if collection_item:
+                    _store_collection_item(manager, user_id, media_id, texts, embeddings, metadatas, model)
+                    return
                 if media_generation is None:
-                    # Historical Collections jobs identify a ContentItem, not a Media row.
-                    # Keep their read key and ordinary upsert without retiring any rows.
+                    # Preserve legacy generic content jobs without a Collections identity.
                     if texts:
                         manager.store_in_chroma(f"user_{user_id}_media_embeddings", texts, embeddings,
                                                 [f"media_{media_id}_chunk_{i}" for i in range(len(texts))], metadatas, model)
@@ -358,7 +395,9 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
         chunk_texts = [chunk["text"] for chunk in chunks]
 
         def _chunk_type_for_metadata(chunk: dict[str, Any]) -> str:
-            chunk_metadata = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else {}
+            chunk_metadata = chunk.get("metadata")
+            if not isinstance(chunk_metadata, dict):
+                chunk_metadata = {}
             raw_chunk_type = (
                 chunk.get("chunk_type")
                 or chunk_metadata.get("chunk_type")
@@ -404,7 +443,7 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
             provider_name: str,
             embeddings_to_store: list[Any],
         ) -> None:
-            extra_metadata = {}
+            extra_metadata: dict[str, object] = {}
             try:
                 media_item_meta = media_content.get("media_item", {})
                 if isinstance(media_item_meta, dict):

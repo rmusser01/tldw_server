@@ -55,3 +55,25 @@ def test_composite_scorer_normalized():
     a = comp.score("https://ex.com/a")
     b = comp.score("https://ex.com/a/b.pdf")
     assert a > b
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "path,eligible",
+    [
+        ("/api/v1.2/guide", True),
+        ("/docs.pdf/", True),
+        ("/.hidden", True),
+        ("/.hidden.PDF", False),
+        ("/v1.2/guide?download=manual.pdf#part", True),
+        ("/index.HTML;version=2?file=raw.zip", True),
+        ("/video.mp4?view=index.html", False),
+        ("/v1.2/unknown.xyz", False),
+    ],
+)
+def test_content_type_uses_only_final_path_segment(path, eligible):
+    from tldw_Server_API.app.core.Web_Scraping.filters import ContentTypeFilter
+
+    url = "https://example.com" + path
+    assert ContentTypeFilter().apply(url) is eligible
+    assert ContentTypeScorer(weight=2.5).score(url) == (2.5 if eligible else 0.0)

@@ -909,3 +909,29 @@ async def test_render_worker_rejects_forged_standalone_job_before_snapshot_or_re
         )
 
     assert events == ["kind", "close"]
+
+
+@pytest.mark.parametrize("owner,claimed", [(None, 1), ("2", 1), ("1", True), ("1", 1.5), ("0", 0)])
+def test_render_worker_requires_trusted_job_owner(owner, claimed):
+    """The payload cannot choose a different user's database or stand in for a job owner."""
+    with pytest.raises(presentation_render_jobs_worker.PresentationRenderJobError):
+        presentation_render_jobs_worker._resolve_user_id({"owner_user_id": owner}, {"user_id": claimed})
+
+
+def test_render_worker_scopes_receipt_lookup(monkeypatch, tmp_path):
+    """A worker reads the job owner's receipts and restores its previous context."""
+    from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    scopes = []
+    open_db = CollectionsDatabase.for_user
+
+    def for_user(user_id):
+        scopes.append(get_scope().user_id)
+        return open_db(user_id)
+
+    monkeypatch.setattr(CollectionsDatabase, "for_user", for_user)
+    with scoped_context(user_id=2):
+        presentation_render_jobs_worker._resolve_render_output(1, 1, "job", "key", "deck", 1, "mp4", check_legacy=False)
+        assert get_scope().user_id == 2
+    assert scopes == [1]
