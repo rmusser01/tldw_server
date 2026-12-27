@@ -117,28 +117,15 @@ async def redeem_invite(
     ) as exc:
         raise _authnz_busy_http_exception() from exc
 
+    outcome = "already_member" if result.was_already_member else "joined"
     if not result.success:
-        # Determine appropriate status code based on the failure reason
-        if (
-            "expired" in (result.message or "").lower()
-            or "exhausted" in (result.message or "").lower()
-            or "limit" in (result.message or "").lower()
-            or "revoked" in (result.message or "").lower()
-        ):
-            status_code = status.HTTP_410_GONE
-        elif "not found" in (result.message or "").lower():
-            status_code = status.HTTP_404_NOT_FOUND
-        else:
-            status_code = status.HTTP_400_BAD_REQUEST
-
-        raise HTTPException(
-            status_code=status_code,
-            detail=result.message or "Failed to redeem invite",
-        )
-
+        outcome = "rejected"
     logger.info(
-        f"User {principal.user_id} redeemed invite {result.invite_id} for org {result.org_id}"
-        f"{f' team {result.team_id}' if result.team_id else ''} with role {result.role}"
+        "Organization invite redemption outcome={} invite_id={} org_id={} user_id={}",
+        outcome,
+        result.invite_id,
+        result.org_id,
+        principal.user_id,
     )
 
     async def _safe_audit_log_invite_redeem() -> None:
@@ -161,21 +148,41 @@ async def redeem_invite(
                 event_type=AuditEventType.DATA_UPDATE,
                 context=audit_ctx,
                 resource_type="org_invite",
-                resource_id=str(result.invite_id) if result.invite_id is not None else body.code[:8],
+                resource_id=str(result.invite_id) if result.invite_id is not None else None,
                 action="org_invite.redeem",
+                result="success" if result.success else "failure",
                 metadata={
                     "org_id": result.org_id,
                     "team_id": result.team_id,
                     "role": result.role,
                     "was_already_member": result.was_already_member,
                     "invite_id": result.invite_id,
-                    "code_prefix": body.code[:8],
+                    "outcome": outcome,
                 },
             )
         except Exception:
             logger.debug("Org invite audit failed")
 
     await _safe_audit_log_invite_redeem()
+
+    if not result.success:
+        # Determine appropriate status code based on the failure reason
+        if (
+            "expired" in (result.message or "").lower()
+            or "exhausted" in (result.message or "").lower()
+            or "limit" in (result.message or "").lower()
+            or "revoked" in (result.message or "").lower()
+        ):
+            status_code = status.HTTP_410_GONE
+        elif "not found" in (result.message or "").lower():
+            status_code = status.HTTP_404_NOT_FOUND
+        else:
+            status_code = status.HTTP_400_BAD_REQUEST
+
+        raise HTTPException(
+            status_code=status_code,
+            detail=result.message or "Failed to redeem invite",
+        )
 
     return OrgInviteRedeemResponse(
         success=result.success,
