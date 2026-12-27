@@ -179,7 +179,7 @@ describe("domain cache extension message authority", () => {
 
   it.each(["VITE_TLDW_API_KEY", "VITE_TLDW_DEFAULT_API_KEY", "NEXT_PUBLIC_X_API_KEY"])("hydrates %s identically for fenced client and worker reads", async env => {
     vi.stubEnv(env, " synthetic-env-key ")
-    const { TldwApiClient, TldwApiClientBase } = await import("@/services/tldw/TldwApiClient")
+    const { TldwApiClient } = await import("@/services/tldw/TldwApiClient")
     const { characterMethods } = await import("@/services/tldw/domains/characters")
     const { chatRagMethods } = await import("@/services/tldw/domains/chat-rag")
     const { apiKey: _apiKey, ...stored } = config
@@ -191,13 +191,12 @@ describe("domain cache extension message authority", () => {
         : { id: 7, name: "Alice" })
     })
     vi.stubGlobal("fetch", fetcher)
-    for (const adapter of ["public", "base", "domain"]) {
+    // No "base" adapter: getCharacter and listChatMessages exist on the domain mixins only.
+    for (const adapter of ["public", "domain"]) {
       const client = new TldwApiClient()
       vi.spyOn(client, "resolveApiPath").mockImplementation(async (_key, paths) => paths[0] as `/${string}`)
-      const character = adapter === "base" ? TldwApiClientBase.prototype.getCharacter
-        : adapter === "domain" ? characterMethods.getCharacter : client.getCharacter
-      const messages = adapter === "base" ? TldwApiClientBase.prototype.listChatMessages
-        : adapter === "domain" ? chatRagMethods.listChatMessages : client.listChatMessages
+      const character = adapter === "domain" ? characterMethods.getCharacter : client.getCharacter
+      const messages = adapter === "domain" ? chatRagMethods.listChatMessages : client.listChatMessages
       expect(await character.call(client, 7)).toMatchObject({ name: "Alice" })
       expect(await messages.call(client, "7")).toMatchObject([{ content: "Alice" }])
       const dispatches = fetcher.mock.calls.length
@@ -499,8 +498,8 @@ describe("domain cache extension message authority", () => {
     expect(fetcher).not.toHaveBeenCalled()
   })
 
-  it.each(["public", "base", "domain"] as const)("%s rejects mismatched worker authority without populating shared caches", async adapter => {
-    const { TldwApiClient, TldwApiClientBase } = await import("@/services/tldw/TldwApiClient")
+  it.each(["public", "domain"] as const)("%s rejects mismatched worker authority without populating shared caches", async adapter => {
+    const { TldwApiClient } = await import("@/services/tldw/TldwApiClient")
     const { characterMethods } = await import("@/services/tldw/domains/characters")
     const { chatRagMethods } = await import("@/services/tldw/domains/chat-rag")
     const client = new TldwApiClient()
@@ -508,10 +507,8 @@ describe("domain cache extension message authority", () => {
     harness.workerConfig = { ...config, apiKey: "different-worker-key" }
     const fetcher = vi.fn(async () => json({ id: 7, name: "Wrong account" }))
     vi.stubGlobal("fetch", fetcher)
-    const character = adapter === "base" ? TldwApiClientBase.prototype.getCharacter
-      : adapter === "domain" ? characterMethods.getCharacter : client.getCharacter
-    const messages = adapter === "base" ? TldwApiClientBase.prototype.listChatMessages
-      : adapter === "domain" ? chatRagMethods.listChatMessages : client.listChatMessages
+    const character = adapter === "domain" ? characterMethods.getCharacter : client.getCharacter
+    const messages = adapter === "domain" ? chatRagMethods.listChatMessages : client.listChatMessages
     await expect(character.call(client, 7)).rejects.toMatchObject({ status: 412 })
     await expect(messages.call(client, "7")).rejects.toMatchObject({ status: 412 })
     expect(fetcher).not.toHaveBeenCalled()

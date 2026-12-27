@@ -519,10 +519,10 @@ describe("shared-research-workspace-cdp-uat runner contract", () => {
     const migrationId = `research-workspace-${workspaceId}-a5350df9032d49e1`
     const requests = [
       { method: "GET", status: 200, url: `${webUrl}/research-workspace` },
-      { method: "GET", status: 200, url: `${webUrl}/fonts/arimo.ttf` },
-      { method: "GET", status: 200, url: `${webUrl}/fonts/inter-semibold.ttf` },
-      { method: "GET", status: 200, url: `${webUrl}/fonts/inter-medium.ttf` },
-      { method: "GET", status: 200, url: `${webUrl}/fonts/inter-regular.ttf` },
+      { method: "GET", status: 200, url: `${webUrl}/fonts/arimo.woff2` },
+      { method: "GET", status: 200, url: `${webUrl}/fonts/inter-semibold.woff2` },
+      { method: "GET", status: 200, url: `${webUrl}/fonts/inter-medium.woff2` },
+      { method: "GET", status: 200, url: `${webUrl}/fonts/inter-regular.woff2` },
       { method: "PUT", status: 200, url: `${apiUrl}/api/v1/workspaces/${workspaceId}` },
       { method: "GET", status: 200, url: `${apiUrl}/api/v1/notes/search/` },
       {
@@ -691,7 +691,7 @@ describe("shared-research-workspace-cdp-uat runner contract", () => {
           ...transitionLedger(),
           requests: [
             { method: "GET", status: 304, url: `${webUrl}/_next/static/chunks/app.js` },
-            { method: "GET", status: 304, url: `${webUrl}/fonts/arimo.ttf` },
+            { method: "GET", status: 304, url: `${webUrl}/fonts/arimo.woff2` },
           ],
         },
         {
