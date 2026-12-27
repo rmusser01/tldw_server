@@ -94,7 +94,9 @@ def parse_sync_storage_target(database_url: str, sqlite_path: str, default_path:
         if scheme in {"postgres", "postgresql"}:
             return SyncStorageTarget(BackendType.POSTGRESQL, database_url, True)
         if scheme not in {"sqlite", "file", ""}:
-            raise SyncStoreConfigurationError(f"Unsupported SYNC_V2_DATABASE_URL scheme for Sync v2: {scheme}")
+            raise SyncStoreConfigurationError(
+                "Unsupported SYNC_V2_DATABASE_URL scheme; use postgresql:// or sqlite:///"
+            )
         if scheme == "file":
             uri_target = SyncStorageTarget(BackendType.SQLITE, database_url, True)
             if uri_target.in_memory:

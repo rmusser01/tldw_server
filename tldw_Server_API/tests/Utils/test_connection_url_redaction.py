@@ -916,12 +916,20 @@ def test_sync_storage_error_hides_password(url, tmp_path):
     assert_traceback_hidden(error, "SYNC_V2_DATABASE_URL is malformed")
 
 
-def test_notes_paused_by_a_refused_sync_url_name_the_setting(monkeypatch, log):
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("app_user:FAKEone@db.example/app", "SYNC_V2_DATABASE_URL is malformed"),
+        # Everything before the first ":" counts as the scheme.
+        ("FAKEone:5432/app", "Unsupported SYNC_V2_DATABASE_URL scheme"),
+    ],
+)
+def test_notes_paused_by_a_refused_sync_url_name_the_setting(url, expected, monkeypatch, log):
     # The answer to the client only says that Notes are paused.
-    monkeypatch.setenv("SYNC_V2_DATABASE_URL", "app_user:FAKEone@db.example/app")
+    monkeypatch.setenv("SYNC_V2_DATABASE_URL", url)
     with pytest.raises(LedgerUnavailable):
         require_owner_notes_reads("1")
-    assert_hidden("".join(log), "SYNC_V2_DATABASE_URL is malformed")
+    assert_hidden("".join(log), expected)
 
 
 def test_sync_storage_port_error_hides_password(tmp_path):
