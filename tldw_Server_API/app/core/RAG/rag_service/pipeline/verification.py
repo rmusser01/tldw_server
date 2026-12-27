@@ -199,6 +199,7 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                         ):
                                             continue
                                     if numeric_added:
+                                        documents_before_retry = state.result.documents
                                         # Merge with existing docs and optionally re-rerank in place
                                         by_id_numeric: dict[str, up.Document] = {
                                             getattr(d, "id", ""): d for d in (state.result.documents or [])
@@ -218,6 +219,7 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                         state.result.metadata["numeric_fidelity"]["retry_docs_added"] = len(numeric_added)
                                         # Attempt quick regeneration if generator is available
                                         if up.AnswerGenerator:
+                                            regen = None
                                             try:
                                                 state.generator = up.AnswerGenerator(
                                                     model=rcfg.generation.generation_model,
@@ -236,16 +238,6 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                                     prompt_template=state.generation_prompt,
                                                     max_tokens=rcfg.generation.max_generation_tokens,
                                                 )
-                                                if isinstance(regen, dict) and regen.get("provider") == "fallback":
-                                                    pass  # the model call failed: keep the answer it gave before
-                                                elif isinstance(regen, dict) and regen.get("answer"):
-                                                    state.result.generated_answer = regen.get("answer")
-                                                    state.citation_candidate_answer = state.result.generated_answer
-                                                    state.answer_declined = False
-                                                elif isinstance(regen, str):
-                                                    state.result.generated_answer = regen
-                                                    state.citation_candidate_answer = state.result.generated_answer
-                                                    state.answer_declined = False
                                             except (
                                                 AttributeError,
                                                 ConnectionError,
@@ -256,6 +248,16 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                                 asyncio.TimeoutError,
                                             ):
                                                 pass
+                                            if isinstance(regen, str):
+                                                regen = {"answer": regen}
+                                            if isinstance(regen, dict) and regen.get("answer") and regen.get("provider") != "fallback":
+                                                state.result.generated_answer = regen["answer"]
+                                                state.result.metadata.update({k: regen[k] for k in ("provider", "model") if k in regen})
+                                                state.citation_candidate_answer = state.result.generated_answer
+                                                state.answer_declined = False
+                                            else:
+                                                # No new answer: the earlier one stays, and its [n] markers count the earlier documents.
+                                                state.result.documents = documents_before_retry
                             except (
                                 AttributeError,
                                 ConnectionError,

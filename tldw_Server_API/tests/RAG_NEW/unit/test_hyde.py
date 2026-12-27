@@ -1234,29 +1234,45 @@ async def test_standard_numeric_retry_provider_failure_degrades_and_stops(monkey
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_numeric_retry_keeps_the_answer_when_the_second_model_call_fails(monkeypatch):
-    """A canned fallback text must not replace the answer that the model did give."""
+@pytest.mark.parametrize(
+    ("first", "second", "answer", "provider", "documents"),
+    [
+        # A canned text or an error must not replace the model's answer, whose [1] counts the first documents.
+        ("openai", "fallback", "first 99 [1]", "openai", ["base"]),
+        ("openai", RuntimeError("down"), "first 99 [1]", "openai", ["base"]),
+        # A real second answer comes with its own provider and documents.
+        ("fallback", "openai", "second 99 [1]", "openai", ["better", "base"]),
+    ],
+)
+async def test_numeric_retry_keeps_answer_provider_and_documents_together(
+    monkeypatch, first, second, answer, provider, documents
+):
     from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
 
-    doc = Document(id="base", content="The value is 42.", metadata={}, source=DataSource.MEDIA_DB, score=0.9)
-    outputs = [
-        {"answer": "The model's answer contains 99.", "provider": "openai"},
-        {"answer": "Based on the available information ...", "provider": "fallback"},
-    ]
+    def _doc(doc_id, score):
+        return Document(
+            id=doc_id, content=f"{doc_id} says 42.", metadata={}, source=DataSource.MEDIA_DB, score=score
+        )
+
+    retrieved = [[_doc("base", 0.6)], [_doc("better", 0.8)]]
+    outputs = [("first 99 [1]", first), ("second 99 [1]", second)]
 
     class _Retriever:
         def __init__(self, *args, **kwargs):
             self.retrievers = {}
 
         async def retrieve(self, *args, **kwargs):
-            return [doc]
+            return retrieved.pop(0)
 
     class _Generator:
         def __init__(self, *args, **kwargs):
             pass
 
         async def generate(self, **kwargs):
-            return outputs.pop(0)
+            text, outcome = outputs.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return {"answer": text, "provider": outcome}
 
     numeric = SimpleNamespace(present=set(), missing=("99",), union_source_numbers={"42"})
     monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", _Retriever)
@@ -1275,8 +1291,10 @@ async def test_numeric_retry_keeps_the_answer_when_the_second_model_call_fails(m
         numeric_fidelity_behavior="retry",
     )
 
-    assert outputs == []
-    assert result.generated_answer == "The model's answer contains 99."
+    assert (retrieved, outputs) == ([], [])
+    assert result.generated_answer == answer
+    assert result.metadata["provider"] == provider
+    assert [doc["id"] if isinstance(doc, dict) else doc.id for doc in result.documents] == documents
 
 
 @pytest.mark.unit
