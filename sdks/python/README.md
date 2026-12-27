@@ -17,9 +17,59 @@ pip install tldw-voice-assistant[wakeword]
 # With OpenWakeWord support (open source)
 pip install tldw-voice-assistant[openwakeword]
 
-# All features
+# Voice Assistant audio and wake engines
 pip install tldw-voice-assistant[audio,wakeword,openwakeword]
 ```
+
+## Headless Persona Live
+
+Run `tldw-persona-wake` on the computer with the microphone and speakers.
+This opt-in foreground process uses Persona Live, not the Voice Assistant
+endpoint below. It does not install a service or change browser wake settings.
+
+1. In a virtual environment, run `python -m pip install "./sdks/python[persona]"`
+   from the repo root. Use a platform with Sherpa-ONNX, SoundFile and PortAudio
+   support (macOS, Windows or Linux). On Linux install the system PortAudio library
+   if needed. Grant the terminal microphone access and select default input/output
+   devices supporting 16 kHz mono capture and speaker playback.
+2. Download and extract the [English GigaSpeech keyword model](https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2).
+   Keep the int8 models, `tokens.txt` and `bpe.model` together. No models are
+   downloaded at runtime. See [Sherpa keyword spotting](https://k2-fsa.github.io/sherpa/onnx/kws/index.html).
+3. Use [persona.example.json](persona.example.json) as your local configuration.
+   Set `model_dir` relative to that file or use an absolute path. Set each route to
+   a real profile ID and a phrase saved in that profile's Persona Garden trigger
+   phrases. Add multiple routes for aliases. Punctuation and case do not distinguish
+   phrases. The defaults are STT `base` and TTS `tldw` / `af_heart`; override `stt`
+   and `tts` per route to match your working Persona Live setup. The server needs
+   Persona enabled and a configured chat provider, STT and speech output.
+4. Set **one** of `TLDW_API_KEY` or `TLDW_TOKEN` (bearer token) in the process
+   environment, never in the JSON or URL. Use a bare server origin. Off loopback,
+   HTTPS and WSS with verified certificates are required. Redirects are refused.
+   HTTP is only for literal loopback addresses or `localhost` (pinned to 127.0.0.1).
+5. Start `tldw-persona-wake persona.json`. Say one configured phrase, **wait for the
+   short tone**, then say the command. The first preparation can take longer while
+   the server loads models. Pause for server VAD. The microphone closes on commit
+   or after ten seconds, when the client requests a manual commit. A server stop
+   or stalled upload aborts capture without sending a manual commit. The reply
+   plays once before local detection resumes. Press Ctrl+C to stop.
+
+The client checks authenticated Live availability before listening and every five
+seconds while idle (three-second request timeout). Failure closes the mic and starts
+retries with a two to thirty second backoff. Temporary audio device failures also
+trigger a retry. Stalled output is aborted three seconds after the expected end
+of playback. Idle samples stay on device. A match
+creates and focuses a new session, which can change the focused Buddy. Only after
+voice preparation and server acceptance does a fresh microphone stream send PCM.
+The server can process and retain commands under its existing policies. The client
+does not confirm tools or save recordings. It requests session stop on exit from a
+turn; after a network failure check Persona Live for an unclosed session.
+
+To check recognition **without connecting or opening the mic**, run
+`tldw-persona-wake persona.json --check-wav sample.wav` with 16 kHz mono audio.
+For a reproducible check use the model's `test_wavs/0.wav` with phrase `Light Up`
+and `test_wavs/1.wav` with `Lovely Child`. For the SDK suite install the `dev`
+extra as well, set `TLDW_KWS_MODEL` to the extracted directory, and run
+`python -m pytest -c sdks/python/pyproject.toml sdks/python/tests`.
 
 ## Quick Start
 

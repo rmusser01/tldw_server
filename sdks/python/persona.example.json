@@ -1,0 +1,13 @@
+{
+  "server": "http://127.0.0.1:8000",
+  "model_dir": "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01",
+  "routes": [
+    {"phrase": "Hey Atlas", "persona_id": "research_assistant"},
+    {
+      "phrase": "Hey Nova",
+      "persona_id": "your-second-persona-id",
+      "stt": {"model": "base", "language": "en"},
+      "tts": {"provider": "tldw", "voice": "af_heart"}
+    }
+  ]
+}
