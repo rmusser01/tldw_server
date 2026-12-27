@@ -4,14 +4,22 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 
 STORY_BRANCH_LABEL_MAX_LENGTH = 160
+_SESSION_ACTION_LEASE_SECONDS = 300
+_SAVE_RESTORE_ACTIONS = frozenset({"save_slot_create", "save_slot_restore", "checkpoint_restore", "branch_restore"})
+
+
+class SessionActionLockLost(RuntimeError):
+    """A save or restore lost its lease before it could publish."""
 
 
 VN_PLAY_SCHEMA_SQL = """
@@ -203,6 +211,7 @@ CREATE TABLE IF NOT EXISTS vn_play_scene_state (
     last_event_id INTEGER REFERENCES vn_play_events(id),
     current_background_item_id INTEGER,
     current_depth_item_id INTEGER,
+    current_bgm_json TEXT,
     active_sprite_items_json TEXT NOT NULL DEFAULT '[]',
     location_key TEXT,
     mood TEXT,
@@ -259,8 +268,6 @@ CREATE INDEX IF NOT EXISTS idx_vn_play_sessions_owner_status
     ON vn_play_sessions(owner_user_id, status);
 CREATE INDEX IF NOT EXISTS idx_vn_play_sessions_pack_id
     ON vn_play_sessions(vn_asset_pack_id);
-CREATE INDEX IF NOT EXISTS idx_vn_play_events_session_sequence
-    ON vn_play_events(session_id, sequence_number);
 CREATE INDEX IF NOT EXISTS idx_vn_play_events_session_branch_sequence
     ON vn_play_events(session_id, branch_node_id, sequence_number);
 CREATE INDEX IF NOT EXISTS idx_vn_play_events_owner_user_id
@@ -293,12 +300,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_vn_play_generation_actions_request_key_uni
         generation_request_id,
         idempotency_key
     );
-CREATE INDEX IF NOT EXISTS idx_vn_play_generation_actions_session
-    ON vn_play_generation_actions(owner_user_id, session_id, idempotency_key);
 CREATE INDEX IF NOT EXISTS idx_vn_play_generation_actions_request
     ON vn_play_generation_actions(owner_user_id, session_id, generation_request_id);
 CREATE INDEX IF NOT EXISTS idx_vn_play_generation_revisions_history
     ON vn_play_generation_revisions(owner_user_id, session_id, generation_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_vn_play_generation_revisions_session_history
+    ON vn_play_generation_revisions(owner_user_id, session_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_vn_play_generation_revisions_request
     ON vn_play_generation_revisions(generation_request_id);
 CREATE INDEX IF NOT EXISTS idx_vn_play_scene_state_owner_user_id
@@ -328,6 +335,8 @@ def ensure_vn_play_tables(db: CharactersRAGDB) -> None:
             conn.execute(statement)
         _ensure_vn_play_session_columns(conn)
         _ensure_vn_play_generation_columns(conn)
+        if "current_bgm_json" not in _table_column_names(conn, "vn_play_scene_state"):
+            conn.execute("ALTER TABLE vn_play_scene_state ADD COLUMN current_bgm_json TEXT")
         for statement in VN_PLAY_SCHEMA_STATEMENTS:
             if _is_index_statement(statement):
                 conn.execute(statement)
@@ -348,8 +357,45 @@ class VNPlayRepository:
         return repo
 
     def initialize_schema(self) -> None:
-        ensure_vn_play_tables(self.db)
+        """Serialize schema setup per physical file and verify upgrades on warm opens."""
+        ensure_once(
+            "vn_play:1",
+            getattr(self.db, "db_path_str", None),
+            lambda: ensure_vn_play_tables(self.db),
+            verify=self._schema_current,
+        )
         self._schema_initialized = True
+
+    def _schema_current(self) -> bool:
+        """Resolve tables and migrated columns without reading rows, even after an in-place restore."""
+        self.db.get_connection().execute(
+            """
+            SELECT s.active_session_action_id, s.script_id, s.script_version_id, s.script_manifest_snapshot_id,
+                   s.script_policy_snapshot_id, s.script_generation_profile_snapshot_id, s.script_position_json,
+                   g.script_id, g.script_version_id, g.generation_point_key, g.opcode_id, g.opcode_label,
+                   g.opcode_index, g.output_schema, g.generation_profile_key, g.generation_profile_snapshot_id,
+                   g.active_revision_id, g.latest_request_id, g.status, g.created_at, g.updated_at,
+                   q.script_id, q.script_version_id, q.generation_point_key, q.generation_profile_key,
+                   q.generation_profile_snapshot_id, q.request_kind, q.status, q.create_action_id,
+                   q.execute_action_id, q.cancel_action_id, q.client_scene_version, q.opcode_snapshot_json,
+                   q.prompt_fingerprint, q.checkpoint_id_before, q.provider_call_started_at,
+                   q.provider_call_completed_at, q.lease_expires_at, q.public_error_code, q.created_at, q.updated_at,
+                   a.generation_id, a.generation_request_id, a.generation_revision_id, a.action_kind,
+                   a.idempotency_key, a.request_payload_hash, a.status, a.completed_action_response_json,
+                   a.public_error_code, a.created_at, a.updated_at,
+                   r.generation_point_key, r.generation_profile_key, r.generation_profile_snapshot_id,
+                   r.revision_number, r.status, r.output_schema, r.public_output_json, r.applied_visuals_json,
+                   r.rejected_visuals_json, r.public_error_code, r.raw_output_debug_json, r.parser_diagnostics_json,
+                   r.moderation_diagnostics_json, r.model_metadata_json, r.usage_metadata_json, r.source, r.created_at
+            FROM vn_play_sessions AS s, vn_play_generations AS g INDEXED BY idx_vn_play_generations_owner_session_point_unique,
+                 vn_play_generation_requests AS q,
+                 vn_play_generation_actions AS a INDEXED BY idx_vn_play_generation_actions_owner_session_key_unique,
+                 vn_play_generation_revisions AS r, vn_play_events, vn_play_turn_requests,
+                 vn_play_session_actions, vn_play_scene_state, vn_play_branches, vn_play_checkpoints, vn_play_save_slots
+            LIMIT 0
+            """
+        )
+        return True
 
     def create_session(
         self,
@@ -647,7 +693,7 @@ class VNPlayRepository:
                       WHERE action.id = ?
                         AND action.session_id = vn_play_sessions.id
                         AND action.owner_user_id = vn_play_sessions.owner_user_id
-                        AND action.status IN ('pending', 'abandoned')
+                        AND action.status = 'pending'
                   )
                 """,
                 (
@@ -658,7 +704,95 @@ class VNPlayRepository:
                     action_id,
                 ),
             )
-            return cursor.rowcount == 1
+            if cursor.rowcount != 1:
+                return False
+            action = self.get_session_action(action_id, owner_user_id=owner_user_id)
+            if action is None:
+                raise RuntimeError("session_action_not_found")
+            # Script generation has its own provider lifecycle and recovery policy.
+            if action["action_type"] in _SAVE_RESTORE_ACTIONS:
+                conn.execute(
+                    """
+                    UPDATE vn_play_session_actions
+                    SET lease_owner = 'vn-play-action',
+                        locked_until = datetime('now', ?),
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND session_id = ? AND owner_user_id = ?
+                    """,
+                    (f"+{_SESSION_ACTION_LEASE_SECONDS} seconds", action_id, session_id, owner_user_id),
+                )
+            return True
+
+    def recover_expired_session_action_lock(
+        self,
+        *,
+        session_id: int,
+        owner_user_id: int,
+        action_id: int,
+        error_code: str,
+        now: datetime | None = None,
+    ) -> bool:
+        """Retire only the observed save/restore. Legacy locks get a full lease from their last update."""
+        action = self.get_session_action(action_id, owner_user_id=owner_user_id)
+        if action is None or action["action_type"] not in _SAVE_RESTORE_ACTIONS:
+            return False
+        with self.db.transaction() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE vn_play_session_actions
+                SET status = 'abandoned', error_json = ?, lease_owner = NULL,
+                    locked_until = NULL, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND session_id = ? AND owner_user_id = ? AND status = 'pending'
+                  AND julianday(COALESCE(locked_until, datetime(updated_at, ?))) <= julianday(?)
+                  AND EXISTS (
+                      SELECT 1 FROM vn_play_sessions AS session
+                      WHERE session.id = vn_play_session_actions.session_id
+                        AND session.owner_user_id = vn_play_session_actions.owner_user_id
+                        AND session.active_session_action_id = vn_play_session_actions.id
+                        AND session.deleted = 0
+                  )
+                """,
+                (
+                    _json_dump({"code": error_code}),
+                    action_id,
+                    session_id,
+                    owner_user_id,
+                    f"+{_SESSION_ACTION_LEASE_SECONDS} seconds",
+                    now.isoformat() if now is not None else "now",
+                ),
+            )
+            if cursor.rowcount != 1:
+                return False
+            self.clear_session_action_lock(session_id=session_id, owner_user_id=owner_user_id, action_id=action_id)
+            return True
+
+    @staticmethod
+    def _require_session_action_lease(
+        conn: sqlite3.Connection,
+        session_id: int,
+        owner_user_id: int,
+        action_id: int,
+        scene_version: int,
+    ) -> None:
+        """Check the lease inside the writer transaction before any side effects."""
+        cursor = conn.execute(
+            """
+            SELECT 1 FROM vn_play_session_actions
+            WHERE id = ? AND session_id = ? AND owner_user_id = ?
+              AND status = 'pending' AND lease_owner = 'vn-play-action'
+              AND julianday(locked_until) > julianday('now')
+              AND EXISTS (
+                  SELECT 1 FROM vn_play_sessions AS session
+                  WHERE session.id = vn_play_session_actions.session_id
+                    AND session.owner_user_id = vn_play_session_actions.owner_user_id
+                    AND session.active_session_action_id = vn_play_session_actions.id
+                    AND session.scene_version = ? AND session.deleted = 0
+              )
+            """,
+            (action_id, session_id, owner_user_id, scene_version),
+        )
+        if cursor.fetchone() is None:
+            raise SessionActionLockLost("session_action_lock_not_active")
 
     def clear_session_action_lock(
         self,
@@ -707,16 +841,21 @@ class VNPlayRepository:
                 branch_node_id=branch_node_id,
             )
 
-        event = self.get_event(event_id)
+        event = self.get_event(event_id, session_id=session_id, owner_user_id=owner_user_id)
         if event is None:
             raise RuntimeError("created_event_not_found")
         return event
 
-    def get_event(self, event_id: int) -> dict[str, Any] | None:
+    def get_event(self, event_id: int, *, session_id: int, owner_user_id: int) -> dict[str, Any] | None:
+        """Resolve retry or branch input only within its live owned session."""
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
-            "SELECT * FROM vn_play_events WHERE id = ?",
-            (event_id,),
+            """
+            SELECT e.* FROM vn_play_events e
+            JOIN vn_play_sessions s ON s.id = e.session_id AND s.owner_user_id = e.owner_user_id
+            WHERE e.id = ? AND e.session_id = ? AND e.owner_user_id = ? AND s.deleted = 0
+            """,
+            (event_id, session_id, owner_user_id),
         )
         row = cursor.fetchone()
         return _decode_event(row) if row is not None else None
@@ -778,20 +917,133 @@ class VNPlayRepository:
         *,
         after_sequence: int | None = None,
         limit: int | None = None,
+        owner_user_id: int | None = None,
     ) -> list[dict[str, Any]]:
+        """Read a forward page using the session/sequence index for suffix reads."""
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
             """
             SELECT *
             FROM vn_play_events
             WHERE session_id = ?
-              AND (? IS NULL OR sequence_number > ?)
+              AND sequence_number > COALESCE(?, 0)
+              AND (? IS NULL OR owner_user_id = ?)
             ORDER BY sequence_number ASC
             LIMIT COALESCE(?, -1)
             """,
-            (session_id, after_sequence, after_sequence, limit),
+            (session_id, after_sequence, owner_user_id, owner_user_id, limit),
         )
         return [_decode_event(row) for row in cursor.fetchall()]
+
+    def list_recent_events(
+        self,
+        session_id: int,
+        *,
+        owner_user_id: int,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Return the newest events in chronological order for turn context."""
+        self._ensure_schema_initialized()
+        cursor = self.db.execute_query(
+            """
+            SELECT *
+            FROM vn_play_events
+            WHERE session_id = ? AND owner_user_id = ?
+            ORDER BY sequence_number DESC
+            LIMIT ?
+            """,
+            (session_id, owner_user_id, max(0, limit)),
+        )
+        return [_decode_event(row) for row in reversed(cursor.fetchall())]
+
+    def find_parent_choice_event_id(
+        self,
+        session_id: int,
+        *,
+        owner_user_id: int,
+        scene_last_event_id: int | None,
+        choice_id: str,
+    ) -> int | None:
+        """Search backwards from the visible scene, stopping at a restore boundary."""
+        self._ensure_schema_initialized()
+        cursor = self.db.execute_query(
+            """
+            SELECT id, event_type, event_payload_json
+            FROM vn_play_events
+            WHERE session_id = ? AND owner_user_id = ?
+              AND (? IS NULL OR id <= ?)
+              AND event_type IN ('choice_presented', 'session_restored')
+            ORDER BY sequence_number DESC
+            """,
+            (session_id, owner_user_id, scene_last_event_id, scene_last_event_id),
+        )
+        for row in cursor:
+            if row["event_type"] == "session_restored":
+                break
+            payload = _decode_event(row)["event_payload"]
+            if isinstance(payload, Mapping) and _choice_id_is_visible(
+                payload.get("choices", payload.get("visible_choices")), choice_id
+            ):
+                return int(row["id"])
+        return None
+
+    def get_scene_checkpoint(self, session_id: int, *, owner_user_id: int) -> dict[str, Any] | None:
+        """Resolve the saved cursor to an owned sequence, falling back to replay on drift."""
+        self._ensure_schema_initialized()
+        row = self.db.execute_query(
+            """
+            SELECT scene.*, event.sequence_number, event.event_type, event.event_payload_json
+            FROM vn_play_scene_state AS scene
+            JOIN vn_play_events AS event ON event.id = scene.last_event_id
+              AND event.session_id = scene.session_id AND event.owner_user_id = scene.owner_user_id
+            JOIN vn_play_sessions AS session ON session.id = scene.session_id
+              AND session.owner_user_id = scene.owner_user_id AND session.scene_version = scene.scene_version
+            WHERE scene.session_id = ? AND scene.owner_user_id = ?
+            """,
+            (session_id, owner_user_id),
+        ).fetchone()
+        if row is None:
+            return None
+        checkpoint = _decode_event(row)
+        event_type = checkpoint.pop("event_type")
+        anchor = checkpoint.pop("event_payload")
+        if not isinstance(anchor, Mapping) or anchor.get("scene_version") != checkpoint["scene_version"]:
+            return None
+        # SQLite affinity alone does not guarantee the scalar types used by the reducer.
+        for field in (
+            "current_background_item_id",
+            "current_depth_item_id",
+            "active_branch_node_id",
+            "transcript_cursor",
+        ):
+            if checkpoint[field] is not None and not isinstance(checkpoint[field], int):
+                return None
+        for field in ("location_key", "mood", "weather", "time_of_day"):
+            if checkpoint[field] is not None and not isinstance(checkpoint[field], str):
+                return None
+        # The public reader treats malformed JSON as empty. Replay must recover it instead.
+        for field in ("active_sprite_items", "visible_choices", "warnings"):
+            entries = _json_loads(checkpoint.pop(f"{field}_json"), None)
+            if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+                return None
+            checkpoint[field] = entries
+        if event_type == "session_restored":
+            # Historic partial restores merge into the prior state during replay.
+            # A materialized row with NULL defaults cannot represent that merge.
+            snapshot = anchor.get("scene_state_snapshot")
+            fields = checkpoint.keys() - {
+                "session_id",
+                "owner_user_id",
+                "last_event_id",
+                "sequence_number",
+                "scene_version",
+                "updated_at",
+            }
+            if not isinstance(snapshot, Mapping) or any(
+                field not in snapshot or snapshot[field] != checkpoint[field] for field in fields
+            ):
+                return None
+        return checkpoint
 
     def can_filter_branch_events_by_tags(self, session_id: int) -> bool:
         """Return true when explicit branch tags can satisfy branch event filtering."""
@@ -841,32 +1093,22 @@ class VNPlayRepository:
         if not normalized_branch_ids:
             return []
 
-        events: list[dict[str, Any]] = []
-        for branch_node_id in normalized_branch_ids:
-            cursor = self.db.execute_query(
-                """
-                SELECT *
-                FROM vn_play_events
-                WHERE session_id = ?
-                  AND branch_node_id = ?
-                  AND (? IS NULL OR sequence_number > ?)
-                ORDER BY sequence_number ASC
-                LIMIT COALESCE(?, -1)
-                """,
-                (
-                    session_id,
-                    branch_node_id,
-                    after_sequence,
-                    after_sequence,
-                    limit,
-                ),
-            )
-            events.extend(_decode_event(row) for row in cursor.fetchall())
-
-        events.sort(key=lambda event: int(event["sequence_number"]))
-        if limit is None:
-            return events
-        return events[: max(0, limit)]
+        if limit is not None and limit <= 0:
+            return []
+        # Bind the entire tree once, including trees beyond SQLite's variable limit.
+        cursor = self.db.execute_query(
+            """
+            SELECT *
+            FROM vn_play_events
+            WHERE session_id = ?
+              AND branch_node_id IN (SELECT value FROM json_each(?))
+              AND (? IS NULL OR sequence_number > ?)
+            ORDER BY sequence_number ASC
+            LIMIT COALESCE(?, -1)
+            """,
+            (session_id, _json_dump(normalized_branch_ids), after_sequence, after_sequence, limit),
+        )
+        return [_decode_event(row) for row in cursor.fetchall()]
 
     def create_turn_request(
         self,
@@ -878,17 +1120,31 @@ class VNPlayRepository:
         base_scene_version: int,
         status: str = "pending",
     ) -> dict[str, Any]:
-        self._ensure_schema_initialized()
-        existing = self.get_turn_request_by_key(
+        """Return the single durable request for this key, rejecting payload reuse."""
+        request, _ = self.insert_or_get_turn_request(
             session_id=session_id,
             owner_user_id=owner_user_id,
             idempotency_key=idempotency_key,
+            request_payload_hash=request_payload_hash,
+            base_scene_version=base_scene_version,
+            status=status,
         )
-        if existing is not None:
-            if existing["request_payload_hash"] != request_payload_hash:
-                raise ValueError("idempotency_key_conflict")
-            return existing
+        if request["request_payload_hash"] != request_payload_hash:
+            raise ValueError("idempotency_key_conflict")
+        return request
 
+    def insert_or_get_turn_request(
+        self,
+        *,
+        session_id: int,
+        owner_user_id: int,
+        idempotency_key: str,
+        request_payload_hash: str,
+        base_scene_version: int,
+        status: str = "pending",
+    ) -> tuple[dict[str, Any], bool]:
+        """Serialize the first insert and identify the only caller allowed to claim it."""
+        self._ensure_schema_initialized()
         with self.db.transaction() as conn:
             cursor = conn.execute(
                 """
@@ -901,6 +1157,7 @@ class VNPlayRepository:
                     status
                 )
                 VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(owner_user_id, session_id, idempotency_key) DO NOTHING
                 """,
                 (
                     session_id,
@@ -911,12 +1168,58 @@ class VNPlayRepository:
                     status,
                 ),
             )
-            turn_request_id = int(cursor.lastrowid)
+            inserted = cursor.rowcount == 1
+            request = self.get_turn_request_by_key(
+                session_id=session_id, owner_user_id=owner_user_id, idempotency_key=idempotency_key
+            )
+            if request is None:
+                raise RuntimeError("created_turn_request_not_found")
+            return request, inserted
 
-        turn_request = self.get_turn_request(turn_request_id)
-        if turn_request is None:
-            raise RuntimeError("created_turn_request_not_found")
-        return turn_request
+    @contextmanager
+    def turn_write(
+        self,
+        *,
+        session_id: int,
+        owner_user_id: int,
+        turn_request_id: int,
+        base_scene_version: int,
+        expected_status: str,
+    ) -> Iterator[bool]:
+        """Hold SQLite's immediate transaction from the ownership check through publication."""
+        self._ensure_schema_initialized()
+        with self.db.transaction() as conn:
+            yield self._has_live_turn(
+                conn, session_id, owner_user_id, turn_request_id, base_scene_version, expected_status
+            )
+
+    @staticmethod
+    def _has_live_turn(
+        conn: sqlite3.Connection,
+        session_id: int,
+        owner_user_id: int,
+        turn_request_id: int,
+        base_scene_version: int,
+        expected_status: str,
+    ) -> bool:
+        """A request id is single-use, including across expiry and recovery."""
+        return (
+            conn.execute(
+                """
+            SELECT 1 FROM vn_play_turn_requests AS turn
+            JOIN vn_play_sessions AS session
+              ON session.active_turn_request_id = turn.id
+             AND session.id = turn.session_id AND session.owner_user_id = turn.owner_user_id
+            WHERE turn.id = ? AND turn.session_id = ? AND turn.owner_user_id = ?
+              AND turn.base_scene_version = ? AND turn.status = ?
+              AND turn.lease_owner IS NOT NULL AND julianday(turn.locked_until) > julianday('now')
+              AND session.scene_version = turn.base_scene_version
+              AND session.active_session_action_id IS NULL AND session.deleted = 0
+            """,
+                (turn_request_id, session_id, owner_user_id, base_scene_version, expected_status),
+            ).fetchone()
+            is not None
+        )
 
     def create_session_action(
         self,
@@ -1094,6 +1397,7 @@ class VNPlayRepository:
         status: str,
         error: Mapping[str, Any] | None = None,
         response_payload: Mapping[str, Any] | None = None,
+        only_if_unclaimed: bool = False,
     ) -> dict[str, Any] | None:
         """Mark an action terminal and clear its matching active session lock atomically."""
         self._ensure_schema_initialized()
@@ -1102,12 +1406,20 @@ class VNPlayRepository:
                 """
                 UPDATE vn_play_session_actions
                 SET status = ?,
+                    lease_owner = NULL,
+                    locked_until = NULL,
                     response_payload_json = ?,
                     error_json = ?,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                   AND session_id = ?
                   AND owner_user_id = ?
+                  AND status = 'pending'
+                  AND (? = 0 OR NOT EXISTS (
+                      SELECT 1 FROM vn_play_sessions
+                      WHERE id = vn_play_session_actions.session_id
+                        AND active_session_action_id = vn_play_session_actions.id
+                  ))
                 """,
                 (
                     status,
@@ -1116,6 +1428,7 @@ class VNPlayRepository:
                     action_id,
                     session_id,
                     owner_user_id,
+                    int(only_if_unclaimed),
                 ),
             )
             if cursor.rowcount != 1:
@@ -1158,19 +1471,7 @@ class VNPlayRepository:
         """Atomically persist a restore event, scene state, session state, and action response."""
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            active_session = conn.execute(
-                """
-                SELECT *
-                FROM vn_play_sessions
-                WHERE id = ?
-                  AND owner_user_id = ?
-                  AND deleted = 0
-                  AND active_session_action_id = ?
-                """,
-                (session_id, owner_user_id, action_id),
-            ).fetchone()
-            if active_session is None:
-                raise RuntimeError("session_action_lock_not_active")
+            self._require_session_action_lease(conn, session_id, owner_user_id, action_id, scene_version - 1)
 
             event_id = _insert_event(
                 conn,
@@ -1189,6 +1490,7 @@ class VNPlayRepository:
                     last_event_id,
                     current_background_item_id,
                     current_depth_item_id,
+                    current_bgm_json,
                     active_sprite_items_json,
                     location_key,
                     mood,
@@ -1200,12 +1502,13 @@ class VNPlayRepository:
                     scene_version,
                     warnings_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
                     owner_user_id = excluded.owner_user_id,
                     last_event_id = excluded.last_event_id,
                     current_background_item_id = excluded.current_background_item_id,
                     current_depth_item_id = excluded.current_depth_item_id,
+                    current_bgm_json = excluded.current_bgm_json,
                     active_sprite_items_json = excluded.active_sprite_items_json,
                     location_key = excluded.location_key,
                     mood = excluded.mood,
@@ -1224,6 +1527,7 @@ class VNPlayRepository:
                     event_id,
                     scene_state.get("current_background_item_id"),
                     scene_state.get("current_depth_item_id"),
+                    _json_dump(scene_state.get("current_bgm")),
                     _json_dump(list(scene_state.get("active_sprite_items") or [])),
                     scene_state.get("location_key"),
                     scene_state.get("mood"),
@@ -1329,6 +1633,8 @@ class VNPlayRepository:
                 """
                 UPDATE vn_play_session_actions
                 SET status = ?,
+                    lease_owner = NULL,
+                    locked_until = NULL,
                     response_payload_json = ?,
                     error_json = NULL,
                     updated_at = CURRENT_TIMESTAMP
@@ -1365,42 +1671,17 @@ class VNPlayRepository:
         """Atomically create a checkpoint, save-slot pointer, and action response."""
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            active_session = conn.execute(
-                """
-                SELECT *
-                FROM vn_play_sessions
-                WHERE id = ?
-                  AND owner_user_id = ?
-                  AND deleted = 0
-                  AND active_session_action_id = ?
-                """,
-                (session_id, owner_user_id, action_id),
-            ).fetchone()
-            if active_session is None:
-                raise RuntimeError("session_action_lock_not_active")
+            self._require_session_action_lease(conn, session_id, owner_user_id, action_id, scene_version)
 
-            checkpoint_cursor = conn.execute(
-                """
-                INSERT INTO vn_play_checkpoints (
-                    session_id,
-                    owner_user_id,
-                    label,
-                    event_id,
-                    scene_version,
-                    scene_state_snapshot_json
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    owner_user_id,
-                    title,
-                    event_id,
-                    scene_version,
-                    _json_dump(dict(scene_state_snapshot)),
-                ),
+            checkpoint_id = _insert_checkpoint(
+                conn,
+                session_id=session_id,
+                owner_user_id=owner_user_id,
+                label=title,
+                event_id=event_id,
+                scene_version=scene_version,
+                scene_state_snapshot=scene_state_snapshot,
             )
-            checkpoint_id = int(checkpoint_cursor.lastrowid)
             _insert_event(
                 conn,
                 session_id=session_id,
@@ -1456,6 +1737,8 @@ class VNPlayRepository:
                 """
                 UPDATE vn_play_session_actions
                 SET status = ?,
+                    lease_owner = NULL,
+                    locked_until = NULL,
                     response_payload_json = ?,
                     error_json = NULL,
                     updated_at = CURRENT_TIMESTAMP
@@ -2397,6 +2680,60 @@ class VNPlayRepository:
             )
         return self.get_generation_revision(revision_id, owner_user_id=owner_user_id)
 
+    def count_generation_revisions(
+        self, *, session_id: int, owner_user_id: int, generation_id: int | None = None
+    ) -> int:
+        """Count the revisions visible in one generation or the session history."""
+        self._ensure_schema_initialized()
+        if generation_id is not None:
+            cursor = self.db.execute_query(
+                """
+                SELECT COUNT(*) FROM vn_play_generation_revisions
+                WHERE owner_user_id = ? AND session_id = ? AND generation_id = ?
+                """,
+                (owner_user_id, session_id, generation_id),
+            )
+        else:
+            cursor = self.db.execute_query(
+                """
+                SELECT COUNT(*) FROM vn_play_generation_revisions r
+                JOIN vn_play_generations g ON g.id = r.generation_id
+                  AND g.owner_user_id = r.owner_user_id AND g.session_id = r.session_id
+                WHERE r.owner_user_id = ? AND r.session_id = ?
+                """,
+                (owner_user_id, session_id),
+            )
+        return int(cursor.fetchone()[0])
+
+    def list_generation_history(
+        self, *, session_id: int, owner_user_id: int, limit: int, offset: int
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Pair each revision in a session page with its current generation metadata."""
+        self._ensure_schema_initialized()
+        cursor = self.db.execute_query(
+            """
+            SELECT r.*, g.active_revision_id, g.generation_profile_key AS profile_key,
+                   g.generation_profile_snapshot_id AS profile_snapshot_id
+            FROM vn_play_generation_revisions r
+            JOIN vn_play_generations g ON g.id = r.generation_id
+              AND g.owner_user_id = r.owner_user_id AND g.session_id = r.session_id
+            WHERE r.owner_user_id = ? AND r.session_id = ?
+            ORDER BY r.id DESC LIMIT ? OFFSET ?
+            """,
+            (owner_user_id, session_id, limit, offset),
+        )
+        return [
+            (
+                _decode_generation_revision(row),
+                {
+                    "active_revision_id": row["active_revision_id"],
+                    "generation_profile_key": row["profile_key"],
+                    "generation_profile_snapshot_id": row["profile_snapshot_id"],
+                },
+            )
+            for row in cursor.fetchall()
+        ]
+
     def list_generation_revisions(
         self,
         *,
@@ -2494,7 +2831,7 @@ class VNPlayRepository:
         with self.db.transaction() as conn:
             turn_row = conn.execute(
                 """
-                SELECT id
+                SELECT id, locked_until
                 FROM vn_play_turn_requests
                 WHERE id = ?
                   AND session_id = ?
@@ -2513,6 +2850,11 @@ class VNPlayRepository:
                 ),
             ).fetchone()
             if turn_row is None:
+                raise RuntimeError("turn_request_not_pending")
+
+            if turn_row["locked_until"] is not None and not self._has_live_turn(
+                conn, session_id, owner_user_id, turn_request_id, client_scene_version, "pending"
+            ):
                 raise RuntimeError("turn_request_not_pending")
 
             current_scene_state = conn.execute(
@@ -2541,26 +2883,15 @@ class VNPlayRepository:
             bounded_branch_label = _bounded_branch_label(branch_label)
             bounded_branch_path = _bounded_branch_path(branch_path)
 
-            branch_cursor = conn.execute(
-                """
-                INSERT INTO vn_play_branches (
-                    session_id,
-                    owner_user_id,
-                    parent_event_id,
-                    branch_label,
-                    branch_path_json
-                )
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    owner_user_id,
-                    parent_event_id,
-                    bounded_branch_label,
-                    _json_dump(bounded_branch_path),
-                ),
+            branch_id = _insert_branch(
+                conn,
+                session_id=session_id,
+                owner_user_id=owner_user_id,
+                parent_event_id=parent_event_id,
+                branch_label=bounded_branch_label,
+                branch_path=bounded_branch_path,
+                status="active",
             )
-            branch_id = int(branch_cursor.lastrowid)
             turn_started_event_id = _insert_event(
                 conn,
                 session_id=session_id,
@@ -2687,6 +3018,7 @@ class VNPlayRepository:
         last_event_id: int | None = None,
         current_background_item_id: int | None = None,
         current_depth_item_id: int | None = None,
+        current_bgm: Mapping[str, Any] | None = None,
         active_sprite_items: Sequence[Mapping[str, Any]] | None = None,
         location_key: str | None = None,
         mood: str | None = None,
@@ -2700,7 +3032,13 @@ class VNPlayRepository:
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            conn.execute(
+            session = conn.execute(
+                "SELECT 1 FROM vn_play_sessions WHERE id = ? AND owner_user_id = ? AND deleted = 0",
+                (session_id, owner_user_id),
+            ).fetchone()
+            if session is None:
+                raise RuntimeError("session_not_found")
+            scene = conn.execute(
                 """
                 INSERT INTO vn_play_scene_state (
                     session_id,
@@ -2708,6 +3046,7 @@ class VNPlayRepository:
                     last_event_id,
                     current_background_item_id,
                     current_depth_item_id,
+                    current_bgm_json,
                     active_sprite_items_json,
                     location_key,
                     mood,
@@ -2719,12 +3058,12 @@ class VNPlayRepository:
                     scene_version,
                     warnings_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
-                    owner_user_id = excluded.owner_user_id,
                     last_event_id = excluded.last_event_id,
                     current_background_item_id = excluded.current_background_item_id,
                     current_depth_item_id = excluded.current_depth_item_id,
+                    current_bgm_json = excluded.current_bgm_json,
                     active_sprite_items_json = excluded.active_sprite_items_json,
                     location_key = excluded.location_key,
                     mood = excluded.mood,
@@ -2736,6 +3075,7 @@ class VNPlayRepository:
                     scene_version = excluded.scene_version,
                     warnings_json = excluded.warnings_json,
                     updated_at = CURRENT_TIMESTAMP
+                WHERE vn_play_scene_state.owner_user_id = excluded.owner_user_id
                 """,
                 (
                     session_id,
@@ -2743,6 +3083,7 @@ class VNPlayRepository:
                     last_event_id,
                     current_background_item_id,
                     current_depth_item_id,
+                    _json_dump(current_bgm),
                     _json_dump(list(active_sprite_items or [])),
                     location_key,
                     mood,
@@ -2755,16 +3096,28 @@ class VNPlayRepository:
                     _json_dump(list(warnings or [])),
                 ),
             )
+            if scene.rowcount != 1:
+                raise RuntimeError("scene_state_not_found")
+            # Replaying through a live turn's input can repair a checkpoint.
+            # Only its terminal events should advance the accepted session base.
             conn.execute(
                 """
                 UPDATE vn_play_sessions
                 SET scene_version = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ? AND owner_user_id = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM vn_play_turn_requests AS turn
+                      WHERE turn.id = vn_play_sessions.active_turn_request_id
+                        AND turn.session_id = vn_play_sessions.id
+                        AND turn.owner_user_id = vn_play_sessions.owner_user_id
+                        AND turn.status = 'model_calling'
+                        AND ? IN (turn.turn_started_event_id, turn.input_event_id)
+                  )
                 """,
-                (scene_version, session_id, owner_user_id),
+                (scene_version, session_id, owner_user_id, last_event_id),
             )
 
-        state = self.get_scene_state(session_id)
+        state = self.get_scene_state(session_id, owner_user_id=owner_user_id)
         if state is None:
             raise RuntimeError("scene_state_not_found")
         return state
@@ -2800,39 +3153,27 @@ class VNPlayRepository:
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            cursor = conn.execute(
-                """
-                INSERT INTO vn_play_branches (
-                    session_id,
-                    owner_user_id,
-                    parent_event_id,
-                    branch_label,
-                    branch_path_json,
-                    status
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    owner_user_id,
-                    parent_event_id,
-                    branch_label,
-                    _json_dump(list(branch_path or [])),
-                    status,
-                ),
+            branch_id = _insert_branch(
+                conn,
+                session_id=session_id,
+                owner_user_id=owner_user_id,
+                parent_event_id=parent_event_id,
+                branch_label=branch_label,
+                branch_path=branch_path,
+                status=status,
             )
-            branch_id = int(cursor.lastrowid)
 
-        branch = self.get_branch(branch_id)
+        branch = self.get_branch(branch_id, session_id=session_id, owner_user_id=owner_user_id)
         if branch is None:
             raise RuntimeError("created_branch_not_found")
         return branch
 
-    def get_branch(self, branch_id: int) -> dict[str, Any] | None:
+    def get_branch(self, branch_id: int, *, session_id: int, owner_user_id: int) -> dict[str, Any] | None:
+        """Read a branch only within the requested session and account."""
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
-            "SELECT * FROM vn_play_branches WHERE id = ?",
-            (branch_id,),
+            "SELECT * FROM vn_play_branches WHERE id = ? AND session_id = ? AND owner_user_id = ?",
+            (branch_id, session_id, owner_user_id),
         )
         row = cursor.fetchone()
         return _decode_branch(row) if row is not None else None
@@ -2868,39 +3209,31 @@ class VNPlayRepository:
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            cursor = conn.execute(
-                """
-                INSERT INTO vn_play_checkpoints (
-                    session_id,
-                    owner_user_id,
-                    label,
-                    event_id,
-                    scene_version,
-                    scene_state_snapshot_json
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    owner_user_id,
-                    label,
-                    event_id,
-                    scene_version,
-                    _json_dump(dict(scene_state_snapshot)),
-                ),
+            checkpoint_id = _insert_checkpoint(
+                conn,
+                session_id=session_id,
+                owner_user_id=owner_user_id,
+                label=label,
+                event_id=event_id,
+                scene_version=scene_version,
+                scene_state_snapshot=scene_state_snapshot,
             )
-            checkpoint_id = int(cursor.lastrowid)
 
-        checkpoint = self.get_checkpoint(checkpoint_id)
+        checkpoint = self.get_checkpoint(checkpoint_id, session_id=session_id, owner_user_id=owner_user_id)
         if checkpoint is None:
             raise RuntimeError("created_checkpoint_not_found")
         return checkpoint
 
-    def get_checkpoint(self, checkpoint_id: int) -> dict[str, Any] | None:
+    def get_checkpoint(self, checkpoint_id: int, *, session_id: int, owner_user_id: int) -> dict[str, Any] | None:
+        """Resolve a checkpoint only through its live, owned parent session."""
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
-            "SELECT * FROM vn_play_checkpoints WHERE id = ?",
-            (checkpoint_id,),
+            """
+            SELECT c.* FROM vn_play_checkpoints c
+            JOIN vn_play_sessions s ON s.id = c.session_id AND s.owner_user_id = c.owner_user_id
+            WHERE c.id = ? AND c.session_id = ? AND c.owner_user_id = ? AND s.deleted = 0
+            """,
+            (checkpoint_id, session_id, owner_user_id),
         )
         row = cursor.fetchone()
         return _decode_checkpoint(row) if row is not None else None
@@ -3059,7 +3392,7 @@ class VNPlayRepository:
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO vn_play_save_slots (
                     session_id,
@@ -3070,7 +3403,10 @@ class VNPlayRepository:
                     metadata_json,
                     deleted
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 0)
+                SELECT c.session_id, c.owner_user_id, ?, ?, c.id, ?, 0
+                FROM vn_play_checkpoints c
+                JOIN vn_play_sessions s ON s.id = c.session_id AND s.owner_user_id = c.owner_user_id
+                WHERE c.id = ? AND c.session_id = ? AND c.owner_user_id = ? AND s.deleted = 0
                 ON CONFLICT(owner_user_id, session_id, slot_key) DO UPDATE SET
                     title = excluded.title,
                     checkpoint_id = excluded.checkpoint_id,
@@ -3079,14 +3415,16 @@ class VNPlayRepository:
                     updated_at = CURRENT_TIMESTAMP
                 """,
                 (
-                    session_id,
-                    owner_user_id,
                     slot_key,
                     title,
-                    checkpoint_id,
                     _json_dump(dict(metadata or {})),
+                    checkpoint_id,
+                    session_id,
+                    owner_user_id,
                 ),
             )
+            if cursor.rowcount != 1:
+                raise RuntimeError("checkpoint_not_found")
             row = conn.execute(
                 """
                 SELECT *
@@ -3160,45 +3498,38 @@ class VNPlayRepository:
         metadata: Mapping[str, Any] | None = None,
         deleted: bool | None = None,
     ) -> dict[str, Any] | None:
+        """Patch a live slot without carrying stale values across concurrent writes."""
         self._ensure_schema_initialized()
-        current = self.get_save_slot(
-            save_slot_id,
-            session_id=session_id,
-            owner_user_id=owner_user_id,
-            include_deleted=True,
-        )
-        if current is None:
-            return None
-        next_title = str(title) if title is not None else str(current["title"])
-        next_metadata = dict(metadata) if metadata is not None else dict(current["metadata"])
-        next_deleted = bool(deleted) if deleted is not None else bool(current["deleted"])
         with self.db.transaction() as conn:
-            conn.execute(
+            row = conn.execute(
                 """
                 UPDATE vn_play_save_slots
-                SET title = ?,
-                    metadata_json = ?,
-                    deleted = ?,
+                SET title = COALESCE(?, title),
+                    metadata_json = COALESCE(?, metadata_json),
+                    deleted = COALESCE(?, deleted),
                     updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                  AND session_id = ?
-                  AND owner_user_id = ?
+                WHERE id = ? AND session_id = ? AND owner_user_id = ? AND deleted = 0
+                RETURNING *
                 """,
                 (
-                    next_title,
-                    _json_dump(next_metadata),
-                    int(next_deleted),
+                    str(title) if title is not None else None,
+                    _json_dump(dict(metadata)) if metadata is not None else None,
+                    int(deleted) if deleted is not None else None,
                     save_slot_id,
                     session_id,
                     owner_user_id,
                 ),
-            )
-        return self.get_save_slot(
-            save_slot_id,
-            session_id=session_id,
-            owner_user_id=owner_user_id,
-            include_deleted=True,
-        )
+            ).fetchone()
+            if row is None and deleted is True:
+                # Repeating DELETE succeeds without rewriting an existing tombstone.
+                row = conn.execute(
+                    """
+                    SELECT * FROM vn_play_save_slots
+                    WHERE id = ? AND session_id = ? AND owner_user_id = ? AND deleted = 1
+                    """,
+                    (save_slot_id, session_id, owner_user_id),
+                ).fetchone()
+        return _decode_save_slot(row) if row is not None else None
 
     def _ensure_schema_initialized(self) -> None:
         if self._schema_initialized:
@@ -3601,6 +3932,70 @@ def _table_column_names(conn: Any, table_name: str) -> set[str]:
     return {row["name"] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}  # nosec B608
 
 
+def _insert_branch(
+    conn: Any,
+    *,
+    session_id: int,
+    owner_user_id: int,
+    parent_event_id: int | None,
+    branch_label: str | None,
+    branch_path: Sequence[Any] | None,
+    status: str,
+) -> int:
+    """Only attach a branch to an event within its live owned session."""
+    cursor = conn.execute(
+        """
+        INSERT INTO vn_play_branches (
+            session_id, owner_user_id, parent_event_id, branch_label, branch_path_json, status
+        )
+        SELECT s.id, s.owner_user_id, ?, ?, ?, ?
+        FROM vn_play_sessions s
+        WHERE s.id = ? AND s.owner_user_id = ? AND s.deleted = 0
+          AND (? IS NULL OR EXISTS (
+              SELECT 1 FROM vn_play_events e
+              WHERE e.id = ? AND e.session_id = s.id AND e.owner_user_id = s.owner_user_id
+          ))
+        """,
+        (parent_event_id, branch_label, _json_dump(list(branch_path or [])), status,
+         session_id, owner_user_id, parent_event_id, parent_event_id),
+    )
+    if cursor.rowcount != 1:
+        raise RuntimeError("branch_source_not_found")
+    return int(cursor.lastrowid)
+
+
+def _insert_checkpoint(
+    conn: Any,
+    *,
+    session_id: int,
+    owner_user_id: int,
+    label: str,
+    event_id: int | None,
+    scene_version: int,
+    scene_state_snapshot: Mapping[str, Any],
+) -> int:
+    """Bind the snapshot and optional event to the same live session in the write."""
+    cursor = conn.execute(
+        """
+        INSERT INTO vn_play_checkpoints (
+            session_id, owner_user_id, label, event_id, scene_version, scene_state_snapshot_json
+        )
+        SELECT s.id, s.owner_user_id, ?, ?, ?, ?
+        FROM vn_play_sessions s
+        WHERE s.id = ? AND s.owner_user_id = ? AND s.deleted = 0
+          AND (? IS NULL OR EXISTS (
+              SELECT 1 FROM vn_play_events e
+              WHERE e.id = ? AND e.session_id = s.id AND e.owner_user_id = s.owner_user_id
+          ))
+        """,
+        (label, event_id, scene_version, _json_dump(dict(scene_state_snapshot)),
+         session_id, owner_user_id, event_id, event_id),
+    )
+    if cursor.rowcount != 1:
+        raise RuntimeError("checkpoint_source_not_found")
+    return int(cursor.lastrowid)
+
+
 def _insert_event(
     conn: Any,
     *,
@@ -3635,11 +4030,11 @@ def _insert_event(
             model_name,
             branch_node_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        SELECT id, owner_user_id, ?, ?, ?, ?, ?, ?, ?
+        FROM vn_play_sessions
+        WHERE id = ? AND owner_user_id = ? AND deleted = 0
         """,
         (
-            session_id,
-            owner_user_id,
             sequence_number,
             event_type,
             _json_dump(dict(event_payload or {})),
@@ -3647,8 +4042,12 @@ def _insert_event(
             model_provider,
             model_name,
             branch_node_id,
+            session_id,
+            owner_user_id,
         ),
     )
+    if cursor.rowcount != 1:
+        raise RuntimeError("event_session_not_found")
     return int(cursor.lastrowid)
 
 
@@ -3836,6 +4235,7 @@ def _decode_generation_revision(row: Any) -> dict[str, Any]:
 
 def _decode_scene_state(row: Any) -> dict[str, Any]:
     data = dict(row)
+    data["current_bgm"] = _json_loads(data.pop("current_bgm_json"), None)
     data["active_sprite_items"] = _json_loads(data.pop("active_sprite_items_json"), [])
     data["visible_choices"] = _json_loads(data.pop("visible_choices_json"), [])
     data["warnings"] = _json_loads(data.pop("warnings_json"), [])

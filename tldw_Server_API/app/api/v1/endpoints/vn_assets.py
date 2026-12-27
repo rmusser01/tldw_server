@@ -90,7 +90,6 @@ from tldw_Server_API.app.core.VN_Assets.portability.recovery import ImportCleanu
 from tldw_Server_API.app.core.VN_Assets.preflight import generation_preflight, populate_preflight_storage
 from tldw_Server_API.app.core.VN_Assets.runtime_integrity import (
     VNAssetRuntimeIssue,
-    VNAssetRuntimeReference,
     inspect_runtime_assets,
     manifest_runtime_references,
 )
@@ -301,7 +300,7 @@ def _require_idempotency_key(idempotency_key: str | None) -> str:
     if idempotency_key:
         return idempotency_key
     raise HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         detail=vn_error_detail(
             "idempotency_key_required",
             "idempotency_key is required for this mutating VN operation.",
@@ -735,7 +734,7 @@ async def _save_import_preview_archive(archive: UploadFile, archive_path: Path) 
                 total_bytes += len(chunk)
                 if total_bytes > DEFAULT_MAX_ARCHIVE_SIZE_BYTES:
                     raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                         detail="import_archive_too_large",
                     )
                 await output.write(chunk)
@@ -777,7 +776,7 @@ async def _read_upload_file_with_limit(
         total_bytes += len(chunk)
         if total_bytes > max_bytes:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail=too_large_detail,
             )
         chunks.append(chunk)
@@ -911,10 +910,9 @@ async def _validate_approval_assets(
     *,
     load_file_records: Callable[[list[int]], Awaitable[list[dict[str, Any]]]] = _load_runtime_file_records,
 ) -> dict[int, VNAssetApprovalFile]:
-    items = await service.repo.run_pack_operation(
-        lambda: [service.get_item_for_pack(pack_id, item_id) for item_id in dict.fromkeys(item_ids)]
+    references = await service.repo.run_pack_operation(
+        service.approval_references_for_pack, pack_id, item_ids
     )
-    references = [VNAssetRuntimeReference(item.id, item.generated_file_id, item.mime_type) for item in items]
     issues = await inspect_runtime_assets(
         references, user_id=service.owner_user_id, load_file_records=load_file_records,
     )
@@ -1197,7 +1195,8 @@ def start_pack_export(
             return replay
     try:
         try:
-            service.get_pack(pack_id)
+            if service.get_pack(pack_id).cast:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_requires_v2_archive")
         except ValueError as exc:
             raise _handle_value_error(exc) from exc
         idempotency_key = _require_idempotency_key(idempotency_key)
@@ -1685,7 +1684,8 @@ def start_pack_import_commit(
             if request.target_pack_id is None:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="target_pack_required")
             try:
-                service.get_pack(int(request.target_pack_id))
+                if service.get_pack(int(request.target_pack_id)).cast:
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_requires_v2_archive")
             except ValueError as exc:
                 raise _handle_value_error(exc) from exc
         if request.character_action == "fail_import":
@@ -1920,7 +1920,7 @@ async def cleanup_pack_import_commit(
     try:
         await discard_import_checkpoint(
             service.repo, import_id=import_id, owner_user_id=owner_user_id, abandoned=True,
-            storage=await get_storage_service() if records.get("checkpoint_version") == 1 else None,
+            storage=await _storage_service() if records.get("checkpoint_version") == 1 else None,
         )
     except ImportCleanupConflict as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

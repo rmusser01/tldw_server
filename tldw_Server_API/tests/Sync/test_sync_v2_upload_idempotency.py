@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -502,3 +503,132 @@ def test_expiry_committed_while_completion_is_in_flight_wins(service, monkeypatc
             service.complete_blob_upload(user_id="one", dataset_id="dataset", upload_id=session.upload_id)
     assert db.get_blob_upload_session(session.upload_id).status == "expired"
     assert db.summarize_blob_quota("one").used_blob_bytes == 0
+
+
+def _put_chunk(service, upload, payload: bytes):
+    return service.upload_blob_chunk(
+        user_id=upload.owner_user_id,
+        dataset_id=upload.dataset_id,
+        upload_id=upload.upload_id,
+        chunk_index=0,
+        offset_bytes=0,
+        chunk_payload=payload,
+        chunk_hash="sha256:" + sha256(payload).hexdigest(),
+    )
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_simultaneous_chunk_retries_keep_one_receipt_and_its_bytes(service, monkeypatch, conflicting):
+    upload = _create(service)
+    preflight = service.store.get_blob_chunk
+    barrier = Barrier(2, timeout=10)
+
+    def simultaneous(*args, **kwargs):
+        observed = preflight(*args, **kwargs)
+        barrier.wait()
+        return observed
+
+    def send(payload: bytes):
+        try:
+            return _put_chunk(service, upload, payload)
+        except SyncIdempotencyConflictError:
+            return None
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(service.store, "get_blob_chunk", simultaneous)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(send, [b"abcd", b"efgh" if conflicting else b"abcd"]))
+
+    record = preflight(upload.upload_id, 0)
+    assert record is not None
+    assert results.count(record) == (1 if conflicting else 2)
+    assert results.count(None) == int(conflicting)
+    staged = service.blob_store.resolve_storage_key(record.storage_key)
+    assert list(staged.parent.iterdir()) == [staged]
+    assert "sha256:" + sha256(staged.read_bytes()).hexdigest() == record.chunk_hash
+    assert service.store.get_blob_upload_session(upload.upload_id).missing_chunks == []
+
+
+@pytest.mark.parametrize("failure", ["insert", "commit"])
+def test_failed_chunk_record_allows_different_bytes_on_retry(service, monkeypatch, failure):
+    upload = _create(service)
+    db = service.store.db
+    transaction = db.backend.transaction
+    execute = db.execute
+    inserted = False
+
+    def reject_insert(sql, *args, **kwargs):
+        nonlocal inserted
+        if "INSERT INTO sync_blob_chunks" in sql:
+            if failure == "insert":
+                raise SyncStoreError("rejected insert")
+            inserted = True
+        return execute(sql, *args, **kwargs)
+
+    @contextmanager
+    def reject_commit(*args, **kwargs):
+        with transaction(*args, **kwargs) as conn:
+            yield conn
+            if inserted:
+                raise SyncStoreError("rejected commit")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(db, "execute", reject_insert)
+        scoped.setattr(db.backend, "transaction", reject_commit)
+        with pytest.raises(SyncStoreError, match="rejected"):
+            _put_chunk(service, upload, b"efgh")
+
+    assert service.store.get_blob_chunk(upload.upload_id, 0) is None
+    assert service.store.get_blob_upload_session(upload.upload_id).missing_chunks == [0]
+    staging = service.blob_store.root / "_uploads" / upload.upload_id
+    assert not list(staging.glob("*.tmp"))
+    if failure == "insert":
+        assert not list(staging.glob("*.part"))
+    blob = _complete(service, upload, b"abcd")
+    assert service.blob_store.read_blob(blob.storage_key) == b"abcd"
+    assert not staging.exists()
+
+
+def test_chunk_storage_failure_rolls_back_the_resume_record(service):
+    upload = _create(service)
+    staging = service.blob_store.root / "_uploads" / upload.upload_id
+    blocked = staging / "0.part"
+    blocked.mkdir(parents=True)
+    with pytest.raises(SyncStoreError):
+        _put_chunk(service, upload, b"abcd")
+    assert service.store.get_blob_chunk(upload.upload_id, 0) is None
+    assert service.store.get_blob_upload_session(upload.upload_id).missing_chunks == [0]
+    assert not list(staging.glob("*.tmp"))
+    blocked.rmdir()
+    blob = _complete(service, upload, b"abcd")
+    assert service.blob_store.read_blob(blob.storage_key) == b"abcd"
+
+
+def test_chunk_replay_after_lost_commit_response_keeps_original_bytes(service, monkeypatch):
+    upload = _create(service)
+    record = service.store.record_blob_chunk
+
+    def lose_response(*args, **kwargs):
+        record(*args, **kwargs)
+        raise SyncStoreError("response lost")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(service.store, "record_blob_chunk", lose_response)
+        with pytest.raises(SyncStoreError, match="response lost"):
+            _put_chunk(service, upload, b"abcd")
+
+    original = service.store.get_blob_chunk(upload.upload_id, 0)
+    assert original.chunk_hash == upload.payload_hash
+    path = service.blob_store.resolve_storage_key(original.storage_key)
+    before = path.stat()
+    with pytest.raises(SyncIdempotencyConflictError):
+        _put_chunk(service, upload, b"efgh")
+    assert _put_chunk(service, upload, b"abcd") == original
+    assert path.stat().st_ino == before.st_ino
+    assert path.read_bytes() == b"abcd"
+    # A missing file can be repaired only by replaying the recorded bytes.
+    path.unlink()
+    assert _put_chunk(service, upload, b"abcd") == original
+    assert path.read_bytes() == b"abcd"
+    blob = service.complete_blob_upload(user_id="one", dataset_id="dataset", upload_id=upload.upload_id)
+    assert service.blob_store.read_blob(blob.storage_key) == b"abcd"

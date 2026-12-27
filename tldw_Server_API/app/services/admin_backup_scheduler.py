@@ -249,7 +249,7 @@ class _AdminBackupScheduler:
             enqueued_at=now_utc.isoformat(),
         )
         recovering = claim is None
-        if recovering:
+        if claim is None:
             claim = await repo.get_run_by_slot(slot_key)
             if claim is None:
                 return

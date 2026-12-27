@@ -1,4 +1,4 @@
-"""Property checks for version-1 semantics and input/work ceilings."""
+"""Property checks for embedding parity and input/work ceilings."""
 
 import math
 from dataclasses import replace
@@ -41,7 +41,7 @@ def test_exact_partition_is_stable_and_source_is_unchanged(texts, min_size):
     st.sampled_from([0.0, 0.5, 0.85, 1.0]),
     st.integers(1, 3),
 )
-def test_embedding_matches_legacy_greedy_order_and_member_scores(vectors, threshold, min_size):
+def test_embedding_v2_matches_sync_greedy_order_and_member_scores(vectors, threshold, min_size):
     rows = tuple(ClusterSourceRow(i + 1, 1, i, str(i)) for i in range(len(vectors)))
     mapping = {
         claim_embedding_id(r.media_id, r.chunk_index, r.claim_text): tuple(v)
@@ -49,7 +49,7 @@ def test_embedding_matches_legacy_greedy_order_and_member_scores(vectors, thresh
     }
     result = calculate_claim_cluster_rebuild(
         ClusterSourceSnapshot("1", rows, "digest"),
-        settings=ClusterRebuildSettings(1, "embeddings", min_size, threshold, 1),
+        settings=ClusterRebuildSettings(1, "embeddings", min_size, threshold, 2),
         limits=LIMITS,
         read_vectors=lambda ids: {key: mapping[key] for key in reversed(ids)},
     )

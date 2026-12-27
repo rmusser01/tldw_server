@@ -1696,6 +1696,14 @@ class SandboxOrchestrator:
     def delete_vz_session_control(self, session_id: str) -> bool:
         return bool(self._store.delete_vz_session_control(str(session_id)))
 
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        """Read all VZ control fields required for a repair plan."""
+        return self._store.list_vz_session_controls_with_activity()
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        """Delete the observed VM control only if the session remains idle."""
+        return self._store.delete_idle_vz_session_control(session_id, vm_id)
+
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
         rows = self._store.list_vz_session_controls()
         return [dict(row) for row in rows if isinstance(row, dict)]

@@ -125,6 +125,25 @@ describe("frontend quickstart networking", () => {
     expect(nextConfig.skipTrailingSlashRedirect).toBe(true)
   })
 
+  it.each(["NEXT_PUBLIC_X_API_KEY", "NEXT_PUBLIC_API_BEARER"])(
+    "refuses to bundle %s without printing its value",
+    async (name) => {
+      const validate = await loadValidateNetworkingConfig()
+      for (const mode of ["quickstart", "advanced"]) {
+        const env = {
+          NODE_ENV: "production",
+          NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE: mode,
+          TLDW_INTERNAL_API_ORIGIN: "http://app:8000",
+          NEXT_PUBLIC_API_URL: mode === "advanced" ? "https://example.org" : ""
+        }
+        expect(() => validate({ ...env, [name]: "" })).not.toThrow()
+        expect(() => validate({ ...env, [name]: "private-fixture" })).toThrow(
+          /^Public WebUI credentials are forbidden in production builds\.$/
+        )
+      }
+    }
+  )
+
   it("requires TLDW_INTERNAL_API_ORIGIN in quickstart mode", async () => {
     const validateNetworkingConfig = await loadValidateNetworkingConfig()
 
@@ -285,9 +304,8 @@ describe("frontend quickstart networking", () => {
 
     expect(startTarget?.groups?.recipe).toBeTruthy()
     expect(startTarget?.groups?.recipe).not.toMatch(/grep '\^SINGLE_USER_API_KEY='/)
-    expect(compose).toContain("NEXT_PUBLIC_X_API_KEY: ${NEXT_PUBLIC_X_API_KEY:-}")
-    expect(compose).toContain("NEXT_PUBLIC_X_API_KEY=${NEXT_PUBLIC_X_API_KEY:-}")
-    expect(compose).not.toContain("NEXT_PUBLIC_X_API_KEY:-${SINGLE_USER_API_KEY")
+    const dockerfile = readFileSync(path.join(repoRoot, "Dockerfiles", "Dockerfile.webui"), "utf8")
+    expect(compose + dockerfile).not.toMatch(/NEXT_PUBLIC_(X_API_KEY|API_BEARER)/)
     expect(makefile).toContain(
       'docker compose --env-file "$(TLDW_ENV_FILE)" -f "$(DOCKER_SINGLE_COMPOSE)" -f "$(DOCKER_WEBUI_COMPOSE)"'
     )

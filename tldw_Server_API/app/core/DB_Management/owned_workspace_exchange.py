@@ -5,14 +5,14 @@ from __future__ import annotations
 from contextlib import contextmanager
 from uuid import UUID, uuid4
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import (
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
     BookmarkConflict,
     BookmarkEpochError,
     BookmarkSelectionError,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.Sync_Contracts.owned_workspaces import (
+from tldw_Server_API.app.core.Utils.sync_wire.owned_workspaces import (
     FEATURE,
     MAX_BYTES,
     encoded,
