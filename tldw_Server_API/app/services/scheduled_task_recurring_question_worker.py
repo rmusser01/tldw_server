@@ -300,7 +300,7 @@ def _prepare_run_for_execution(
     run = repo.get_run(owner_id=owner_id, run_id=run_id)
     if definition is None:
         raise ValueError(f"definition not found: {definition_id}")
-    if run is None:
+    if run is None or run.definition_id != definition.id:
         raise ValueError(f"run not found: {run_id}")
     if _job_cancelled(job):
         cancelled = repo.update_run(
@@ -341,17 +341,17 @@ def _definition_config(*, repo: ScheduledTasksDatabase, definition: DefinitionRo
 
 
 def _owner_id_from_payload(*, job: dict[str, Any], payload: dict[str, Any]) -> int:
-    """Return the owner that both the job and its payload name: their library is searched."""
-    named = {str(value) for value in (payload.get("owner_user_id"), job.get("owner_user_id")) if value}
-    if len(named) > 1:
-        raise RecurringQuestionRAGError("owner_mismatch", retryable=False)
+    """Only the persisted job owner selects whose library is searched. A wrong owner ends the job for good."""
     try:
-        owner_id = int(named.pop()) if named else 0
+        owner = int(str(job.get("owner_user_id")))
+        payload_owner = int(str(payload.get("owner_user_id", owner)))
     except ValueError:
-        owner_id = 0
-    if owner_id <= 0:
+        owner = payload_owner = 0
+    if owner <= 0:
         raise RecurringQuestionRAGError("owner_missing", retryable=False)
-    return owner_id
+    if payload_owner != owner:
+        raise RecurringQuestionRAGError("owner_mismatch", retryable=False)
+    return owner
 
 
 def _job_cancelled(job: dict[str, Any]) -> bool:

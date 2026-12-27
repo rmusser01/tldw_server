@@ -957,7 +957,7 @@ async def list_chat_commands(
     tags=["chat"],
     responses={
         status.HTTP_200_OK: {"description": "Validation report produced successfully"},
-        status.HTTP_422_UNPROCESSABLE_ENTITY: {"description": "Invalid request schema"},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "Invalid request schema"},
     },
     dependencies=[
         Depends(rbac_rate_limit("chat.dictionaries.validate")),
@@ -1782,8 +1782,12 @@ def _build_knowledge_qa_share_token(payload: dict[str, Any]) -> str:
 
 
 def _decode_knowledge_qa_share_token(token: str) -> dict[str, Any]:
-    # 400 for input we cannot decode, 403 for input that decodes but fails the
-    # signature compare. The token MACs the encoded payload segment, not raw bytes.
+    # A SHA-256 digest has 43 unpadded base64url characters. Check the size
+    # before verification so a truncated signature is a malformed link (400).
+    separator = token.rfind(".") if isinstance(token, str) else -1
+    if separator <= 0 or len(token) - separator - 1 != 43:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Malformed share token")
+
     try:
         raw_payload = verify_signed_token(
             token,
@@ -2040,7 +2044,7 @@ def save_chat_knowledge(
                     parent=parent,
                 )
             except KnowledgeFlashcardError as exc:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
         export_status = "not_requested"
         if payload.export_to != "none":
@@ -2801,15 +2805,6 @@ async def create_conversation_share_link(
         "created_by_user_id": str(current_user.id),
         "label": request_body.label.strip() if isinstance(request_body.label, str) and request_body.label.strip() else None,
     }
-    links.append(link_entry)
-    _persist_knowledge_qa_share_links(
-        db,
-        conversation_id,
-        links,
-        conversation=conversation,
-        expected_settings_version=settings_version,
-    )
-
     token_payload = {
         "v": _KNOWLEDGE_QA_SHARE_TOKEN_VERSION,
         "conversation_id": conversation.get("id") or conversation_id,
@@ -2819,6 +2814,17 @@ async def create_conversation_share_link(
         "exp": int(expires_at.timestamp()),
     }
     token = _build_knowledge_qa_share_token(token_payload)
+
+    # Do not register a link unless its token can be issued.
+    links.append(link_entry)
+    _persist_knowledge_qa_share_links(
+        db,
+        conversation_id,
+        links,
+        conversation=conversation,
+        expected_settings_version=settings_version,
+    )
+
     share_path = f"/knowledge/shared/{token}"
 
     return ConversationShareLinkResponse(

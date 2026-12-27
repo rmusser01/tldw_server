@@ -610,17 +610,10 @@ class McpHubPolicyResolver:
         user_id: int | None,
         metadata: dict[str, Any],
     ) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        for scope_type, scope_id in _candidate_scope_filters(user_id, metadata):
-            for target_type, target_id in _extract_targets(metadata):
-                rows.extend(
-                    await self.repo.list_policy_assignments(
-                        owner_scope_type=scope_type,
-                        owner_scope_id=scope_id,
-                        target_type=target_type,
-                        target_id=target_id,
-                    )
-                )
+        rows = await self.repo.list_applicable_policy_assignments(
+            owner_scopes=_candidate_scope_filters(user_id, metadata),
+            targets=_extract_targets(metadata),
+        )
 
         filtered = [
             row
@@ -777,7 +770,7 @@ async def get_mcp_hub_policy_resolver() -> McpHubPolicyResolver:
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
     try:
-        await repo.ensure_tables()
+        await repo.ensure_ready()
     except Exception as exc:
         logger.debug("MCP Hub policy resolver table ensure failed: {}", exc)
         raise

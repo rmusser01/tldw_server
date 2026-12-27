@@ -9,13 +9,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import batched
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
 import aiosqlite
 import asyncpg
-from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import (
     DatabasePool,
@@ -26,6 +26,34 @@ from tldw_Server_API.app.core.AuthNZ.database import (
 )
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json, row_dict
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import _sqlite_readonly_uri
+
+MCP_HUB_REQUIRED_TABLES = frozenset(
+    {
+        "mcp_acp_profiles",
+        "mcp_approval_decisions",
+        "mcp_approval_policies",
+        "mcp_capability_adapter_mappings",
+        "mcp_credential_bindings",
+        "mcp_external_servers",
+        "mcp_external_server_credential_slots",
+        "mcp_external_server_secrets",
+        "mcp_external_server_slot_secrets",
+        "mcp_governance_pack_objects",
+        "mcp_governance_packs",
+        "mcp_governance_pack_source_candidates",
+        "mcp_governance_pack_trust_policy",
+        "mcp_governance_pack_upgrades",
+        "mcp_path_scope_objects",
+        "mcp_permission_profiles",
+        "mcp_policy_assignments",
+        "mcp_policy_audit_history",
+        "mcp_policy_assignment_workspaces",
+        "mcp_shared_workspaces",
+        "mcp_workspace_set_object_members",
+        "mcp_workspace_set_objects",
+        "mcp_policy_overrides",
+    }
+)
 
 _VALID_SCOPE_TYPES = {"global", "org", "team", "user"}
 _VALID_CAPABILITY_ADAPTER_SCOPE_TYPES = {"global", "org", "team"}
@@ -42,6 +70,20 @@ _VALID_CREDENTIAL_SLOT_PRIVILEGE_CLASSES = {"read", "write", "admin"}
 _VALID_CREDENTIAL_BINDING_TARGET_TYPES = {"profile", "assignment"}
 _VALID_CREDENTIAL_BINDING_MODES = {"grant", "disable"}
 _MANAGED_SECRET_REF_PREFIX = "".join(("managed_", "secret_", "ref", ":"))
+# Leave room for scope types and the three targets under SQLite's 999-variable limit.
+_ASSIGNMENT_SCOPE_BATCH_SIZE = 900
+_POLICY_ASSIGNMENT_SELECT = """
+    SELECT a.id, a.target_type, a.target_id, a.owner_scope_type, a.owner_scope_id, a.profile_id,
+           a.path_scope_object_id, a.workspace_source_mode, a.workspace_set_object_id,
+           a.inline_policy_document_json, a.approval_policy_id, a.is_active, a.is_immutable,
+           a.created_by, a.updated_by, a.created_at, a.updated_at,
+           o.id AS override_id,
+           CASE WHEN o.id IS NULL THEN 0 ELSE 1 END AS has_override,
+           COALESCE(o.is_active, FALSE) AS override_active,
+           o.updated_at AS override_updated_at
+    FROM mcp_policy_assignments AS a
+    LEFT JOIN mcp_policy_overrides AS o ON o.assignment_id = a.id
+"""
 _UNSET = object()
 _WORKSPACE_PROFILE_EPOCH = re.compile(r"[0-9a-f]{32}")
 _WORKSPACE_HUB_READ_TIMEOUT_SECONDS = 5
@@ -225,6 +267,18 @@ def _normalize_credential_slot_privilege_class(privilege_class: str | None) -> s
     if value not in _VALID_CREDENTIAL_SLOT_PRIVILEGE_CLASSES:
         raise ValueError(f"Invalid credential slot privilege_class: {privilege_class}")
     return value
+
+
+def select_external_server_default_slot(
+    slots: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Select the implicit legacy slot from one already loaded server inventory."""
+    if len(slots) != 1:
+        return None
+    slot = dict(slots[0])
+    if str(slot.get("slot_name") or "") not in {"bearer_token", "api_key"}:
+        return None
+    return slot
 
 
 def parse_managed_secret_ref_id(credential_ref: Any) -> int | None:
@@ -473,62 +527,39 @@ class McpHubRepo:
         except (asyncpg.PostgresError, asyncpg.InterfaceError, sqlite3.Error, OSError, RuntimeError, ValueError):
             return False
 
-    async def ensure_tables(self) -> None:
-        """Ensure MCP Hub tables are available on the current backend."""
-        try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
-                    ensure_mcp_hub_tables_pg,
-                )
+    async def ensure_ready(self) -> None:
+        """Share successful startup readiness across all Hub service factories."""
+        await self.ensure_tables(use_cache=True)
 
-                ok = await ensure_mcp_hub_tables_pg(self.db_pool)
-                if not ok:
-                    raise RuntimeError("PostgreSQL MCP Hub schema ensure failed")
+    async def ensure_tables(self, *, use_cache: bool = False) -> None:
+        """Recheck the schema explicitly unless using the live pool's startup result."""
+        pool = self.db_pool
+        if not pool._initialized:
+            await pool.initialize()
+        target = (pool.pool, pool.db_path)
+        if use_cache and pool.mcp_hub_ready_for == target:
+            return
+        async with pool.mcp_hub_schema_lock:
+            if use_cache and pool.mcp_hub_ready_for == target:
                 return
+            pool.mcp_hub_ready_for = None
+            await self._prepare_tables()
+            pool.mcp_hub_ready_for = target
 
-            required = {
-                "mcp_acp_profiles",
-                "mcp_approval_decisions",
-                "mcp_approval_policies",
-                "mcp_capability_adapter_mappings",
-                "mcp_credential_bindings",
-                "mcp_external_servers",
-                "mcp_external_server_credential_slots",
-                "mcp_external_server_secrets",
-                "mcp_external_server_slot_secrets",
-                "mcp_governance_pack_objects",
-                "mcp_governance_packs",
-                "mcp_governance_pack_source_candidates",
-                "mcp_governance_pack_trust_policy",
-                "mcp_path_scope_objects",
-                "mcp_permission_profiles",
-                "mcp_policy_assignments",
-                "mcp_policy_audit_history",
-                "mcp_policy_assignment_workspaces",
-                "mcp_shared_workspaces",
-                "mcp_workspace_set_object_members",
-                "mcp_workspace_set_objects",
-                "mcp_policy_overrides",
-            }
-            rows = await self.db_pool.fetchall(
-                "SELECT name FROM sqlite_master WHERE type='table'",
-                (),
+    async def _prepare_tables(self) -> None:
+        if self.db_pool.pool is not None:
+            from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_mcp_hub_tables_pg
+
+            if not await ensure_mcp_hub_tables_pg(self.db_pool):
+                raise RuntimeError("PostgreSQL MCP Hub schema ensure failed")
+            return
+
+        rows = await self.db_pool.fetchall("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'mcp_%'")
+        missing = MCP_HUB_REQUIRED_TABLES.difference(str(row["name"]) for row in rows)
+        if missing:
+            raise RuntimeError(
+                f"SQLite MCP Hub tables are missing. Run AuthNZ migrations/bootstrap. Missing: {sorted(missing)}"
             )
-            existing = {
-                str(name)
-                for row in rows
-                if (name := self._row_to_dict(row).get("name")) and str(name) in required
-            }
-            missing = required - existing
-            if missing:
-                raise RuntimeError(
-                    "SQLite MCP Hub tables are missing. "
-                    "Run AuthNZ migrations/bootstrap. "
-                    f"Missing: {sorted(missing)}"
-                )
-        except Exception as exc:
-            logger.error(f"McpHubRepo.ensure_tables failed: {exc}")
-            raise
 
     _row_to_dict = staticmethod(row_dict)
 
@@ -2944,19 +2975,7 @@ class McpHubRepo:
         return await self.get_policy_assignment(inserted_id, conn=conn) or {}
 
     async def get_policy_assignment(self, assignment_id: int, *, conn: Any | None = None) -> dict[str, Any] | None:
-        query = """
-            SELECT a.id, a.target_type, a.target_id, a.owner_scope_type, a.owner_scope_id, a.profile_id,
-                   a.path_scope_object_id, a.workspace_source_mode, a.workspace_set_object_id,
-                   a.inline_policy_document_json, a.approval_policy_id, a.is_active, a.is_immutable,
-                   a.created_by, a.updated_by, a.created_at, a.updated_at,
-                   o.id AS override_id,
-                   CASE WHEN o.id IS NULL THEN 0 ELSE 1 END AS has_override,
-                   COALESCE(o.is_active, FALSE) AS override_active,
-                   o.updated_at AS override_updated_at
-            FROM mcp_policy_assignments AS a
-            LEFT JOIN mcp_policy_overrides AS o ON o.assignment_id = a.id
-            WHERE a.id = ?
-            """
+        query = _POLICY_ASSIGNMENT_SELECT + " WHERE a.id = ?"
         row = (
             await self.db_pool.fetchone(query, (int(assignment_id),))
             if conn is None
@@ -2985,17 +3004,8 @@ class McpHubRepo:
         )
         normalized_target_id = str(target_id).strip() if target_id is not None else None
         rows = await self.db_pool.fetchall(
-            """
-            SELECT a.id, a.target_type, a.target_id, a.owner_scope_type, a.owner_scope_id, a.profile_id,
-                   a.path_scope_object_id, a.workspace_source_mode, a.workspace_set_object_id,
-                   a.inline_policy_document_json, a.approval_policy_id, a.is_active, a.is_immutable,
-                   a.created_by, a.updated_by, a.created_at, a.updated_at,
-                   o.id AS override_id,
-                   CASE WHEN o.id IS NULL THEN 0 ELSE 1 END AS has_override,
-                   COALESCE(o.is_active, FALSE) AS override_active,
-                   o.updated_at AS override_updated_at
-            FROM mcp_policy_assignments AS a
-            LEFT JOIN mcp_policy_overrides AS o ON o.assignment_id = a.id
+            _POLICY_ASSIGNMENT_SELECT
+            + """
             WHERE (CAST(? AS TEXT) IS NULL OR a.owner_scope_type = ?)
               AND (CAST(? AS INTEGER) IS NULL OR a.owner_scope_id = ?)
               AND (CAST(? AS TEXT) IS NULL OR a.target_type = ?)
@@ -3017,6 +3027,58 @@ class McpHubRepo:
             self._normalize_policy_assignment_row(self._row_to_dict(row)) or {}
             for row in rows
         ]
+
+    async def list_applicable_policy_assignments(
+        self,
+        *,
+        owner_scopes: list[tuple[str, int | None]],
+        targets: list[tuple[str, str | None]],
+    ) -> list[dict[str, Any]]:
+        """Read active runtime assignments. The resolver orders the combined batches."""
+        if not targets:
+            return []
+
+        # The resolver supplies at most one target of each type. As in the management
+        # list, a missing default ID or global owner ID leaves that ID unconstrained.
+        target_filters = []
+        target_params: list[str | None] = []
+        for target_type, target_id in targets:
+            if target_type == "default" and target_id is None:
+                target_filters.append("a.target_type = 'default'")
+            else:
+                target_filters.append("(a.target_type = ? AND a.target_id = ?)")
+                target_params.extend((target_type, target_id))
+
+        target_clause = " OR ".join(target_filters)
+        assignments = []
+        for batch in batched(dict.fromkeys(owner_scopes), _ASSIGNMENT_SCOPE_BATCH_SIZE):
+            scope_filters = []
+            ids_by_type: dict[str, list[int]] = {}
+            for scope_type, scope_id in batch:
+                if scope_type == "global" and scope_id is None:
+                    scope_filters.append("a.owner_scope_type = 'global'")
+                elif scope_id is not None:
+                    ids_by_type.setdefault(scope_type, []).append(scope_id)
+
+            params: list[str | int | None] = [*target_params]
+            for scope_type, ids in ids_by_type.items():
+                placeholders = ", ".join("?" for _ in ids)
+                scope_filters.append(f"(a.owner_scope_type = ? AND a.owner_scope_id IN ({placeholders}))")
+                params.extend((scope_type, *ids))
+            if not scope_filters:
+                continue
+            scope_clause = " OR ".join(scope_filters)
+            # Compare against FALSE instead of testing truthiness. SQLite coerces
+            # text like "yes" to zero in a boolean expression. Let _to_bool decide.
+            rows = await self.db_pool.fetchall(
+                _POLICY_ASSIGNMENT_SELECT + f" WHERE a.is_active <> FALSE AND ({target_clause}) AND ({scope_clause})",
+                tuple(params),
+            )
+            for row in rows:
+                assignment = self._normalize_policy_assignment_row(self._row_to_dict(row))
+                if assignment and assignment["is_active"]:
+                    assignments.append(assignment)
+        return assignments
 
     async def update_policy_assignment(
         self,
@@ -3496,11 +3558,32 @@ class McpHubRepo:
         return await self.get_approval_policy(approval_policy_id, conn=conn)
 
     async def delete_approval_policy(self, approval_policy_id: int) -> bool:
-        cursor = await self.db_pool.execute(
-            "DELETE FROM mcp_approval_policies WHERE id = ?",
-            (int(approval_policy_id),),
-        )
-        return self._command_touched_rows(cursor)
+        """Expire grants before ON DELETE SET NULL erases their policy identity."""
+        params = (int(approval_policy_id),)
+        now = datetime.now(timezone.utc)
+        async with self.db_pool.transaction() as conn:
+            if getattr(self.db_pool, "pool", None) is not None:
+                # Block concurrent FK inserts until the policy has been removed.
+                await self._conn_fetchone(
+                    conn, "SELECT id FROM mcp_approval_policies WHERE id = ? FOR UPDATE", params,
+                )
+                expiry: datetime | str = now
+                unexpired = "expires_at > ?"
+            else:
+                await conn.enable_utc_timestamp_comparison()
+                expiry = now.isoformat(timespec="microseconds")
+                unexpired = _SQLITE_APPROVAL_UNEXPIRED
+            await self._conn_execute(
+                conn,
+                """
+                UPDATE mcp_approval_decisions SET expires_at = ?
+                WHERE approval_policy_id = ? AND consumed_at IS NULL
+                  AND (expires_at IS NULL OR {unexpired})
+                """.replace("{unexpired}", unexpired),
+                (expiry, *params, expiry),
+            )
+            deleted = await self._conn_execute(conn, "DELETE FROM mcp_approval_policies WHERE id = ?", params)
+            return self._command_touched_rows(deleted)
 
     async def create_approval_decision(
         self,
@@ -3590,7 +3673,7 @@ class McpHubRepo:
             SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                    decision, consume_on_match, expires_at, consumed_at, created_by, created_at
             FROM mcp_approval_decisions
-            WHERE (CAST(? AS INTEGER) IS NULL OR approval_policy_id = ?)
+            WHERE ((CAST(? AS INTEGER) IS NULL AND approval_policy_id IS NULL) OR approval_policy_id = ?)
               AND context_key = ?
               AND (
                 (CAST(? AS TEXT) IS NULL AND conversation_id IS NULL)
@@ -3641,7 +3724,7 @@ class McpHubRepo:
                     SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                            decision, consume_on_match, expires_at, consumed_at, created_by, created_at
                     FROM mcp_approval_decisions
-                    WHERE ($1::INTEGER IS NULL OR approval_policy_id = $1)
+                    WHERE approval_policy_id IS NOT DISTINCT FROM $1::INTEGER
                       AND context_key = $2
                       AND (
                         ($3::TEXT IS NULL AND conversation_id IS NULL)
@@ -3692,7 +3775,7 @@ class McpHubRepo:
                 SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                        decision, consume_on_match, expires_at, consumed_at, created_by, created_at
                 FROM mcp_approval_decisions
-                WHERE (CAST(? AS INTEGER) IS NULL OR approval_policy_id = ?)
+                WHERE ((CAST(? AS INTEGER) IS NULL AND approval_policy_id IS NULL) OR approval_policy_id = ?)
                   AND context_key = ?
                   AND (
                     (CAST(? AS TEXT) IS NULL AND conversation_id IS NULL)
@@ -4338,12 +4421,7 @@ class McpHubRepo:
         server_id: str,
     ) -> dict[str, Any] | None:
         slots = await self.list_external_server_credential_slots(server_id=server_id)
-        if len(slots) != 1:
-            return None
-        slot = dict(slots[0])
-        if str(slot.get("slot_name") or "") not in {"bearer_token", "api_key"}:
-            return None
-        return slot
+        return select_external_server_default_slot(slots)
 
     async def upsert_external_server_slot_secret(
         self,

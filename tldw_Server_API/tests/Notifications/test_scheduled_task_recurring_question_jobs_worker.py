@@ -67,6 +67,7 @@ def _create_definition_and_run(
 def _job(definition_id: str, run_id: str) -> dict[str, Any]:
     return {
         "id": 123,
+        "owner_user_id": str(OWNER_ID),
         "payload": {
             "owner_user_id": str(OWNER_ID),
             "definition_id": definition_id,
@@ -76,15 +77,27 @@ def _job(definition_id: str, run_id: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled_at", [None, "now"])
 @pytest.mark.parametrize(
     ("job_owner", "payload_owner"),
-    [(None, None), ("0", None), (None, "0"), ("-1", "-1"), (str(OWNER_ID + 1), str(OWNER_ID)), ("x", str(OWNER_ID))],
+    [
+        (None, None),
+        (None, "0"),
+        (None, str(OWNER_ID)),
+        ("", str(OWNER_ID)),
+        ("0", None),
+        ("0", str(OWNER_ID)),
+        ("-1", "-1"),
+        ("x", str(OWNER_ID)),
+        (str(OWNER_ID), None),
+        (str(OWNER_ID + 1), str(OWNER_ID)),
+    ],
 )
-async def test_worker_refuses_a_missing_or_conflicting_owner(tmp_path, job_owner, payload_owner):
-    """The owner decides whose library is searched, so a wrong one must stop the job for good."""
+async def test_worker_refuses_a_missing_or_conflicting_owner(tmp_path, job_owner, payload_owner, cancelled_at):
+    """Only the job's own owner decides whose library is searched and whose run changes, so a wrong one must stop it for good."""
     repo, definition, run = _create_definition_and_run(tmp_path)
     job = _job(definition.id, run.id)
-    job["owner_user_id"] = job_owner
+    job.update(owner_user_id=job_owner, cancelled_at=cancelled_at)
     job["payload"]["owner_user_id"] = payload_owner
 
     async def _rag_executor(_request):
@@ -94,6 +107,22 @@ async def test_worker_refuses_a_missing_or_conflicting_owner(tmp_path, job_owner
         await handle_recurring_question_run_job(job, repository=repo, rag_executor=_rag_executor)
 
     assert caught.value.retryable is False  # nosec B101
+    assert repo.get_run(owner_id=OWNER_ID, run_id=run.id).status == run.status  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_worker_checks_run_parent_before_cancellation(tmp_path, monkeypatch):
+    """A retry may only update the run of the named definition."""
+    from dataclasses import replace
+
+    repo, definition, run = _create_definition_and_run(tmp_path)
+    parent = repo.get_definition(owner_id=OWNER_ID, definition_id=definition.id)
+    monkeypatch.setattr(repo, "get_definition", lambda **kw: replace(parent, id="another"))
+    job = _job("another", run.id)
+    job["cancelled_at"] = "now"
+    with pytest.raises(ValueError, match="run"):
+        await handle_recurring_question_run_job(job, repository=repo)
+    assert repo.get_run(owner_id=OWNER_ID, run_id=run.id).status == run.status
 
 
 @pytest.mark.asyncio

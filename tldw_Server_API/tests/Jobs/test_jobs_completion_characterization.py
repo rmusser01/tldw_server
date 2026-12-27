@@ -737,7 +737,7 @@ def test_completion_clock_metric_preparation_failure(completion_manager, monkeyp
 
         class MetricDatetime(datetime):
             @classmethod
-            def utcnow(cls):
+            def now(cls, tz=None):
                 raise RuntimeError("metric clock probe")
 
         if manager.backend == "postgres":
