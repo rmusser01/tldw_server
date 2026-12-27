@@ -3,6 +3,11 @@ repos:
     rev: v4.6.0
     hooks:
       - id: check-yaml
+        exclude: ^Helper_Scripts/Samples/Kubernetes/
+      - id: check-yaml
+        name: check yaml (Kubernetes samples, several documents per file)
+        files: ^Helper_Scripts/Samples/Kubernetes/
+        args: [--allow-multiple-documents]
       - id: check-toml
       - id: end-of-file-fixer
         # ESLint writes this file without a final newline on every --suppress-all/--prune-suppressions.

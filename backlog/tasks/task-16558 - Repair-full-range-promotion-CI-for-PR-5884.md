@@ -187,6 +187,7 @@ Opus check of the thread pool change (2026-12-26), both points fixed: queued cal
 Live check with every worker thread busy (2026-12-26): the fresh thread pool came too late, because routers stop before the shutdown sequence and the embeddings and sandbox routers need a thread for that; the audit backup file was still written 79 s after SIGTERM. A router added last now swaps the pool, so it happens first. Two structure limits that earlier commits of this task broke are met again (module global in iso_datetime.py, test-mode line in main.py).
 Opus check of the pool swap (2026-12-26), all three points fixed: two tests now switch off the pytest check where it moved to; the check that the swap stops first runs in a fresh process; the RAG and MCP guides start uvicorn with a 30 s limit for open requests, because gunicorn's uvicorn worker has no such limit.
 Last leftovers fixed (2026-12-26): one repaired test no longer depends on test order; the remaining gunicorn commands in the server guides use uvicorn; units that the guides reload define ExecReload. Live check with 300 s AI calls on every worker thread and a forced kill after 120 s: see the commit message.
+Pre-commit failed on e1453312caf: check-yaml allows one document per file and the Kubernetes sample holds several. Those samples now have their own check-yaml entry that reads every document; all other YAML files keep the strict rule.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
