@@ -644,8 +644,11 @@ class WorkflowsDatabase:
         logger.debug(f"Workflows DB initialized at {self.db_path}")
 
     def _configure_sqlite(self) -> None:
-        self._conn.row_factory = sqlite3.Row
-        self._conn.create_function("workflow_utc", 1, _sqlite_workflow_utc, deterministic=True)
+        conn = self._conn
+        if not isinstance(conn, sqlite3.Connection):
+            raise RuntimeError("SQLite connection is not initialized")
+        conn.row_factory = sqlite3.Row
+        conn.create_function("workflow_utc", 1, _sqlite_workflow_utc, deterministic=True)
         current = self._get_sqlite_schema_version()
         self._enable_wal()
         if current < self._CURRENT_SCHEMA_VERSION:
