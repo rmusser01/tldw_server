@@ -8,7 +8,7 @@ from datetime import date, datetime
 from typing import Any
 
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from loguru import logger
 
 import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
@@ -92,6 +92,7 @@ async def admin_list_user_api_keys(
 async def admin_create_user_api_key(
     user_id: int,
     request: APIKeyCreateRequest,
+    http_request: Request,
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> APIKeyCreateResponse:
     """Create a new API key for the given user (admin)."""
@@ -99,6 +100,7 @@ async def admin_create_user_api_key(
         principal,
         user_id,
         request,
+        credential_checked_at=getattr(http_request.state, "credential_checked_at", None),
     )
 
 
@@ -107,6 +109,7 @@ async def admin_rotate_user_api_key(
     user_id: int,
     key_id: int,
     request: APIKeyRotateRequest,
+    http_request: Request,
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> APIKeyCreateResponse:
     """Rotate an API key for the given user and return the new key (admin)."""
@@ -115,6 +118,7 @@ async def admin_rotate_user_api_key(
         user_id,
         key_id,
         request,
+        credential_checked_at=getattr(http_request.state, "credential_checked_at", None),
     )
 
 
@@ -155,6 +159,7 @@ async def admin_update_user_api_key(
 async def admin_create_virtual_key(
     user_id: int,
     payload: VirtualKeyCreateRequest,
+    http_request: Request,
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> APIKeyCreateResponse:
     """Create a virtual API key for the given user (admin)."""
@@ -162,6 +167,7 @@ async def admin_create_virtual_key(
         principal,
         user_id,
         payload,
+        credential_checked_at=getattr(http_request.state, "credential_checked_at", None),
     )
 
 

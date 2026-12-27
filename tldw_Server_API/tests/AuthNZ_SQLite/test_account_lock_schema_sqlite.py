@@ -48,6 +48,7 @@ from tldw_Server_API.app.core.AuthNZ.repos import users_repo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
 from tldw_Server_API.app.core.exceptions import ServiceInitializationError
 from tldw_Server_API.app.services.auth_service import (
@@ -1004,6 +1005,28 @@ async def test_unlock_is_seen_after_the_next_read(lock_db) -> None:
     await unlock_user(lock_db.user_id)
     blocked_owners.invalidate()
     assert not await owner_blocked_async(lock_db.user_id)
+
+
+async def test_a_locked_owners_queued_job_is_claimed_only_after_the_unlock(lock_db, tmp_path) -> None:
+    jobs = JobManager(tmp_path / "jobs.db", backend="sqlite")  # pinned: the manager honours JOBS_DB_URL
+    other = await create_authnz_test_user(lock_db.pool, username="here", email="here@example.com")
+    common = {"domain": "acquire", "queue": "default", "job_type": "work", "payload": {}}
+    held = jobs.create_job(owner_user_id=lock_db.user_id, **common)  # the older job
+    free = jobs.create_job(owner_user_id=other, **common)
+    await lock_user(lock_db.user_id)
+
+    async def claim():
+        return await asyncio.to_thread(
+            jobs.acquire_next_job, domain="acquire", queue="default", lease_seconds=30, worker_id="w"
+        )
+
+    assert (await claim())["id"] == free["id"]
+    assert await claim() is None
+    row = jobs.get_job(held["id"])
+    assert (row["status"], row["retry_count"]) == ("queued", 0)
+    await unlock_user(lock_db.user_id)
+    blocked_owners.invalidate()
+    assert (await claim())["id"] == held["id"]
 
 
 async def test_owner_blocked_reads_ids_given_as_int_or_digit_string(lock_db) -> None:
