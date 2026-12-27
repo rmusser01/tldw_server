@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from loguru import logger
@@ -71,35 +73,70 @@ def _needs_rebuild(conn: sqlite3.Connection, *, compare_all: bool) -> bool:
     return missing is not None
 
 
+def _chunk_fts_state(conn: sqlite3.Connection) -> tuple[bool, bool]:
+    """Return ``(has_source_table, checked)`` for the SQLite chunk FTS objects."""
+    objects = {
+        row[0]: row[1]
+        for row in conn.execute(
+            """SELECT lower(name), sql FROM sqlite_master
+               WHERE type IN ('table', 'trigger')
+                 AND lower(name) IN ('unvectorizedmediachunks', 'unvectorized_chunks_fts',
+                                     'unvectorized_chunks_ai', 'unvectorized_chunks_ad',
+                                     'unvectorized_chunks_au')"""
+        )
+    }
+    if "unvectorizedmediachunks" not in objects:
+        return False, False
+    checked = (
+        len(objects) == len(_CHUNK_DDL) + 2
+        and _CHECKED in (objects.get("unvectorized_chunks_ai") or "")
+    )
+    return True, checked
+
+
+@contextmanager
+def _atomic_repair(db: Any, conn: sqlite3.Connection) -> Iterator[None]:
+    """Run DDL and rebuild atomically, using a SAVEPOINT when nested in a caller transaction."""
+    if getattr(conn, "in_transaction", False):
+        savepoint = "sp_ensure_sqlite_chunk_fts"
+        conn.execute(f"SAVEPOINT {savepoint}")
+        try:
+            yield
+        except BaseException:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            raise
+        else:
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        return
+    with db.backend.transaction(connection=conn):
+        yield
+
+
 def ensure_sqlite_chunk_fts(db: Any, conn: sqlite3.Connection, *, compare_all: bool = False) -> None:
     """Install write-through triggers and repair missing postings during schema setup.
 
     Every live chunk is compared with the index once per database, or whenever
     ``compare_all`` is set. Other starts only probe for an unprimed index.
     """
-    objects = {
-        row[0]: row[1]
-        for row in conn.execute(
-            """SELECT lower(name), sql FROM sqlite_master
-               WHERE lower(name) IN ('unvectorizedmediachunks', 'unvectorized_chunks_fts',
-                                     'unvectorized_chunks_ai', 'unvectorized_chunks_ad',
-                                     'unvectorized_chunks_au')"""
-        )
-    }
-    if "unvectorizedmediachunks" not in objects:
+    has_source, checked = _chunk_fts_state(conn)
+    if not has_source:
         # Supported older stores can omit the source table entirely.
         return
-    checked = len(objects) == len(_CHUNK_DDL) + 2 and _CHECKED in objects["unvectorized_chunks_ai"]
     if checked and not _needs_rebuild(conn, compare_all=compare_all):
         return
 
-    with db.backend.transaction(connection=conn):
+    with _atomic_repair(db, conn):
+        # A competing opener can install triggers and populate the index while we wait for the writer.
+        has_source, checked = _chunk_fts_state(conn)
+        if not has_source:
+            return
+        if checked and not _needs_rebuild(conn, compare_all=compare_all):
+            return
         if not checked:
-            # Clear the marker first and restore it last, since a caller may commit after a failed repair.
             conn.execute("DROP TRIGGER IF EXISTS unvectorized_chunks_ai")
             for statement in _CHUNK_DDL:
                 conn.execute(statement)
-        # A competing opener can populate the index while we wait for the writer.
         if _needs_rebuild(conn, compare_all=compare_all or not checked):
             conn.execute("INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('rebuild')")
         if not checked:

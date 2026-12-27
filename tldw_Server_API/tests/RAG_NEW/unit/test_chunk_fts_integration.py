@@ -306,11 +306,14 @@ def test_explicit_chunk_index_check_finds_a_gap_behind_current_triggers() -> Non
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("lost_trigger", ["unvectorized_chunks_ai", "unvectorized_chunks_au"])
+@pytest.mark.parametrize(
+    "setup_mode",
+    ["missing_ai", "missing_au", "first_release_triggers"],
+)
 def test_failed_chunk_index_repair_is_retried_after_caller_commits(
-    monkeypatch: pytest.MonkeyPatch, lost_trigger: str
+    monkeypatch: pytest.MonkeyPatch, setup_mode: str
 ) -> None:
-    """A repair that fails inside a caller's transaction must not count as checked."""
+    """A repair that fails inside a caller's transaction rolls back via SAVEPOINT without dropping existing triggers."""
     db = MediaDatabase(":memory:", client_id="test")
     try:
         conn = db.get_connection()
@@ -318,9 +321,13 @@ def test_failed_chunk_index_repair_is_retried_after_caller_commits(
             conn.execute("SELECT name, sql FROM sqlite_master WHERE name LIKE 'unvectorized_chunks_a_'").fetchall()
         )
         _leave_index_partly_filled(db)
-        for name, sql in installed.items():
-            if name != lost_trigger:
-                conn.execute(sql)
+        if setup_mode == "first_release_triggers":
+            conn.executescript(_FIRST_RELEASE_TRIGGERS)
+        else:
+            lost_trigger = "unvectorized_chunks_ai" if setup_mode == "missing_ai" else "unvectorized_chunks_au"
+            for name, sql in installed.items():
+                if name != lost_trigger:
+                    conn.execute(sql)
 
         def fail(*_args: Any, **_kwargs: Any) -> bool:
             raise sqlite3.OperationalError("disk I/O error")
@@ -331,7 +338,56 @@ def test_failed_chunk_index_repair_is_retried_after_caller_commits(
             db.ensure_chunk_fts()
         conn.commit()
         assert [len(_matching_ids(db, word)) for word in ("Alpha", "Beta", "Gamma")] == [1, 0, 0]
+        if setup_mode != "missing_ai":
+            # Existing insert trigger must survive the rolled-back nested repair.
+            _add_chunk(db, "Epsilon")
+            assert len(_matching_ids(db, "Epsilon")) == 1
         chunk_fts_ops.ensure_sqlite_chunk_fts(db, conn)
         assert [len(_matching_ids(db, word)) for word in ("Alpha", "Beta", "Gamma")] == [1, 1, 1]
     finally:
         db.close_connection()
+
+
+@pytest.mark.integration
+def test_concurrent_opener_rechecks_checked_inside_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An opener that raced ahead of a completed repair exits without redundant DDL or full scans."""
+    path = str(tmp_path / "concurrent_chunks.db")
+    db = MediaDatabase(path, client_id="test")
+    try:
+        _leave_index_partly_filled(db)
+        db.get_connection().executescript(_FIRST_RELEASE_TRIGGERS)
+        db.get_connection().commit()
+    finally:
+        db.close_connection()
+
+    reset_schema_verification_cache()
+    opener_a = MediaDatabase(path, client_id="opener_a")
+    try:
+        conn_a = opener_a.get_connection()
+        schema_version_before = conn_a.execute("PRAGMA schema_version").fetchone()[0]
+        statements: list[str] = []
+        conn_a.set_trace_callback(statements.append)
+
+        # Simulate opener_b observing checked=False before the write lock while opener_a already completed repair.
+        real_state = chunk_fts_ops._chunk_fts_state
+        calls = 0
+
+        def stale_first_read(c: sqlite3.Connection) -> tuple[bool, bool]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return True, False
+            return real_state(c)
+
+        monkeypatch.setattr(chunk_fts_ops, "_chunk_fts_state", stale_first_read)
+        chunk_fts_ops.ensure_sqlite_chunk_fts(opener_a, conn_a)
+
+        assert calls == 2
+        assert conn_a.execute("PRAGMA schema_version").fetchone()[0] == schema_version_before
+        assert not any("DROP TRIGGER" in sql for sql in statements)
+        assert not any("'rebuild'" in sql for sql in statements)
+        assert not any("NOT EXISTS (SELECT 1 FROM unvectorized_chunks_fts_docsize" in sql for sql in statements)
+    finally:
+        opener_a.close_connection()
