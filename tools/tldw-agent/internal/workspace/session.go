@@ -207,42 +207,45 @@ func (s *Session) validatePathLocked(path string) (bool, error) {
 		absPath = filepath.Join(s.root, s.cwd, path)
 	}
 
-	// Get real path (resolve symlinks)
-	realPath, err := filepath.EvalSymlinks(absPath)
-	if err != nil {
-		// If file doesn't exist, check parent directory
-		if os.IsNotExist(err) {
-			parentDir := filepath.Dir(absPath)
-			realPath, err = filepath.EvalSymlinks(parentDir)
-			if err != nil {
-				return false, fmt.Errorf("failed to resolve path: %w", err)
-			}
-			realPath = filepath.Join(realPath, filepath.Base(absPath))
-		} else {
-			return false, fmt.Errorf("failed to resolve path: %w", err)
+	// Stop at an existing directory entry, including a dangling symlink.
+	// Only genuinely missing components may be created by MkdirAll.
+	absPath = filepath.Clean(absPath)
+	ancestor := absPath
+	for {
+		_, err := os.Lstat(ancestor)
+		if err == nil {
+			break
 		}
+		parent := filepath.Dir(ancestor)
+		if !os.IsNotExist(err) || parent == ancestor {
+			return false, fmt.Errorf("failed to inspect path: %w", err)
+		}
+		ancestor = parent
 	}
-
-	// Check if path is under workspace root
+	realPath, err := filepath.EvalSymlinks(ancestor)
+	if err != nil {
+		return false, fmt.Errorf("failed to resolve path: %w", err)
+	}
 	realRoot, err := filepath.EvalSymlinks(s.root)
 	if err != nil {
 		return false, fmt.Errorf("failed to resolve workspace root: %w", err)
 	}
-
-	// Ensure realPath starts with realRoot
 	rel, err := filepath.Rel(realRoot, realPath)
-	if err != nil {
-		return false, fmt.Errorf("failed to compute relative path: %w", err)
-	}
-
-	// Check for path traversal (relative path starting with ..)
-	if strings.HasPrefix(rel, "..") {
+	if err != nil || !filepath.IsLocal(rel) {
 		return false, fmt.Errorf("path escapes workspace root")
 	}
 
-	// Check blocked paths
-	if s.config.IsPathBlocked(realPath) {
-		return false, fmt.Errorf("path is blocked by policy")
+	// Check resolved directories and the suffix that MkdirAll will create.
+	suffix, err := filepath.Rel(ancestor, absPath)
+	if err != nil || !filepath.IsLocal(suffix) {
+		return false, fmt.Errorf("invalid workspace path")
+	}
+	current := realRoot
+	for _, part := range strings.Split(filepath.Join(rel, suffix), string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		if s.config.IsPathBlocked(current) {
+			return false, fmt.Errorf("path is blocked by policy")
+		}
 	}
 
 	return true, nil

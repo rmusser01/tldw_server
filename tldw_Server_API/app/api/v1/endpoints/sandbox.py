@@ -2,17 +2,22 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gzip
 import hashlib
 import hmac
 import json
+import lzma
 import mimetypes
 import os
+import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+import zipfile
+import zlib
+from collections.abc import Callable, Mapping
 from functools import lru_cache
-from typing import Any
+from typing import IO, Any, BinaryIO
 
 from fastapi import (
     APIRouter,
@@ -106,6 +111,12 @@ from tldw_Server_API.app.core.Sandbox.service import (
     SandboxService,
 )
 from tldw_Server_API.app.core.Sandbox.streams import RunStreamHub, get_hub
+from tldw_Server_API.app.core.Sandbox.workspace_archives import (
+    ArchiveBudget,
+    ArchiveLimitError,
+    check_zip_directory,
+    checked_tar,
+)
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
 from tldw_Server_API.app.core.testing import (
     is_test_mode,
@@ -405,12 +416,19 @@ def _write_fd_chunk_sync(fd: int, chunk: bytes) -> None:
     os.write(fd, chunk)
 
 
-def _finalize_temp_target_sync(fd: int, temp_path: str, target: str) -> None:
+def _finalize_temp_target_sync(
+    fd: int, temp_path: str, target: str, *, cancelled: threading.Event | None = None
+) -> None:
+    """Own the descriptor and check for cancellation after close, just before publication."""
     try:
         os.close(fd)
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        pass
-    os.replace(temp_path, target)
+        if cancelled is not None and cancelled.is_set():
+            raise asyncio.CancelledError
+        os.replace(temp_path, target)
+    except (OSError, asyncio.CancelledError):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp_path)
+        raise
 
 
 def _cleanup_temp_target_sync(fd: int, temp_path: str) -> None:
@@ -431,11 +449,17 @@ def _stream_reader_to_target_sync(
     chunk_size: int,
     workspace_used: int,
     cap_bytes: int,
+    cancelled: threading.Event,
 ) -> tuple[int, int]:
+    """Discard staged data if cancellation arrives before publication."""
+    if cancelled.is_set():
+        raise asyncio.CancelledError
     fd, temp_path, existing_size = _prepare_temp_target_sync(target)
     file_bytes = 0
     try:
         while True:
+            if cancelled.is_set():
+                raise asyncio.CancelledError
             chunk = read_chunk(chunk_size)
             if not chunk:
                 break
@@ -444,11 +468,93 @@ def _stream_reader_to_target_sync(
                 raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
             _write_fd_chunk_sync(fd, chunk)
             file_bytes += len(chunk)
-        _finalize_temp_target_sync(fd, temp_path, target)
-        return file_bytes, workspace_used - existing_size + file_bytes
-    except Exception:
+    except (Exception, asyncio.CancelledError):
         _cleanup_temp_target_sync(fd, temp_path)
         raise
+    _finalize_temp_target_sync(fd, temp_path, target, cancelled=cancelled)
+    return file_bytes, workspace_used - existing_size + file_bytes
+
+
+def _upload_archive_sync(
+    source: BinaryIO,
+    *,
+    is_zip: bool,
+    ws_root: str,
+    budget: ArchiveBudget,
+    cancelled: threading.Event,
+    workspace_used: int,
+    cap_bytes: int,
+    chunk_size: int,
+) -> tuple[int, int, int]:
+    """Inspect a complete archive before publishing its members one file at a time."""
+    count = written = 0
+
+    def _safe_reader(reader: IO[bytes]) -> Callable[[int], bytes]:
+        def _read(size: int) -> bytes:
+            try:
+                return reader.read(size)
+            except (gzip.BadGzipFile, lzma.LZMAError, NotImplementedError, RuntimeError, OSError) as exc:
+                if is_zip:
+                    raise zipfile.BadZipFile("Invalid ZIP member stream") from exc
+                raise tarfile.ReadError("Invalid TAR member stream") from exc
+
+        return _read
+
+    def publish(target: str, reader: IO[bytes]) -> None:
+        nonlocal count, written, workspace_used
+        size, workspace_used = _stream_reader_to_target_sync(
+            target,
+            _safe_reader(reader),
+            cancelled=cancelled,
+            chunk_size=chunk_size,
+            workspace_used=workspace_used,
+            cap_bytes=cap_bytes,
+        )
+        count += 1
+        written += size
+
+    source.seek(0)
+    if is_zip:
+        check_zip_directory(source, budget)
+        try:
+            zf = zipfile.ZipFile(source)
+        except (NotImplementedError, RuntimeError, OSError) as exc:
+            raise zipfile.BadZipFile("Invalid ZIP archive") from exc
+        with zf:
+            for entry in zf.infolist():
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
+                if entry.is_dir() or (entry.external_attr >> 16) & 0xF000 == 0xA000:
+                    continue
+                target = safe_join(ws_root, entry.filename)
+                if target is not None:
+                    try:
+                        reader = zf.open(entry)
+                    except (NotImplementedError, RuntimeError, OSError) as exc:
+                        raise zipfile.BadZipFile("Unsupported or encrypted ZIP member") from exc
+                    with reader:
+                        publish(target, reader)
+    else:
+        with checked_tar(source, budget, cap_bytes) as tf:
+            for member in tf:
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
+                if not (member.isdir() or member.isfile()):
+                    continue
+                target = safe_join(ws_root, member.name)
+                if target is None:
+                    continue
+                if member.isdir():
+                    _make_directory_sync(target)
+                    continue
+                try:
+                    extracted = tf.extractfile(member)
+                except (gzip.BadGzipFile, lzma.LZMAError, NotImplementedError, OSError) as exc:
+                    raise tarfile.ReadError("Invalid TAR member") from exc
+                if extracted is not None:
+                    with contextlib.closing(extracted):
+                        publish(target, extracted)
+    return count, written, workspace_used
 
 
 async def _resolve_sandbox_ws_user_id(websocket: WebSocket, *, signed_url_token: bool = False) -> int:
@@ -984,8 +1090,7 @@ async def upload_files(
                 cap_mb = 256
             cap_bytes = cap_mb * 1024 * 1024
             chunk_size = 64 * 1024
-            import tarfile
-            import zipfile
+            budget = ArchiveBudget.configured()
 
             async def _stream_upload_to_target(
                 upload: UploadFile,
@@ -1005,79 +1110,50 @@ async def upload_files(
                             raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
                         await asyncio.to_thread(_write_fd_chunk_sync, fd, chunk)
                         file_bytes += len(chunk)
-                    await asyncio.to_thread(_finalize_temp_target_sync, fd, temp_path, target)
-                    return file_bytes, workspace_used - existing_size + file_bytes
                 except Exception:
                     await asyncio.to_thread(_cleanup_temp_target_sync, fd, temp_path)
                     raise
+                await asyncio.to_thread(_finalize_temp_target_sync, fd, temp_path, target)
+                return file_bytes, workspace_used - existing_size + file_bytes
 
             workspace_used = await asyncio.to_thread(_workspace_usage_bytes_sync, ws_root)
 
             for up in files:
                 lower = (up.filename or "").lower()
-                if lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2")):
+                if lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".zip")):
+                    cancelled = threading.Event()
+                    worker = asyncio.create_task(
+                        asyncio.to_thread(
+                            _upload_archive_sync,
+                            up.file,
+                            is_zip=lower.endswith(".zip"),
+                            ws_root=ws_root,
+                            budget=budget,
+                            cancelled=cancelled,
+                            workspace_used=workspace_used,
+                            cap_bytes=cap_bytes,
+                            chunk_size=chunk_size,
+                        )
+                    )
                     try:
-                        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                            await up.seek(0)
-                        with tarfile.open(fileobj=up.file, mode="r:*") as tf:
-                            for member in tf.getmembers():
-                                if member.isdev() or member.issym() or member.islnk():
-                                    continue
-                                target = safe_join(ws_root, member.name)
-                                if target is None:
-                                    continue
-                                if member.isdir():
-                                    await asyncio.to_thread(_make_directory_sync, target)
-                                    continue
-                                fileobj = tf.extractfile(member)
-                                if fileobj is None:
-                                    continue
-                                try:
-                                    file_bytes, workspace_used = await asyncio.to_thread(
-                                        _stream_reader_to_target_sync,
-                                        target,
-                                        fileobj.read,
-                                        chunk_size=chunk_size,
-                                        workspace_used=workspace_used,
-                                        cap_bytes=cap_bytes,
-                                    )
-                                finally:
-                                    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                                        fileobj.close()
-                                written += file_bytes
-                                count += 1
-                    except HTTPException:
+                        added, size, workspace_used = await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        cancelled.set()
+                        # A second cancellation cannot stop a running thread. Keep the
+                        # workspace locked until publication ends, then propagate the first.
+                        drain = asyncio.gather(worker, return_exceptions=True)
+                        while not drain.done():
+                            try:
+                                await asyncio.shield(drain)
+                            except asyncio.CancelledError:
+                                continue
                         raise
-                    except _SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"Failed to extract tar: {e}")
-                elif lower.endswith(".zip"):
-                    try:
-                        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                            await up.seek(0)
-                        with zipfile.ZipFile(up.file) as zf:
-                            for member in zf.infolist():
-                                if member.is_dir():
-                                    continue
-                                if (member.external_attr >> 16) & 0xF000 == 0xA000:
-                                    continue
-                                target = safe_join(ws_root, member.filename)
-                                if target is None:
-                                    continue
-                                with zf.open(member) as fileobj:
-                                    file_bytes, workspace_used = await asyncio.to_thread(
-                                        _stream_reader_to_target_sync,
-                                        target,
-                                        fileobj.read,
-                                        chunk_size=chunk_size,
-                                        workspace_used=workspace_used,
-                                        cap_bytes=cap_bytes,
-                                    )
-                                written += file_bytes
-                                count += 1
-                    except HTTPException:
-                        raise
-                    except _SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"Failed to extract zip: {e}")
+                    except ArchiveLimitError as exc:
+                        raise HTTPException(status_code=413, detail=str(exc)) from exc
+                    except (tarfile.TarError, zipfile.BadZipFile, EOFError, zlib.error, ValueError) as exc:
+                        raise HTTPException(status_code=400, detail="invalid_archive") from exc
+                    count += added
+                    written += size
                 else:
                     target = safe_join(ws_root, up.filename or f"file_{count}")
                     if target is None:
