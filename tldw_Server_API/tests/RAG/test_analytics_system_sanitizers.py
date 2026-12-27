@@ -413,7 +413,7 @@ async def test_unified_feedback_implicit_personalization_skip_log_is_sanitized(
     records, sink_id = _capture_log_records("DEBUG")
 
     try:
-        with pytest.raises(analytics_system.PersonalizationPersistenceError):
+        with pytest.raises(ValueError):
             await system.record_implicit_interaction(
                 user_id=_SECRET_USER_ID,
                 query="reset auth",

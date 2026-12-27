@@ -103,6 +103,22 @@ def test_exact_pages_skip_rows_before_decoding(jobs):
 
 
 def test_sparse_matches_are_read_in_bounded_batches(jobs):
+    # SQL status narrowing skips terminal rows (completed/cancelled/failed/quarantined)
+    # and scans only candidate (processing, queued) rows in bounded batches.
     page = jobs_adapter.EmbeddingsJobsAdapter().list_jobs(user_id="1", status="PROCESSING", limit=1, offset=1)
     assert [row["media_id"] for row in page] == [2]
-    assert [size for _, size in jobs.reads] == [3, 3, 3]
+    assert [size for _, size in jobs.reads] == [3]
+
+    # Add non-progress queued rows ahead of the matches to exercise multi-batch cursor pagination.
+    jobs.reads.clear()
+    for media_id in (901, 902, 903):
+        jobs.create_job(
+            domain="embeddings",
+            queue="low",
+            job_type="embeddings_pipeline",
+            owner_user_id="1",
+            payload={"media_id": media_id, "embedding_model": "test"},
+        )
+    page2 = jobs_adapter.EmbeddingsJobsAdapter().list_jobs(user_id="1", status="PROCESSING", limit=1, offset=1)
+    assert [row["media_id"] for row in page2] == [2]
+    assert [size for _, size in jobs.reads] == [3, 3]
