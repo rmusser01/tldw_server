@@ -2445,6 +2445,15 @@ describe("plain-chat saved-question review (8B)", () => {
     expect(screen.queryByText(/dummy-private-marker/)).toBeNull()
   })
 
+  it("does not show an error alert when a saved-question Retry is cancelled by Stop", async () => {
+    render(<HistorySelectionReview selection={selected()} getSavedQuestionReview={async () => review({instructions: []})}
+      onRetrySavedQuestion={vi.fn(async () => ({status: "skipped" as const, reason: "Request cancelled"}))} />)
+    fireEvent.click(screen.getByRole("button", {name: "Review saved question"}))
+    fireEvent.click(await screen.findByRole("button", {name: "Retry saved question"}))
+    await screen.findByRole("button", {name: "Retry saved question"})
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
   it("is offered where the server settles the chat's turns", () => {
     expect(offered(selected())).toBe(true)
   })

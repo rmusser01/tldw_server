@@ -14,7 +14,7 @@ import {
   createSelectedForkAction,
   withDetachedHistoryResponse,
 } from "@/hooks/chat/chat-action-utils";
-import { isStoppedNativeSettingsRead, nativeCharacterPreflightMessage, nativeHistoryFailureSourceGuard, nativeRegenerationFeedback, nativeSettingsDraftRestoreGuard } from "./chat/native-character-preflight";
+import { isStoppedNativeHistoryAction, isStoppedNativeSettingsRead, nativeCharacterPreflightMessage, nativeHistoryFailureSourceGuard, nativeRegenerationFeedback, nativeSettingsDraftRestoreGuard } from "./chat/native-character-preflight";
 import { sendNativeHistoryCharacter } from "./chat/native-history-character-send";
 import { isPlainSavedQuestion } from "@/utils/saved-question-retry";
 import { useSidepanelReplyActions } from "./chat/sidepanel-reply-actions";
@@ -3274,14 +3274,14 @@ export const useMessage = () => {
           });
           return chatSubmitSubmitted();
         } catch (error) {
-          const recoveryMessage = historyRegenerate
-            ? nativeRegenerationFeedback(error, t, historyRegenerate.action === "continue" ? "continue" : "regenerate")
-            : formatNativeCharacterFailureToast(error, t).description;
-          if (historyRegenerate?.isOriginCurrent()) notification.error({ message: t("error"),
-            description: recoveryMessage });
           if (releaseNormalControllerIfOwned()) {
             setAbortController(null); setIsProcessing(false); setStreaming(false);
           }
+          if (isStoppedNativeHistoryAction(error, signal)) return chatSubmitSkipped("Request cancelled");
+          const recoveryMessage = historyRegenerate
+            ? nativeRegenerationFeedback(error, t, historyRegenerate.action === "continue" ? "continue" : "regenerate")
+            : formatNativeCharacterFailureToast(error, t).description;
+          if (historyRegenerate?.isOriginCurrent()) notification.error({ message: t("error"), description: recoveryMessage });
           return chatSubmitFailed(error instanceof Error ? error.message : recoveryMessage, { recoveryMessage });
         }
       }

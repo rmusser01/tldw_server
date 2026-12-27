@@ -1130,8 +1130,9 @@ export function HistorySelectionReview({
               setSavedQuestionError(null)
               try {
                 const result = await onRetrySavedQuestion(savedQuestionReview)
-                if (result.status !== "submitted") setSavedQuestionError(result.status === "failed" ? result.errorMessage : "")
-                else setSavedQuestionReview(null)
+                if (result.status === "submitted") setSavedQuestionReview(null)
+                else if (result.status !== "skipped" || result.reason !== "Request cancelled")
+                  setSavedQuestionError(result.status === "failed" ? result.errorMessage : "")
               } catch (error) { setSavedQuestionError(error instanceof Error ? error.message : "") }
               finally { setSavedQuestionBusy(false) }
             }}>{text("retrySavedQuestion", "Retry saved question")}</Button>

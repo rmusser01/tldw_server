@@ -4,6 +4,7 @@ import { createServicePromptScopeChangedError } from "@/services/tldw/service-pr
 import {
   NativeHistoryContextRefusal,
   NativeHistorySettingsReadError,
+  isStoppedNativeHistoryAction,
   nativeCharacterPreflightMessage,
   nativeRegenerationFeedback
 } from "../native-character-preflight"
@@ -43,7 +44,7 @@ describe("regeneration recovery guidance", () => {
       "We could not confirm the new reply. Your original exchange and draft are kept. Reload this chat and review recovery before regenerating again."
     )
   })
-  it.each(["message_changed", "stale_snapshot", "stale_selection"])(
+  it.each(["message_changed", "stale_snapshot", "stale_selection", "retry_context_changed"])(
     "explains a retired %s without claiming that a send was rolled back",
     (code) => {
       expect(nativeRegenerationFeedback(new Error(code), t)).toBe(
@@ -66,13 +67,29 @@ describe("regeneration recovery guidance", () => {
   })
   it.each([
     "unsupported_history_regeneration",
+    "unsupported_history_model_images",
+    "unsupported_history_custom_provider_body",
     "native_history_explicit_context_unsupported",
     "native_history_client_tools_unsupported",
+    "native_history_explicit_model_provider_required",
+    "native_history_persistence_required",
+    "temporary_history_unavailable",
+    "retry_prompt_unavailable",
     "native_history_setting_unsupported:numCtx"
   ])("guides unsupported %s setup without discarding the original", (code) => {
     expect(nativeRegenerationFeedback(new Error(code), t)).toBe(
       "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review conversation and response settings or start a compatible saved chat."
     )
+  })
+  it("treats aborted native history actions and settings reads as user-stopped cancellations", () => {
+    const controller = new AbortController()
+    expect(isStoppedNativeHistoryAction(new Error("Aborted"), controller.signal)).toBe(false)
+    controller.abort()
+    expect(isStoppedNativeHistoryAction(new Error("Aborted"), controller.signal)).toBe(true)
+    expect(
+      isStoppedNativeHistoryAction(new NativeHistorySettingsReadError(new Error("aborted"), () => true), controller.signal)
+    ).toBe(true)
+    expect(isStoppedNativeHistoryAction(new Error("network_down"), controller.signal)).toBe(false)
   })
   it("certifies no new request only from the settings preflight boundary", () => {
     expect(

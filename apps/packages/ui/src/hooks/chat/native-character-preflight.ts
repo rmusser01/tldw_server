@@ -1,3 +1,4 @@
+import { isAbortLikeError } from "./abort-turn-cleanup";
 import { getStructuredApiErrorDetail } from "@/services/tldw/api-error";
 import type { ChatModelSettings } from '@/store/model';
 import type { ToolChoice } from '@/store/option';
@@ -164,6 +165,9 @@ export const nativeSettingsDraftRestoreGuard = (error: unknown, composerIsCurren
 
 export const isStoppedNativeSettingsRead = (error: unknown, signal: AbortSignal): boolean =>
   signal.aborted && error instanceof NativeHistorySettingsReadError;
+
+export const isStoppedNativeHistoryAction = (error: unknown, signal: AbortSignal): boolean =>
+  isStoppedNativeSettingsRead(error, signal) || (signal.aborted && isAbortLikeError(error));
 
 export const nativeCharacterPreflightMessage = (
   error: unknown,
@@ -332,13 +336,17 @@ export const nativeRegenerationFeedback = (
   const value = error && typeof error === "object" ? error as { message?: unknown; details?: unknown; code?: unknown; reason?: unknown } : {};
   const detail = getStructuredApiErrorDetail(value.details);
   const code = [value.code, value.reason, detail?.code, detail?.error_code, value.message].find(v => typeof v === "string") as string | undefined;
-  if (["message_changed", "version_conflict", "stale_snapshot", "stale_projection", "stale_selection"].includes(code ?? ""))
+  if (["message_changed", "version_conflict", "stale_snapshot", "stale_projection", "stale_selection", "retry_context_changed"].includes(code ?? ""))
     return say("changed");
   if (["request_config_scope_changed", "owner_lease_expired", "owner_conversation_mismatch"].includes(code ?? ""))
     return say("scope");
-  if (code === "unsupported_history_regeneration" || code === "unsupported_history_continuation" ||
-      code === "unsupported_history_action_context" ||
-      code === "native_history_requires_server_owner" || code?.startsWith("native_history_setting_unsupported:") ||
+  if (code?.startsWith("unsupported_history_") ||
+      code === "native_history_requires_server_owner" ||
+      code === "native_history_explicit_model_provider_required" ||
+      code === "native_history_persistence_required" ||
+      code === "temporary_history_unavailable" ||
+      code === "retry_prompt_unavailable" ||
+      code?.startsWith("native_history_setting_unsupported:") ||
       /^native_history_.*unsupported$/.test(code ?? ""))
     return say("unsupported");
   return say("failed");

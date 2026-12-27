@@ -176,8 +176,28 @@ describe("Playground saved-question Retry in a plain server chat (8B)", { timeou
         expect(await screen.findByText(/Could not retry/, {}, HARNESS_WAIT)).toBeVisible()
       } else {
         expect(transcript()).toEqual([{ role: "user", text: "Keep this question" }])
-        expect(screen.queryByText(/Could not retry|Aborted/i)).toBeNull()
+        expect(screen.queryByText(/Could not retry|Aborted|No reply to this message/i)).toBeNull()
         expect(screen.getByRole("button", { name: "Review saved question" })).toBeEnabled()
+        const rowsAfterStop = await getHarnessDb().historySelections.toArray()
+        const stoppedRetryTurns = rowsAfterStop.flatMap((row) =>
+          Object.values(row.pending_turns ?? {}).filter((turn) => Boolean(turn.existing_selection))
+        )
+        expect(stoppedRetryTurns).toHaveLength(1)
+        expect(stoppedRetryTurns[0]).toMatchObject({ state: "accepted_unsent", stopped_before_reply: true })
+        server.planCompletion({ reply: "Answered cleanly after stop" })
+        await retrySavedQuestion(view)
+        await waitFor(() => expect(server.completionRequests()).toHaveLength(3), HARNESS_WAIT)
+        await waitForChatIdle()
+        await waitFor(
+          () => {
+            expect(transcript()).toEqual([
+              { role: "user", text: "Keep this question" },
+              { role: "assistant", text: "Answered cleanly after stop" }
+            ])
+            expect(screen.queryByText(/Earlier messages to review \(2\)/i)).toBeNull()
+          },
+          HARNESS_WAIT
+        )
       }
     } finally {
       held.resolve()

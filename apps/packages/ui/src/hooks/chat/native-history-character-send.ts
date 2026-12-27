@@ -6,7 +6,7 @@ import {
 import { canShareVisualStates, captureVisualStreamPermission, subscribeVisualStatePermission } from "@/services/visual-state-permission"
 import { isSnapshotAddress, settleCharacterVisualTurn } from "./character-visual-settlement"
 import { createCharacterEmoteStream } from "./character-emote-stream"
-import { wasChatTurnStoppedByUser } from "./abort-turn-cleanup"
+import { isAbortLikeError, wasChatTurnStoppedByUser } from "./abort-turn-cleanup"
 import { isSavedRoleplayConversation, requireSettledRoleplay, shouldResumeRoleplay } from "./roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate } from "@/types/chat-modes"
 import type { GreetingSeed } from "@/utils/character-greetings"
@@ -355,18 +355,22 @@ export const sendNativeHistoryCharacter = async (
     (!freshChat || greetingCommitted || !params.greetingIsCurrent || params.greetingIsCurrent()) &&
     useStoreChatModelSettings.getState() === settingsState &&
     useMcpToolsStore.getState() === toolsState
+  const throwIfStoppedOrStale = (): never => {
+    if (authValid() && signal.aborted && wasChatTurnStoppedByUser(signal)) signal.throwIfAborted()
+    throw new Error("stale_selection")
+  }
   let greetingResult: { content: string; matchesPreview: boolean } | undefined
   let releaseCreation: (() => void) | undefined
   try {
     if (!params.originIsCurrent() || !greetingCurrent() || !leaseValid())
-      throw new Error("stale_selection")
+      throwIfStoppedOrStale()
     let creationHandle: ChatDraftHandle | undefined
     let current = controller.getCurrent()
     let selectionCurrent = params.originIsCurrent
     let targetChatId = params.serverChatId
     if (!current.owner && current.status === "idle") {
       if (!params.originIsCurrent() || !greetingCurrent() || !leaseValid())
-        throw new Error("stale_selection")
+        throwIfStoppedOrStale()
       let chatId = params.serverChatId
       let createdCharacterId: string | number | undefined
       if (!chatId && !params.historyId) {
@@ -610,7 +614,10 @@ export const sendNativeHistoryCharacter = async (
       controller.getCurrent().owner === originOwner &&
       controller.getCurrent().view === originView &&
       originOwner.validate_lease()
-    if (!preparingIsCurrent()) throw new Error("stale_selection")
+    const assertPreparingCurrent = () => {
+      if (!preparingIsCurrent()) throwIfStoppedOrStale()
+    }
+    assertPreparingCurrent()
     if (
       !explicitAction && !existing &&
       (resumeForModel() ||
@@ -649,7 +656,7 @@ export const sendNativeHistoryCharacter = async (
     } catch (cause) {
       throw new NativeHistorySettingsReadError(cause, preparingIsCurrent)
     }
-    if (!preparingIsCurrent()) throw new Error("stale_selection")
+    assertPreparingCurrent()
     const preferred = savedSettings.chatGenerationOverride
     const legacy = savedSettings.generationOverrides
     const overrides =
@@ -669,7 +676,7 @@ export const sendNativeHistoryCharacter = async (
       const row = await tldwClient.getMessage(input.id, {
         scope: owner.scope, requestScope: owner.request_scope, signal: snapshot.scopeSignal
       })
-      if (!preparingIsCurrent()) throw new Error("stale_selection")
+      assertPreparingCurrent()
       if (!row || row.id !== input.id || row.conversation_id !== owner.conversation_id || row.sender !== "user" ||
           row.parent_message_id !== input.parent_id || row.content !== content.message ||
           row.has_image !== Boolean(content.images.length) || !Number.isSafeInteger(row.version) ||
@@ -685,7 +692,7 @@ export const sendNativeHistoryCharacter = async (
       existing ? "tldw_history_server_existing_input_v1" : undefined
     )
     if (capture.status !== "captured") throw new Error(capture.code)
-    if (!preparingIsCurrent()) throw new Error("stale_selection")
+    assertPreparingCurrent()
     if (editResend) nativeEditResendView(owner, originView, capture, editResend, originalCapture)
     if (regenerate) {
       nativeRegenerateView(owner, originView, capture, regenerate)
@@ -715,7 +722,7 @@ export const sendNativeHistoryCharacter = async (
           systemPrompt: settings.systemPrompt, systemPromptAppendix: params.systemPromptAppendix
         }, preparingIsCurrent)).systemPrompts : []
     const prompts = await Promise.all(instructions.map(content => systemPromptFormatter({ content })))
-    if (!preparingIsCurrent()) throw new Error("stale_selection")
+    assertPreparingCurrent()
     const savedReply = {
       regenerateFromMessageId: regenerate?.action === "continue" ? undefined : regenerate?.message_id,
       continueFromMessageId: regenerate?.action === "continue" ? regenerate.message_id : undefined
@@ -725,9 +732,10 @@ export const sendNativeHistoryCharacter = async (
       const client = await pageAssistModel({
         model: params.model, apiProvider: provider, toolChoice: params.toolChoice,
         signal: snapshot.scopeSignal, requestScope: snapshot.requestScope,
-        scope: owner.scope, saveToDb: true, conversationId: owner.conversation_id
+        scope: owner.scope, saveToDb: true, conversationId: owner.conversation_id,
+        refreshImageCapability: Array.isArray(userMessage.content) && userMessage.content.some((part) => part.type === "image_url")
       })
-      if (!preparingIsCurrent()) throw new Error("stale_selection")
+      assertPreparingCurrent()
       request = client.prepareNativeHistoryRequest([...prompts, new HumanMessage(userMessage.content)], savedReply)
       if (usesSavedSampler("temperature")) delete request.temperature
       if (usesSavedSampler("top_p")) delete request.top_p
@@ -895,7 +903,7 @@ export const sendNativeHistoryCharacter = async (
       if (creationHandle) await markChatCreationSettled(creationHandle, owner.conversation_id)
     }
     try {
-      if (!preparingIsCurrent()) throw new Error("stale_selection")
+      assertPreparingCurrent()
       if (historyEdit) await requireNativeHistoryEditAdmission(owner, capture, "completion", {
         signal: snapshot.scopeSignal, validate_lease: preparingIsCurrent
       })
@@ -916,7 +924,7 @@ export const sendNativeHistoryCharacter = async (
         )
 
       await saveHistoryTurnRecovery(scope, view, record("dispatching"))
-      if (!preparingIsCurrent()) throw new Error("stale_selection")
+      assertPreparingCurrent()
       if (emotes && !explicitAction && !existing) {
         const ownerKey = chatDraftOwnerKey(owner.request_scope)
         const mayOffer = !historyBranch && params.surface === "playground" && provider === "openai" &&
@@ -1097,18 +1105,21 @@ export const sendNativeHistoryCharacter = async (
       if (dispatched) {
         // Stop before any visible reply leaves the already saved input reviewable.
         const stoppedRetry = existing && !content.trim() && authValid() && signal.aborted && wasChatTurnStoppedByUser(signal) &&
-          (error === signal.reason || (error as Error | null)?.name === "AbortError")
+          (error === signal.reason || isAbortLikeError(error))
         if (stoppedRetry) content = ""
         await saveHistoryTurnRecovery(
           scope,
           view,
-          record(
-            content
-              ? "generated_unsaved"
-              : admission || existing
-                ? "accepted_unsent"
-                : "unknown"
-          )
+          {
+            ...record(
+              content
+                ? "generated_unsaved"
+                : admission || existing
+                  ? "accepted_unsent"
+                  : "unknown"
+            ),
+            ...(stoppedRetry ? { stopped_before_reply: true as const } : {})
+          }
         )
         if (sameView()) {
           // This error is display-only; the retained receipt owns any uncertain outcome.
