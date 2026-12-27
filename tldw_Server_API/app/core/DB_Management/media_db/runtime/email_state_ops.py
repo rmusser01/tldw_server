@@ -94,11 +94,11 @@ def get_email_sync_states(
     """Project sync fields for requested source keys, omitting sources with no checkpoint."""
     tenant = self._resolve_email_tenant_id(tenant_id)
     provider = str(provider or "").strip().lower() or "upload"
-    keys = list(dict.fromkeys(source_keys))
+    keys = list(dict.fromkeys(k for raw in source_keys if (k := str(raw or "").strip())))
     states: dict[str, dict[str, Any]] = {}
     if not keys:
         return states
-    with self.transaction() as conn:
+    with self.read_transaction() as conn:
         for start in range(0, len(keys), 500):
             batch = keys[start : start + 500]
             placeholders = ",".join("?" * len(batch))

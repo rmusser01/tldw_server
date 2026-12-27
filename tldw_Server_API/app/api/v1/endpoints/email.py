@@ -124,11 +124,11 @@ async def list_email_sources(
                 return read_states()
 
         try:
-            if isinstance(media_db, MediaDbSession):
-                # A private SQLite anchor or active transaction must stay on its owning connection.
-                states = await run_in_threadpool(read_in_worker) if media_db.can_offload_read() else read_states()
+            if isinstance(media_db, MediaDbSession) and media_db.can_offload_read():
+                states = await run_in_threadpool(read_in_worker)
             else:
-                states = await run_in_threadpool(read_states)
+                # Preserve the caller's transaction, private SQLite anchor, or injected reader.
+                states = read_states()
         except (DatabaseError, InputError) as exc:
             logger.warning("Failed to fetch email sync state (error_type={})", exception_type_for_log(exc))
 

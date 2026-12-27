@@ -98,6 +98,7 @@ async def test_sources_filter_before_hydration_and_batch_states(stores, monkeypa
 async def test_delayed_state_read_allows_other_requests_to_progress(stores, monkeypatch) -> None:
     auth, session = stores
     media = session.database
+    media.mark_email_sync_run_succeeded(tenant_id="42", provider="gmail", source_key="100", cursor="synced-100")
     execute = media._execute_with_connection
     loop = asyncio.get_running_loop()
     resumed = Event()
@@ -110,8 +111,33 @@ async def test_delayed_state_read_allows_other_requests_to_progress(stores, monk
         return execute(conn, query, params)
 
     monkeypatch.setattr(media, "_execute_with_connection", delayed)
-    await email.list_email_sources(db=auth, principal=SimpleNamespace(user_id=42), media_db=session)
+    result = await email.list_email_sources(db=auth, principal=SimpleNamespace(user_id=42), media_db=session)
     assert observed == [True]  # nosec B101
+    assert result["total"] == 100  # nosec B101
+    assert result["items"][0]["sync"]["cursor"] == "synced-100"  # nosec B101
+
+
+async def test_non_offloadable_media_session_reads_inline_on_owning_connection(tmp_path, monkeypatch) -> None:
+    monkeypatch.setitem(email.settings, "EMAIL_GMAIL_CONNECTOR_ENABLED", True)
+    auth = await aiosqlite.connect(tmp_path / "connectors_inline.db")
+    media = MediaDatabase(":memory:", client_id="42")
+    session = MediaDbSession(":memory:", "42", media)
+    try:
+        assert not session.can_offload_read()  # nosec B101
+        await ensure_connectors_tables(auth, is_postgres=False)
+        await auth.execute("INSERT INTO external_accounts (id, user_id, provider) VALUES (1, 42, 'gmail')")
+        await auth.execute(
+            "INSERT INTO external_sources (id, account_id, provider, remote_id, type) VALUES (10, 1, 'gmail', 'lbl-10', 'label')"
+        )
+        await auth.commit()
+        media.mark_email_sync_run_succeeded(tenant_id="42", provider="gmail", source_key="10", cursor="inline-cursor")
+
+        result = await email.list_email_sources(db=auth, principal=SimpleNamespace(user_id=42), media_db=session)
+        assert result["total"] == 1  # nosec B101
+        assert result["items"][0]["sync"]["cursor"] == "inline-cursor"  # nosec B101
+    finally:
+        await auth.close()
+        media.close_connection()
 
 
 async def test_bulk_read_chunks_keys_and_does_not_return_unrequested_states(stores, monkeypatch) -> None:
