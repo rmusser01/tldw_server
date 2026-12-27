@@ -322,3 +322,179 @@ def test_model_download_message_keeps_resolved_pair(context: SimpleNamespace, mo
     assert {(c["system_message"], c["custom_prompt_arg"]) for c in context.calls} == {
         ("Saved system {literal}", "Saved user {literal}")
     }
+
+
+def test_remote_audio_requires_numeric_owner_before_download(context, monkeypatch):
+    """A non-numeric owner cannot be treated as an anonymous download."""
+    from unittest.mock import Mock
+
+    context.owner = "tenant-name"
+    download = Mock(return_value=None)
+    monkeypatch.setattr(audio, "download_audio_file", download)
+    response = context.client.post(
+        "/api/v1/media/process-audios",
+        data={"urls": "https://example.org/remote.wav", "perform_analysis": "false", "perform_chunking": "false"},
+    )
+    download.assert_not_called()
+    # The media database dependency rejects this identity before the route runs.
+    assert response.status_code == 500
+    assert "User identification failed" in response.text
+
+
+@pytest.mark.parametrize("owner", [2, "2"])
+@pytest.mark.parametrize("allowed", [False, True])
+def test_remote_audio_checks_owner_quota_before_transcription(context, monkeypatch, allowed, owner):
+    """Check staged payload size once and keep the existing per-input response."""
+    from tldw_Server_API.app.services import storage_quota_service
+
+    context.owner = owner
+    checks = []
+    conversions = []
+    url = "https://example.org/remote.wav"
+
+    def download(*, target_temp_dir, **kwargs):
+        path = Path(target_temp_dir) / "remote.wav"
+        path.write_bytes(context.wav)
+        return str(path)
+
+    async def check(owner, size, *, raise_on_exceed):
+        checks.append((owner, size, raise_on_exceed))
+        return allowed, {"current_usage_mb": 1, "new_size_mb": 1, "quota_mb": 1, "available_mb": 0}
+
+    monkeypatch.setattr(audio, "download_audio_file", download)
+    monkeypatch.setattr(audio, "convert_to_wav", lambda *args, **kwargs: conversions.append(args))
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", lambda: SimpleNamespace(check_quota=check))
+    response = context.client.post(
+        "/api/v1/media/process-audios",
+        data={"urls": url, "perform_analysis": "false", "perform_chunking": "false"},
+    )
+    assert checks == [(2, len(context.wav), False)], response.text
+    body = response.json()
+    assert not conversions
+    assert len(context.transcriptions) == int(allowed)
+    assert response.status_code == (200 if allowed else 207), response.text
+    assert body["results"][0]["input_ref"] == url
+    if allowed:
+        assert not body["errors"]
+    else:
+        assert body["results"][0]["status"] == "Error"
+        assert "Storage quota exceeded" in body["results"][0]["error"]
+        assert len(body["errors"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_remote_audio_quota_check_runs_on_caller_event_loop(monkeypatch, tmp_path):
+    """Download quota checks execute on the caller's event loop instead of an ephemeral worker loop."""
+    import asyncio
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.audio_batch import run_audio_batch
+    from tldw_Server_API.app.services import storage_quota_service
+
+    caller_loop = asyncio.get_running_loop()
+    observed_loops = []
+    payload = b"ID3" + b"\x00" * 64
+    url = "https://example.org/remote.mp3"
+
+    def download(*, target_temp_dir, **kwargs):
+        path = Path(target_temp_dir) / "remote.mp3"
+        path.write_bytes(payload)
+        return str(path)
+
+    async def check(owner, size, *, raise_on_exceed):
+        observed_loops.append((asyncio.get_running_loop(), owner, size, raise_on_exceed))
+        return False, {"current_usage_mb": 1, "new_size_mb": 1, "quota_mb": 1, "available_mb": 0}
+
+    conversions = []
+    monkeypatch.setattr(audio, "download_audio_file", download)
+    monkeypatch.setattr(audio, "convert_to_wav", lambda *args, **kwargs: conversions.append(args))
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", lambda: SimpleNamespace(check_quota=check))
+
+    form_data = SimpleNamespace(
+        transcription_model="whisper-1",
+        transcription_language="en",
+        hotwords=None,
+        perform_chunking=False,
+        chunk_method=None,
+        chunk_size=500,
+        chunk_overlap=200,
+        use_adaptive_chunking=False,
+        use_multi_level_chunking=False,
+        chunk_language=None,
+        diarize=False,
+        vad_use=False,
+        timestamp_option=True,
+        perform_analysis=False,
+        api_name=None,
+        custom_prompt=None,
+        system_prompt=None,
+        summarize_recursively=False,
+        use_cookies=False,
+        cookies=None,
+        title=None,
+        author=None,
+    )
+
+    result = await run_audio_batch(
+        form_data=form_data,
+        all_inputs=[url],
+        saved_files=[],
+        file_errors_raw=[],
+        temp_path_to_original_name={},
+        temp_dir=str(tmp_path),
+        user_id=2,
+    )
+    assert observed_loops == [(caller_loop, 2, len(payload), False)]
+    assert not conversions
+    assert result["errors_count"] == 1
+    assert "Storage quota exceeded" in result["results"][0]["error"]
+
+
+@pytest.mark.parametrize(
+    "quota_exc_factory",
+    [
+        lambda owner: __import__(
+            "tldw_Server_API.app.core.AuthNZ.exceptions", fromlist=["UserNotFoundError"]
+        ).UserNotFoundError(f"User {owner} missing during quota check"),
+        lambda _owner: __import__("sqlite3").OperationalError("database is locked"),
+    ],
+    ids=["user-not-found", "sqlite-locked"],
+)
+def test_remote_mp3_quota_gating_conversion_and_mixed_batch_db_error_isolation(
+    context, monkeypatch, quota_exc_factory
+):
+    """#4840: non-wav .mp3 exercises convert_to_wav gating and quota DB errors stay per-item in mixed batches."""
+    from tldw_Server_API.app.services import storage_quota_service
+
+    context.owner = 2
+    conversions: list[tuple] = []
+    failing_url = "https://example.org/quota_db_error.mp3"
+
+    def download(*, target_temp_dir, **kwargs):
+        path = Path(target_temp_dir) / "remote.mp3"
+        path.write_bytes(b"ID3" + b"\x00" * 64)
+        return str(path)
+
+    async def failing_check(owner, size, *, raise_on_exceed):
+        raise quota_exc_factory(owner)
+
+    monkeypatch.setattr(audio, "download_audio_file", download)
+    monkeypatch.setattr(audio, "convert_to_wav", lambda *args, **kwargs: conversions.append(args) or args[0])
+    monkeypatch.setattr(
+        storage_quota_service,
+        "get_storage_quota_service",
+        lambda: SimpleNamespace(check_quota=failing_check),
+    )
+
+    response = context.client.post(
+        "/api/v1/media/process-audios",
+        data={"urls": failing_url, "perform_analysis": "false", "perform_chunking": "false"},
+        files=[("files", ("local.wav", context.wav, "audio/wav"))],
+    )
+    assert response.status_code == 207, response.text
+    body = response.json()
+    by_ref = {r["input_ref"]: r for r in body["results"]}
+    assert by_ref[failing_url]["status"] == "Error"
+    assert not conversions
+    # The uploaded file in the same mixed batch must still succeed instead of aborting the batch.
+    upload_results = [r for ref, r in by_ref.items() if ref != failing_url]
+    assert len(upload_results) == 1
+    assert upload_results[0]["status"] == "Success"

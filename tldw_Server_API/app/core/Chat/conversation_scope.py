@@ -22,7 +22,7 @@ class ConversationScopeParams(BaseModel):
     workspace_id: str | None = None
 
     @model_validator(mode="after")
-    def _validate_workspace_scope(self) -> "ConversationScopeParams":
+    def _validate_workspace_scope(self) -> ConversationScopeParams:
         if self.scope_type == "workspace" and not self.workspace_id:
             raise ValueError("workspace_id is required when scope_type='workspace'")
         if self.scope_type == "global":

@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Literal, NoReturn, Protocol, TypeVar
 from urllib.parse import quote
 
 import aiosqlite
@@ -169,12 +169,20 @@ class _ReadOnlyJobsCapabilityProbe:
         )
 
 
+class _ReadOnlyPostgresPool(Protocol):
+    async def acquire(self, *, timeout: float | None = None) -> object: ...
+
+    async def release(self, connection: object) -> None: ...
+
+    async def close(self) -> None: ...
+
+
 class _ReadOnlyAdminWebhookPool:
     """Minimal AuthNZ pool adapter that cannot initialize or mutate schema."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.pool: object | None = None
+        self.pool: _ReadOnlyPostgresPool | None = None
         self.db_path: str | None = None
         self._sqlite_uri = False
         self._sqlite_fs_path: str | None = None
@@ -223,13 +231,15 @@ class _ReadOnlyAdminWebhookPool:
         if not self._initialized:
             await self.initialize()
         if self.pool is not None:
-            connection = await self.pool.acquire(timeout=timeout)  # type: ignore[attr-defined]
+            pg_connection = await self.pool.acquire(timeout=timeout)
             try:
-                yield connection
+                yield pg_connection
             finally:
-                await self.pool.release(connection)  # type: ignore[attr-defined]
+                await self.pool.release(pg_connection)
             return
 
+        if self.db_path is None:
+            raise OSError("admin webhook database unavailable")
         connection = await aiosqlite.connect(self.db_path, uri=self._sqlite_uri)
         try:
             await connection.execute("PRAGMA query_only=ON")
@@ -240,9 +250,12 @@ class _ReadOnlyAdminWebhookPool:
         finally:
             await connection.close()
 
+    def transaction(self) -> NoReturn:
+        raise PermissionError("admin webhook activation checks are read-only")
+
     async def close(self) -> None:
         if self.pool is not None:
-            await self.pool.close()  # type: ignore[attr-defined]
+            await self.pool.close()
         self.pool = None
         self._initialized = False
 

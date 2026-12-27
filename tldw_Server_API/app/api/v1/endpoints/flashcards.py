@@ -5,11 +5,10 @@ import contextlib
 import hashlib
 import json
 import os
-import re
+import tempfile
 from datetime import datetime, timezone
 from itertools import chain
-from tempfile import SpooledTemporaryFile
-from typing import Any, BinaryIO, Optional
+from typing import Any, BinaryIO, Callable, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
@@ -133,6 +132,7 @@ from tldw_Server_API.app.core.Flashcards.apkg_exporter import write_apkg_from_ro
 from tldw_Server_API.app.core.Flashcards.apkg_importer import (
     DEFAULT_MAX_ARCHIVE_BYTES,
     APKGImportError,
+    APKGMediaPlan,
     import_rows_from_apkg_file,
 )
 from tldw_Server_API.app.core.Flashcards.asset_refs import (
@@ -513,7 +513,7 @@ def _enqueue_study_suggestions_refresh(
             jm.admit_idempotent_operation(command)
     except IdempotentOperationUnavailableError:
         logger.warning("Jobs could not verify the existing study-suggestions refresh receipt")
-    except (*_JOB_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError):
+    except (_JOB_NONCRITICAL_EXCEPTIONS + (CharactersRAGDBError,)):
         logger.warning("Study-suggestions refresh enqueue skipped")
 
 
@@ -787,7 +787,7 @@ def _require_flashcards_admin(principal: AuthPrincipal) -> None:
         )
 
 
-def _get_flashcards_apkg_max_media_bytes() -> int:
+def _get_flashcards_apkg_max_media_bytes(asset_limit: Callable[[], int]) -> int:
     """Resolve the total APKG media cap for flashcard import/export."""
     raw_bytes = os.getenv("FLASHCARDS_APKG_MAX_MEDIA_BYTES")
     if raw_bytes is not None:
@@ -798,7 +798,7 @@ def _get_flashcards_apkg_max_media_bytes() -> int:
                 "Invalid FLASHCARDS_APKG_MAX_MEDIA_BYTES={!r}; falling back to derived default.",
                 raw_bytes,
             )
-    max_asset_bytes = get_max_flashcard_asset_bytes()
+    max_asset_bytes = asset_limit()
     return max(max_asset_bytes * 10, max_asset_bytes)
 
 
@@ -1054,10 +1054,13 @@ async def upload_flashcard_asset(
     file: UploadFile = File(...),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ):
-    file_bytes = await file.read()
+    # One extra byte lets the validator distinguish an exact fit from an oversized image.
+    max_bytes = get_max_flashcard_asset_bytes()
+    file_bytes = await file.read(max_bytes + 1)
     is_valid, error_message, width, height = validate_uploaded_image_bytes(
         file_bytes,
         file.content_type or "",
+        max_bytes=max_bytes,
     )
     if not is_valid:
         raise HTTPException(status_code=400, detail=error_message or "Invalid image upload")
@@ -1934,100 +1937,45 @@ def import_flashcards_apkg(
     try:
         env_max_items = _int_env("FLASHCARDS_IMPORT_MAX_LINES", 10000)
         env_max_field_length = _int_env("FLASHCARDS_IMPORT_MAX_FIELD_LENGTH", 8192)
-        apkg_max_media_bytes = _get_flashcards_apkg_max_media_bytes()
+        apkg_max_media_bytes = _get_flashcards_apkg_max_media_bytes(get_max_flashcard_asset_bytes)
         if any(p is not None for p in (max_items, max_field_length)):
             _require_flashcards_admin(principal)
         effective_max_items = min(env_max_items, max_items) if max_items else env_max_items
         effective_max_field_length = (
-            min(env_max_field_length, max_field_length)
-            if max_field_length
-            else env_max_field_length
+            min(env_max_field_length, max_field_length) if max_field_length else env_max_field_length
         )
 
-        def asset_importer(content: bytes, mime_type: str, original_filename: str) -> str:
-            is_valid, error_message, width, height = validate_uploaded_image_bytes(content, mime_type)
-            if not is_valid:
-                raise APKGImportError(error_message or "Invalid APKG image media")
-            try:
-                return db.flashcard_store.add_flashcard_asset(
-                    image_bytes=content,
-                    mime_type=mime_type,
-                    original_filename=original_filename,
-                    width=width,
-                    height=height,
-                )
-            except CharactersRAGDBError as exc:
-                logger.error(f"Failed to store APKG flashcard asset: {exc}")
-                raise APKGImportError("Failed to store APKG flashcard media") from exc
+        with tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b") as spool:
+            media = APKGMediaPlan(spool, max_total_media_bytes=apkg_max_media_bytes)
+            rows, errors = import_rows_from_apkg_file(
+                file.file,
+                max_notes=effective_max_items,
+                max_field_length=effective_max_field_length,
+                max_total_media_bytes=apkg_max_media_bytes,
+                max_media_file_bytes=get_max_flashcard_asset_bytes(),
+                max_archive_bytes=max(DEFAULT_MAX_ARCHIVE_BYTES, apkg_max_media_bytes * 2),
+                asset_importer=media.stage,
+            )
 
-        rows, errors = import_rows_from_apkg_file(
-            file.file,
-            max_notes=effective_max_items,
-            max_field_length=effective_max_field_length,
-            max_total_media_bytes=apkg_max_media_bytes,
-            max_media_file_bytes=get_max_flashcard_asset_bytes(),
-            max_archive_bytes=max(DEFAULT_MAX_ARCHIVE_BYTES, apkg_max_media_bytes * 2),
-            asset_importer=asset_importer,
-        )
-
-        existing_decks = {
-            d.get("name"): d.get("id")
-            for d in db.flashcard_store.list_decks(limit=10000, offset=0, include_deleted=False, include_workspace_items=True)
-        }
-        decks_cache: dict[str, int] = dict(existing_decks)
-        if "Default" not in decks_cache:
-            did = db.flashcard_store.add_deck("Default", description=None)
-            decks_cache["Default"] = did
-            existing_decks["Default"] = did
-
-        created: list[dict[str, Any]] = []
-        for idx, row in enumerate(rows, start=1):
-            deck_name = str(row.get("deck_name") or "Default").strip() or "Default"
-            deck_id = decks_cache.get(deck_name)
-            if deck_id is None:
-                deck_id = db.flashcard_store.add_deck(deck_name, description=None)
-                decks_cache[deck_name] = deck_id
-                existing_decks[deck_name] = deck_id
-
-            tags_value = row.get("tags")
-            if isinstance(tags_value, list):
-                tags_list = [str(tag).strip() for tag in tags_value if str(tag).strip()]
-            else:
-                tags_list = []
-
-            model_type = str(row.get("model_type") or "basic").lower()
-            if model_type not in ("basic", "basic_reverse", "cloze"):
-                errors.append(
-                    {
-                        "index": idx,
-                        "error": f"Unsupported model_type in APKG note: {model_type}",
+            created = []
+            if rows:
+                with db.savepoint_transaction():
+                    decks = {
+                        deck["name"]: deck["id"]
+                        for deck in db.flashcard_store.list_decks(
+                            limit=10000, offset=0, include_deleted=False, include_workspace_items=True
+                        )
                     }
-                )
-                continue
-
-            is_cloze = bool(row.get("is_cloze")) or model_type == "cloze"
-            reverse = bool(row.get("reverse")) or model_type == "basic_reverse"
-            data: dict[str, Any] = {
-                "deck_id": deck_id,
-                "front": str(row.get("front") or ""),
-                "back": str(row.get("back") or ""),
-                "notes": row.get("notes"),
-                "extra": row.get("extra"),
-                "tags_json": json.dumps(tags_list) if tags_list else None,
-                "model_type": model_type,
-                "reverse": reverse,
-                "is_cloze": is_cloze,
-                "ef": float(row.get("ef") or 2.5),
-                "interval_days": int(row.get("interval_days") or 0),
-                "repetitions": int(row.get("repetitions") or 0),
-                "lapses": int(row.get("lapses") or 0),
-                "due_at": row.get("due_at"),
-                "queue_state": row["queue_state"],
-            }
-            uuid = db.flashcard_store.add_flashcard(data)
-            if tags_list:
-                db.flashcard_store.set_flashcard_tags(uuid, tags_list)
-            created.append({"uuid": uuid, "deck_id": deck_id})
+                    for row in rows:
+                        deck_name = row.pop("deck_name").strip() or "Default"
+                        if deck_name not in decks:
+                            decks[deck_name] = db.flashcard_store.add_deck(deck_name, description=None)
+                        row["deck_id"] = decks[deck_name]
+                        row["tags"] = row["tags"] or None
+                        media.materialize(row, db.flashcard_store.add_flashcard_asset)
+                        # Structured tags and media links are part of the creation write.
+                        uuid = db.flashcard_store.add_flashcard(row)
+                        created.append({"uuid": uuid, "deck_id": row["deck_id"]})
 
         return {"imported": len(created), "items": created, "errors": errors}
     except APKGImportError as e:
@@ -2037,7 +1985,7 @@ def import_flashcards_apkg(
     except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to import flashcards") from exc
     except _FLASHCARDS_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"APKG import failed: {e}")
+        logger.error("APKG import failed (error_type={})", type(e).__name__)
         raise HTTPException(status_code=500, detail="Failed to import APKG flashcards") from e
 
 
@@ -2886,7 +2834,7 @@ def export_flashcards(
         # Prepare the entire snapshot on this sync worker. A slow or disconnected
         # reader then owns only the completed spool, and a late DB error is still HTTP 500.
         with contextlib.ExitStack() as files:
-            output = files.enter_context(SpooledTemporaryFile(max_size=1024 * 1024))
+            output = files.enter_context(tempfile.SpooledTemporaryFile(max_size=1024 * 1024))
             with chacha_operation(independent=True), contextlib.closing(db.flashcard_store.iter_flashcard_export_pages(
                 deck_id=deck_id, workspace_id=workspace_id, include_workspace_items=include_workspace_items,
                 tag=tag, q=q,
@@ -2894,7 +2842,7 @@ def export_flashcards(
                 if export_format == "apkg":
                     write_apkg_from_rows(
                         output, chain.from_iterable(pages), include_reverse=bool(include_reverse),
-                        asset_loader=asset_loader, max_total_media_bytes=_get_flashcards_apkg_max_media_bytes(),
+                        asset_loader=asset_loader, max_total_media_bytes=_get_flashcards_apkg_max_media_bytes(get_max_flashcard_asset_bytes),
                     )
                     media_type, filename = "application/apkg", "flashcards.apkg"
                 elif export_format == "json":

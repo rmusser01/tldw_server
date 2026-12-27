@@ -17,8 +17,9 @@ from __future__ import annotations
 import asyncio
 import tempfile
 from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from loguru import logger
@@ -39,6 +40,9 @@ from .base import (
     TTSRequest,
     TTSResponse,
 )
+
+if TYPE_CHECKING:
+    from ..vendors.neuttsair.neutts import NeuTTSAir
 
 
 def _safe_exception_label(exc: BaseException) -> str:
@@ -64,7 +68,7 @@ class NeuTTSAdapter(TTSAdapter):
         self.codec_device: str = str(self.config.get("codec_device", "cpu"))
 
         # Will be set after init
-        self._engine = None
+        self._engine: NeuTTSAir | None = None
         # Engine calls run on worker threads; one at a time, as a llama-cpp context is not thread-safe.
         self._engine_lock = asyncio.Lock()
         self._is_quantized_model = False
@@ -82,14 +86,15 @@ class NeuTTSAdapter(TTSAdapter):
             )
             load_lock = tts_model_load_lock(self.provider_key, f"{self.backbone_repo}:{self.codec_repo}")
             async with hold_tts_engine(load_lock) as run:
-                self._engine = await run(self._load_engine)
+                engine = await run(self._load_engine)
+                self._engine = engine
             try:
                 from ..tts_resource_manager import get_resource_manager
                 resource_manager = await get_resource_manager()
                 await self._register_managed_model(
                     resource_manager,
                     provider=self.provider_name.lower(),
-                    model_instance=self._engine,
+                    model_instance=engine,
                     cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
                     model_key=f"{self.backbone_repo}:{self.codec_repo}",
                 )
@@ -99,6 +104,8 @@ class NeuTTSAdapter(TTSAdapter):
                     _safe_exception_label(registration_error),
                 )
 
+            if self._engine is not engine:
+                return False
             # Detect capabilities from engine flags
             self._is_quantized_model = getattr(self._engine, "_is_quantized_model", False)
             self._supports_streaming = bool(self._is_quantized_model)
@@ -209,7 +216,7 @@ class NeuTTSAdapter(TTSAdapter):
                     details={"format": request.format.value},
                 )
             return TTSResponse(
-                audio_stream=self.generate_stream(request),
+                audio_stream=self._stream_with_engine(request, self._engine),
                 format=request.format,
                 sample_rate=self.sample_rate,
                 text_processed=request.text,
@@ -240,6 +247,8 @@ class NeuTTSAdapter(TTSAdapter):
 
         # If ref codes not provided, use voice_reference audio to encode
         engine = self._engine
+        if engine is None:
+            raise TTSGenerationError("NeuTTS engine is not loaded", provider=self.provider_name)
         try:
             if ref_codes is None:
                 if not request.voice_reference:
@@ -257,7 +266,7 @@ class NeuTTSAdapter(TTSAdapter):
 
             # Generate waveform
             logger.info("NeuTTS: generating waveform")
-            wav = await self._engine_call(engine.infer, request.text, ref_codes, ref_text)  # type: ignore
+            wav = await self._engine_call(engine.infer, request.text, ref_codes, ref_text)
             # Normalize to int16
             from tldw_Server_API.app.core.TTS.streaming_audio_writer import AudioNormalizer
             normalizer = self.audio_normalizer or AudioNormalizer()
@@ -316,6 +325,12 @@ class NeuTTSAdapter(TTSAdapter):
             )
             raise
 
+        async with aclosing(self._stream_with_engine(request, self._engine)) as stream:
+            async for chunk in stream:
+                yield chunk
+
+    async def _stream_with_engine(self, request: TTSRequest, engine: Any) -> AsyncGenerator[bytes, None]:
+        """Keep the selected engine even if the stream is first consumed after a reload."""
         # Resolve reference inputs
         extras = request.extra_params or {}
         ref_text = (
@@ -325,7 +340,6 @@ class NeuTTSAdapter(TTSAdapter):
         )
         ref_codes = extras.get("ref_codes")
 
-        engine = self._engine
         try:
             if ref_codes is None:
                 if not request.voice_reference:
@@ -342,12 +356,14 @@ class NeuTTSAdapter(TTSAdapter):
                 )
 
             # Set up streaming writer for target format
-            from tldw_Server_API.app.core.TTS.streaming_audio_writer import StreamingAudioWriter
+            from tldw_Server_API.app.core.TTS.streaming_audio_writer import AudioNormalizer, StreamingAudioWriter
+            from tldw_Server_API.app.core.TTS.waveform_streamer import stream_audio_chunks
             writer = StreamingAudioWriter(
                 format=request.format.value,
                 sample_rate=self.sample_rate,
                 channels=1,
             )
+            normalizer = self.audio_normalizer or AudioNormalizer()
             chunk_idx = 0
             try:
                 chunks = None
@@ -372,13 +388,11 @@ class NeuTTSAdapter(TTSAdapter):
                         if chunk is None or len(chunk) == 0:
                             continue
                         chunk_idx += 1
-                        normalized = self.audio_normalizer.normalize(chunk, target_dtype=np.int16)
-                        encoded = writer.write_chunk(normalized)
-                        if encoded:
+                        normalized = normalizer.normalize(chunk, target_dtype=np.int16)
+                        async for encoded in stream_audio_chunks(writer, normalized):
                             yield encoded
                 # Finalize
-                final_bytes = writer.write_chunk(finalize=True)
-                if final_bytes:
+                async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
                 logger.info(f"NeuTTS streamed {chunk_idx} chunks")
             finally:

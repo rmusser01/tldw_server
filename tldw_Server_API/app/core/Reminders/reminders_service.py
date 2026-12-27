@@ -105,35 +105,12 @@ class RemindersService:
         self.user_id = int(user_id)
         self.collections = collections_db or CollectionsDatabase.for_user(self.user_id)
 
-    def _resolve_snoozes(
-        self, connection: Any, *, include_legacy: bool
-    ) -> dict[int, tuple[UserNotificationRow, ReminderTaskRow]]:
-        """Assign each active task once, reserving explicit ownership before historical matches."""
+    def _resolve_legacy_snoozes(self, connection: Any) -> dict[int, tuple[UserNotificationRow, ReminderTaskRow]]:
+        """Assign only unlinked historical tasks, globally in dismissal order."""
         db = self.collections
-        active = {
-            task.id: task
-            for task in db.list_reminder_tasks(include_disabled=False, connection=connection)
-            if _is_active_one_time_task(task)
-        }
-        if not active:
-            return {}
-        linked_ids = active.keys() & set(
-            db.list_user_notification_snooze_task_ids(include_undismissed=True, connection=connection)
-        )
-        linked_rows = db.list_user_notifications_by_snooze_task_ids(
-            linked_ids, include_undismissed=True, connection=connection
-        )
         matches = {}
-        for row in sorted(linked_rows, key=lambda row: row.id):
-            # Even an old partial link (written before dismissal) owns its task.
-            task = active.pop(row.snooze_task_id, None)
-            if task is not None:
-                matches[row.id] = (row, task)
-        if not include_legacy:
-            return matches
-
         remaining = defaultdict(list)
-        for task in active.values():
+        for task in db.list_unlinked_snooze_tasks(title_prefix=SNOOZE_TASK_TITLE_PREFIX, connection=connection):
             signature = _task_snooze_signature(task)
             if signature is not None:
                 remaining[signature].append(task)
@@ -141,7 +118,10 @@ class RemindersService:
         offset = 0
         while remaining:
             page = db.list_user_legacy_snooze_candidate_notifications(
-                limit=SNOOZED_NOTIFICATIONS_SCAN_SIZE, offset=offset, connection=connection
+                title_prefix=SNOOZE_TASK_TITLE_PREFIX,
+                limit=SNOOZED_NOTIFICATIONS_SCAN_SIZE,
+                offset=offset,
+                connection=connection,
             )
             for row in page:
                 signature = _notification_snooze_signature(row)
@@ -163,33 +143,44 @@ class RemindersService:
         requested = {row.id for row in notifications if row.dismissed_at}
         if not requested:
             return {}
-        with self.collections.notification_snooze_snapshot() as connection:
-            matches = self._resolve_snoozes(
-                connection, include_legacy=any(row.dismissed_at and row.snooze_task_id is None for row in notifications)
+        db = self.collections
+        with db.notification_snooze_snapshot() as connection:
+            linked = db.list_linked_notification_snoozes(
+                notification_ids=list(requested), limit=len(requested), connection=connection
             )
-        return {
-            row.id: NotificationSnoozeMatch((task.id,), task.run_at)
-            for row, task in matches.values()
-            if row.id in requested and row.dismissed_at
-        }
+            matches = {row.id: NotificationSnoozeMatch((str(row.snooze_task_id),), run_at) for row, run_at in linked}
+            if any(row.dismissed_at and row.snooze_task_id is None for row in notifications):
+                for row, task in self._resolve_legacy_snoozes(connection).values():
+                    if row.id in requested and row.dismissed_at:
+                        matches[row.id] = NotificationSnoozeMatch((task.id,), task.run_at)
+        return matches
 
     def list_snoozed_notifications(
         self, *, limit: int = 100, offset: int = 0
     ) -> tuple[list[UserNotificationRow], dict[int, NotificationSnoozeMatch], int]:
-        with self.collections.notification_snooze_snapshot() as connection:
-            matches = self._resolve_snoozes(connection, include_legacy=True)
-        dismissed = sorted(
-            ((row, task) for row, task in matches.values() if row.dismissed_at),
-            key=lambda pair: (pair[0].created_at, pair[0].id),
-            reverse=True,
-        )
-        start = max(0, int(offset))
-        page = dismissed[start : start + max(1, int(limit))]
-        return (
-            [row for row, _ in page],
-            {row.id: NotificationSnoozeMatch((task.id,), task.run_at) for row, task in page},
-            len(dismissed),
-        )
+        """Page current links directly and merge historical owners in snapshot order."""
+        start, size = max(0, int(offset)), max(1, int(limit))
+        db = self.collections
+        with db.notification_snooze_snapshot() as connection:
+            total, has_legacy = db.count_notification_snoozes(
+                title_prefix=SNOOZE_TASK_TITLE_PREFIX, connection=connection
+            )
+            legacy = self._resolve_legacy_snoozes(connection) if has_legacy else {}
+            historical = [
+                (row, NotificationSnoozeMatch((task.id,), task.run_at))
+                for row, task in legacy.values()
+                if row.dismissed_at
+            ]
+            # At most this many historical rows can precede the requested page.
+            # Earlier linked rows therefore cannot enter it.
+            skip = max(0, start - len(historical))
+            linked = db.list_linked_notification_snoozes(limit=start + size - skip, offset=skip, connection=connection)
+        page = [(row, NotificationSnoozeMatch((str(row.snooze_task_id),), run_at)) for row, run_at in linked]
+        if historical:
+            page.extend(historical)
+            page.sort(key=lambda pair: (pair[0].created_at, pair[0].id), reverse=True)
+            page = page[start - skip : start - skip + size]
+        return [row for row, _ in page], {row.id: match for row, match in page}, total + len(historical)
 
     def _retire_snooze(self, source: UserNotificationRow, connection: Any) -> list[str]:
         db = self.collections
@@ -201,7 +192,7 @@ class RemindersService:
             if source.id != min(row.id for row in owners):
                 return []
         elif task_id is None and source.dismissed_at:
-            match = self._resolve_snoozes(connection, include_legacy=True).get(source.id)
+            match = self._resolve_legacy_snoozes(connection).get(source.id)
             if match is not None:
                 task_id = match[1].id
         if not task_id:

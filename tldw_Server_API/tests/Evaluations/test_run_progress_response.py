@@ -611,30 +611,33 @@ async def test_webhook_failure_is_visible_without_rewriting_outcome(real_owned_r
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.parametrize("delivery", ["success", "failure", "warning_write_failure"])
+@pytest.mark.parametrize("delivery", ["success", "failure", "redirect", "warning_write_failure"])
 async def test_real_run_retains_grades_through_webhook_delivery(real_owned_run, monkeypatch, delivery):
     """The shared completion path uses the warning writer without changing grading."""
-    from types import SimpleNamespace
+    import json
 
     from loguru import logger
 
     from tldw_Server_API.app.core.Evaluations import eval_runner
+    from tldw_Server_API.app.core.Evaluations.webhook_transport import WebhookResponse, WebhookTarget
 
     service, owner, _foreign, evaluation, _old_run = real_owned_run
     run = service.db.create_run(evaluation)
     sent = []
 
     async def target(url):
-        return url, {}
+        return WebhookTarget(url, ("93.184.216.34",))
 
-    async def deliver(**kwargs):
-        sent.append(kwargs["json"])
+    async def deliver(target, **kwargs):
+        sent.append(json.loads(kwargs["payload"]))
+        if delivery == "redirect":
+            return WebhookResponse(307, "")
         if delivery != "success":
             raise OSError("delivery-secret-must-not-leak")
-        return SimpleNamespace(status_code=204)
+        return WebhookResponse(204, "")
 
     monkeypatch.setattr(eval_runner.webhook_validator, "resolve_safe_delivery_target_async", target)
-    monkeypatch.setattr(eval_runner, "afetch", deliver)
+    monkeypatch.setattr(eval_runner, "send_webhook_request", deliver)
     if delivery == "warning_write_failure":
 
         def broken_write(*_args):
@@ -660,7 +663,7 @@ async def test_real_run_retains_grades_through_webhook_delivery(real_owned_run, 
     assert saved["status"] == "completed"  # nosec B101 - Delivery is independent of grading.
     assert [row["passed"] for row in saved["results"]["sample_results"]] == [True, False]  # nosec B101 - Actual evaluator outputs retained.
     assert len(sent) == 1 and sent[0]["run_id"] == run  # nosec B101 - Shared direct delivery is invoked once.
-    assert bool(saved["error_message"]) == (delivery == "failure")  # nosec B101 - Warning only on persisted delivery failure.
+    assert bool(saved["error_message"]) == (delivery in {"failure", "redirect"})  # nosec B101 - Warning only on persisted delivery failure.
     assert run not in service.runner.running_tasks  # nosec B101 - Failed notification cannot strand owned work.
 
 

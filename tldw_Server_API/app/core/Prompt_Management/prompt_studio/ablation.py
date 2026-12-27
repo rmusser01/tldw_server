@@ -5,6 +5,13 @@ import json
 from collections import defaultdict
 from copy import deepcopy
 
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.evaluation_evidence import (
+    MAX_SNAPSHOT_BYTES as MAX_SNAPSHOT_BYTES,
+)
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.evaluation_evidence import (
+    PROTOCOL as PROTOCOL,
+)
+
 from ...LLM_Calls.adapter_utils import split_system_message
 from ..structured_prompts.assembler import (
     StructuredPromptAssemblyError,
@@ -24,9 +31,7 @@ from .bootstrap_holdout import (
 from .program_evaluator import ProgramEvaluator
 from .prompt_executor import PromptExecutor, PromptValidator
 
-PROTOCOL = "studio_ablation_v1"
 RENDERER_VERSION = "studio_ablation_request_v1"
-MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
 _ROLES = ("original", "rewrite")
 
 

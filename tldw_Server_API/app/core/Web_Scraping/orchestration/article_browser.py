@@ -30,7 +30,7 @@ from tldw_Server_API.app.core.Web_Scraping.runtime.requests import RuntimeReques
 
 from ..runtime.browser_accounting import RequestTransfers, non_negative_integer
 from ..runtime.browser_document import serialize_document
-from ..runtime.controls import ParentControls, ParentStop, physical_work
+from ..runtime.controls import Counter, ParentControls, ParentStop, physical_work
 from .article_browser_dispatch import TransferSessions
 from .article_models import ArticleFailure, ArticleLimits, DirectBrowserProfile
 
@@ -383,7 +383,7 @@ class _AcquisitionOutcome:
         self.callback_cancelled = False
         self.native_browser_disconnected = False
         self.native_exit = asyncio.Event()
-        self.native_exit_handler = None
+        self.native_exit_handler: Callable[..., None] | None = None
         self._lock = threading.Lock()
 
     def watch_browser(self, native: Any) -> None:
@@ -466,18 +466,24 @@ class _BrowserTransferLedger:
 
     def on_request_data(self, session: str, payload: object) -> None:
         try:
+            if not isinstance(payload, Mapping):
+                raise TypeError("Invalid network event")
             self._requests.data(session, payload)
         except (TypeError, ValueError, OverflowError):
             self._fail(ArticleFailure("browser_error", "capability"))
 
     def on_request_finished(self, session: str, payload: object) -> None:
         try:
+            if not isinstance(payload, Mapping):
+                raise TypeError("Invalid network event")
             self._requests.finished(session, payload)
         except (TypeError, ValueError, OverflowError):
             self._fail(ArticleFailure("browser_error", "capability"))
 
     def on_request_failed(self, session: str, payload: object) -> None:
         try:
+            if not isinstance(payload, Mapping):
+                raise TypeError("Invalid network event")
             self._requests.failed(session, payload)
         except (TypeError, ValueError):
             self._fail(ArticleFailure("browser_error", "capability"))
@@ -765,11 +771,17 @@ class _BrowserRequestPolicy:
         self._transfer_sessions: TransferSessions | None = None
         self.page_session: Any = None
 
+    @property
+    def transfers(self) -> TransferSessions:
+        if self._transfer_sessions is None:
+            raise ArticleFailure("browser_error", "capability")
+        return self._transfer_sessions
+
     async def install(self, session: Any, lifecycle: _CallbackLifecycle) -> None:
         request = lifecycle.event_handler(lambda event: self.handle(event, session))
         abort = lifecycle.event_handler(lambda event: self._abort(session, event["requestId"]), allow_closed=True)
         session.on("Fetch.requestPaused", lambda event: abort(event) if self._closed else request(event))
-        metadata = lifecycle.event_handler(self._transfer_sessions.created)
+        metadata = lifecycle.event_handler(self.transfers.created)
         session.on("Target.targetCreated", lambda event: None if self._closed else metadata(event))
         await session.send("Target.setDiscoverTargets", {"discover": True})
         await session.send(
@@ -811,7 +823,7 @@ class _BrowserRequestPolicy:
         self._raw_cookie = None
 
     async def retire(self) -> None:
-        self._transfer_sessions.retire(native_browser_disconnected=self._outcome.native_browser_disconnected)
+        self.transfers.retire(native_browser_disconnected=self._outcome.native_browser_disconnected)
         if self.page_session is not None:
             await self._detach(self.page_session)
         await self._detach(self._root)
@@ -867,12 +879,12 @@ class _BrowserRequestPolicy:
         if not self._enhanced:
             # Controlled direct pages need the same redirect admission, but keep
             # their browser-owned headers/cookies and legacy serialization.
-            await self._transfer_sessions.track()
+            await self.transfers.track()
             self._browser._reserve_parent("network_requests")
             await session.send("Fetch.continueRequest", {"requestId": request_id})
             return
         previous = event.get("redirectedRequestId")
-        permitted = self._requests.pop(previous, True)
+        permitted = self._requests.pop(previous, True) if previous is not None else True
         if request_id not in self._requests and len(self._requests) >= 64:
             self._outcome.fail("capacity")
             await self._abort(session, request_id)
@@ -895,7 +907,7 @@ class _BrowserRequestPolicy:
             headers.update(browser_cookies)
             private = {key.lower() for key in self._headers} - {"user-agent", "accept-encoding"}
             headers = {k: v for k, v in headers.items() if k.lower() not in private or k.lower() == "cookie"}
-        await self._transfer_sessions.track()
+        await self.transfers.track()
         if self._closed or self._outcome.failure is not None:
             await self._abort(session, request_id)
             return
@@ -1013,7 +1025,7 @@ class GuardedArticleBrowser:
         self._parent = parent
         self._context = context
 
-    def _reserve_parent(self, counter: str) -> None:
+    def _reserve_parent(self, counter: Counter) -> None:
         if self._parent is not None:
             reservation = self._parent.reserve(counter)
             try:
@@ -1045,7 +1057,7 @@ class GuardedArticleBrowser:
         if not callable(on) or not callable(send):
             raise ArticleFailure("browser_error", "capability")
         try:
-            handlers = (
+            handlers: tuple[tuple[str, Callable[[object], None]], ...] = (
                 ("Network.dataReceived", ledger.on_data_received),
                 ("Network.webSocketFrameReceived", ledger.on_websocket_frame),
                 ("Network.webSocketFrameSent", ledger.on_websocket_frame),
@@ -1115,7 +1127,8 @@ class GuardedArticleBrowser:
                     if not outcome.native_browser_disconnected:
                         await outcome.native_exit.wait()
                     # The owned browser has exited; finish only Playwright's local route future.
-                    await route.fallback()
+                    if hasattr(route, "fallback"):
+                        await route.fallback()
             outcome.fail("http_route")
             return
         outcome.fail(failure_stage)
@@ -1387,7 +1400,7 @@ class GuardedArticleBrowser:
         failed |= await lifecycle.drain(self._cleanup_grace_s)
         if "playwright" in owners:
             failed |= await _bounded_method(owners["playwright"], lease=lease, grace_s=self._cleanup_grace_s)
-        return failed
+        return bool(failed)
 
     @staticmethod
     async def _await_teardown(task: asyncio.Task[bool]) -> tuple[bool, bool]:
@@ -1409,7 +1422,7 @@ class GuardedArticleBrowser:
         limits: ArticleLimits | None = None,
     ) -> str:
         """Return rendered HTML after freshly guarding every browser dispatch."""
-        self._rendered_fallback = None
+        self._rendered_fallback: Mapping[str, str] | None = None
         if limits is None:
             limits = ArticleLimits()
         elif not isinstance(limits, ArticleLimits):
@@ -1599,8 +1612,8 @@ class GuardedArticleBrowser:
             else:
                 requests.page_session = cdp_session
                 info = (await cdp_session.send("Target.getTargetInfo"))["targetInfo"]
-                requests._transfer_sessions.context_id = info["browserContextId"]
-                requests._transfer_sessions.main_target = info["targetId"]
+                requests.transfers.context_id = info["browserContextId"]
+                requests.transfers.main_target = info["targetId"]
                 await self._install_transfer_accounting(cdp_session, transfer, enhanced=True)
 
             if profile.stealth_enabled:
@@ -1635,7 +1648,7 @@ class GuardedArticleBrowser:
                 raise outcome.failure
             stage = "content"
             if requests is not None:
-                await requests._transfer_sessions.acknowledged(
+                await requests.transfers.acknowledged(
                     self._parent.cap_timeout(max(self._cleanup_grace_s, profile.timeout_ms / 1000))
                     if self._parent
                     else max(self._cleanup_grace_s, profile.timeout_ms / 1000)

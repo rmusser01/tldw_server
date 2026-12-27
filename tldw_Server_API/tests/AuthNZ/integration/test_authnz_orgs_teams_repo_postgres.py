@@ -97,6 +97,9 @@ async def test_authnz_orgs_teams_repo_membership_postgres(test_db_pool):
     )
     assert owner_team_count == 1
     assert member_team_count == 1
+    org_roles, team_roles = await repo.active_admin_scope_roles(member_id)
+    assert org_roles[org_id] == "member"
+    assert default_team_id in team_roles
 
     # The combined profile uses a single display read for team eligibility.
     from tldw_Server_API.app.core.External_Sources.connectors_service import upsert_policy
@@ -146,6 +149,8 @@ async def test_authnz_orgs_teams_repo_membership_postgres(test_db_pool):
         context=_BOOTSTRAP_MEMBERSHIP_CONTEXT,
     )
     assert remove_member["removed"] is True
+    org_roles, team_roles = await repo.active_admin_scope_roles(member_id)
+    assert org_id not in org_roles and default_team_id not in team_roles
 
     remaining_members = await repo.list_org_members(org_id=org_id)
     assert all(m["user_id"] != member_id for m in remaining_members)

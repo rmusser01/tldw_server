@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from importlib import import_module
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 
 
-def load_collections_database_cls() -> type[object] | None:
+def load_collections_database_cls() -> type[CollectionsDatabase] | None:
     """Return the optional ``CollectionsDatabase`` class when that module exists.
 
     The collections subsystem is optional for Media DB consumers. When the

@@ -6,6 +6,7 @@ import re
 import secrets
 import string
 import threading
+from datetime import datetime
 from typing import Any, Optional
 
 #
@@ -363,7 +364,7 @@ class PasswordService:
                     (user_id, history_count)
                 )
                 rows = await cursor.fetchall()
-                password_hashes = [row['password_hash'] for row in rows]
+                password_hashes = [row["password_hash"] if hasattr(row, "keys") else row[0] for row in rows]
 
             # Check if new password matches any in history
             # SECURITY: Use constant-time loop to prevent timing attacks
@@ -385,11 +386,8 @@ class PasswordService:
 
             return True
 
-        except Exception as e:
-            if self.settings.PII_REDACT_LOGS:
-                logger.error("Error checking password history (details redacted)")
-            else:
-                logger.error(f"Error checking password history: {e}")
+        except Exception:
+            logger.error("Error checking password history")
             # SECURITY: Fail closed - don't allow potentially reused password when history check fails.
             # This prevents password reuse attacks if the history database becomes unavailable.
             # Users may need to retry if there's a transient DB error.
@@ -469,9 +467,9 @@ class PasswordService:
             else:
                 logger.debug(f"Added password to history for user {user_id}")
 
-        except Exception as e:
-            logger.error(f"Error adding to password history: {e}")
-            # Don't raise - this shouldn't block password changes
+        except Exception:
+            logger.error("Error adding to password history")
+            raise
 
     async def set_password(
         self,
@@ -577,6 +575,19 @@ def get_password_service() -> PasswordService:
             if _password_service is None:
                 _password_service = PasswordService()
     return _password_service
+
+
+async def replace_password_and_revoke_sessions(
+    connection: Any, *, user_id: int, new_password_hash: str, now_utc: datetime,
+) -> None:
+    """Apply an authorized password reset and sign out all sessions in one caller-owned transaction."""
+    from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
+    from tldw_Server_API.app.core.DB_Management.user_profile_writes import replace_password_hash
+
+    await replace_password_hash(
+        connection, user_id=user_id, new_password_hash=new_password_hash, now_utc=now_utc,
+    )
+    await get_token_blacklist().revoke_all_user_tokens(user_id, "Password reset", conn=connection)
 
 
 def hash_password(password: str) -> str:

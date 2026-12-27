@@ -273,6 +273,8 @@ describe("TemplateEditor authoring mode contract", () => {
     expect(
       screen.getByText("Basic mode is no-code: pick a recipe, edit text, and preview your output.")
     ).toBeInTheDocument()
+    // New template starts cleanly in sync with Visual blocks (no false out-of-sync banner)
+    expect(screen.queryByText("Visual layout may be out of sync")).not.toBeInTheDocument()
     openEditorTab()
     expect(screen.getByTestId("template-recipe-builder")).toBeInTheDocument()
     expect(screen.queryByRole("tab", { name: "Variables & Snippets" })).not.toBeInTheDocument()
@@ -598,6 +600,37 @@ describe("TemplateEditor authoring mode contract", () => {
     )
 
     errorSpy.mockRestore()
+  }, 15_000)
+
+  it("shows Read-only default banner and Save as copy action for published read-only templates", async () => {
+    serviceMocks.getWatchlistTemplate.mockResolvedValueOnce({
+      name: "default_daily_brief",
+      description: "Published default",
+      content: "# {{ title }}",
+      format: "md",
+      version: 1,
+      is_published: true,
+      read_only: true
+    })
+
+    render(
+      <TemplateEditor
+        open
+        template={buildTemplate({ name: "default_daily_brief", read_only: true, is_published: true })}
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByTestId("template-editor-readonly-banner")).toBeInTheDocument()
+    // Hand-written template opens directly on Editor tab
+    expect(screen.getByTestId("template-code-editor")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("template-editor-save-as-copy"))
+    await waitFor(() => {
+      expect(screen.getByLabelText("Template Name")).toHaveValue("default_daily_brief-copy")
+    })
+    expect(screen.queryByTestId("template-editor-readonly-banner")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Save copy" })).toBeInTheDocument()
   }, 15_000)
 
   it("emits authoring telemetry for start, mode change, recipe apply, and save", async () => {
