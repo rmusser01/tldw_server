@@ -343,9 +343,16 @@ def test_review_webhook_sends_stored_timestamps(claims_db, monkeypatch):
         # The real client still encodes the payload; only the egress policy and the network are left out.
         return client.request(method, url, headers=headers, json=json)
 
-    http_client = "tldw_Server_API.app.core.http_client"
-    monkeypatch.setattr(f"{http_client}.create_client", lambda **_: httpx.Client(transport=httpx.MockTransport(receive)))
-    monkeypatch.setattr(f"{http_client}.fetch", fetch)
+    from tldw_Server_API.app.core import http_client
+
+    transport = httpx.MockTransport(receive)
+    real_create_client = http_client.create_client
+    monkeypatch.setattr(
+        http_client,
+        "create_client",
+        lambda **kwargs: real_create_client(transport=transport, **kwargs),
+    )
+    monkeypatch.setattr(http_client, "fetch", fetch)
     monkeypatch.setattr(claims_notifications.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(claims_notifications, "managed_media_database", lambda **_: nullcontext(claims_db))
     claims_db.upsert_claims_monitoring_settings(user_id="1", webhook_url="https://example.com/webhook", enabled=True)
