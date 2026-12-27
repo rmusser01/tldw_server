@@ -2148,9 +2148,10 @@ async def _admin_refusal_exception_handler(request: Request, exc: ChatConfigurat
 
 
 async def _connection_unavailable_exception_handler(request: Request, exc: Exception):
-    # Stores wrap a failed checkout in their own error, so every store error comes here; one with another cause goes
-    # on to the catch-all handler, as before. So does an error on a WebSocket, which has no method and, once accepted,
-    # no HTTP response, and on a standalone Slides route, as above.
+    # Stores wrap a failed checkout in their own error, so the error types listed in http_errors come here; one with
+    # another cause goes on to the catch-all handler. So does an error on a WebSocket, which has no method and, once
+    # accepted, no HTTP response, and on a standalone Slides route, as above. Once a response has started, Starlette
+    # raises a RuntimeError from the store's error instead of calling this.
     if (
         request.scope["type"] != "http"
         or is_standalone_sensitive_route(request.method, request.url.path)
