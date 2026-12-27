@@ -50,5 +50,5 @@ def test_a_failed_owner_command_does_not_print_the_database_password(tmp_path, s
     assert "Database setup failed" in output
     assert "Traceback" in output  # The reason stays in the log, without the variable values.
     assert output.count("hidden-pw") == 0
-    assert ("neither a SQLite nor a PostgreSQL URL" in output) == (scheme == "mysql")
+    assert ("neither a SQLite file nor a PostgreSQL URL" in output) == (scheme == "mysql")
     assert [path for path in tmp_path.rglob("*") if "hidden-pw" in str(path)] == []
