@@ -4,7 +4,7 @@ import json
 import secrets
 import string
 from collections.abc import Awaitable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditEventCategory,
     AuditEventType,
 )
+from tldw_Server_API.app.core.AuthNZ import account_lock, token_blacklist
 from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock, write_account_audit
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
@@ -38,6 +39,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     UserNotFoundError,
     WeakPasswordError,
 )
+from tldw_Server_API.app.core.AuthNZ.password_change import user_metadata as _parse_user_metadata
 from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.profile_version import (
@@ -48,6 +50,7 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_profile
+from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.core.Usage import quota_resolver
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
 from tldw_Server_API.app.services import admin_scope_service
@@ -78,21 +81,6 @@ def _generate_temporary_password(length: int = 20) -> str:
         has_symbol = any(char in "!@#$%^&*()-_=+" for char in password)
         if has_upper and has_lower and has_digit and has_symbol:
             return password
-
-
-def _parse_user_metadata(raw_metadata: Any) -> dict[str, Any]:
-    if raw_metadata is None:
-        return {}
-    if isinstance(raw_metadata, dict):
-        return dict(raw_metadata)
-    if isinstance(raw_metadata, str):
-        try:
-            parsed = json.loads(raw_metadata)
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            return {}
-    return {}
 
 
 async def _sync_system_role_membership(
@@ -681,7 +669,10 @@ async def reset_user_password(
             existing_metadata = _parse_user_metadata(metadata_raw)
 
         existing_metadata["force_password_change"] = force_password_change
-        existing_metadata["password_reset_at"] = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
+        existing_metadata["password_reset_at"] = now.isoformat()
+        # Whole-second issue times before this change include pending MFA challenges.
+        valid_after = now.replace(microsecond=0) + timedelta(seconds=1)
         metadata_json = json.dumps(existing_metadata)
 
         if is_pg:
@@ -690,26 +681,34 @@ async def reset_user_password(
                 UPDATE public.users
                 SET password_hash = $1,
                     metadata = $2::jsonb,
-                    updated_at = CURRENT_TIMESTAMP
+                    credentials_valid_after = $4, updated_at = CURRENT_TIMESTAMP
                 WHERE id = $3
                 """,
                 password_hash,
                 metadata_json,
                 user_id,
+                valid_after,
             )
             if type(update_result) is not str or update_result != "UPDATE 1":
                 raise UserNotFoundError(f"User {user_id}")
         else:
-            await db.execute(
+            cursor = await db.execute(
                 """
                 UPDATE users
                 SET password_hash = ?,
-                    metadata = ?,
+                    metadata = ?, credentials_valid_after = ?,
                     updated_at = datetime('now')
                 WHERE id = ?
                 """,
-                (password_hash, metadata_json, user_id),
+                (password_hash, metadata_json, valid_after.isoformat(), user_id),
             )
+            if cursor.rowcount != 1:
+                raise UserNotFoundError(f"User {user_id}")
+
+        await token_blacklist.get_token_blacklist().revoke_all_user_tokens(
+            user_id, "Admin password reset", revoked_by=principal.user_id, conn=db
+        )
+        defer_until_after_commit(lambda: account_lock._wait_until_begun(valid_after))
 
         await _emit_admin_account_audit_event(
             actor_id=principal.user_id,
