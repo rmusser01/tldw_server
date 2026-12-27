@@ -15,6 +15,8 @@ from typing import Any
 
 from loguru import logger
 
+# Only used when PyMuPDF cannot establish the source document length.
+_MAX_INFERRED_PAGES = 4096
 _DEFAULT_MINERU_TIMEOUT_SEC = 120
 _DEFAULT_MINERU_MAX_CONCURRENCY = 1
 _MINERU_SEMAPHORE_LOCK = threading.Lock()
@@ -39,13 +41,6 @@ def _coerce_positive_int(raw_value: str | None, default: int) -> int:
     except (TypeError, ValueError, AttributeError):
         return default
     return value if value > 0 else default
-
-
-def _coerce_int(raw_value: Any, default: int) -> int:
-    try:
-        return int(str(raw_value).strip())
-    except (TypeError, ValueError, AttributeError):
-        return default
 
 
 def _coerce_bool(raw_value: str | None, default: bool = False) -> bool:
@@ -179,86 +174,63 @@ def _coerce_text_output(markdown_text: str, output_format: str | None) -> str:
     return markdown_text
 
 
-def _max_page_from_tables(tables: list[dict[str, Any]]) -> int:
-    max_page = 0
-    for table in tables:
-        if not isinstance(table, dict):
-            continue
-        max_page = max(max_page, _coerce_int(table.get("page"), 0))
-    return max_page
+def _page_number(marker: Any, *, zero_based: bool, limit: int) -> int | None:
+    """Normalize a content index or table page to a validated one-based page."""
+    if isinstance(marker, str):
+        raw = marker.strip()
+        if not raw.isdecimal():
+            return None
+        try:
+            marker = int(raw)
+        except ValueError:
+            return None
+    if type(marker) is not int:
+        return None
+    number = marker + 1 if zero_based else marker
+    return number if 1 <= number <= limit else None
 
 
-def _pages_from_content_list(
-    content_list: Any,
-    *,
-    total_pages: int | None = None,
-    tables: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    pages_by_index: dict[int, list[str]] = defaultdict(list)
-    highest_page_index = -1
+def _normalize_pages(
+    content_list: Any, middle: Any, total_pages: int
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Validate both artifact streams before allocating any dense page sequence."""
+    limit = total_pages or _MAX_INFERRED_PAGES
+    texts: dict[int, list[str]] = defaultdict(list)
+    tables: list[dict[str, Any]] = []
+    last_page = total_pages
+    ignored = 0
 
-    if isinstance(content_list, list):
-        for entry in content_list:
-            if not isinstance(entry, dict):
-                continue
-            page_idx = max(_coerce_int(entry.get("page_idx"), 0), 0)
-            highest_page_index = max(highest_page_index, page_idx)
-            text = str(entry.get("text") or "").strip()
-            if text:
-                pages_by_index[page_idx].append(text)
-
-    final_total_pages = max(
-        total_pages or 0,
-        highest_page_index + 1,
-        _max_page_from_tables(tables or []),
-    )
-    if final_total_pages <= 0:
-        return []
-
-    pages = [_blank_page_entry(page_number) for page_number in range(1, final_total_pages + 1)]
-    for page_idx, texts in pages_by_index.items():
-        if page_idx >= len(pages):
-            continue
-        pages[page_idx]["text"] = "\n".join(texts).strip()
-    return pages
-
-
-def _tables_from_middle(middle: Any) -> list[dict[str, Any]]:
-    if not isinstance(middle, dict):
-        return []
-
-    tables = middle.get("tables")
-    if not isinstance(tables, list):
-        return []
-
-    out: list[dict[str, Any]] = []
-    for entry in tables:
+    for entry in content_list if isinstance(content_list, list) else ():
         if not isinstance(entry, dict):
             continue
+        number = _page_number(entry.get("page_idx"), zero_based=True, limit=limit)
+        if number is None:
+            ignored += 1
+            continue
+        last_page = max(last_page, number)
+        text = str(entry.get("text") or "").strip()
+        if text:
+            texts[number].append(text)
+
+    rows = middle.get("tables") if isinstance(middle, dict) else None
+    for entry in rows if isinstance(rows, list) else ():
+        if not isinstance(entry, dict):
+            continue
+        number = _page_number(entry.get("page"), zero_based=False, limit=limit)
+        if number is None:
+            ignored += 1
+            continue
         html = str(entry.get("html") or "").strip()
-        if not html:
-            continue
-        out.append(
-            {
-                "page": int(entry.get("page") or 1),
-                "format": "html",
-                "content": html,
-            }
-        )
-    return out
+        if html:
+            last_page = max(last_page, number)
+            tables.append({"page": number, "format": "html", "content": html})
 
-
-def _attach_tables_to_pages(pages: list[dict[str, Any]], tables: list[dict[str, Any]]) -> None:
+    pages = [_blank_page_entry(number) for number in range(1, last_page + 1)]
+    for number, parts in texts.items():
+        pages[number - 1]["text"] = "\n".join(parts)
     for table in tables:
-        if not isinstance(table, dict):
-            continue
-        page_number = max(_coerce_int(table.get("page"), 1), 1)
-        page_index = page_number - 1
-        if page_index >= len(pages):
-            continue
-        page_tables = pages[page_index].setdefault("tables", [])
-        if isinstance(page_tables, list):
-            page_tables.append(table)
+        pages[table["page"] - 1]["tables"].append(table)
+    return pages, tables, ignored
 
 
 def _bounded_middle_excerpt(middle: Any) -> dict[str, Any]:
@@ -359,14 +331,7 @@ def _normalize_mineru_output_dir(
     markdown_text = _read_first_existing(primary_output_dir, _MINERU_TEXT_MARKDOWN_FILES)
     content_list = _read_json_if_exists(primary_output_dir / "content_list.json")
     middle = _read_json_if_exists(primary_output_dir / "middle.json")
-    tables = _tables_from_middle(middle)
-    total_pages = _get_pdf_page_count(source_pdf_path)
-    pages = _pages_from_content_list(
-        content_list,
-        total_pages=total_pages,
-        tables=tables,
-    )
-    _attach_tables_to_pages(pages, tables)
+    pages, tables, ignored = _normalize_pages(content_list, middle, _get_pdf_page_count(source_pdf_path))
     coerced_text = _coerce_text_output(markdown_text, output_format)
     artifacts = {
         "content_list_excerpt": content_list[:10] if isinstance(content_list, list) else [],
@@ -390,6 +355,7 @@ def _normalize_mineru_output_dir(
             "backend": "mineru",
             "mode": "cli",
             "supports_per_page_metrics": bool(pages),
+            "ignored_page_markers": ignored,
             "prompt_preset": prompt_preset,
             "requested_output_format": output_format,
             "output_dir_layout": str(primary_output_dir.relative_to(output_dir)) if primary_output_dir != output_dir else ".",

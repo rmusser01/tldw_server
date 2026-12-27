@@ -16,6 +16,10 @@ from anyio.lowlevel import RunVar
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from loguru import logger
 
+import tldw_Server_API.app.core.Moderation.classification as _classification
+import tldw_Server_API.app.core.Moderation.supervised_policy as _supervised_policy
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 from tldw_Server_API.app.api.v1.API_Deps import Audit_DB_Deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     CurrentPrincipal,
@@ -64,13 +68,13 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     SYSTEM_CONFIGURE,
 )
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.classification import (
     ClassificationError,
     classify_sample,
     saved_classification,
 )
-from tldw_Server_API.app.core.exception_types import ModerationExecutionError
-from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
 from tldw_Server_API.app.core.Moderation.moderation_service import ModerationService, get_moderation_service
 from tldw_Server_API.app.core.Moderation.review_service import ModerationReviewService, get_moderation_review_service
@@ -83,10 +87,6 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import capture_provider_override_call_snapshot
 from tldw_Server_API.app.core.Slides.generation_disconnect import generation_disconnected
-import tldw_Server_API.app.core.Moderation.classification as _classification
-import tldw_Server_API.app.core.Moderation.supervised_policy as _supervised_policy
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 
 router = APIRouter()
 

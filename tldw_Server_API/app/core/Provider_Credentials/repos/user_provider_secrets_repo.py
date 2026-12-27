@@ -15,7 +15,6 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_scope_result import (
     ProviderScopeStatus,
     _validate_positive_id,
 )
-from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_repository_ready
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
     canonical_provider_name,
     provider_lookup_names,
@@ -34,6 +33,8 @@ class AuthnzUserProviderSecretsRepo:
 
     async def ensure_tables(self) -> None:
         """Verify storage once per pool generation."""
+        from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_repository_ready
+
         await ensure_repository_ready(self.db_pool, "user_provider_secrets", self._check_schema)
 
     async def _check_schema(self) -> None:

@@ -167,10 +167,7 @@ class _MediaWikiBody:
         try:
             pending = asyncio.get_running_loop().run_in_executor(
                 self._worker,
-                self._context.run,
-                next,
-                self._lines,
-                None,
+                lambda: self._context.run(next, self._lines, None),
             )
             self._submitted = True
             line = await pending

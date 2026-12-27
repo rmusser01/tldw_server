@@ -24,6 +24,7 @@ import Virtualization
         workspacePath: workspace.path(),
         startupTimeoutSeconds: 5
     )
+    defer { try? driver.stop(vmID: "vm-bundle") }
 
     #expect(machineProvider.recordedConfigurations.count == 1)
     #expect(machineProvider.startCallCount == 1)
@@ -77,6 +78,7 @@ import Virtualization
         workspacePath: workspace.path(),
         startupTimeoutSeconds: 9
     )
+    defer { try? driver.stop(vmID: "vm-startup-timeout") }
 
     #expect(machineProvider.lastStartupTimeoutSeconds == 9)
 }

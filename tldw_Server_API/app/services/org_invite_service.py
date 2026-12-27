@@ -60,7 +60,7 @@ class InviteValidationResult:
 
 @dataclass
 class RedemptionResult:
-    """Result of invite redemption."""
+    """The existing-member flag describes the organization, even for a new team grant."""
     success: bool
     invite_id: int | None = None
     org_id: int | None = None
@@ -200,8 +200,11 @@ class OrgInviteService:
             InviteValidationResult with status and details
         """
         invites_repo = await self._get_invites_repo()
-        invite = await invites_repo.get_invite_by_code(code)
+        return self._validate_row(await invites_repo.get_invite_by_code(code))
 
+    @staticmethod
+    def _validate_row(invite: dict[str, Any] | None) -> InviteValidationResult:
+        """Evaluate the row read by a preview or locked by a redemption."""
         if not invite:
             return InviteValidationResult(
                 status=InviteStatus.NOT_FOUND,
@@ -224,7 +227,7 @@ class OrgInviteService:
                 expires_at = expires_at.replace(tzinfo=timezone.utc)
             # Ensure both sides of the comparison are timezone-aware UTC
             now_utc = datetime.now(timezone.utc)
-            if expires_at < now_utc:
+            if expires_at <= now_utc:
                 return InviteValidationResult(
                     status=InviteStatus.EXPIRED,
                     invite=invite,
@@ -284,169 +287,117 @@ class OrgInviteService:
         user_email: str | None = None,
         ip_address: str | None = None,
         user_agent: str | None = None,
+        require_active_user: bool = False,
     ) -> RedemptionResult:
-        """
-        Redeem an invite code, adding the user to the org/team.
-
-        This is idempotent - if user is already a member, returns success
-        with was_already_member=True.
-
-        Note:
-            If the invite is team-specific (has a team_id), the service will attempt
-            to add the user to the team after successfully adding them to the org.
-            If team membership fails, the operation still returns success because
-            org membership already succeeded; this can leave the user as an org
-            member but not a team member.
-
-        Args:
-            code: The invite code
-            user_id: User ID redeeming the invite
-            user_email: User email for domain allowlist checks
-            ip_address: Client IP for audit logging
-            user_agent: Client user agent for audit logging
-
-        Returns:
-            RedemptionResult with outcome details
-        """
-        # Validate the invite first
-        validation = await self.validate_invite(code)
-
-        if not validation.is_valid:
-            return RedemptionResult(
-                success=False,
-                message=validation.message
-            )
-
-        invite = validation.invite
-        org_id = invite["org_id"]
-        team_id = invite.get("team_id")
-        role = invite["role_to_grant"]
-        allowed_domain = invite.get("allowed_email_domain")
-        if allowed_domain:
-            if not user_email or "@" not in str(user_email):
-                settings = get_settings()
-                if not settings.ORG_INVITE_ALLOW_MISSING_EMAIL:
-                    return RedemptionResult(
-                        success=False,
-                        message="Invite is restricted to allowed email domain",
-                    )
-            else:
-                email_domain = str(user_email).strip().split("@")[-1].lower()
-                if email_domain != str(allowed_domain).strip().lower().lstrip("@"):
-                    return RedemptionResult(
-                        success=False,
-                        message="Invite is restricted to allowed email domain",
-                    )
-
-        invites_repo = await self._get_invites_repo()
-        orgs_repo = await self._get_orgs_repo()
-
-        # Check if user is already a member of the org
-        existing_membership = await orgs_repo.get_org_member(org_id, user_id)
-
-        if existing_membership:
-            # User is already a member
-            logger.info(f"User {user_id} already member of org {org_id}, invite redemption is idempotent")
-
-            # Still record the redemption attempt if not already recorded
-            if not await invites_repo.has_user_redeemed(invite["id"], user_id):
-                try:
-                    await invites_repo.record_redemption(
-                        invite_id=invite["id"],
-                        user_id=user_id,
-                        ip_address=ip_address,
-                        user_agent=user_agent,
-                    )
-                    await invites_repo.increment_uses_count(invite["id"])
-                except ValueError:
-                    pass  # Already redeemed, ignore
-
-            return RedemptionResult(
-                success=True,
-                invite_id=invite.get("id"),
-                org_id=org_id,
-                org_name=invite.get("org_name"),
-                team_id=team_id,
-                team_name=invite.get("team_name"),
-                role=existing_membership.get("role", role),
-                was_already_member=True,
-                message="You are already a member of this organization"
-            )
-
-        # Add user to the org/default team and optional invite team atomically.
+        """Commit the grant, its use and its receipt together, or roll all three back."""
+        pool = await self._get_db_pool()
         try:
-            pool = await self._get_db_pool()
-            operation_time = datetime.now(timezone.utc)
             async with pool.transaction(
-                acquire_timeout_seconds=(
-                    get_authnz_transaction_policy().db_pool_acquire_timeout_seconds
-                ),
+                acquire_timeout_seconds=get_authnz_transaction_policy().db_pool_acquire_timeout_seconds,
             ) as conn:
-                provisioning = (
-                    await orgs_repo.provision_org_membership_on_connection(
-                        conn=conn,
-                        org_id=org_id,
-                        user_id=user_id,
-                        org_role=role,
-                        team_id=team_id,
-                        team_role=role if team_id is not None else None,
-                        team_failure_is_best_effort=True,
-                        context=_INVITE_MEMBERSHIP_CONTEXT,
-                        anchor_ownership=AnchorOwnership.WRITER_OWNS_ANCHOR,
-                        operation_time=operation_time,
-                    )
+                if require_active_user:
+                    from tldw_Server_API.app.services.auth_service import fetch_active_user_by_id
+
+                    user = await fetch_active_user_by_id(conn, user_id)
+                    if not user:
+                        return RedemptionResult(success=False, message="User not found")
+                    user_email = user.get("email")
+                return await self._redeem_on_connection(
+                    conn, code=code, user_id=user_id, user_email=user_email,
+                    ip_address=ip_address, user_agent=user_agent,
                 )
-        except (
-            ConnectionPoolExhaustedError,
-            DatabaseConcurrencyConflict,
-            DatabaseLockError,
-            TimeoutError,
-        ):
+        except (ConnectionPoolExhaustedError, DatabaseConcurrencyConflict, DatabaseLockError, TimeoutError):
             raise
         except Exception:
             logger.error("Failed to add user to organization")
-            return RedemptionResult(
-                success=False,
-                message="Failed to join organization"
+            return RedemptionResult(success=False, message="Failed to join organization")
+
+    @staticmethod
+    def _matches_domain(domain: str | None, email: str | None) -> bool:
+        """Apply the same email restrictions to first use and replay."""
+        if not domain:
+            return True
+        if not email or "@" not in email:
+            return get_settings().ORG_INVITE_ALLOW_MISSING_EMAIL
+        return email.strip().rsplit("@", 1)[-1].lower() == domain.strip().lower().lstrip("@")
+
+    async def _redeem_on_connection(
+        self,
+        conn: Any,
+        *,
+        code: str,
+        user_id: int,
+        user_email: str | None,
+        ip_address: str | None,
+        user_agent: str | None,
+    ) -> RedemptionResult:
+        """Serialize decisions by invite, including replays of its last available use."""
+        invites = await self._get_invites_repo()
+        invite = await invites.get_invite_by_code(code, conn=conn)
+        validation = self._validate_row(invite)
+        if not invite or validation.status not in (InviteStatus.VALID, InviteStatus.EXHAUSTED):
+            return RedemptionResult(success=False, message=validation.message)
+        if not self._matches_domain(invite.get("allowed_email_domain"), user_email):
+            return RedemptionResult(success=False, message="Invite is restricted to allowed email domain")
+
+        invite_id = invite["id"]
+        redeemed = await invites.has_user_redeemed(invite_id, user_id, conn=conn)
+        if not redeemed and not validation.is_valid:
+            return RedemptionResult(success=False, message=validation.message)
+        orgs = await self._get_orgs_repo()
+        org_id, team_id = invite["org_id"], invite.get("team_id")
+        org = await orgs.get_org_member(org_id, user_id, conn=conn)
+        team = await orgs.get_team_member(team_id, user_id, conn=conn) if team_id and org else None
+        current = team if team_id else org
+        # An old receipt without its grant could be a deliberate removal or an
+        # incomplete historical grant. Both require a fresh invitation.
+        if redeemed and not current:
+            return RedemptionResult(success=False, message="Membership is missing. Request a new invitation.")
+        if any(m and m.get("status", "active") != "active" for m in (org, team)):
+            return RedemptionResult(success=False, message="Membership is no longer active")
+        if not redeemed and not await invites.increment_uses_count(invite_id, conn=conn):
+            return RedemptionResult(success=False, message="Invite expired or reached its usage limit")
+
+        role = invite["role_to_grant"]
+        if not current:
+            await self._grant_membership(conn, orgs, org_id, team_id, user_id, role, existing_org=bool(org))
+        if not redeemed:
+            await invites.record_redemption(
+                invite_id=invite_id, user_id=user_id, ip_address=ip_address, user_agent=user_agent, conn=conn,
             )
-
-        team_membership_failed = provisioning.team_membership_failed
-
-        # Record the redemption
-        try:
-            await invites_repo.record_redemption(
-                invite_id=invite["id"],
-                user_id=user_id,
-                ip_address=ip_address,
-                user_agent=user_agent,
-            )
-            await invites_repo.increment_uses_count(invite["id"])
-        except ValueError:
-            # Already redeemed (shouldn't happen but handle gracefully)
-            pass
-
-        logger.info(
-            f"User {user_id} redeemed invite {code[:8]}... for org {org_id}"
-            f"{f' team {team_id}' if team_id else ''} with role {role}"
+        scope = "team" if team_id else "organization"
+        message = f"You are already a member of this {scope}" if current else f"Successfully joined the {scope}"
+        return RedemptionResult(
+            success=True, invite_id=invite_id, org_id=org_id, org_name=invite.get("org_name"),
+            team_id=team_id, team_name=invite.get("team_name"), role=current["role"] if current else role,
+            was_already_member=bool(org),
+            message=message,
         )
 
-        message = "Successfully joined the organization"
-        if team_id and team_membership_failed:
-            message = (
-                "Joined the organization, but failed to add you to the team. "
-                "An admin may need to add you manually."
+    @staticmethod
+    async def _grant_membership(
+        conn: Any, orgs: AuthnzOrgsTeamsRepo, org_id: int, team_id: int | None,
+        user_id: int, role: str, *, existing_org: bool,
+    ) -> None:
+        """Grant the requested membership while preserving an existing organization role."""
+        operation_time = datetime.now(timezone.utc)
+        if existing_org and team_id is not None:
+            if await orgs.get_team_parent_organization_id(team_id, conn=conn) != org_id:
+                raise ValueError("Invalid invite team")
+            await orgs.add_team_member_on_connection(
+                conn=conn, team_id=team_id, user_id=user_id, role=role,
+                context=_INVITE_MEMBERSHIP_CONTEXT,
+                anchor_ownership=AnchorOwnership.WRITER_OWNS_ANCHOR,
+                operation_time=operation_time,
             )
-
-        return RedemptionResult(
-            success=True,
-            invite_id=invite.get("id"),
-            org_id=org_id,
-            org_name=invite.get("org_name"),
-            team_id=team_id,
-            team_name=invite.get("team_name"),
-            role=role,
-            was_already_member=False,
-            message=message,
+            return
+        await orgs.provision_org_membership_on_connection(
+            conn=conn, org_id=org_id, user_id=user_id, org_role=role,
+            team_id=team_id, team_role=role if team_id is not None else None,
+            team_failure_is_best_effort=False,
+            context=_INVITE_MEMBERSHIP_CONTEXT,
+            anchor_ownership=AnchorOwnership.WRITER_OWNS_ANCHOR,
+            operation_time=operation_time,
         )
 
     async def list_org_invites(

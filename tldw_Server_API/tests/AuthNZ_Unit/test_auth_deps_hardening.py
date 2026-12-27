@@ -23,9 +23,8 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPri
 from tldw_Server_API.app.services import admin_audit_service
 
 
-class _ExplodingPoolProperty:
-    @property
-    def pool(self) -> object:
+class _ExplodingPolicyPool:
+    async def fetchall(self, *_args: object) -> list[object]:
         raise RuntimeError("db pool secret /tmp/authnz.sqlite token=user-123")
 
 
@@ -239,7 +238,7 @@ async def test_rbac_rate_limit_selection_failure_log_is_sanitized() -> None:
     sink = io.StringIO()
     token = logger.add(sink, level="DEBUG")
     try:
-        await auth_deps.enforce_rbac_rate_limit(request, resource, _ExplodingPoolProperty())
+        await auth_deps.enforce_rbac_rate_limit(request, resource, _ExplodingPolicyPool())
     finally:
         logger.remove(token)
 

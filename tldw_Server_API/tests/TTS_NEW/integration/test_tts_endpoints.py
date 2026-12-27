@@ -64,19 +64,15 @@ class TestTTSGenerateEndpoint:
         assert len(response.content) > 0
 
     @pytest.mark.streaming
-    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.apost')
-    async def test_generate_basic_audio_streaming(self, mock_post, test_client, auth_headers):
+    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.astream_bytes')
+    async def test_generate_basic_audio_streaming(self, mock_stream_bytes, test_client, auth_headers):
         """Test basic TTS generation endpoint in streaming mode (OpenAI)."""
 
-        async def mock_iter_bytes(chunk_size=1024):
+        async def mock_iter_bytes(*args, **kwargs):
             for chunk in [b"chunk1", b"chunk2"]:
                 yield chunk
 
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.aiter_bytes = mock_iter_bytes
-        mock_response.raise_for_status = MagicMock()
-        mock_post.return_value = mock_response
+        mock_stream_bytes.side_effect = mock_iter_bytes
 
         response = test_client.post(
             "/api/v1/audio/speech",

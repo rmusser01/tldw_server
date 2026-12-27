@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from tldw_Server_API.app.core import recovery_fence
+from tldw_Server_API.app.core.Utils import recovery_fence
 
 from . import manager as runtime
 

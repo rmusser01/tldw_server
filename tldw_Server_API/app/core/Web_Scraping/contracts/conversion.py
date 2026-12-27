@@ -13,12 +13,13 @@ from .results import ExtractionResult, PreflightResult, SearchResult, SearchResu
 
 def to_legacy_crawl(report: CrawlReport, *, profile: str) -> list[dict[str, Any]]:
     """Convert only terminal reports with an unambiguous compatibility shape."""
+    values: list[dict[str, Any]]
     outcome = report.outcome
     if outcome.state == "cancelled":
         import asyncio
 
         error = asyncio.CancelledError()
-        error.report = report
+        report.attach_to_cancellation(error)
         raise error
     if outcome.state == "completed":
         values = _to_plain(report.articles)
@@ -196,7 +197,7 @@ def search_result_to_public_dict(result: SearchResult | Mapping[str, Any]) -> di
             "content": result.content,
             "metadata": _to_plain(result.metadata),
         }
-    return _to_plain(result)
+    return {str(key): _to_plain(item) for key, item in result.items()}
 
 
 def search_results_to_public_dict(payload: SearchResultsPayload) -> dict[str, Any]:

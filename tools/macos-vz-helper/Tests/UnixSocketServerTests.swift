@@ -648,6 +648,174 @@ func unixSocketServerClassifiesRejectedGuestExecResponses(guestResponse: String,
     #expect(responseJSON?["status"] as? String == "ok")
 }
 
+@Test func unixSocketServerSurvivesActiveListenerProbe() throws {
+    let directory = try makePrivateTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("helper.sock").path
+    let server = UnixSocketServer(socketPath: path, service: HelperService(helperInstanceID: "original"))
+    try server.start()
+    defer { server.stop() }
+
+    let challenger = UnixSocketServer(socketPath: path, service: HelperService())
+    do {
+        try challenger.start()
+        Issue.record("A second helper replaced the active listener")
+        return
+    } catch UnixSocketServerError.existingSocketPathIsActive(let existing) {
+        #expect(existing == path)
+    }
+
+    // Queue a ping behind the empty probe. Drain all pending clients on
+    // this thread so shutdown cannot race another thread blocked in accept.
+    let ping = #"{"operation":"ping","protocol_version":"1","request":{}}"# + "\n"
+    let data = try sendSocketRequest(socketPath: path, payload: ping) {
+        var io = UnixSocketServer.SocketIO()
+        io.accept = { fd in
+            var listener = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            if Darwin.poll(&listener, 1, 0) == 0 {
+                server.stop()
+                return -1
+            }
+            return Darwin.accept(fd, nil, nil)
+        }
+        try server.run(io: io)
+    }
+    let response = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect((response["details"] as? [String: String])?["helper_instance_id"] == "original")
+}
+
+@Test func unixSocketServerIsolatesDisconnectedClients() throws {
+    let directory = try makePrivateTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let registry = VMRegistry()
+    registry.upsert(vmID: "existing", state: "running", healthy: true)
+    let server = UnixSocketServer(
+        socketPath: directory.appendingPathComponent("helper.sock").path,
+        service: HelperService(registry: registry, helperInstanceID: "persistent")
+    )
+    defer { server.stop() }
+
+    // Script transport errors while using real descriptors for ownership,
+    // SO_NOSIGPIPE and short writes. Reach EOF on every peer after service.
+    enum Client: CaseIterable { case probe, reset, brokenPipe, stalledWrite, invalid, ping, status }
+    var pending: [Int32] = []
+    var peers: [Client: Int32] = [:]
+    defer {
+        for fd in pending { close(fd) }
+        for fd in peers.values { close(fd) }
+    }
+    for client in Client.allCases {
+        var pair: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        pending.append(pair[0])
+        peers[client] = pair[1]
+        setSocketReceiveTimeoutForTest(pair[1])
+        let payload: String
+        switch client {
+        case .probe, .reset: payload = ""
+        case .invalid: payload = "{bad json}\n"
+        case .status:
+            payload = #"{"operation":"get_vm_status","protocol_version":"1","request":{"vm_id":"existing"}}"# + "\n"
+        default: payload = #"{"operation":"ping","protocol_version":"1","request":{}}"# + "\n"
+        }
+        if !payload.isEmpty {
+            let written = Data(payload.utf8).withUnsafeBytes { Darwin.write(pair[1], $0.baseAddress, $0.count) }
+            try #require(written == payload.utf8.count)
+        }
+        try #require(shutdown(pair[1], SHUT_WR) == 0)
+    }
+
+    var io = UnixSocketServer.SocketIO()
+    var interruptions: [Int32] = [EINTR, ECONNABORTED]
+    var current = Client.probe
+    io.accept = { _ in
+        if !interruptions.isEmpty {
+            errno = interruptions.removeFirst()
+            return -1
+        }
+        guard !pending.isEmpty else {
+            errno = EMFILE
+            return -1
+        }
+        current = Client.allCases[Client.allCases.count - pending.count]
+        return pending.removeFirst()
+    }
+    var interruptRead = true
+    io.read = { fd, buffer in
+        if current == .reset {
+            errno = ECONNRESET
+            return -1
+        }
+        if current == .ping && interruptRead {
+            interruptRead = false
+            errno = EINTR
+            return -1
+        }
+        return Darwin.recv(fd, buffer.baseAddress, buffer.count, 0)
+    }
+    var interruptedZeroProgress = false
+    var interruptWrite = true
+    io.write = { fd, buffer in
+        if current == .brokenPipe {
+            var enabled: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            #expect(getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, &length) == 0)
+            #expect(enabled == 1)
+            errno = EPIPE
+            return -1
+        }
+        if current == .stalledWrite {
+            if interruptedZeroProgress {
+                Issue.record("Retried a zero-length write")
+                errno = EPIPE
+                return -1
+            }
+            interruptedZeroProgress = true
+            return 0
+        }
+        if current == .ping && interruptWrite {
+            interruptWrite = false
+            errno = EINTR
+            return -1
+        }
+        return Darwin.write(fd, buffer.baseAddress, min(40, buffer.count))
+    }
+    do {
+        try server.run(io: io)
+        Issue.record("A fatal listener failure should reach the daemon")
+    } catch UnixSocketServerError.acceptFailed(let code) {
+        #expect(code == EMFILE)
+    }
+    #expect(pending.isEmpty)
+    #expect(interruptedZeroProgress)
+    for (client, fd) in peers {
+        var data = Data()
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = recv(fd, &bytes, bytes.count, 0)
+            try #require(count >= 0, "Client socket did not reach EOF")
+            if count == 0 { break }
+            data.append(bytes, count: count)
+        }
+        switch client {
+        case .probe, .reset, .brokenPipe, .stalledWrite:
+            #expect(data.isEmpty)
+        case .invalid:
+            let error = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(error["error_code"] as? String == "invalid_request")
+        case .ping, .status:
+            let response = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect((response["details"] as? [String: String])?["helper_instance_id"] == "persistent")
+            if client == .ping {
+                #expect(response["status"] as? String == "ok")
+            } else {
+                #expect(response["vm_id"] as? String == "existing")
+                #expect(response["state"] as? String == "running")
+            }
+        }
+    }
+}
+
 @Test func unixSocketServerRefusesExistingRegularFileSocketPath() throws {
     let dir = try makePrivateTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -888,7 +1056,9 @@ private func bindSocketForTest(fd: Int32, path: String) throws {
     }
 }
 
-private func sendSocketRequest(socketPath: String, payload: String) throws -> Data {
+private func sendSocketRequest(
+    socketPath: String, payload: String, beforeRead: () throws -> Void = {}
+) throws -> Data {
     let clientFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
     guard clientFD >= 0 else {
         throw TestFailure.clientSocketUnavailable
@@ -917,6 +1087,8 @@ private func sendSocketRequest(socketPath: String, payload: String) throws -> Da
         }
     }
 
+    try beforeRead()
+    setSocketReceiveTimeoutForTest(clientFD)
     var buffer = [UInt8](repeating: 0, count: 4096)
     let readCount = recv(clientFD, &buffer, buffer.count, 0)
     guard readCount > 0 else {

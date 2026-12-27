@@ -30,8 +30,8 @@ interface CompareToggleProps {
   onRemoveModel: (modelId: string) => void
   /** Open full compare settings modal */
   onOpenSettings?: () => void
-  /** Start with the Add models popover open (Compare was just started from the model picker). */
-  autoOpenAddModels?: boolean
+  /** Bump to open the Add models popover (the model picker's "Compare with another model…"); mounts open from 1. */
+  openAddModelsRequest?: number
   /** Phones: one "{{count}} models" pill that opens the same popover. */
   compact?: boolean
 }
@@ -46,11 +46,17 @@ export const CompareToggle: React.FC<CompareToggleProps> = ({
   onAddModel,
   onRemoveModel,
   onOpenSettings,
-  autoOpenAddModels = false,
+  openAddModelsRequest = 0,
   compact = false
 }) => {
   const { t } = useTranslation(["playground", "common"])
-  const [popoverOpen, setPopoverOpen] = React.useState(autoOpenAddModels)
+  const [popoverOpen, setPopoverOpen] = React.useState(openAddModelsRequest > 0)
+  const handledRequestRef = React.useRef(openAddModelsRequest)
+  React.useEffect(() => {
+    if (openAddModelsRequest === handledRequestRef.current) return
+    handledRequestRef.current = openAddModelsRequest
+    if (openAddModelsRequest > 0) setPopoverOpen(true)
+  }, [openAddModelsRequest])
 
   if (!featureEnabled) {
     return null

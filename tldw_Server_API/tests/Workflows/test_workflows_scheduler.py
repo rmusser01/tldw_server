@@ -63,7 +63,7 @@ class _CoreSchedulerStub:
         self.leader_election.config.leader_ttl_seconds = 60
 
     def get_status(self) -> dict[str, Any]:
-        return {"workers_by_queue": {"workflows": 1, "watchlists": 1}}
+        return {"workers_by_queue": {"workflows": 1, "watchlists": 1, "acp": 1}}
 
     async def submit(self, *args: Any, **kwargs: Any) -> str:
         self.submissions.append((args, kwargs))
@@ -806,7 +806,7 @@ async def test_start_workflows_scheduler_enabled_with_y(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_schedule_mints_virtual_key_when_enabled_with_y(monkeypatch):
+async def test_run_schedule_mints_virtual_key_when_enabled_with_y(saved_schedule_target, monkeypatch):
     monkeypatch.setenv("WORKFLOWS_MINT_VIRTUAL_KEYS", "y")
     core_scheduler = _CoreSchedulerStub(task_id="task-vk")
     _patch_core_scheduler(monkeypatch, core_scheduler)
@@ -816,7 +816,7 @@ async def test_run_schedule_mints_virtual_key_when_enabled_with_y(monkeypatch):
         sid = svc.create(
             tenant_id="default",
             user_id="1",
-            workflow_id=None,
+            workflow_id=saved_schedule_target(),
             name="vk-y",
             cron="*/5 * * * *",
             timezone="UTC",
@@ -850,11 +850,13 @@ async def test_run_schedule_mints_virtual_key_when_enabled_with_y(monkeypatch):
 
         await svc._run_schedule(sid)  # type: ignore[attr-defined]
 
-        assert captured.get("vk_kwargs") is not None
+        assert captured == {}
         _args, kwargs = core_scheduler.submissions[-1]
         payload = kwargs.get("payload")
         assert isinstance(payload, dict)
-        assert payload.get("secrets", {}).get("jwt") == "vk-token-y"
+        # The request queues the intent. Only the admitted worker may mint a key.
+        assert payload["virtual_key_schedule_id"] == sid
+        assert "secrets" not in payload
     finally:
         await svc.stop()
 
@@ -897,6 +899,8 @@ async def test_run_acp_schedule_logs_malformed_acp_config_json(monkeypatch):
             return None
 
     class _StubScheduler:
+        worker_pool = None
+
         async def submit(self, *args: Any, **kwargs: Any) -> str:
             captured["payload"] = kwargs.get("payload")
             return "task-bad-acp-json"

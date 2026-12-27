@@ -160,7 +160,9 @@ async def test_downstream_failure_leaves_link_spent(sign_in, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("driver", ["postgres", "sqlite"])
 async def test_unconfirmed_insert_result_is_unavailable(sign_in, monkeypatch, driver):
-    consume = auth.consume_magic_link
+    from tldw_Server_API.app.services.auth_service import consume_magic_link
+
+    consume = consume_magic_link
     result = "UNKNOWN" if driver == "postgres" else SimpleNamespace(rowcount=-1, close=AsyncMock())
 
     async def consume_with_unknown_result(db, **kwargs):

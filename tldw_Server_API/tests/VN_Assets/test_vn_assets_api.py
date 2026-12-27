@@ -1512,3 +1512,23 @@ def test_cleanup_request_requires_explicit_approved_opt_in() -> None:
     assert request.include_approved is False
     assert request.confirmation_text is None
     assert request.confirmation_token is None
+
+
+def test_cast_pack_manifest_reports_each_missing_actor(
+    client: TestClient, auth_headers: dict[str, str], character_id: int, chacha_db: CharactersRAGDB,
+) -> None:
+    """Round-trip the explicit cast through the authenticated pack API."""
+    guest = chacha_db.add_character_card({"name": "Jules", "description": "Guest"})
+    cast = {"lead": character_id, "guest": guest}
+    url = "/api/v1/vn/vn-assets/packs"
+    response = client.post(url, headers=auth_headers, json={
+        "title": "Duo", "primary_character_id": character_id, "cast": cast, "apply_starter_matrix": True,
+    })
+    assert response.status_code == 201
+    assert response.json()["cast"] == cast
+    manifest = client.get(f"{url}/{response.json()['id']}/manifest", headers=auth_headers)
+    assert manifest.status_code == 200
+    assert manifest.json()["member_keys"] == ["lead", "guest"]
+    assert {row["slot_key"] for row in manifest.json()["missing_required"]} == {
+        "sprite.lead.neutral", "sprite.guest.neutral",
+    }

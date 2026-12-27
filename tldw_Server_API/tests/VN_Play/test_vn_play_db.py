@@ -66,6 +66,27 @@ def test_initialized_creates_session_event_turn_and_state_tables(chacha_db: Char
     }.issubset(table_names)
 
 
+def test_existing_scene_upgrades_with_silent_background_music(chacha_db: CharactersRAGDB) -> None:
+    repo = VNPlayRepository.initialized(chacha_db)
+    session = repo.create_session(
+        owner_user_id=42,
+        mode="freeform",
+        title="Existing scene",
+        primary_character_id=1,
+        vn_asset_pack_id=10,
+        content_rating="general",
+    )
+    repo.set_scene_state(session_id=session["id"], owner_user_id=42, current_background_item_id=51)
+    with chacha_db.transaction() as conn:
+        conn.execute("ALTER TABLE vn_play_scene_state DROP COLUMN current_bgm_json")
+
+    upgraded = VNPlayRepository.initialized(chacha_db)
+    scene = upgraded.get_scene_state(session["id"], owner_user_id=42)
+    assert scene is not None
+    assert scene["current_background_item_id"] == 51
+    assert scene["current_bgm"] is None
+
+
 def test_initialized_creates_session_actions_and_active_session_action_column(
     chacha_db: CharactersRAGDB,
 ) -> None:
@@ -2032,3 +2053,40 @@ def test_ensure_vn_play_tables_preserves_outer_transaction_rollback(
         (title,),
     )
     assert cursor.fetchone() is None
+
+
+def test_vn_tagged_branch_page_bounds_decoding_and_orders_globally(chacha_db, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import VNPlay_DB
+
+    repo = VNPlayRepository.initialized(chacha_db)
+    session = repo.create_session(
+        owner_user_id=42, mode="story", title="Tree", primary_character_id=1, vn_asset_pack_id=10
+    )
+    events = []
+    for n in range(120):
+        events.append(
+            repo.append_event(
+                session_id=session["id"],
+                owner_user_id=42,
+                event_type="model_turn",
+                branch_node_id=n % 6 + 1,
+                event_payload={"text": str(n)},
+            )
+        )
+    decoded = []
+    decode = VNPlay_DB._decode_event
+
+    def observe(row):
+        decoded.append(row["id"])
+        return decode(row)
+
+    monkeypatch.setattr(VNPlay_DB, "_decode_event", observe)
+    for after, limit in [(None, 1), (7, 9), (77, 30), (100, None), (120, 1), (0, 0)]:
+        branches = [2, 4, 5, 2, *range(10, 1100)]
+        decoded.clear()
+        rows = repo.list_events_for_branch_nodes(session["id"], branches, after_sequence=after, limit=limit)
+        expected = [
+            e["id"] for e in events if e["branch_node_id"] in {2, 4, 5} and e["sequence_number"] > (after or 0)
+        ][:limit]
+        assert [row["id"] for row in rows] == expected
+        assert decoded == expected
