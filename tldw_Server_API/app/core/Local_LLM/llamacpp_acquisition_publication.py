@@ -130,7 +130,8 @@ _OWNER_ATTRIBUTE = "user.tldw.acquisition"
 
 def _marked(path: Path, record: Publication) -> bool:
     try:
-        return record.owns(path) and os.getxattr(path, _OWNER_ATTRIBUTE) == record.stage.encode()
+        get_attribute = getattr(os, "getxattr", None)
+        return get_attribute is not None and record.owns(path) and bool(get_attribute(path, _OWNER_ATTRIBUTE) == record.stage.encode())
     except (AttributeError, OSError):
         return False
 
@@ -146,7 +147,11 @@ def _install_proof(record: Publication) -> Publication:
     # the staged inode travels with a native rename and also proves ownership.
     proof = "attribute"
     try:
-        os.setxattr(record.partial, _OWNER_ATTRIBUTE, record.stage.encode())
+        set_attribute = getattr(os, "setxattr", None)
+        if set_attribute is None:
+            proof = "unavailable"
+        else:
+            set_attribute(record.partial, _OWNER_ATTRIBUTE, record.stage.encode())
     except AttributeError:
         proof = "unavailable"
     except OSError as exc:

@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 
 
 class _StubCursor:
     def __init__(self, conn: "_StubConn") -> None:
         self._conn = conn
+
+    def close(self) -> None:
+        pass
 
     def execute(self, *_args, **_kwargs) -> None:
         if self._conn.fail_execute:
@@ -51,6 +54,9 @@ class _StubPool:
         self.get_calls += 1
         return self._connections.pop(0)
 
+    def discard_connection(self, conn: _StubConn) -> None:
+        conn.close()
+
     def return_connection(self, conn: _StubConn) -> None:
         self.returned.append(conn)
 
@@ -65,40 +71,29 @@ class _StubBackend:
         return self._pool
 
 
-def test_open_new_connection_rolls_back_on_commit_failure(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("fail_rollback", [False, True])
+def test_open_new_connection_discards_on_commit_failure(monkeypatch, tmp_path, fail_rollback) -> None:
+    """A rollback cannot prove the pooled connection holds the requested owner."""
     monkeypatch.setattr(CharactersRAGDB, "_initialize_schema", lambda self: None)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB.psycopg_sql",
-        None,
-    )
-
-    conn = _StubConn(fail_commit=True)
+    conn = _StubConn(fail_commit=True, fail_rollback=fail_rollback)
     pool = _StubPool([conn])
-    backend = _StubBackend(pool)
+    db = CharactersRAGDB(tmp_path / "ChaChaNotes.db", client_id="123", backend=_StubBackend(pool))
 
-    db = CharactersRAGDB(tmp_path / "ChaChaNotes.db", client_id="123", backend=backend)
-    opened = db._open_new_connection()
+    with pytest.raises(CharactersRAGDBError, match="owner binding"):
+        db._open_new_connection()
 
-    assert opened is conn
-    assert conn.rollbacks == 1
+    assert conn.commits == 1
+    assert conn.closed
+    assert pool.returned == []
     assert pool.get_calls == 1
 
 
-def test_open_new_connection_replaces_connection_when_rollback_fails(monkeypatch, tmp_path) -> None:
+def test_open_new_connection_commits_scope_before_return(monkeypatch, tmp_path) -> None:
+    """Successful checkouts are handed to the caller only after binding."""
     monkeypatch.setattr(CharactersRAGDB, "_initialize_schema", lambda self: None)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB.psycopg_sql",
-        None,
-    )
-
-    bad_conn = _StubConn(fail_commit=True, fail_rollback=True)
-    good_conn = _StubConn()
-    pool = _StubPool([bad_conn, good_conn])
-    backend = _StubBackend(pool)
-
-    db = CharactersRAGDB(tmp_path / "ChaChaNotes.db", client_id="123", backend=backend)
-    opened = db._open_new_connection()
-
-    assert opened is good_conn
-    assert bad_conn in pool.returned
-    assert pool.get_calls >= 2
+    conn = _StubConn()
+    pool = _StubPool([conn])
+    db = CharactersRAGDB(tmp_path / "ChaChaNotes.db", client_id="123", backend=_StubBackend(pool))
+    assert db._open_new_connection() is conn
+    assert conn.commits == 1
+    assert not conn.closed

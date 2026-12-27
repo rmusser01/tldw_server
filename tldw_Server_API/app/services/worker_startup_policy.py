@@ -39,6 +39,11 @@ def _route_enabled_accepts_default_stable(route_enabled: Callable[..., bool]) ->
     )
 
 
+def can_share_process_state() -> bool:
+    """TestClient loops must not share a process cache or refresh a different loop's pool."""
+    return not is_explicit_pytest_runtime()
+
+
 def worker_route_default(
     route_key: str,
     *,
@@ -63,7 +68,7 @@ def worker_route_default(
     try:
         from tldw_Server_API.app.core.config import refresh_config_cache, route_enabled as config_route_enabled
 
-        if is_explicit_pytest_runtime():
+        if not can_share_process_state():
             refresh_config_cache()
 
         return bool(config_route_enabled(route_key, default_stable=default_stable))

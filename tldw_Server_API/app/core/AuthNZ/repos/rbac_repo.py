@@ -60,6 +60,10 @@ class AuthnzRbacRepo:
             )
             raise
 
+    def has_active_denial(self, user_id: int, permission: str) -> bool:
+        """Distinguish an explicit denial from an absent legacy admin grant."""
+        return self._db.get_active_permission_overrides(user_id).get(permission) is False
+
     def has_permission(self, user_id: int, permission: str) -> bool:
         """Return True when the RBAC backend reports the permission as allowed."""
         db = self._db

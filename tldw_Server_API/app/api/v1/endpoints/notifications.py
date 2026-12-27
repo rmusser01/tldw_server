@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.AuthNZ.sign_in_alert import (
     new_sign_in_protected_http_exception,
     split_silenceable,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, UserNotificationRow
 from tldw_Server_API.app.core.Reminders.reminders_service import (
     NotificationSnoozeMatch,
@@ -236,7 +237,7 @@ async def mark_read(
     payload: NotificationsMarkReadRequest,
     request: Request,
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),
 ) -> NotificationsMarkReadResponse:
     """Mark one or more notifications as read (a new-sign-in alert only from an older browser session)."""
 
@@ -263,7 +264,7 @@ async def dismiss_notification(
     request: Request,
     notification_id: int = Path(..., ge=1),
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),
 ) -> NotificationDismissResponse:
     """Dismiss a notification from the active inbox view."""
 
@@ -281,7 +282,7 @@ async def snooze_notification(
     request: Request,
     notification_id: int = Path(..., ge=1),
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),
 ) -> NotificationSnoozeResponse:
     """Create a one-time reminder derived from an existing notification."""
 
@@ -312,7 +313,7 @@ async def snooze_notification(
 async def cancel_notification_snooze(
     notification_id: int = Path(..., ge=1),
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    _principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    _principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),
 ) -> NotificationCancelSnoozeResponse:
     """Cancel any active snooze reminder derived from an existing notification."""
 
@@ -360,7 +361,7 @@ async def get_preferences(
 async def patch_preferences(
     payload: NotificationPreferencesUpdateRequest,
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    _principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    _principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),
 ) -> NotificationPreferencesResponse:
     """Update notification preference flags for the current user."""
 
@@ -424,11 +425,9 @@ async def stream_notifications(
             return True
         except asyncio.TimeoutError:
             logger.warning("notifications stream send timeout")
-            with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                await stream.done(force=True)
             return False
 
-    async def _producer() -> None:
+    async def _poll() -> None:
         nonlocal cursor
         if not await _send_with_timeout("heartbeat", {}):
             return
@@ -491,42 +490,30 @@ async def stream_notifications(
                                     cursor = row.id
                         poll_count += 1
                         await asyncio.sleep(poll_interval_s)
-            except (asyncio.CancelledError, GeneratorExit):
-                break
-            except _NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS:
+            except (DatabaseError, *_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
                 logger.warning("notifications stream loop error")
                 await asyncio.sleep(poll_interval_s)
+
+    async def _producer() -> None:
+        try:
+            await _poll()
+        except Exception:  # noqa: BLE001 - end the response without exposing backend diagnostics
+            logger.warning("notifications stream producer stopped")
+        finally:
+            # Wake the iterator even when there is no heartbeat or lifetime deadline.
+            await stream.done(force=True)
 
     async def _gen() -> AsyncGenerator[str, None]:
         producer_task = asyncio.create_task(_producer(), name="notifications_stream_producer")
         try:
             async for line in stream.iter_sse():
                 yield line
-        except asyncio.CancelledError:
-            if not producer_task.done():
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await stream.done(force=True)
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    producer_task.cancel()
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await producer_task
-            raise
-        else:
-            if not producer_task.done():
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await stream.done(force=True)
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    producer_task.cancel()
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await producer_task
         finally:
             if not producer_task.done():
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await stream.done(force=True)
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    producer_task.cancel()
-                with contextlib.suppress(_NOTIFICATIONS_STREAM_NONCRITICAL_EXCEPTIONS):
-                    await producer_task
+                producer_task.cancel()
+            # Retrieve completed failures too, including races with disconnect.
+            with contextlib.suppress(asyncio.CancelledError):
+                await producer_task
 
     return StreamingResponse(
         _gen(),

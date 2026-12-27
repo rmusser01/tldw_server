@@ -397,8 +397,9 @@ def test_fragile_class_warnings_preserve_prefix_and_case_parity(
 
 def test_endpoint_uses_canonical_validation_and_preserves_diagnostics() -> None:
     from tldw_Server_API.app.api.v1.endpoints import watchlists as endpoint
+    from tldw_Server_API.app.core.Watchlists import source_preview
 
-    assert endpoint.validate_selector_rules is selectors.validate_selector_rules
+    assert source_preview.validate_selector_rules is selectors.validate_selector_rules
 
     diagnostics = endpoint._build_source_preview_diagnostics(
         fetch_mode="scrape_rules",

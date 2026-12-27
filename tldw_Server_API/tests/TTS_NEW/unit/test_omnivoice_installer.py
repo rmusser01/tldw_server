@@ -76,7 +76,9 @@ def test_omnivoice_installer_updates_only_provider_block(tmp_path):
         patch_tts_config,
     )
 
-    config_path = tmp_path / "tts_providers_config.yaml"
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    config_path = repo_root / "tts_providers_config.yaml"
     config_path.write_text(
         """
 providers:
@@ -93,10 +95,10 @@ providers:
         + "\n",
         encoding="utf-8",
     )
-    layout = build_runtime_layout(Path("models") / "omnivoice_sidecar", repo_root=tmp_path)
-    source_checkout = tmp_path.parent / "OmniVoice"
+    layout = build_runtime_layout(Path("models") / "omnivoice_sidecar", repo_root=repo_root)
+    source_checkout = tmp_path / "OmniVoice"
     source_checkout.mkdir(exist_ok=True)
-    model_path = tmp_path / "models" / "OmniVoice"
+    model_path = repo_root / "models" / "OmniVoice"
     model_path.mkdir(parents=True)
 
     changed = patch_tts_config(
@@ -104,7 +106,7 @@ providers:
         layout=layout,
         source_checkout=source_checkout,
         model_path=model_path,
-        repo_root=tmp_path,
+        repo_root=repo_root,
     )
 
     content = config_path.read_text(encoding="utf-8")
@@ -113,7 +115,7 @@ providers:
     assert 'kitten_tts:\n    enabled: false' in content
     assert 'omnivoice:\n    enabled: true' in content
     assert 'runtime: "sidecar"' in content
-    expected_python_path = layout.interpreter_path.relative_to(tmp_path).as_posix()
+    expected_python_path = layout.interpreter_path.relative_to(repo_root).as_posix()
     assert f'python_path: "{expected_python_path}"' in content
     assert 'runtime_path: "models/omnivoice_sidecar/runtime"' in content
     assert 'scratch_dir: "models/omnivoice_sidecar/runtime/scratch"' in content

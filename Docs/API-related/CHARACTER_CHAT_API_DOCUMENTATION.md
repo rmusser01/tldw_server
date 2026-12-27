@@ -106,6 +106,12 @@ Get a paginated list of characters.
 ]
 ```
 
+### Filter and edit character tags
+
+- `GET /api/v1/characters/filter` matches exact, case-sensitive tags across the full catalog before applying `offset` and `limit`. Repeat `tags` to match any supplied tag, or set `match_all=true` to require every tag. Percent signs and underscores are literal. With no tags, the route lists active cards in name order.
+- `GET /api/v1/characters/query` omits portrait bytes by default. `image_present` indicates a nonempty stored portrait. Set `include_image_base64=true` to receive it.
+- `POST /api/v1/characters/tags/operations` applies a rename, merge or delete to every active card with the exact source tag. Check `failed_character_ids` for individual edits that failed, including version conflicts.
+
 ### Update Character
 
 Update an existing character's information.

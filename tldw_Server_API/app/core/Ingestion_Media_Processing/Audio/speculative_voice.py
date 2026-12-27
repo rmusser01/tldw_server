@@ -18,7 +18,7 @@ import struct
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Literal
 
 SPECULATIVE_VOICE_FLAG_KEY = "voice_speculative_turn_v1"
 DEFAULT_SPECULATIVE_VOICE_ROLLOUT_PERCENT = 0

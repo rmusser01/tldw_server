@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-import yaml
+from Helper_Scripts.ci.full_suite_shards import load_ci_workflow
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
@@ -657,8 +657,7 @@ def test_pgvector_required_flag_converts_capability_skip_to_failure(
 
 
 def test_notes_graph_ci_shard_requires_pgvector_service_and_failure_flag() -> None:
-    workflow_path = Path(__file__).resolve().parents[4] / ".github/workflows/ci.yml"
-    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    workflow = load_ci_workflow(Path(__file__).resolve().parents[4])
     job = workflow["jobs"]["full-suite-linux-312-shards"]
     notes_shard = next(
         shard
