@@ -73,7 +73,7 @@ async def _chunking(text: str) -> Any:
     async def available(_request: Any) -> Any:
         return _Availability(True, provider=PROVIDER, model="m", api_key="k", app_config={})
 
-    assistant._check_availability = available  # type: ignore[method-assign]
+    assistant._check_availability = available  # type: ignore[method-assign]  # Stub availability on this assistant instance.
     result = await assistant.refine(
         AutoChunkBoundaryAssistantRequest(chunk_options={}, chunking_plan={}, extracted_text=text)
     )
@@ -402,7 +402,7 @@ async def test_chunking_refusal_is_a_labelled_fallback_not_a_provider_error(mode
     async def available(_request: Any) -> Any:
         return _Availability(True, provider=PROVIDER, model="m", api_key="k", app_config={})
 
-    assistant._check_availability = available  # type: ignore[method-assign]
+    assistant._check_availability = available  # type: ignore[method-assign]  # Stub availability on this assistant instance.
     result = await assistant.refine(
         AutoChunkBoundaryAssistantRequest(chunk_options={}, chunking_plan={}, extracted_text="forbidden words")
     )

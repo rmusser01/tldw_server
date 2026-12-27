@@ -4,6 +4,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.core.exceptions import InvalidMetadataOrderKeyError
 from tldw_Server_API.app.main import app
 
@@ -47,13 +48,10 @@ class _FakeAdapter:
 
 @pytest.mark.unit
 def test_list_vectors_parses_filter_and_sorts(monkeypatch, disable_heavy_startup, admin_user):
-     # Patch adapter factory to return our fake adapter
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapter()
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
 
     client = TestClient(app)
     # JSON filter is parsed but ignored by fake; order_by should sort client-side
@@ -75,12 +73,10 @@ def test_list_vectors_parses_filter_and_sorts(monkeypatch, disable_heavy_startup
 
 @pytest.mark.unit
 def test_list_vectors_invalid_filter_returns_400(monkeypatch, disable_heavy_startup, admin_user):
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapter()
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
 
     client = TestClient(app)
     # Invalid JSON should return 400 with error
@@ -155,12 +151,10 @@ class _FakeAdapterInvalidMetadataOrder:
 @pytest.mark.unit
 def test_list_vectors_pagination_next_offset_chroma_fallback(monkeypatch, disable_heavy_startup, admin_user):
      # Fake adapter without list_vectors_paginated triggers Chroma fallback path
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapter()
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
 
     client = TestClient(app)
 
@@ -181,12 +175,10 @@ def test_list_vectors_pagination_next_offset_chroma_fallback(monkeypatch, disabl
 def test_list_vectors_pagination_next_offset_adapter_path(monkeypatch, disable_heavy_startup, admin_user) -> None:
     """Adapter pagination should include canonical offset metadata."""
     # Adapter with list_vectors_paginated sets total explicitly
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapterPaginated(total=5)
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
 
     client = TestClient(app)
 
@@ -210,12 +202,10 @@ def test_list_vectors_pagination_next_offset_adapter_path(monkeypatch, disable_h
 @pytest.mark.unit
 def test_list_vectors_adapter_ordering_asc_desc(monkeypatch, disable_heavy_startup, admin_user):
      # Ensure adapter receives order_by and order_dir and sorts accordingly
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapterPaginated(total=4)
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
 
     client = TestClient(app)
 
@@ -241,12 +231,10 @@ def test_list_vectors_adapter_ordering_asc_desc(monkeypatch, disable_heavy_start
 @pytest.mark.unit
 def test_list_vectors_invalid_order_by_returns_400(monkeypatch, disable_heavy_startup, admin_user):
      # Invalid order_by should be rejected with 400
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapter()
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
 
     client = TestClient(app)
     r = client.get(
@@ -264,12 +252,10 @@ def test_list_vectors_invalid_metadata_order_key_returns_400(
     admin_user: Any,
 ) -> None:
     """Reject unsafe metadata order keys before the adapter receives the request."""
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user: Any, dim: int) -> _FakeAdapter:
         return _FakeAdapter()
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
 
     client = TestClient(app)
     r = client.get(
@@ -287,12 +273,10 @@ def test_list_vectors_adapter_invalid_metadata_order_key_returns_400(
     admin_user: Any,
 ) -> None:
     """Map adapter-raised metadata order validation errors to HTTP 400."""
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user: Any, dim: int) -> _FakeAdapterInvalidMetadataOrder:
         return _FakeAdapterInvalidMetadataOrder()
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
 
     client = TestClient(app)
     r = client.get(
@@ -306,12 +290,10 @@ def test_list_vectors_adapter_invalid_metadata_order_key_returns_400(
 @pytest.mark.unit
 def test_list_vectors_invalid_order_dir_returns_422(monkeypatch, disable_heavy_startup, admin_user):
      # order_dir is validated by pydantic pattern → invalid value yields 422
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapter()
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
 
     client = TestClient(app)
     r = client.get(
@@ -324,12 +306,10 @@ def test_list_vectors_invalid_order_dir_returns_422(monkeypatch, disable_heavy_s
 @pytest.mark.unit
 def test_list_vectors_negative_offset_and_limit_one(monkeypatch, disable_heavy_startup, admin_user):
      # offset < 0 and limit == 1 should be rejected by validation
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapter()
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
 
     client = TestClient(app)
     r1 = client.get(
@@ -348,12 +328,10 @@ def test_list_vectors_negative_offset_and_limit_one(monkeypatch, disable_heavy_s
 @pytest.mark.unit
 def test_list_vectors_boundary_offsets_adapter_path(monkeypatch, disable_heavy_startup, admin_user):
      # When offset equals total or exceeds it, items should be empty and next_offset None
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapterPaginated(total=5)
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
     client = TestClient(app)
 
     # offset == total
@@ -380,12 +358,10 @@ def test_list_vectors_boundary_offsets_adapter_path(monkeypatch, disable_heavy_s
 @pytest.mark.unit
 def test_list_vectors_order_by_id_adapter_path(monkeypatch, disable_heavy_startup, admin_user):
      # Ensure ordering by id works in adapter path
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapterPaginated(total=4)
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
     client = TestClient(app)
 
     r1 = client.get(
@@ -423,12 +399,10 @@ def _assert_envelope(resp_json):
 @pytest.mark.unit
 def test_envelope_pagination_contract_adapter_path(monkeypatch, disable_heavy_startup, admin_user):
      # Generic envelope contract validation on adapter path
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapterPaginated(total=7)
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
     client = TestClient(app)
 
     # Page 1
@@ -467,12 +441,10 @@ def test_envelope_pagination_contract_adapter_path(monkeypatch, disable_heavy_st
 @pytest.mark.unit
 def test_envelope_pagination_contract_fallback_path(monkeypatch, disable_heavy_startup, admin_user):
      # Generic envelope contract validation on Chroma fallback path
-    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs_mod
-
     async def _fake_get_adapter_for_user(user, dim):  # noqa: ANN001
         return _FakeAdapter()
 
-    monkeypatch.setattr(vs_mod, "_get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter_for_user, raising=True)
     client = TestClient(app)
 
     # total=3 (see _FakeCollection); page 1

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -562,7 +563,9 @@ async def test_retry_and_terminal_classification_crosses_all_backend_pairs(
             clock,
             TokenSource(f"{label}-enqueue"),
         ).reconcile_enqueue_once() == 1
-        acquired = manager.acquire_next_job(
+        # A one-shot worker claim must wait for the first blocked-owner read off the event loop.
+        acquired = await asyncio.to_thread(
+            manager.acquire_next_job,
             domain="admin_webhooks",
             queue="delivery",
             job_type="admin_webhook_delivery",
@@ -592,7 +595,8 @@ async def test_retry_and_terminal_classification_crosses_all_backend_pairs(
             status="queued",
             set_now=True,
         ) == 1
-        acquired = manager.acquire_next_job(
+        acquired = await asyncio.to_thread(
+            manager.acquire_next_job,
             domain="admin_webhooks",
             queue="delivery",
             job_type="admin_webhook_delivery",
@@ -631,7 +635,8 @@ async def test_retry_and_terminal_classification_crosses_all_backend_pairs(
             clock,
             TokenSource(f"{label}-terminal-enqueue"),
         ).reconcile_enqueue_once() == 1
-        terminal_job = manager.acquire_next_job(
+        terminal_job = await asyncio.to_thread(
+            manager.acquire_next_job,
             domain="admin_webhooks",
             queue="delivery",
             job_type="admin_webhook_delivery",

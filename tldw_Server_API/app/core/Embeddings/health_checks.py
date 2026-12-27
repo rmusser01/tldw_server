@@ -5,7 +5,7 @@ import asyncio
 import os
 import time
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Optional
 
@@ -55,7 +55,7 @@ class ComponentHealth:
 
     def __post_init__(self):
         if self.checked_at is None:
-            self.checked_at = datetime.utcnow()
+            self.checked_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary"""
@@ -147,7 +147,7 @@ class HealthChecker:
         # Build response
         health_report = {
             'status': overall_status.value,
-            'timestamp': datetime.utcnow().isoformat(),
+            'timestamp': datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
             'latency_ms': int((time.time() - start_time) * 1000),
             'components': {
                 name: health.to_dict()
@@ -286,7 +286,10 @@ class HealthChecker:
     async def _check_cache_health(self) -> ComponentHealth:
         """Check cache system health"""
         try:
-            cache = get_multi_tier_cache()
+            policy = getattr(getattr(self, "config", None), "cache", None)
+            cache = get_multi_tier_cache(policy) if policy is not None else get_multi_tier_cache()
+            if cache is None:
+                return ComponentHealth(name="cache", status=HealthStatus.HEALTHY, message="Cache disabled")
             stats = cache.get_statistics()
 
             # Check L1 cache
@@ -320,12 +323,13 @@ class HealthChecker:
         try:
             # Try to connect to ChromaDB
             import chromadb
-            from chromadb.config import Settings
+
+            from tldw_Server_API.app.core.Embeddings.chroma_settings import embedded_chroma_settings
 
             start = time.time()
             client = chromadb.PersistentClient(
                 path="./Databases/ChromaDB_v2",
-                settings=Settings(anonymized_telemetry=False)
+                settings=embedded_chroma_settings(anonymized_telemetry=False)
             )
 
             # Try to list collections
@@ -552,7 +556,7 @@ class HealthChecker:
         Returns:
             Health trend analysis
         """
-        cutoff = datetime.utcnow() - timedelta(minutes=minutes)
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=minutes)
 
         recent_history = [
             h for h in self.health_history

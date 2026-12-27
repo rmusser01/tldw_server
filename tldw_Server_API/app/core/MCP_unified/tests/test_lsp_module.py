@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pytest
 from mcp_unified.interfaces.path_scope import PathScopeCandidate
@@ -21,8 +21,10 @@ from mcp_unified.lsp import (
 from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
 from tldw_Server_API.app.core.MCP_unified.modules.implementations.lsp_module import LSPModule
 from tldw_Server_API.app.core.MCP_unified.protocol import RequestContext
+from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import McpHubWorkspaceRootResolver
 
 pytestmark = pytest.mark.unit
+_Result = TypeVar("_Result")
 
 
 class _FakeWorkspaceRootResolver:
@@ -43,6 +45,11 @@ class _FakeLspService:
         self.result = result
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
+    def _result_as(self, expected: type[_Result]) -> _Result:
+        if not isinstance(self.result, expected):
+            raise TypeError(f"Expected {expected.__name__} fixture")
+        return self.result
+
     async def status(self, **kwargs: Any) -> dict[str, object]:
         self.calls.append(("status", kwargs))
         return {
@@ -52,23 +59,25 @@ class _FakeLspService:
 
     async def diagnostics(self, **kwargs: Any) -> LspDiagnosticsResult:
         self.calls.append(("diagnostics", kwargs))
-        return self.result  # type: ignore[return-value]
+        return self._result_as(LspDiagnosticsResult)
 
     async def document_symbols(self, **kwargs: Any) -> LspSymbolsResult:
         self.calls.append(("document_symbols", kwargs))
-        return self.result  # type: ignore[return-value]
+        return self._result_as(LspSymbolsResult)
 
     async def workspace_symbols(self, **kwargs: Any) -> LspSymbolsResult:
         self.calls.append(("workspace_symbols", kwargs))
-        return self.result  # type: ignore[return-value]
+        return self._result_as(LspSymbolsResult)
 
-    async def definition(self, **kwargs: Any) -> LspLocationsResult:
+    async def definition(self, **kwargs: Any) -> LspLocationsResult | LspToolError:
         self.calls.append(("definition", kwargs))
-        return self.result  # type: ignore[return-value]
+        if isinstance(self.result, LspToolError):
+            return self.result
+        return self._result_as(LspLocationsResult)
 
     async def references(self, **kwargs: Any) -> LspLocationsResult:
         self.calls.append(("references", kwargs))
-        return self.result  # type: ignore[return-value]
+        return self._result_as(LspLocationsResult)
 
     async def hover(self, **kwargs: Any) -> object:
         self.calls.append(("hover", kwargs))
@@ -80,7 +89,7 @@ class _FakeLspService:
 
     async def format_preview(self, **kwargs: Any) -> LspPreview:
         self.calls.append(("format_preview", kwargs))
-        return self.result  # type: ignore[return-value]
+        return self._result_as(LspPreview)
 
     async def code_actions(self, **kwargs: Any) -> object:
         self.calls.append(("code_actions", kwargs))
@@ -342,21 +351,50 @@ async def test_lsp_module_reuses_workspace_sessions_and_closes_on_shutdown(tmp_p
     ruff_exec.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     ruff_exec.chmod(ruff_exec.stat().st_mode | stat.S_IXUSR)
 
+    pylsp_exec = tmp_path / "pylsp"
+    pylsp_exec.write_bytes(ruff_exec.read_bytes())
+    pylsp_exec.chmod(pylsp_exec.stat().st_mode | stat.S_IXUSR)
+
     module = LSPModule(
         ModuleConfig(
             name="LSP",
-            settings={"ruff_command": str(ruff_exec)},
+            settings={"ruff_command": str(ruff_exec), "pylsp_command": str(pylsp_exec)},
         ),
         workspace_root_resolver=_FakeWorkspaceRootResolver(tmp_path),
     )
 
-    first_service = await module._service_for_workspace(tmp_path)  # noqa: SLF001
-    second_service = await module._service_for_workspace(tmp_path)  # noqa: SLF001
+    first_service = await module._service_for_workspace(tmp_path)
+    second_service = await module._service_for_workspace(tmp_path)
 
     assert first_service.router.backends["ruff"] is second_service.router.backends["ruff"]  # nosec B101
     assert first_service.router.backends["ruff"].argv == (str(ruff_exec), "server")  # nosec B101
-    assert module._sessions.active_session_count >= 1  # nosec B101, SLF001
+    assert first_service.router.backends["pylsp"] is second_service.router.backends["pylsp"]
+    assert first_service.router.backends["pylsp"].argv == (str(pylsp_exec),)
+    assert module._sessions.active_session_count == 2
 
     await module.on_shutdown()
 
     assert module._sessions.active_session_count == 0  # nosec B101, SLF001
+
+
+@pytest.mark.asyncio
+async def test_lsp_resolves_session_with_production_workspace_resolver(tmp_path: Path) -> None:
+    class Sandbox:
+        def get_session_workspace_path_for_user(self, session_id: str, user_id: str) -> Path:
+            assert (session_id, user_id) == ("sess-1", "7")
+            return tmp_path
+
+    module = LSPModule(
+        ModuleConfig(name="LSP"),
+        workspace_root_resolver=McpHubWorkspaceRootResolver(sandbox_service=Sandbox()),
+    )
+    context = _context({"workspace_root": "/untrusted", "user_id": "99"})
+    assert await module._resolve_workspace_root(context) == tmp_path.resolve()
+    with pytest.raises(PermissionError, match="workspace_root_unresolved"):
+        await module._resolve_workspace_root(None)
+    with pytest.raises(PermissionError, match="workspace_root_unresolved"):
+        await module._resolve_workspace_root(_context({"selected_workspace_trust_source": "shared_registry"}))
+    with pytest.raises(PermissionError, match="workspace_root_unresolved"):
+        await module._resolve_workspace_root(
+            _context({"workspace_trust_source": " ", "selected_workspace_trust_source": "shared_registry"})
+        )

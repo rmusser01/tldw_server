@@ -2334,11 +2334,29 @@ def test_blob_id_ack_batch_is_bounded_and_omitted_by_default() -> None:
         )
 
 
+def test_sync_write_requests_keep_their_published_openapi_components() -> None:
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.endpoints.sync import router
+
+    app = FastAPI()
+    app.include_router(router, prefix="/sync")
+    spec = app.openapi()
+    for path, name in (
+        ("/sync/reading/items/{bookmark_id}", "reading_bookmark_sync"),
+        ("/sync/media/originals/{media_uuid}", "media_original_sync"),
+    ):
+        component = f"tldw_Server_API__app__api__v1__endpoints__{name}___Write"
+        request = spec["paths"][path]["put"]["requestBody"]["content"]["application/json"]
+        assert request["schema"]["$ref"] == f"#/components/schemas/{component}"
+        assert component in spec["components"]["schemas"]
+
+
 def test_blob_id_ack_endpoint_keeps_legacy_and_v2_inputs_distinct() -> None:
     from pathlib import Path
 
     endpoint_source = Path(
-        "tldw_Server_API/app/api/v1/endpoints/sync.py"
+        "tldw_Server_API/app/api/v1/endpoints/sync/__init__.py"
     ).read_text(encoding="utf-8")
     acknowledgment_block = endpoint_source.split(
         "def acknowledge_sync_v2_device_state", 1

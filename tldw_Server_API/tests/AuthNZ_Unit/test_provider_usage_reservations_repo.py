@@ -441,7 +441,7 @@ class ReservationContract:
         "execution_id",
         [
             "caller-id",
-            str(uuid4()).upper(),
+            "ABCDEF12-3456-4789-8ABC-DEF012345678",
             "00000000-0000-1000-8000-000000000000",
             "00000000-0000-4000-0000-000000000000",
         ],

@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import websockets
 
+from mcp_unified._stdio_frames import DEFAULT_FRAME_BYTES, draining_rejected_frame, read_frame
 from mcp_unified.gateway.jsonrpc import (
     GATEWAY_RESPONSE_TYPES,
     GatewayNoResponse,
@@ -129,27 +130,14 @@ class InProcessFastApiTransport:
         """POST one JSON-RPC request or batch to the configured ASGI route."""
 
         client = await self._started_client()
-        response = await client.post(self.request_path, json=payload)
-        if response.status_code == 204:
-            return None
-        response.raise_for_status()
-        if not response.content:
-            return None
-        _ensure_response_size(
-            len(response.content),
-            self.response_max_bytes,
-            method=_single_payload_method(payload),
-        )
-        try:
-            return response.json()
-        except ValueError as exc:
-            raise McpSmokeTransportError(
-                "transport_invalid_json_response",
-                "In-process FastAPI transport received a non-JSON response body",
+        async with client.stream("POST", self.request_path, json=payload) as response:
+            response.raise_for_status()
+            return await _decode_http_response(
+                response,
+                max_bytes=self.response_max_bytes,
                 method=_single_payload_method(payload),
-                status_code=response.status_code,
-                cause=exc,
-            ) from exc
+                transport_name="In-process FastAPI",
+            )
 
     async def notify(self, payload: JsonObject) -> object | None:
         """POST one notification to the configured ASGI route."""
@@ -233,31 +221,43 @@ class LiveHttpTransport:
     async def _post(self, payload: JsonRpcPayload) -> object | None:
         attempt = 0
         url = self._url_for_payload(payload)
+        client = await self._started_client()
+        method = self._single_payload_method(payload)
         while True:
             try:
-                response = await (await self._started_client()).post(
+                async with client.stream(
+                    "POST",
                     url,
                     json=payload,
                     headers=self._request_headers(),
                     timeout=self.timeout,
-                )
+                ) as response:
+                    # Decide from the headers alone. Exiting the context releases
+                    # a discarded error response before the next attempt starts.
+                    if response.status_code in _RETRYABLE_HTTP_STATUS_CODES:
+                        if self._can_retry_payload(payload, attempt=attempt):
+                            attempt += 1
+                            continue
+                        if attempt < self.max_retries:
+                            raise self._retry_skipped_error(payload, status_code=response.status_code)
+                    if response.status_code >= 400:
+                        raise McpSmokeTransportError(
+                            "transport_http_status",
+                            "HTTP transport received an error status",
+                            method=method,
+                            status_code=response.status_code,
+                        )
+                    return await _decode_http_response(
+                        response,
+                        max_bytes=self.response_max_bytes,
+                        method=method,
+                        transport_name="HTTP",
+                    )
             except httpx.RequestError as exc:
                 if self._should_retry_request_error(exc, payload, attempt=attempt):
                     attempt += 1
                     continue
                 raise self._request_error(exc, payload, attempt=attempt) from exc
-
-            if response.status_code in _RETRYABLE_HTTP_STATUS_CODES:
-                if self._can_retry_payload(payload, attempt=attempt):
-                    attempt += 1
-                    continue
-                if attempt < self.max_retries:
-                    raise self._retry_skipped_error(
-                        payload,
-                        status_code=response.status_code,
-                    )
-
-            return self._decode_response(response, payload)
 
     def _url_for_payload(self, payload: JsonRpcPayload) -> str:
         if isinstance(payload, list) and self.batch_url:
@@ -342,38 +342,6 @@ class LiveHttpTransport:
             status_code=status_code,
             cause=cause,
         )
-
-    def _decode_response(
-        self,
-        response: httpx.Response,
-        payload: JsonRpcPayload,
-    ) -> object | None:
-        if response.status_code == 204:
-            return None
-        if response.status_code >= 400:
-            raise McpSmokeTransportError(
-                "transport_http_status",
-                "HTTP transport received an error status",
-                method=self._single_payload_method(payload),
-                status_code=response.status_code,
-            )
-        if not response.content:
-            return None
-        _ensure_response_size(
-            len(response.content),
-            self.response_max_bytes,
-            method=self._single_payload_method(payload),
-        )
-        try:
-            return response.json()
-        except ValueError as exc:
-            raise McpSmokeTransportError(
-                "transport_invalid_json_response",
-                "HTTP transport received a non-JSON response body",
-                method=self._single_payload_method(payload),
-                status_code=response.status_code,
-                cause=exc,
-            ) from exc
 
     @staticmethod
     def _authorization_header(token: str) -> str:
@@ -490,9 +458,8 @@ class LiveWebSocketTransport:
                 request_ids=request_ids,
                 payload=payload,
             )
-        except Exception:
-            self._discard_pending(request_ids)
-            raise
+        finally:
+            self._discard_pending(request_ids, futures)
 
     async def notify(self, payload: JsonObject) -> object | None:
         """Send one JSON-RPC notification without awaiting a response."""
@@ -714,10 +681,15 @@ class LiveWebSocketTransport:
             futures.append(future)
         return futures
 
-    def _discard_pending(self, request_ids: list[object]) -> None:
-        for request_id in request_ids:
-            future = self._pending.pop(request_id, None)
-            if future is not None and not future.done():
+    def _discard_pending(
+        self,
+        request_ids: list[object],
+        futures: list[asyncio.Future[object]],
+    ) -> None:
+        # A reply can free an id for reuse before its entire batch completes.
+        for request_id, future in zip(request_ids, futures, strict=True):
+            if self._pending.get(request_id) is future:
+                del self._pending[request_id]
                 future.cancel()
 
     def _fail_pending(self, error: McpSmokeTransportError) -> None:
@@ -857,7 +829,7 @@ class StdioSubprocessTransport:
         startup_timeout: float | None = _DEFAULT_STDIO_TIMEOUT_SECONDS,
         request_timeout: float | None = _DEFAULT_STDIO_TIMEOUT_SECONDS,
         stderr_max_bytes: int = _DEFAULT_STDERR_MAX_BYTES,
-        response_max_bytes: int = _DEFAULT_RESPONSE_MAX_BYTES,
+        response_max_bytes: int = DEFAULT_FRAME_BYTES,
     ) -> None:
         self.command = command
         self.args = tuple(args or ())
@@ -891,6 +863,7 @@ class StdioSubprocessTransport:
                         env=self._subprocess_env(),
                         stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE,
+                        limit=self.response_max_bytes,
                         stderr=asyncio.subprocess.PIPE,
                     ),
                     timeout=self.startup_timeout,
@@ -1039,6 +1012,14 @@ class StdioSubprocessTransport:
                 self._read_matching_response(process, request_ids, payload),
                 timeout=self.request_timeout,
             )
+        except asyncio.LimitOverrunError as exc:
+            async with draining_rejected_frame(process.stdout):
+                await self.close()
+            raise self._stdio_error(
+                "response_too_large",
+                f"Stdio subprocess response exceeded {self.response_max_bytes} bytes",
+                payload,
+            ) from exc
         except TimeoutError as exc:
             raise self._stdio_error(
                 "transport_stdio_response_timeout",
@@ -1061,18 +1042,11 @@ class StdioSubprocessTransport:
             )
         expected_ids = set(request_ids)
         while True:
-            line = await process.stdout.readline()
+            line = await read_frame(process.stdout, self.response_max_bytes)
             if not line:
                 raise self._stdio_error(
                     "transport_stdio_closed",
                     "Stdio subprocess closed stdout before a JSON-RPC response",
-                    payload,
-                )
-            if len(line) > self.response_max_bytes:
-                raise self._stdio_error(
-                    "response_too_large",
-                    "Stdio subprocess response exceeded max byte size "
-                    f"({len(line)}>{self.response_max_bytes})",
                     payload,
                 )
             response = self._decode_response_line(line, payload)
@@ -1298,6 +1272,34 @@ def _gateway_response_to_plain_json(response: object) -> object | None:
     if isinstance(response, GATEWAY_RESPONSE_TYPES):
         return response_to_json(response)
     return response
+
+
+async def _decode_http_response(
+    response: httpx.Response,
+    *,
+    max_bytes: int,
+    method: str | None,
+    transport_name: str,
+) -> object | None:
+    """Enforce the decoded byte limit before retaining each chunk or parsing JSON."""
+    if response.status_code == 204:
+        return None
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        _ensure_response_size(len(body) + len(chunk), max_bytes, method=method)
+        body.extend(chunk)
+    if not body:
+        return None
+    try:
+        return json.loads(body)
+    except ValueError as exc:
+        raise McpSmokeTransportError(
+            "transport_invalid_json_response",
+            f"{transport_name} transport received a non-JSON response body",
+            method=method,
+            status_code=response.status_code,
+            cause=exc,
+        ) from exc
 
 
 def _ensure_response_size(
