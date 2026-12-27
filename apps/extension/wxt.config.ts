@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url"
 import { defineConfig } from "wxt"
 
 import { getWxtTargetName, runPostBuildTasks } from "./scripts/post-build-tasks.mjs"
+import { removeUnshippedLocaleAssets } from "./scripts/locale-assets.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const sharedRoot = path.resolve(__dirname, "../packages/ui/src")
@@ -15,6 +16,12 @@ export default defineConfig({
   entrypointsDir: path.join(__dirname, "entrypoints"),
   publicDir: path.join(sharedRoot, "public"),
   hooks: {
+    // Chrome reads only _locales/<lang>/messages.json. The rest of the directory is flattened
+    // copies of the catalogs the UI bundles, so it is left out before anything is copied
+    // (Docs/ADR/348).
+    "build:publicAssets"(_wxt, files) {
+      removeUnshippedLocaleAssets(files)
+    },
     "build:done"(wxt) {
       if (wxt.config.command === "serve") {
         return
