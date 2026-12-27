@@ -636,3 +636,43 @@ def test_every_native_chat_table_is_forced_with_an_owner_policy():
         policy = sql.split(f"CREATE POLICY {table}_owner ON {table}", 1)[1].split("$policy$", 1)[0]
         assert f"USING ({owner})" in policy, table
         assert f"WITH CHECK ({owner})" in policy, table
+
+
+def test_get_chacha_rls_table_policies_matches_every_enabled_table_and_study_policies_fail_closed():
+    """Startup inventory must match every ENABLE/FORCE table in build_chacha_rls_sql() 1-to-1."""
+    import re
+
+    sql = "\n".join(build_chacha_rls_sql())
+    enable_tables = {
+        m.group(1).lower()
+        for m in re.finditer(
+            r"ALTER\s+TABLE(?:\s+IF\s+EXISTS)?\s+([A-Za-z_][A-Za-z0-9_]*)\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY",
+            sql,
+            re.IGNORECASE,
+        )
+    }
+    force_tables = {
+        m.group(1).lower()
+        for m in re.finditer(
+            r"ALTER\s+TABLE(?:\s+IF\s+EXISTS)?\s+([A-Za-z_][A-Za-z0-9_]*)\s+FORCE\s+ROW\s+LEVEL\s+SECURITY",
+            sql,
+            re.IGNORECASE,
+        )
+    }
+    policies = rls_module.get_chacha_rls_table_policies()
+    assert enable_tables == force_tables
+    assert set(policies.keys()) == enable_tables
+
+    # Every study policy must wrap app.current_user_id in NULLIF(..., '') to fail closed after RESET ALL.
+    for table in (
+        "decks",
+        "flashcards",
+        "flashcard_templates",
+        "flashcard_keywords",
+        "suggestion_snapshots",
+        "suggestion_generation_links",
+    ):
+        policy_name = policies[table]
+        start = sql.index(f"CREATE POLICY {policy_name} ON {table}")
+        stmt = sql[start : sql.index(";", start)]
+        assert "NULLIF(current_setting('app.current_user_id', true), '')" in stmt, table

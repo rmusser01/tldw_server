@@ -247,8 +247,6 @@ slides_generation_receipts
 sources
 study_assistant_messages
 study_assistant_threads
-suggestion_generation_links
-suggestion_snapshots
 sync_blob_objects
 sync_blob_upload_sessions
 sync_dataset_storage_namespaces
