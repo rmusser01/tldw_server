@@ -73,7 +73,7 @@ async def test_preview_to_queued_briefing_and_replay(tmp_path, monkeypatch):
             await service._run_schedule(
                 job.wf_schedule_id,
                 17,
-                expected_cron=(job.schedule_expr, job.schedule_timezone, False),
+                expected_cron=(job.schedule_expr, job.schedule_timezone, False, "default"),
                 scheduled_for=now,
             )
         assert await core.backend.dequeue_atomic("watchlists", "legacy") is None

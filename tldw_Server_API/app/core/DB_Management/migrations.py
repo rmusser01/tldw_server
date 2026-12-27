@@ -9,7 +9,7 @@ import sqlite3
 from bisect import bisect_right
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -198,10 +198,12 @@ class MigrationManager:
                         _run_callback(conn, migration.apply)
 
                         # Record migration
+                        # Preserve the legacy space-separated, offset-free UTC SQLite value.
+                        applied_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(sep=" ")
                         conn.execute("""
                             INSERT INTO schema_migrations (version, name, applied_at)
                             VALUES (?, ?, ?)
-                        """, (migration.version, migration.name, datetime.utcnow()))
+                        """, (migration.version, migration.name, applied_at))
                         if not conn.execute(
                             "SELECT 1 FROM schema_migrations WHERE version = ? AND name = ?",
                             (migration.version, migration.name),

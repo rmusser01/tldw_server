@@ -10,7 +10,7 @@ Prototype one suggested revision to an explicitly selected private report. Show 
 
 ## Dependency check
 
-- [TASK-16534 planning snapshot](https://github.com/rmusser01/tldw_server/blob/af3b9e67d06/Docs/superpowers/plans/2026-12-17-research-workspace-evidence-and-interactive-briefs.md) orders verification, durable owner review, scoped comparison and brief preparation before publication.
+- [TASK-17960 planning snapshot](https://github.com/rmusser01/tldw_server/blob/af3b9e67d06/Docs/superpowers/plans/2026-12-17-research-workspace-evidence-and-interactive-briefs.md) orders verification, durable owner review, scoped comparison and brief preparation before publication.
 - Inspected `codex/read-only-claim-ledger` at `de788f99468`. Its [owner review decision](https://github.com/rmusser01/tldw_server/blob/de788f99468/Docs/ADR/348-workspace-claim-review-authority.md) binds decisions to a native version, verification run and occurrence. The [Studio client](https://github.com/rmusser01/tldw_server/blob/de788f99468/apps/packages/ui/src/services/workspace-claim-ledger.ts) supports saved tables. Its [comparison draft decision](https://github.com/rmusser01/tldw_server/blob/de788f99468/Docs/ADR/349-workspace-private-comparison-drafts.md) is proposed. Neither branch snapshot supplies a production authority for applying two reviewed passages to a saved report here.
 - These references are pinned by commit and file name. Parallel branches reuse ADR numbers, including 348 for the Claim Ledger. The proposed Radar trends decision used 348 too and is now ADR-357.
 

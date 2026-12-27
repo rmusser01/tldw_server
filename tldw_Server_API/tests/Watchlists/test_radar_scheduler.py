@@ -57,7 +57,7 @@ async def _fire(service, job):
     await service._run_schedule(
         job.wf_schedule_id,
         17,
-        expected_cron=(job.schedule_expr, job.schedule_timezone, False),
+        expected_cron=(job.schedule_expr, job.schedule_timezone, False, "default"),
         scheduled_for=datetime(2026, 12, 20, 6, 45, tzinfo=timezone.utc),
     )
 

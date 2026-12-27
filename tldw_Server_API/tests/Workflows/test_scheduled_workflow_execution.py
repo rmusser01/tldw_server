@@ -239,7 +239,7 @@ async def test_timer_reports_an_invalid_watchlist_id_without_submitting(service,
         tenant_id="default", user_id="1", workflow_id=None, name="invalid", cron="* * * * *", timezone="UTC",
         inputs={"watchlist_job_id": "abc"}, run_mode="async", validation_mode="block", enabled=True,
     )
-    assert await service._run_schedule(schedule_id, user_id=1, expected_cron=("* * * * *", "UTC", False)) is False  # nosec B101
+    assert await service._run_schedule(schedule_id, user_id=1, expected_cron=("* * * * *", "UTC", False, "default")) is False  # nosec B101
     core.submit.assert_not_awaited()
     assert service.get(schedule_id).last_status == "error"  # nosec B101
 
@@ -607,7 +607,8 @@ async def test_virtual_key_minted_after_both_queues(service, owned_db, virtual_k
         "ttl_minutes": 2, "schedule_id": sid,
     })]
     assert seen == [{"jwt": "scheduled-canary-1200"}]
-    assert rid not in WorkflowEngine._RUN_SECRETS
+    # The engine reports success before it drops the run's in-memory secret.
+    await wait_for(lambda: rid not in WorkflowEngine._RUN_SECRETS)
     assert json.dumps(payload) == original
     assert "scheduled-canary-" not in repr((result, owned_db.get_run(rid), owned_db.get_events(rid)))
 
@@ -624,7 +625,9 @@ async def test_stale_virtual_key_authority_cannot_mint(service, owned_db, virtua
     elif change == "workflow":
         service._get_db(1).update_schedule(sid, {"workflow_id": task["payload"]["workflow_id"] + 1})
     else:
-        service._get_db(1).update_schedule(sid, {"user_id" if change == "owner" else "tenant_id": "2"})
+        # Ownership is not editable through the store, so simulate a replaced row.
+        column = "user_id" if change == "owner" else "tenant_id"
+        service._get_db(1).backend.execute(f"UPDATE workflow_schedules SET {column} = '2' WHERE id = ?", (sid,))
     result = await handler.workflow_run(task["payload"])
     assert result["status"] == "failed"
     assert virtual_key.issued == []
