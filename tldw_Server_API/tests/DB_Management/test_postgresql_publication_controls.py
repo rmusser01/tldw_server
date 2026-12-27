@@ -527,6 +527,8 @@ def test_pg_publication_driver_failure_keeps_its_sqlstate(publication_db, monkey
                 pytest.fail("failed publication yielded")
     assert caught.value.sqlstate == "57P01"
     assert "private driver text" not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
     _observe(db, before)
 
 

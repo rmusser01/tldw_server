@@ -353,11 +353,35 @@ async def test_alternate_write_retires_only_affected_proof_and_cache_then_reset_
     assert invalidated[-1] == ([_OWNER], None)
 
 
-def test_storage_failure_log_names_our_code_but_not_other_text():
-    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaStorageError, _failure_label
+@pytest.mark.integration
+@pytest.mark.parametrize("mutation", ["store", "delete_ids"])
+def test_storage_failure_log_names_our_code_but_not_other_text(monkeypatch, mutation):
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaStorageError
 
-    assert _failure_label(ChromaStorageError("vector_closed", retryable=True)) == "ChromaStorageError: vector_closed"
-    assert _failure_label(RuntimeError("private text")) == "RuntimeError"
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    lines = []
+    with closing(_manager()) as manager:
+        key = "media_1_chunk_0"
+        manager.store_in_chroma(_SHARED, ["prior"], [[1.0, 0.0]], [key], [{"media_id": "1"}])
+        sink = logger.add(lambda message: lines.append(message.record["message"]), level="ERROR")
+        try:
+            for failure in (ChromaStorageError("vector_closed", retryable=True), RuntimeError("private text")):
+
+                def refuse(manager, media_ids=None, failure=failure):
+                    raise failure
+
+                monkeypatch.setattr(journal, "invalidate_media_proofs", refuse)
+                with pytest.raises(RuntimeError):
+                    if mutation == "store":
+                        manager.store_in_chroma(_SHARED, ["changed"], [[0.0, 1.0]], [key], [{"media_id": "2"}])
+                    else:
+                        manager.delete_from_collection([key], _SHARED)
+        finally:
+            logger.remove(sink)
+    text = "\n".join(lines)
+    assert "(ChromaStorageError: vector_closed)" in text
+    assert "(RuntimeError)" in text
+    assert "private text" not in text
 
 
 @pytest.mark.integration
