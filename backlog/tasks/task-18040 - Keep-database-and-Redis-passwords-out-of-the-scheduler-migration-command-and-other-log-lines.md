@@ -32,6 +32,15 @@ Merged dev on 2026-12-26 after PR 5003 (TASK-15721.1020) landed its own fix for 
 
 A second Opus review, of the merged code, found that the new Jobs URL check refused valid URLs with several hosts and no port, or with "@" in a socket directory. That is fixed. Also fixed: the AuthNZ SQLite config line for a mysql:// URL, the session manager error, the sandbox and embeddings A/B startup warnings, driver text next to a masked Redis URL, and URLs with options after a wrong separator.
 
+A third Opus review, before queueing, found that the earlier notes claimed too much: a mysql:// DATABASE_URL was masked in db_config.py but still logged in full by UserDatabase_v2.py and backends/factory.py, and a DATABASE_URL in quotes or in "key=value" form was taken for a SQLite path and logged by several AuthNZ files. Fixed:
+- UserDatabase_v2.py, backends/factory.py and db_config.py mask a SQLite path that is really a connection string (redact_sqlite_path).
+- AuthNZ settings and the workflow scheduler now refuse a connection string with credentials but no usable scheme (in quotes, "key=value", or the scheme left out or mistyped), and multi-user mode refuses a DATABASE_URL that is neither PostgreSQL nor SQLite. Before, the app started on a SQLite file whose path contained the password. Single-user mode still ignores other databases' URLs, and UserDatabase now uses the same SQLite file as the connection pool there; before, it created a second one named after the URL.
+- The refusal says so, without the URL, when an earlier start left the accounts in such a SQLite file, and the changelog says how to keep them. The second file that single-user mode created held only the default roles and short-lived Audio Studio tickets.
+- The live check found two more places, both fixed. The AuthNZ SQLite startup check logged a valid PostgreSQL URL as a path, into system_logs.jsonl, on every start with accounts in PostgreSQL. A refused start logged a traceback whose variable values held the URL and the JWT secret; get_settings() now raises the same error without those frames.
+- redact_connection_url hides a misplaced password that contains "@" and digits too long for a port, and keeps file: and upper-case SQLite paths readable.
+- The migration lock error and the session manager's unknown-option error no longer quote the Redis client.
+- The embeddings A/B warning now has a test.
+
 Accepted limit: a mistyped URL whose password sits where the host or a plain path belongs (redis://FAKEpw:6379, redis://FAKEpw, redis://app:123/FAKEpw) cannot be told from a valid one.
 
 Left for TASK-18264: driver error text that quotes part of a malformed URL in the PostgreSQL connection pools, the direct psycopg.connect in Jobs/manager.py, the ACP rollback error, and the Redis factory's re-raised connection error without a fallback. All were like this before.
@@ -39,12 +48,14 @@ Left for TASK-18264: driver error text that quotes part of a malformed URL in th
 Verification before the merge: new tests 113 passed; before the fixes 60 of the first 83 failed, then 12 and 2 of those added for review findings. Real migrate up/down with five made-up URLs: 1-2 leaking lines each before, none after. Jobs on PostgreSQL 191 passed; static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Failures seen in related suites also occur on the base commit.
 
 Verification after the merge: 115 redaction tests and dev's 14 connection diagnostics tests pass; 38 of the checks added for the second review failed first. Real migrate up/down with five made-up passwords: ten runs, no leaking line. Jobs on PostgreSQL 194 passed. Static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Scheduler, Infrastructure, Resource Governance, AuthNZ and startup suites: 20 failures; 18 fail the same way on dev, one passes on both once tldw_profile_core is on the path, which that run lacked, and one expected the old sandbox wording and is updated.
+
+Verification after the last reviews and the live check: 212 redaction and startup check tests pass; the new ones failed first. Real server with five DATABASE_URLs and the real migrate command with five passwords: no password or key in any file they wrote (three files before the last fixes). Jobs on PostgreSQL 194 passed. The remaining test failures also occur on dev. Static lint suite 117 passed; ruff and mypy ratchets and bandit report nothing new. Opus found nothing in the last round.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-The scheduler migration command, the resource governor, the Redis factory's warnings, the AuthNZ database config, settings, session manager and token blacklist, Workflows, Jobs setup, the startup check and the sandbox and embeddings A/B startup warnings no longer write database or Redis passwords. Lines that still show a URL mask it with redact_connection_url() in core/security_utils.py; the scheduler and AuthNZ setup use dev's database_url_backend_label(). TASK-18264 covers the driver error text that is left.
+The scheduler migration command, the resource governor, the Redis factory's warnings, the AuthNZ database config, settings, session manager and token blacklist, Workflows, Jobs setup, the user database and SQLite backend setup, the migration lock, the startup check and the sandbox and embeddings A/B startup warnings no longer write database or Redis passwords. Lines that still show a URL mask it with redact_connection_url() in core/security_utils.py; the scheduler and AuthNZ setup use dev's database_url_backend_label(). A DATABASE_URL that would be mistaken for a SQLite file name is refused at startup. TASK-18264 covers the driver error text that is left.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

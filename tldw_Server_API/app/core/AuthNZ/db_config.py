@@ -19,7 +19,7 @@ from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.config_sections.database import database_url_env
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.UserDatabase_v2 import UserDatabase
-from tldw_Server_API.app.core.security_utils import redact_connection_url
+from tldw_Server_API.app.core.security_utils import redact_connection_url, redact_sqlite_path
 
 logger = logger
 
@@ -103,7 +103,11 @@ class AuthDatabaseConfig:
         Returns:
             DatabaseConfig: SQLite-specific configuration
         """
-        raw_url = self.settings.DATABASE_URL
+        # Imported here because AuthNZ.database imports this module.
+        from tldw_Server_API.app.core.AuthNZ.database import _apply_single_user_fallback
+
+        # Use the same file as DatabasePool when single-user mode ignores another database's URL.
+        raw_url = _apply_single_user_fallback(self.settings.DATABASE_URL, auth_mode=self.settings.AUTH_MODE)
         # Extract path from sqlite:/// URL or use as-is
         parsed = urlparse(raw_url)
         scheme = (parsed.scheme or "").lower()
@@ -148,11 +152,9 @@ class AuthDatabaseConfig:
         if base_scheme in {"sqlite", "file", ""}:
             combined = _combine_path()
             sqlite_path = ":memory:" if combined == ":memory:" else combined
-            logged_path = sqlite_path
         else:
             # Fallback for unexpected schemes, treat as direct path
             sqlite_path = raw_url
-            logged_path = redact_connection_url(raw_url)
 
         config = DatabaseConfig(
             backend_type=BackendType.SQLITE,
@@ -162,7 +164,7 @@ class AuthDatabaseConfig:
             echo=self._get_bool_env("TLDW_DB_ECHO", False)
         )
 
-        logger.debug(f"SQLite config: path={logged_path}")
+        logger.debug(f"SQLite config: path={redact_sqlite_path(sqlite_path)}")
         return config
 
     def _get_postgresql_config(self) -> DatabaseConfig:

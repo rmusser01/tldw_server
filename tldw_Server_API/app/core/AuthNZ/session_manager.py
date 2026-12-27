@@ -220,8 +220,8 @@ class SessionManager:
             except (RedisConnectionError, RedisError) as e:
                 logger.warning("Redis unavailable, using database only ({})", type(e).__name__)
                 await self._close_session_redis()
-            except ValueError:
-                # The text for a malformed URL can quote part of the password.
+            except (TypeError, ValueError):
+                # The text for a malformed URL or an unknown option can quote part of the password.
                 raise ValueError("Invalid REDIS_URL or REDIS_MAX_CONNECTIONS") from None
 
         # Schedule inline cleanup only for explicit fallback modes.
