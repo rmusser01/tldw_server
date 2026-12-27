@@ -23,11 +23,18 @@ export DATABASE_URL=postgresql://user:password@localhost:5432/tldw_users
 
 ### 1. Environment Variables (Recommended)
 
-The system automatically detects the backend from environment variables:
+The backend follows `DATABASE_URL`, and every AuthNZ part (accounts, roles, permissions, initialization, SQLite
+migrations and backups) uses the same one:
+
+- **Multi-user mode:** a PostgreSQL `DATABASE_URL` selects PostgreSQL and a SQLite one selects SQLite.
+  `TLDW_USER_DB_BACKEND` has no effect.
+- **Single-user mode:** a `DATABASE_URL` for PostgreSQL or another server is ignored, and `Databases/users.db` is used, unless
+  the URL is PostgreSQL and `TLDW_USER_DB_BACKEND` is `postgresql` (or `postgres`). This keeps a URL left over from another setup from moving
+  your account.
 
 ```bash
 # Choose backend
-export TLDW_USER_DB_BACKEND=postgresql  # or "sqlite"
+export TLDW_USER_DB_BACKEND=postgresql  # needed in single-user mode
 
 # For PostgreSQL, provide connection details
 export DATABASE_URL=postgresql://user:password@host:5432/dbname
@@ -76,7 +83,7 @@ user_db = UserDatabase(config=config)
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `TLDW_USER_DB_BACKEND` | Backend type: "sqlite" or "postgresql" | sqlite |
+| `TLDW_USER_DB_BACKEND` | Set to "postgresql" to use a PostgreSQL `DATABASE_URL` in single-user mode | unset |
 | `DATABASE_URL` | Full database connection URL | sqlite:///../Databases/Users.db |
 | `TLDW_DB_ECHO` | Enable SQL query logging | false |
 
@@ -88,6 +95,9 @@ user_db = UserDatabase(config=config)
 | `TLDW_SQLITE_FOREIGN_KEYS` | Enable foreign key constraints | true |
 
 ### PostgreSQL-Specific
+
+AuthNZ takes the host, port, database, user and password from `DATABASE_URL`. The matching `TLDW_PG_*` variables do
+not select the AuthNZ database on their own.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
@@ -228,7 +238,7 @@ services:
     build: .
     environment:
       TLDW_USER_DB_BACKEND: sqlite
-      DATABASE_URL: sqlite:///app/data/Users.db
+      DATABASE_URL: sqlite:////app/data/Users.db  # four slashes: an absolute path
     volumes:
       - ./data:/app/data
     ports:
@@ -266,10 +276,9 @@ services:
 
 #### 1. "Database backend not detected"
 ```bash
-# Explicitly set backend
+# The URL selects the backend; single-user mode also needs the explicit selection
+export DATABASE_URL=postgresql://user:password@localhost:5432/tldw_users
 export TLDW_USER_DB_BACKEND=postgresql
-# or
-export TLDW_USER_DB_BACKEND=sqlite
 ```
 
 #### 2. "Connection refused" (PostgreSQL)

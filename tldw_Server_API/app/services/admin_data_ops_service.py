@@ -21,13 +21,13 @@ from datetime import datetime, timedelta, timezone
 from stat import S_ISREG
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.storage_mode import resolve_audit_storage_mode
-from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, _apply_single_user_fallback, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.admin_retention_preview_counts import (
     count_retention_window,
@@ -312,12 +312,18 @@ def _explicit_pg_database(dsn: str | None) -> str | None:
     return name
 
 
+def _authnz_database_url() -> str:
+    """Return the URL AuthNZ really uses; single-user mode ignores a PostgreSQL URL it was not told to use."""
+    settings = get_settings()
+    return _apply_single_user_fallback(settings.DATABASE_URL, getattr(settings, "AUTH_MODE", "single_user"))
+
+
 def _postgresql_database_config() -> DatabaseConfig:
     """Resolve a single explicit database covering AuthNZ, content and Jobs."""
     try:
         if any(os.getenv(key) for key in ("PGHOSTADDR", "PGPORT", "PGSERVICE", "PGOPTIONS")):
             raise ValueError("ambiguous_ambient_libpq_settings")
-        auth_dsn = get_settings().DATABASE_URL
+        auth_dsn = _authnz_database_url()
         content = load_content_db_settings(load_comprehensive_config())
         jobs_dsn = (os.getenv("JOBS_DB_URL") or "").strip()
         if (
@@ -359,7 +365,7 @@ def _postgresql_backup_config() -> DatabaseConfig:
     return backup
 
 
-def _require_supported_backup_storage(dataset: str) -> None:
+def _require_supported_backup_storage(dataset: str, auth_dsn: str | None = None) -> None:
     """Refuse a nominal SQLite file when the dataset lives in another backend."""
     if dataset == "postgresql":
         _postgresql_database_config()
@@ -381,7 +387,7 @@ def _require_supported_backup_storage(dataset: str) -> None:
             "unsupported_backup_backend:audit: per-user backup and restore cannot operate on shared audit storage"
         )
     if dataset == "authnz":
-        auth_dsn = get_settings().DATABASE_URL
+        auth_dsn = _authnz_database_url() if auth_dsn is None else auth_dsn
         if not auth_dsn.startswith("postgres"):
             return
         auth_config = _config_from_postgres_url(auth_dsn)
@@ -412,27 +418,19 @@ def _resolve_dataset_db_path(dataset: str, user_id: int | None) -> tuple[str, in
         if user_id is not None:
             raise InvalidBackupUserIdError("user_id_forbidden")
         return _postgresql_database_config().connection_string, None
-    _require_supported_backup_storage(dataset_name)
-    if dataset_name == "authnz":
-        settings = get_settings()
-        url = settings.DATABASE_URL
-        parsed = urlparse(url)
-        scheme = (parsed.scheme or "").lower()
-        if scheme.startswith("sqlite") or scheme.startswith("file") or not scheme:
-            fs_path = unquote(parsed.path or url)
-            if fs_path.startswith("//"):
-                fs_path = fs_path[1:]
-            if re.match(r"^/[A-Za-z]:[\\/]", fs_path):
-                fs_path = fs_path[1:]
-            if fs_path in {":memory:", "/:memory:"}:
-                return ":memory:", None
-            if fs_path.startswith("/./"):
-                fs_path = fs_path[1:]
-            if fs_path.startswith("./"):
-                fs_path = get_project_relative_path(fs_path[2:])
-            fs_path = fs_path or url
+    url = _authnz_database_url() if dataset_name == "authnz" else None
+    _require_supported_backup_storage(dataset_name, url)
+    if url is not None:
+        scheme = (urlparse(url).scheme or "").lower()
+        if scheme and not scheme.startswith(("sqlite", "file")):
+            return url, None
+        # The pool's own parser, so a backup or restore works on the file the server uses.
+        fs_path = DatabasePool._resolve_sqlite_paths(url)[2] or url
+        if fs_path == ":memory:":
             return fs_path, None
-        return url, None
+        if re.match(r"^/?[A-Za-z]:[\\/]", fs_path):
+            return fs_path.removeprefix("/"), None
+        return os.path.abspath(fs_path), None
 
     resolver = DATASET_DB_RESOLVERS.get(dataset_name)
     effective_user_id = user_id if user_id is not None else DatabasePaths.get_single_user_id()

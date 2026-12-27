@@ -94,7 +94,7 @@ async def _log_preflight_environment_report(
     try:
         pool = await _get_db_pool()
         is_pg = bool(getattr(pool, "pool", None) is not None)
-        db_engine = "postgresql" if is_pg else ("sqlite" if str(db_url).startswith("sqlite") else "other")
+        db_engine = "postgresql" if is_pg else "sqlite"
     except startup_guard_exceptions:
         db_engine = "sqlite" if str(db_url).startswith("sqlite") else "other"
 

@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import os
+import subprocess  # nosec B404 - runs this repository's own CLI
+import sys
 from types import SimpleNamespace
+
+import pytest
 
 from tldw_Server_API.cli.wizard import cli as wizard_cli
 from tldw_Server_API.cli.wizard.cli import app
@@ -126,3 +131,66 @@ def test_init_local_initializer_uses_resolved_env_file_values(tmp_path, monkeypa
     assert result.exit_code == 0, result.output
     assert seen["AUTH_MODE"] == "multi_user"
     assert seen["DATABASE_URL"] == "postgresql://custom_user:secret@localhost:5432/custom_db"
+
+
+@pytest.mark.parametrize(
+    ("settings", "uses_postgres"),
+    [
+        ("DATABASE_URL=postgresql://unused.invalid/auth\n", False),
+        ("DATABASE_URL=postgresql://unused.invalid/auth\nTLDW_USER_DB_BACKEND=postgresql\n", True),
+        ("DATABASE_URL=mysql://unused.invalid/auth\n", False),
+        ("POSTGRES_USER=u\nPOSTGRES_PASSWORD=unused\nPOSTGRES_DB=d\nTLDW_USER_DB_BACKEND=postgresql\n", False),
+    ],
+    ids=["ignored-postgres", "selected-postgres", "ignored-mysql", "multi-user-fields"],
+)
+def test_db_checks_the_database_the_single_user_server_uses(tmp_path, monkeypatch, settings, uses_postgres):
+    """The server ignores another database's URL unless PostgreSQL is selected, so the command must too."""
+    from tldw_Server_API.app.core.AuthNZ import database
+
+    # Outside tests: the fallback keeps a PostgreSQL URL under pytest.
+    monkeypatch.setattr(database, "is_test_mode", lambda: False)
+    monkeypatch.setattr(database, "is_explicit_pytest_runtime", lambda: False)
+    monkeypatch.delenv("TLDW_USER_DB_BACKEND", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    env_path = tmp_path / "custom.env"
+    env_path.write_text("AUTH_MODE=single_user\n" + settings, encoding="utf-8")
+
+    result = runner.invoke(app, ["db", "--env-file", str(env_path), "--dry-run", "--json"])
+
+    assert result.exit_code == 0, result.output
+    actions = assert_wizard_json(result.output, command="db", status="ok")["actions"]
+    assert any("postgres_check" in action for action in actions) is uses_postgres
+    assert any("authnz_db" in action for action in actions) is not uses_postgres
+
+
+def test_db_keeps_an_explicit_env_file_apart_from_the_default_one(tmp_path):
+    """Importing server code loads the default env file, which must not redirect the selected deployment."""
+    (tmp_path / "default.env").write_text(
+        f"USER_DB_BASE_DIR={tmp_path / 'other-deployment'}\nSINGLE_USER_FIXED_ID=77\n", encoding="utf-8"
+    )
+    (tmp_path / "selected.env").write_text(
+        "AUTH_MODE=single_user\nDATABASE_URL=sqlite:///./Databases/users.db\n", encoding="utf-8"
+    )
+
+    # A new process, because pytest has already imported the server's config.
+    result = subprocess.run(
+        [sys.executable, "-c", "from tldw_Server_API.cli.wizard.cli import app; app()"]
+        + ["db", "--dry-run", "--json", "--env-file", str(tmp_path / "selected.env")],
+        cwd=tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "PYTHONPATH": os.pathsep.join(sys.path),
+            "TLDW_ENV_FILE": str(tmp_path / "default.env"),
+            # Python needs it for sockets on Windows.
+            **{key: os.environ[key] for key in ("SystemRoot",) if key in os.environ},
+        },
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "Media_DB_v2.db" in result.stdout
+    assert "other-deployment" not in result.stdout

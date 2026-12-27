@@ -422,12 +422,13 @@ def build_postgres_in_clause(values: list, start_param: int = 1) -> tuple[str, l
     return placeholders, list(values)
 
 
-def _apply_single_user_fallback(url: str, auth_mode: str | None = None) -> str:
+def _apply_single_user_fallback(url: str, auth_mode: str | None = None, backend: str | None = None) -> str:
     """Apply single-user non-sqlite DATABASE_URL fallback to default SQLite path.
 
     Ignore incidental non-sqlite/file URLs in single-user mode, while honoring
     an explicitly selected PostgreSQL backend. This guards against leaking a
-    Postgres DSN from tests/CI into local single-user runs.
+    Postgres DSN from tests/CI into local single-user runs. ``backend`` replaces
+    TLDW_USER_DB_BACKEND for callers that read it from a deployment's env file.
     """
     try:
         if auth_mode is None:
@@ -450,7 +451,8 @@ def _apply_single_user_fallback(url: str, auth_mode: str | None = None) -> str:
         scheme = ""
 
     if mode == "single_user" and scheme and not scheme.startswith("sqlite") and not scheme.startswith("file"):
-        if scheme.startswith("postgres") and os.getenv("TLDW_USER_DB_BACKEND", "").lower() in {"postgres", "postgresql"}:
+        selected = os.getenv("TLDW_USER_DB_BACKEND", "") if backend is None else backend
+        if scheme.startswith("postgres") and selected.lower() in {"postgres", "postgresql"}:
             return url
         # Keep integration tests free to exercise Postgres-backed single-user bootstrap
         # behavior. Production/runtime safety still applies outside explicit tests.

@@ -111,7 +111,12 @@ from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_crede
 from tldw_Server_API.app.core.AuthNZ.csrf_protection import (
     resolve_effective_csrf_enabled,
 )
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, is_postgres_backend
+from tldw_Server_API.app.core.AuthNZ.database import (
+    DatabasePool,
+    _apply_single_user_fallback,
+    get_db_pool,
+    is_postgres_backend,
+)
 from tldw_Server_API.app.core.AuthNZ.device_label import device_label
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
@@ -4019,7 +4024,8 @@ async def register(
         # If using SQLite for AuthNZ, generate a per-user API key so UI can present it
         api_key_value = None
         try:
-            if isinstance(settings.DATABASE_URL, str) and settings.DATABASE_URL.startswith("sqlite"):
+            used_url = _apply_single_user_fallback(str(settings.DATABASE_URL), getattr(settings, "AUTH_MODE", None))
+            if used_url.startswith("sqlite"):
                 api_mgr = await _api_key_manager.get_api_key_manager()
                 key_result = await api_mgr.create_api_key(
                     user_id=int(user_info['user_id']),

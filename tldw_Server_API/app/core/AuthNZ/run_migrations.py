@@ -142,10 +142,11 @@ def main():
     if args.db_path:
         db_path = Path(args.db_path)
     else:
+        from tldw_Server_API.app.core.AuthNZ.database import _apply_single_user_fallback
         from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 
         settings = get_settings()
-        db_url = settings.DATABASE_URL
+        db_url = _apply_single_user_fallback(settings.DATABASE_URL, settings.AUTH_MODE)
         db_path = _resolve_sqlite_db_path(db_url)
         if db_path is None:
             logger.error("Only SQLite databases are supported for migrations currently")
