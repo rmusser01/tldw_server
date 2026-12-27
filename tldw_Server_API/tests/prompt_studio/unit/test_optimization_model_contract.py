@@ -1539,7 +1539,7 @@ async def test_optimization_engine_rejects_persisted_budget_limit_without_stripp
         alias: {"provider": "bedrock", "model": "anthropic.claude-3-haiku", "budget_limit": 2.5},
     }
     db = _LegacyOptimizationDb(original_config)
-    engine = OptimizationEngine(db)  # type: ignore[arg-type]
+    engine = OptimizationEngine(db)  # type: ignore[arg-type]  # legacy fake DB stub for contract test
     with pytest.raises(ValueError, match="budget_limit"):
         await engine.optimize(44)
     assert not db.config_updates
