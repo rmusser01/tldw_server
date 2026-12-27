@@ -272,24 +272,17 @@ class IterativeRefinementOptimizer:
             iteration_history: list[_Refinement] = []
             partial_refinement = False
 
+            test_runs: list[dict[str, Any]] = []
+            initial_score = await self._evaluate_prompt(
+                prompt_id,
+                test_case_ids,
+                model_config,
+                case_results=test_runs,
+                provider_credentials=provider_credentials,
+                on_provider_success=on_provider_success,
+            )
             for iteration in range(max_iterations):
                 logger.info(f"Refinement iteration {iteration + 1}")
-
-                # Run evaluation
-                test_runs = []
-                for test_case_id in test_case_ids:
-                    runner_kwargs: _TestArguments = {
-                        "prompt_id": current_prompt_id,
-                        "test_case_id": test_case_id,
-                        "model_config": model_config,
-                    }
-                    if provider_credentials is not None:
-                        runner_kwargs["provider_credentials"] = provider_credentials
-                    if on_provider_success is not None:
-                        runner_kwargs["strict_provider_errors"] = True
-                        runner_kwargs["on_provider_success"] = on_provider_success
-                    result = await self.test_runner.run_single_test(**runner_kwargs)
-                    test_runs.append(result)
 
                 # Analyze errors
                 errors = self._analyze_errors(test_runs)
@@ -316,12 +309,14 @@ class IterativeRefinementOptimizer:
                     current_prompt_id, refinement
                 )
 
-                # Evaluate refined prompt
+                # Retain this measurement for the next iteration.
+                test_runs = []
                 with collect_evaluation_failures() as failures:
                     new_score = await self._evaluate_prompt(
                         new_prompt_id,
                         test_case_ids,
                         model_config,
+                        case_results=test_runs,
                         provider_credentials=provider_credentials,
                         on_provider_success=on_provider_success,
                     )
@@ -342,14 +337,6 @@ class IterativeRefinementOptimizer:
                     logger.info("Few errors remaining, stopping refinement")
                     break
 
-            # Calculate final improvement
-            initial_score = await self._evaluate_prompt(
-                prompt_id,
-                test_case_ids,
-                model_config,
-                provider_credentials=provider_credentials,
-                on_provider_success=on_provider_success,
-            )
             final_score = iteration_history[-1]["score"] if iteration_history else initial_score
             if partial_refinement:
                 # A partial last refinement must still beat the earlier evaluated prompts.
@@ -369,24 +356,27 @@ class IterativeRefinementOptimizer:
                 "iteration_history": iteration_history
             }
 
+    @staticmethod
+    def _error_example(run: dict[str, Any], score: float) -> dict[str, Any]:
+        """Pair an already graded case with its inputs and expected output for refinement."""
+        return {
+            "test_case": run.get("test_case_name"),
+            "input": run.get("inputs"),
+            "expected": run.get("expected", run.get("expected_outputs")),
+            "actual": run.get("actual", run.get("actual_output")),
+            "score": score,
+            "error": run.get("error"),
+        }
+
     def _analyze_errors(self, test_runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Analyze test runs to identify error patterns."""
         errors = []
-
         for run in test_runs:
             if reviewed_grading_mode(run) == "human_review":
                 continue
-            if not run.get("success") or run.get("scores", {}).get("aggregate_score", 0) < 0.8:
-                error_info = {
-                    "test_case": run.get("test_case_name"),
-                    "input": run.get("inputs"),
-                    "expected": run.get("expected", run.get("expected_outputs")),
-                    "actual": run.get("actual", run.get("actual_output")),
-                    "score": run.get("scores", {}).get("aggregate_score", 0),
-                    "error": run.get("error")
-                }
-                errors.append(error_info)
-
+            score = run.get("scores", {}).get("aggregate_score", 0)
+            if not run.get("success") or score < 0.8:
+                errors.append(self._error_example(run, score))
         return errors
 
     async def _generate_refinement(
@@ -448,15 +438,18 @@ Suggest specific refinements to fix these errors:"""
             )
             return None
 
-    async def _create_refined_prompt(self, base_prompt_id: int,
-                                    refinement: str) -> int:
+    @staticmethod
+    def refined_system_text(prompt: dict[str, Any], refinement: str) -> str:
+        """Append the suggested instruction without changing the user template."""
+        base_system = prompt.get("system_prompt") or ""
+        return f"{base_system}\n\n{refinement}".strip()
+
+    async def _create_refined_prompt(self, base_prompt_id: int, refinement: str) -> int:
         """Create refined version of prompt."""
         # Get base prompt
         prompt = self._get_prompt(base_prompt_id)
 
-        # Apply refinement: augment system instructions; preserve user_prompt
-        base_system = prompt.get("system_prompt") or ""
-        new_system = (base_system + ("\n\n" if base_system and refinement else "") + (refinement or "")).strip()
+        new_system = self.refined_system_text(prompt, refinement)
 
         candidate = self.db.create_prompt(
             prompt["project_id"],
@@ -469,12 +462,16 @@ Suggest specific refinements to fix these errors:"""
         )
         return candidate["id"]
 
-    async def _evaluate_prompt(self, prompt_id: int, test_case_ids: list[int],
-                              model_config: dict[str, Any],
-                              *,
-                              provider_credentials: ProviderCallCredentials | None = None,
-                              on_provider_success: Callable[[], Awaitable[None]] | None = None,
-                              ) -> float:
+    async def _evaluate_prompt(
+        self,
+        prompt_id: int,
+        test_case_ids: list[int],
+        model_config: dict[str, Any],
+        *,
+        case_results: list[dict[str, Any]] | None = None,
+        provider_credentials: ProviderCallCredentials | None = None,
+        on_provider_success: Callable[[], Awaitable[None]] | None = None,
+    ) -> float:
         """Evaluate prompt and return average score."""
         scores = CaseScores(prompt_id)
 
@@ -491,6 +488,8 @@ Suggest specific refinements to fix these errors:"""
                 runner_kwargs["on_provider_success"] = on_provider_success
             result = await self.test_runner.run_single_test(**runner_kwargs)
 
+            if case_results is not None:
+                case_results.append(result)
             scores.add(test_case_id, result)
 
         if not scores.validated and on_provider_success is not None:
@@ -499,15 +498,7 @@ Suggest specific refinements to fix these errors:"""
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         """Get prompt from database."""
-        conn = self.db.get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("SELECT * FROM prompt_studio_prompts WHERE id = ?", (prompt_id,))
-        row = cursor.fetchone()
-
-        if row:
-            return self.db._row_to_dict(cursor, row)
-        return {}
+        return self.db.get_prompt(prompt_id) or {}
 
 ########################################################################################################################
 # Genetic Algorithm Optimizer

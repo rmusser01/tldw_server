@@ -89,10 +89,7 @@ async def test_local_engine_routes_all_helpers_and_counts_each_response(optimize
         "rewrite",
         "scorer",
         "case",
-        "case",
         "feedback",
-        "case",
-        "case",
         "case",
     ]
     assert {(provider, model) for kind, provider, model, _ in calls if kind != "scorer"} == {("ollama", "local-main")}
@@ -114,8 +111,8 @@ async def test_budget_can_stop_in_the_baseline_suite(optimize, calls):
     [
         (13, ["case", "rewrite"], 0),
         (18, ["case", "rewrite", "scorer"], 0),
-        (35, ["case", "rewrite", "scorer", "case", "case"], 1),
-        (44, ["case", "rewrite", "scorer", "case", "case", "feedback"], 1),
+        (35, ["case", "rewrite", "scorer", "case", "feedback"], 1),
+        (44, ["case", "rewrite", "scorer", "case", "feedback", "case"], 1),
     ],
 )
 async def test_no_dispatch_after_budget_exhaustion(optimize, calls, budget, expected, completed_rollouts):
