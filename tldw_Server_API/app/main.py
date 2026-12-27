@@ -2058,7 +2058,7 @@ from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402,
     global_unhandled_exception_handler as _global_handler,
     tts_public_http_exception_handler as _tts_public_http_handler,
 )
-from tldw_Server_API.app.api.v1.utils.http_errors import (  # noqa: E402
+from tldw_Server_API.app.api.v1.utils.http_errors import (
     _DATABASE_ERROR_TYPES as _STORE_ERROR_TYPES,
     no_connection_was_available as _no_connection_was_available,
 )
