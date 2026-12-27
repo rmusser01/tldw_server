@@ -1225,14 +1225,15 @@ class EnhancedWebScraper:
 
             options = preflight_facade.PreflightOptions.from_mapping(self.config or {})
             try:
-                target = await preflight_facade.evaluate_target(
-                    url,
-                    respect_robots=bool(getattr(plan, "respect_robots", True)),
-                    user_agent=headers.get("User-Agent", DEFAULT_USER_AGENT),
-                    request_context=RuntimeRequestContext(source="enhanced_scrape", stage="pre_fetch"),
-                    config={"web_scraper": self.config or {}},
-                    policy_checker=_ENHANCED_POLICY_CHECKER,
-                )
+                async with preflight_facade.policy_deadline(options) as deadline:
+                    target = await preflight_facade.evaluate_target(
+                        url,
+                        respect_robots=bool(getattr(plan, "respect_robots", True)),
+                        user_agent=headers.get("User-Agent", DEFAULT_USER_AGENT),
+                        request_context=RuntimeRequestContext(source="enhanced_scrape", stage="pre_fetch"),
+                        config={"web_scraper": self.config or {}},
+                        policy_checker=_ENHANCED_POLICY_CHECKER,
+                    )
             except asyncio.CancelledError:
                 raise
             except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS:
@@ -1254,6 +1255,7 @@ class EnhancedWebScraper:
                     target,
                     options,
                     policy_checker=_ENHANCED_POLICY_CHECKER,
+                    deadline=deadline,
                 )
                 preflight_result = await preflight_facade.run_preflight(target, options, context)
             backend_setting = str(getattr(plan, "backend", "auto") or "auto").lower().strip()

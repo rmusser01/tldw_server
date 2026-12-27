@@ -5101,15 +5101,16 @@ describe("PlaygroundForm role-play starter", () => {
     const search = await screen.findByRole("textbox", { name: "Search models" })
     await act(() => new Promise(resolve => window.requestAnimationFrame(resolve)))
     search.focus()
+    // Tab leaves the last picker control for the one after the model button.
+    const destination = screen.getByRole("button", { name: departure === "click" ? "Another task" : "More tools" })
     if (departure === "click") {
-      await user.click(screen.getByRole("button", { name: "Another task" }))
+      await user.click(destination)
     } else {
       screen.getByRole("link", { name: "Help me choose a model" }).focus()
       await user.tab()
-      await user.tab()
     }
     await act(() => new Promise(resolve => window.requestAnimationFrame(resolve)))
-    expect(screen.getByRole("button", { name: "Another task" })).toHaveFocus()
+    expect(destination).toHaveFocus()
     expect(trigger).toHaveAttribute("aria-expanded", "false")
   })
 

@@ -921,16 +921,18 @@ async def _prepare_article(
         if dependencies.request_context
         else RuntimeRequestContext(source=source, stage="pre_fetch")
     )
+    options = dependencies.preflight_options(values)
     preflight_payload: dict[str, Any] | None = None
     try:
-        target = await dependencies.evaluate_target(
-            url,
-            respect_robots=plan.respect_robots,
-            user_agent=effective_user_agent,
-            request_context=request_context,
-            config=policy_config,
-            policy_checker=dependencies.policy_checker,
-        )
+        async with preflight_facade.policy_deadline(options) as deadline:
+            target = await dependencies.evaluate_target(
+                url,
+                respect_robots=plan.respect_robots,
+                user_agent=effective_user_agent,
+                request_context=request_context,
+                config=policy_config,
+                policy_checker=dependencies.policy_checker,
+            )
     except asyncio.CancelledError:
         raise
     except ParentStop:
@@ -944,7 +946,6 @@ async def _prepare_article(
             _record_counter(dependencies, "scrape_blocked_by_robots_total", {})
         return _policy_blocked_result(url, target.decision)
 
-    options = dependencies.preflight_options(values)
     preflight_result = None
     if bool(getattr(options, "enabled", False)):
         try:
@@ -952,6 +953,7 @@ async def _prepare_article(
                 target,
                 options,
                 policy_checker=dependencies.policy_checker,
+                deadline=deadline,
                 **({"parent": dependencies.parent} if dependencies.parent is not None else {}),
             )
             preflight_result = await dependencies.run_preflight(target, options, context)

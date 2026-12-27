@@ -25,7 +25,12 @@ from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import (
     section_references,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
-from tldw_Server_API.app.core.exceptions import ChatAPIError, ChatRateLimitError, ResearchWorkspaceOutputJobError
+from tldw_Server_API.app.core.exceptions import (
+    ChatAPIError,
+    ChatRateLimitError,
+    LLMQuotaExceededError,
+    ResearchWorkspaceOutputJobError,
+)
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerLeaseLost
 from tldw_Server_API.app.core.Media.navigation import load_navigation_sections
 from tldw_Server_API.app.core.Media.page_provenance import navigation_span_resolver, page_spans_for_range
@@ -148,6 +153,7 @@ _FAILURE_MESSAGES = {
     "overview_coverage_too_large": "The selected chapter checklist exceeds the overview context limit. Generate an overview for fewer sections; saved chapters remain available.",
     "provider_timeout": "The provider timed out. Retry the incomplete portion when the provider is available.",
     "provider_failed": "The provider could not complete this portion. Check provider availability and credentials, then retry.",
+    "usage_limit_reached": "You reached your usage limit for AI calls. Completed portions are saved. Retry after the limit resets, or ask the server administrator to raise it.",
     "internal_error": "The server could not process this portion. Completed portions are saved. Retry; if it fails again, ask the server administrator to check the log.",
 }
 
@@ -1642,25 +1648,25 @@ async def process_section_summary(
             await checkpoint()
 
     retried_chapters: set[int] = set()
-    quota_exhausted = False
+    spent: Exception | None = None  # The refusal that ended this job's calls.
     rate_limits = 0
 
     async def job_chat(**kwargs: Any) -> Any:
         # All stages share one credential. A spent balance persists for this job
         # only, so an explicit resume can check the remaining claims after refill.
-        nonlocal quota_exhausted, rate_limits
+        nonlocal spent, rate_limits
         job_cancelled()  # Raises if another worker now holds the job, before this call is paid for.
         if await asyncio.to_thread(output_removed):
             # The claims code reports any error here as a failed check. verify() then stops the job.
             raise RuntimeError("The output was deleted")
-        if quota_exhausted:
-            raise ChatRateLimitError(provider=settings.provider, quota_exhausted=True)
+        if spent is not None:
+            raise spent.with_traceback(None)
         try:
             return await perform_chat_api_call_async(**kwargs, llm_surface="research")
-        except ChatRateLimitError as exc:
+        except (ChatRateLimitError, LLMQuotaExceededError) as exc:
             rate_limits += 1
-            if exc.quota_exhausted:
-                quota_exhausted = True
+            if getattr(exc, "quota_exhausted", True):  # The user's own limit on this server is always spent.
+                spent = exc
             raise
 
     async def complete(prompt, *, structured=False, reduction=False, supplied_parts=(), source_passage_ids=(), call_context=None):
@@ -1685,7 +1691,7 @@ async def process_section_summary(
             raise
         except _GENERATION_ERRORS as exc:
             # Only errors from this call are the provider's. Any other is ours: internal_error.
-            raise SectionGenerationError("provider_failed") from exc
+            raise SectionGenerationError("usage_limit_reached" if isinstance(exc, LLMQuotaExceededError) else "provider_failed") from exc
         if on_provider_success is not None:
             await on_provider_success()
         await check_cancelled()
@@ -1800,7 +1806,7 @@ async def process_section_summary(
             if not remaining or interrupted:
                 return
             # Do not reissue a whole report, repeat a stalled batch, or amplify a rate limit.
-            if (quota_exhausted or rate_limits != prior_limits or (attempt and remaining >= pending)
+            if (spent or rate_limits != prior_limits or (attempt and remaining >= pending)
                     or attempt == _MAX_VERIFICATION_RETRIES
                     or not can_resume_verification(report, text, evidence, provider=settings.provider, model=settings.model)):
                 report_progress(percent, f"{stage} has {remaining} unfinished citation checks. Progress saved for retry.")

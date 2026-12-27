@@ -220,6 +220,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-335](335-chat-notes-tailwind-output.md) | Proposed | Verify that named Chat and Notes color utilities generate CSS for both clients. |
 | [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
 | [ADR-358](358-moderation-matching-and-waiting-limits.md) | Accepted | Limit moderation matching to two seconds from when the child is ready, and give waiting for a slot and starting the child ten seconds of their own. |
+| [ADR-362](362-watchlists-creation-boundaries.md) | Proposed | Keep Watchlists drafts opt-in and account-scoped, and keep each report item linked to its original run. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 

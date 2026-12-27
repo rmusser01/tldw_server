@@ -1996,8 +1996,9 @@ describe("WorkspaceHeader workspace browser modal", () => {
       await waitFor(() => expect(acpPersistence.scope.release).toHaveBeenCalled())
       const imported = realStore.getState()
       expect(imported.workspaceId).not.toBe(startingId)
+      // The router applies the new address in a transition, after the import has finished.
+      await waitFor(() => expect(screen.getByTestId("import-route").textContent).not.toContain("old-destination"))
       expect(screen.getByTestId("import-route")).toHaveTextContent(mode === "undated snapshot" ? "/research-workspace" : "/research-workspace?source_workspace_id=new-destination")
-      expect(screen.getByTestId("import-route").textContent).not.toContain("old-destination")
       expect(screen.getByTestId("import-route").textContent).not.toContain("old-output")
       expect(imported.getWorkspaceChatSession(imported.workspaceId)?.messages[0].message).toBe("Imported conversation")
       expect(imported.workspaceSnapshots[startingId].currentNote.content).toBe("Original draft")

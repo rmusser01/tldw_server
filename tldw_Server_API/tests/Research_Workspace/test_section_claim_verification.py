@@ -263,6 +263,32 @@ async def test_only_spent_quota_stops_new_calls_until_next_verification_job(gene
 
 
 @pytest.mark.asyncio
+async def test_a_reached_usage_limit_is_named_and_stops_new_calls(generation, monkeypatch):
+    from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+
+    options, _ = generation
+    calls = []
+
+    async def refused(**kwargs):
+        calls.append(kwargs)
+        raise LLMQuotaExceededError(
+            category="llm_calls_per_day", current=5, limit=5, message="private limit detail", retry_after=60,
+        )
+
+    monkeypatch.setattr(mod, "perform_chat_api_call_async", refused)
+    await mod.process_section_summary(**options)
+    data = options["workspace_db"].row["version_metadata"]["workspaceClient"]["data"]
+    failed = [
+        batch for section in data["sectionAnalysis"]["sections"] for batch in section["batches"]
+        if batch["status"] == "failed"
+    ]
+    assert len(calls) == 1
+    assert {batch["error_code"] for batch in failed} == {"usage_limit_reached"}
+    assert "usage limit" in failed[0]["error"] and "credentials" not in failed[0]["error"]
+    assert "private limit detail" not in json.dumps(data)
+
+
+@pytest.mark.asyncio
 async def test_resume_checks_old_completed_chapters_without_regenerating_them(generation, monkeypatch):
     options, _ = generation
     seen = []

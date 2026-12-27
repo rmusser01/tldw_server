@@ -4,7 +4,7 @@
  * write instead of leaving an uncaught rejection and no feedback.
  */
 import React from "react"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { CompactMessage } from "../CompactMessage"
@@ -91,7 +91,8 @@ describe("CompactMessage recovery", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete" }))
     const dialog = await screen.findByRole("dialog")
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
-    expect(await screen.findByText(/server or signed-in account changed/)).toBeVisible()
+    const guidance = await screen.findByText(/server or signed-in account changed/)
+    await waitFor(() => expect(guidance).toBeVisible())
     expect(document.body).not.toHaveTextContent("private deletion detail")
   })
 })

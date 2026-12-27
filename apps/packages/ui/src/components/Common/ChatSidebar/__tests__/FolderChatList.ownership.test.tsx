@@ -2,6 +2,7 @@ import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { pressEnter } from "@/test-utils/pressEnter"
 import { ConfigProvider, message } from "antd"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import i18next from "i18next"
@@ -294,7 +295,10 @@ describe("actual Folders discovery retains its verified account and view", () =>
     const onClose = vi.fn()
     renderView(<BulkTagPickerModal open conversationIds={["owned-chat"]} operation={owner()} onClose={onClose} />)
     const input = await screen.findByRole("combobox")
-    await user.type(input, "Planning{Enter}Ideas{Enter}")
+    for (const tag of ["Planning", "Ideas"]) {
+      await user.type(input, tag)
+      pressEnter(input)
+    }
     await user.click(screen.getByRole("button", { name: "Save" }))
 
     await waitFor(() => expect(message.error).toHaveBeenCalledWith("Applied 1 of 2 tag changes. Wait a moment and try again."))

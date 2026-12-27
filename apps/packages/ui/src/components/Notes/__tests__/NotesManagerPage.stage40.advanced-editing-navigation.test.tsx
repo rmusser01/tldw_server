@@ -339,7 +339,6 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
       await user.keyboard("{Enter}")
       const item = await screen.findByRole("menuitem", { name: "Heading 1" })
       await waitFor(() => expect(item).toBeVisible())
-      fireEvent.keyDown(window, { key: "Tab", keyCode: 9 })
       await waitFor(() => expect(item).toHaveFocus())
       fireEvent.keyDown(item, { key: "Enter", keyCode: 13 })
       await waitFor(() => expect(observed).toEqual(["eco"]))

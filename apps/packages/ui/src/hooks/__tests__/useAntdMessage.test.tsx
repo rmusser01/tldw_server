@@ -23,7 +23,7 @@ describe("useAntdMessage", () => {
     const alerts = screen.getByTestId("live-announcer-assertive")
     expect(within(alerts).getAllByText(recovery)).toHaveLength(2)
     await waitFor(() => expect(screen.getAllByText(recovery)).toHaveLength(4))
-    expect(screen.getByText("Save failed")).toBeVisible()
+    await waitFor(() => expect(screen.getByText("Save failed")).toBeVisible())
     expect(screen.queryByText(code)).toBeNull()
   })
 
@@ -42,7 +42,7 @@ describe("useAntdMessage", () => {
     ])
     await waitFor(() => expect(screen.getAllByText(question)).toHaveLength(2))
     expect(screen.getAllByText(history)).toHaveLength(2)
-    expect(screen.getByText("Check your draft")).toBeVisible()
+    await waitFor(() => expect(screen.getByText("Check your draft")).toBeVisible())
   })
 
   it("announces toast outcomes at the appropriate priority while loading stays visual", () => {
@@ -92,15 +92,20 @@ describe("useAntdMessage", () => {
     let toast!: ReturnType<typeof result.current.success>
 
     act(() => {
-      toast = result.current.success(options, 0, onClose)
+      toast = result.current.success(options, 0.05, onClose)
       toast.then(closed)
     })
 
     expect(await screen.findByText("Note restored")).toBeInTheDocument()
     expect(screen.getByTestId("live-announcer-polite")).toBeEmptyDOMElement()
 
-    act(() => toast())
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     await waitFor(() => expect(closed).toHaveBeenCalledOnce())
+
+    // Closing from code no longer reports onClose, so check that the notice itself leaves.
+    act(() => { toast = result.current.success({ content: "Second result", announcement: "" }, 0) })
+    const notice = (await screen.findByText("Second result")).closest(".ant-message-notice")!
+    act(() => toast())
+    await waitFor(() => expect(notice.className).toContain("-leave"))
   })
 })
