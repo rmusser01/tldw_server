@@ -20,11 +20,17 @@ from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
 from functools import partial
-from typing import Any, Literal, NotRequired, Optional, TypedDict
+from typing import Any, Literal, LiteralString, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import DELETE_SCORE_RUNS, SCORE_RUNS_DDL, update_score_run
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import (
+    DELETE_SCORE_INPUTS,
+    DELETE_SCORE_RUNS,
+    SCORE_TABLES,
+    ensure_score_tables,
+    update_score_run,
+)
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     ABTestDefinitionConflict,
     EmbeddingsABTestConfig,
@@ -160,10 +166,12 @@ class _EvaluationsBackendCursor:
         self._adapter: Optional[_BackendCursorAdapter] = None
         self.rowcount: int = -1
         self.lastrowid: Optional[int] = None
-        self.description = None
+        self.description: collections.abc.Sequence[collections.abc.Sequence[object]] | None = None
 
     def execute(self, query: str, params: Optional[Any] = None):
         prepared_query, prepared_params = self._db._prepare_backend_statement(query, params)
+        if self._db.backend is None:
+            raise RuntimeError("PostgreSQL backend unavailable")
         result = self._db.backend.execute(prepared_query, prepared_params, connection=self._conn)
         self._adapter = _BackendCursorAdapter(result)
         self.rowcount = result.rowcount
@@ -173,6 +181,8 @@ class _EvaluationsBackendCursor:
 
     def executemany(self, query: str, params_list: list[Any]):
         prepared_query, prepared_params_list = self._db._prepare_backend_many_statement(query, params_list)
+        if self._db.backend is None:
+            raise RuntimeError("PostgreSQL backend unavailable")
         result = self._db.backend.execute_many(prepared_query, prepared_params_list, connection=self._conn)
         self._adapter = _BackendCursorAdapter(result)
         self.rowcount = result.rowcount
@@ -301,6 +311,58 @@ class ABTestCleanupResult(TypedDict):
     collections_deleted: int
     abtests_deleted: int
     receipt: NotRequired[Literal["replay", "conflict"]]
+
+
+# The index, conflict target and predicates must use the same expression. Older
+# JWT writes used user_<number>. Preserve stored IDs, including NULL for legacy
+# ownerless rows, while reserving the empty lookup key for that namespace.
+_SQLITE_PRESET_OWNER = """
+    CASE WHEN trim(user_id) GLOB 'user_[0-9]*' AND substr(trim(user_id), 6) NOT GLOB '*[^0-9]*'
+         THEN substr(trim(user_id), 6) ELSE coalesce(trim(user_id), '') END
+"""
+_POSTGRES_PRESET_OWNER = """
+    CASE WHEN trim(user_id) ~ '^user_[0-9]+$'
+         THEN substr(trim(user_id), 6) ELSE coalesce(trim(user_id), '') END
+"""
+
+
+def _preset_sql(statement: LiteralString, backend: BackendType) -> str:
+    """Expand only the fixed backend expression. All caller values stay bound parameters."""
+    expression = _POSTGRES_PRESET_OWNER if backend == BackendType.POSTGRESQL else _SQLITE_PRESET_OWNER
+    return statement.replace("{preset_owner}", expression)
+
+
+_PRESET_INDEX = """
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_presets_owner_name
+    ON pipeline_presets (({preset_owner}), name);
+"""
+
+
+def _ensure_sqlite_pipeline_presets(cursor: sqlite3.Cursor) -> None:
+    """Replace the name-only SQLite primary key atomically, including on concurrent startup."""
+    ddl = """
+        CREATE TABLE IF NOT EXISTS pipeline_presets (
+            name TEXT NOT NULL,
+            config TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            user_id TEXT
+        )
+    """
+    cursor.execute(ddl)
+    legacy = "SELECT 1 FROM pragma_table_info('pipeline_presets') WHERE name = 'name' AND pk = 1"
+    if cursor.execute(legacy).fetchone():
+        if not cursor.connection.in_transaction:
+            cursor.execute("BEGIN IMMEDIATE")
+        if cursor.execute(legacy).fetchone():
+            cursor.execute("ALTER TABLE pipeline_presets RENAME TO pipeline_presets_legacy")
+            cursor.execute(ddl)
+            cursor.execute("""
+                INSERT INTO pipeline_presets (name, config, created_at, updated_at, user_id)
+                SELECT name, config, created_at, updated_at, user_id FROM pipeline_presets_legacy
+            """)
+            cursor.execute("DROP TABLE pipeline_presets_legacy")
+    cursor.execute(_preset_sql(_PRESET_INDEX, BackendType.SQLITE))
 
 
 class EvaluationsDatabase:
@@ -441,6 +503,23 @@ class EvaluationsDatabase:
         """Bootstrap one SQLite file independently of the configured serving backend."""
         cls._initialize_database(db_path)
         cls._apply_migrations(db_path, required=require_migrations)
+
+    @staticmethod
+    def _ensure_abtest_query_created_at(cursor: sqlite3.Cursor) -> None:
+        # Ensure embedding_abtest_queries.created_at exists even on older databases (SQLite cannot add non-constant defaults)
+        try:
+            cursor.execute("PRAGMA table_info(embedding_abtest_queries)")
+            columns = {row["name"] for row in cursor.fetchall()}
+        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
+            columns = set()
+        if "created_at" not in columns:
+            try:
+                cursor.execute("ALTER TABLE embedding_abtest_queries ADD COLUMN created_at TEXT")
+                cursor.execute(
+                    "UPDATE embedding_abtest_queries SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"
+                )
+            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
+                logger.warning("Failed to backfill embedding_abtest_queries.created_at column", exc_info=True)
 
     @staticmethod
     def _initialize_database(db_path: str) -> None:
@@ -589,16 +668,7 @@ class EvaluationsDatabase:
                 )
             """)
 
-            # Pipeline presets for RAG pipeline evaluations
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS pipeline_presets (
-                    name TEXT PRIMARY KEY,
-                    config TEXT NOT NULL,
-                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                    user_id TEXT
-                )
-            """)
+            _ensure_sqlite_pipeline_presets(cursor)
 
             # Ephemeral collections registry for TTL cleanup
             cursor.execute("""
@@ -663,7 +733,7 @@ class EvaluationsDatabase:
                     notes TEXT
                 )
             """)
-            cursor.execute(SCORE_RUNS_DDL)
+            ensure_score_tables(cursor.execute)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS embedding_abtest_arms (
                     arm_id TEXT PRIMARY KEY,
@@ -725,21 +795,7 @@ class EvaluationsDatabase:
                 with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
                     cursor.execute(sql)
 
-            # Ensure embedding_abtest_queries.created_at exists even on older databases (SQLite cannot add non-constant defaults)
-            try:
-                cursor.execute("PRAGMA table_info(embedding_abtest_queries)")
-                columns = {row["name"] for row in cursor.fetchall()}
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                columns = set()
-            if "created_at" not in columns:
-                try:
-                    cursor.execute("ALTER TABLE embedding_abtest_queries ADD COLUMN created_at TEXT")
-                    cursor.execute(
-                        "UPDATE embedding_abtest_queries SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"
-                    )
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    logger.warning("Failed to backfill embedding_abtest_queries.created_at column", exc_info=True)
-
+            EvaluationsDatabase._ensure_abtest_query_created_at(cursor)
             EvaluationsDatabase._create_sqlite_indexes(cursor)
 
             conn.commit()
@@ -960,12 +1016,26 @@ class EvaluationsDatabase:
             embedding_model TEXT
         );
         CREATE TABLE IF NOT EXISTS pipeline_presets (
-            name TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
             config JSONB NOT NULL,
             created_at TIMESTAMPTZ DEFAULT NOW(),
             updated_at TIMESTAMPTZ DEFAULT NOW(),
             user_id TEXT
         );
+        -- Only an actual upgrade needs an exclusive table lock. Match the key
+        -- by its column, since restored databases may have renamed constraints.
+        DO $preset_upgrade$
+        DECLARE legacy_key name;
+        BEGIN
+            SELECT c.conname INTO legacy_key
+            FROM pg_constraint c
+            JOIN pg_attribute a ON a.attrelid = c.conrelid AND c.conkey = ARRAY[a.attnum]
+            WHERE c.conrelid = 'pipeline_presets'::regclass AND c.contype = 'p' AND a.attname = 'name';
+            IF legacy_key IS NOT NULL THEN
+                EXECUTE format('ALTER TABLE pipeline_presets DROP CONSTRAINT IF EXISTS %I', legacy_key);
+            END IF;
+        END
+        $preset_upgrade$;
         CREATE TABLE IF NOT EXISTS ephemeral_collections (
             collection_name TEXT PRIMARY KEY,
             namespace TEXT,
@@ -1133,10 +1203,11 @@ class EvaluationsDatabase:
         """Create or upgrade evaluation-owned tables in the caller's transaction."""
         schema = (
             EvaluationsDatabase._POSTGRES_SCHEMA_DDL
+            + _preset_sql(_PRESET_INDEX, BackendType.POSTGRESQL)
             + CREATE_RECEIPTS_DDL
             + ";\n"
             + RECEIPT_RLS_DDL
-            + SCORE_RUNS_DDL
+            + ";\n".join(SCORE_TABLES)
             + ";\n"
             + "\n".join(build_owned_ephemeral_collections_rls_sql())
         )
@@ -1688,8 +1759,12 @@ class EvaluationsDatabase:
                 """,
                 (test_id, candidate["arm_id"], candidate["collection_name"], collection_hash, owner or ""),
             ).fetchone()
-            # Older builds could persist a model's default width despite requesting a different one.
-            if not donor or (dimensions is not None and dimensions != donor["dimensions"]):
+            # A concurrent refresh must not substitute a different shape or evidence after validation.
+            if not donor or donor["dimensions"] != candidate["dimensions"]:
+                return None
+            if dimensions is not None and dimensions != donor["dimensions"]:
+                return None
+            if any(self._json_maybe(donor[key]) != self._json_maybe(candidate[key]) for key in ("metadata_json", "stats_json")):
                 return None
             if not collection_exists(donor["collection_name"]):
                 return None
@@ -2113,6 +2188,25 @@ class EvaluationsDatabase:
                 cursor.execute("SELECT * FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
             return [dict(r) for r in cursor.fetchall()]
 
+    def bind_abtest_score_inputs(self, test_id: str, run_key: str, identity: str, owner: str) -> bool:
+        """Pin arm identities before scoring. Legacy partial scores have no provable input identity."""
+        with self._abtest_collection_transaction(owner) as conn:
+            conn.execute(
+                """INSERT INTO embedding_abtest_score_inputs (test_id, run_key, identity_json)
+                   SELECT test_id, run_key, ? FROM embedding_abtest_score_runs
+                   WHERE test_id = ? AND run_key = ? AND NOT completed
+                   AND NOT EXISTS (
+                       SELECT 1 FROM embedding_abtest_results
+                       WHERE test_id = ? AND substr(result_id, 1, ?) = ?
+                   ) ON CONFLICT (test_id, run_key) DO NOTHING""",
+                (identity, test_id, run_key, test_id, len(run_key), run_key),
+            )
+            row = conn.execute(
+                "SELECT identity_json FROM embedding_abtest_score_inputs WHERE test_id = ? AND run_key = ?",
+                (test_id, run_key),
+            ).fetchone()
+            return bool(row and row["identity_json"] == identity)
+
     def get_abtest_run_scores(self, test_id: str, result_prefix: str) -> list[dict[str, Any]]:
         """Load measured pairs from one scoring execution without their retrieval payloads."""
         if self._abtest_store:
@@ -2143,6 +2237,8 @@ class EvaluationsDatabase:
         query += " ORDER BY r.created_at, r.result_id"
         with ExitStack() as resources:
             if self.backend_type == BackendType.POSTGRESQL:
+                if self.backend is None:
+                    raise RuntimeError("PostgreSQL backend unavailable")
                 # The generic PG execution adapter buffers a full result. A named
                 # cursor fetches this one statement's snapshot in bounded batches.
                 connection = resources.enter_context(self.backend.transaction())
@@ -2222,6 +2318,8 @@ class EvaluationsDatabase:
         statement += " ORDER BY r.query_id, r.created_at ASC NULLS FIRST, r.result_id"
         with ExitStack() as stack:
             if self.backend_type == BackendType.POSTGRESQL:
+                if self.backend is None:
+                    raise RuntimeError("PostgreSQL backend unavailable")
                 # The ordinary backend cursor materializes all rows before fetchmany.
                 connection = stack.enter_context(self.backend.transaction())
                 cursor = stack.enter_context(connection.cursor(name="abtest_result_metrics"))
@@ -2244,6 +2342,7 @@ class EvaluationsDatabase:
 
     def _delete_abtest_rows(self, conn, test_id: str, delete_idempotency: bool, owner: str | None) -> int:
         """Delete children first for historic foreign keys without ON DELETE CASCADE."""
+        conn.execute(DELETE_SCORE_INPUTS, (test_id,))
         conn.execute(DELETE_SCORE_RUNS, (test_id,))
         children = conn.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,)).rowcount
         children += conn.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,)).rowcount
@@ -2497,7 +2596,7 @@ class EvaluationsDatabase:
             cursor.execute(query, params)
 
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def delete_evaluation(self, eval_id: str, *, created_by: Optional[str] = None) -> bool:
         """Soft delete evaluation"""
@@ -2508,7 +2607,7 @@ class EvaluationsDatabase:
             query, params = self._append_user_filter(query, params, "created_by", created_by)
             cursor.execute(query, params)
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     # ============= Run CRUD Operations =============
 
@@ -2656,7 +2755,7 @@ class EvaluationsDatabase:
             cursor.execute(update_run_sql, values)
 
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def record_webhook_failure(self, run_id: str, eval_id: str) -> bool:
         """Append a sanitized delivery warning without rewriting the terminal outcome."""
@@ -2677,7 +2776,7 @@ class EvaluationsDatabase:
                   AND (error_message IS NULL OR error_message NOT LIKE ?)
             """, (warning, "\n" + warning, run_id, eval_id, "%" + warning + "%"))
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def update_run_progress(
         self, run_id: str, progress: dict[str, Any], *,
@@ -2701,7 +2800,7 @@ class EvaluationsDatabase:
                     WHERE id = ? AND status = 'running'
                 """, (json.dumps(progress), run_id))
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def store_run_results(
         self,
@@ -2722,7 +2821,7 @@ class EvaluationsDatabase:
                 run_id
             ))
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     # ============= Dataset CRUD Operations =============
 
@@ -2766,6 +2865,8 @@ class EvaluationsDatabase:
             created_by, json.dumps(metadata) if metadata else None,
         ))
         created = self._ensure_unix_timestamp(cursor.fetchone()["created_at"], fallback_now=True)
+        if created is None:
+            raise RuntimeError("Dataset creation timestamp unavailable")
         return dataset_id, created
 
     def get_dataset(
@@ -2904,7 +3005,7 @@ class EvaluationsDatabase:
             query, params = self._append_user_filter(query, params, "created_by", created_by)
             cursor.execute(query, params)
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     # ============= Recipe Run CRUD Operations =============
 
@@ -2947,7 +3048,7 @@ class EvaluationsDatabase:
                     (key, self._json_dump_mapping(audit), run_id, owner, allow_legacy_unowned),
                 )
                 conn.commit()
-                return cursor.rowcount > 0
+                return int(cursor.rowcount) > 0
             except Exception:
                 with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
                     conn.rollback()
@@ -3131,7 +3232,7 @@ class EvaluationsDatabase:
                     ),
                 )
                 conn.commit()
-                return cursor.rowcount > 0
+                return int(cursor.rowcount) > 0
             except Exception:
                 with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
                     conn.rollback()
@@ -3674,79 +3775,76 @@ class EvaluationsDatabase:
 
     # ============= Pipeline Presets Operations =============
 
+    @staticmethod
+    def _preset_owner(user_id: Optional[str]) -> str:
+        """Resolve numeric JWT aliases only. An omitted owner selects only unowned presets."""
+        if user_id is None:
+            return ""
+        owner = str(user_id).strip()
+        if not owner:
+            raise ValueError("Evaluations user scope is required")
+        suffix = owner.removeprefix("user_")
+        return suffix if suffix.isascii() and suffix.isdecimal() else owner
+
     def upsert_pipeline_preset(self, name: str, config: dict[str, Any], user_id: Optional[str] = None) -> bool:
+        """Save a configuration without changing the existing preset owner or creation time."""
+        owner = self._preset_owner(user_id)
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
+            query = _preset_sql(
                 """
                 INSERT INTO pipeline_presets (name, config, user_id)
                 VALUES (?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET
+                ON CONFLICT (({preset_owner}), name) DO UPDATE SET
                     config = excluded.config,
-                    updated_at = CURRENT_TIMESTAMP,
-                    user_id = COALESCE(excluded.user_id, pipeline_presets.user_id)
+                    updated_at = CURRENT_TIMESTAMP
                 """,
-                (name, json.dumps(config), user_id),
+                self.backend_type,
             )
+            conn.execute(query, (name, json.dumps(config), owner or None))
             conn.commit()
             return True
 
     def get_pipeline_preset(self, name: str, *, user_id: Optional[str] = None) -> Optional[dict[str, Any]]:
+        """Return only a preset from the requested namespace."""
+        owner = self._preset_owner(user_id)
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            query = "SELECT * FROM pipeline_presets WHERE name = ?"
-            params: list[Any] = [name]
-            query, params = self._append_user_filter(query, params, "user_id", user_id)
-            cursor.execute(query, params)
-            row = cursor.fetchone()
+            query = _preset_sql(
+                "SELECT * FROM pipeline_presets WHERE ({preset_owner}) = ? AND name = ?", self.backend_type
+            )
+            row = conn.execute(query, (owner, name)).fetchone()
             if not row:
                 return None
-            return {
-                "name": row["name"],
-                "config": self._json_maybe(row["config"], default={}),
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-                "user_id": row["user_id"],
-            }
+            return {**dict(row), "config": self._json_maybe(row["config"], default={})}
 
-    def list_pipeline_presets(self, limit: int = 50, offset: int = 0, *, user_id: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
+    def list_pipeline_presets(
+        self, limit: int = 50, offset: int = 0, *, user_id: Optional[str] = None
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Count and page one namespace with a deterministic order on timestamp ties."""
+        owner = self._preset_owner(user_id)
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            count_query = "SELECT COUNT(*) AS total FROM pipeline_presets WHERE 1=1"
-            count_params: list[Any] = []
-            count_query, count_params = self._append_user_filter(count_query, count_params, "user_id", user_id)
-            cursor.execute(count_query, count_params)
-            total = cursor.fetchone()["total"]
-            list_query = (
-                "SELECT * FROM pipeline_presets WHERE 1=1"
+            count_query = _preset_sql(
+                "SELECT COUNT(*) AS total FROM pipeline_presets WHERE ({preset_owner}) = ?", self.backend_type
             )
-            list_params: list[Any] = []
-            list_query, list_params = self._append_user_filter(list_query, list_params, "user_id", user_id)
-            list_query += " ORDER BY updated_at DESC LIMIT ? OFFSET ?"
-            list_params.extend([limit, offset])
-            cursor.execute(list_query, list_params)
-            rows = cursor.fetchall()
-            items = [
-                {
-                    "name": r["name"],
-                    "config": self._json_maybe(r["config"], default={}),
-                    "created_at": r["created_at"],
-                    "updated_at": r["updated_at"],
-                    "user_id": r["user_id"],
-                }
-                for r in rows
-            ]
+            total = conn.execute(count_query, (owner,)).fetchone()["total"]
+            list_query = _preset_sql(
+                "SELECT * FROM pipeline_presets WHERE ({preset_owner}) = ? "
+                "ORDER BY updated_at DESC, name LIMIT ? OFFSET ?",
+                self.backend_type,
+            )
+            rows = conn.execute(list_query, (owner, limit, offset)).fetchall()
+            items = [{**dict(row), "config": self._json_maybe(row["config"], default={})} for row in rows]
             return items, total
 
     def delete_pipeline_preset(self, name: str, *, user_id: Optional[str] = None) -> bool:
+        """Remove only the requested owner's preset."""
+        owner = self._preset_owner(user_id)
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            query = "DELETE FROM pipeline_presets WHERE name = ?"
-            params: list[Any] = [name]
-            query, params = self._append_user_filter(query, params, "user_id", user_id)
-            cursor.execute(query, params)
+            query = _preset_sql(
+                "DELETE FROM pipeline_presets WHERE ({preset_owner}) = ? AND name = ?", self.backend_type
+            )
+            cursor = conn.execute(query, (owner, name))
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     # ============= Ephemeral Collections Operations =============
 

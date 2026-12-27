@@ -4,6 +4,7 @@ Prompts DB close-worker startup extracted from the application lifespan.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 
@@ -25,6 +26,7 @@ def _start_prompts_pending_close_worker() -> None:
     )
     from tldw_Server_API.app.services.startup_rollback import on_startup_failure
 
-    start_prompts_pending_close_worker(
-        on_started=lambda task: on_startup_failure(stop_prompts_pending_close_worker, expected_task=task),
-    )
+    def register_rollback(task: asyncio.Task[Any]) -> None:
+        on_startup_failure(stop_prompts_pending_close_worker, expected_task=task)
+
+    start_prompts_pending_close_worker(on_started=register_rollback)

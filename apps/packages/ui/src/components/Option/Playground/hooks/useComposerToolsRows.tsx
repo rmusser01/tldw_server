@@ -11,7 +11,8 @@ import { ToolsStyleRow } from "../ToolsStyleRow"
 import { characterValueLine, interactiveRowState, sourcesValueLine, webSearchRowState } from "../tools-rows"
 
 export type ComposerToolsRowsInput = {
-  hasWebSearch: boolean
+  /** Whether the server offers web search; null until its capabilities are known. */
+  hasWebSearch: boolean | null
   webSearch: boolean
   onToggleWebSearch: () => void
   sources: { pinned: number; tabs: number; files: number; sourcesOnly: boolean }
@@ -36,7 +37,12 @@ export function useComposerToolsRows(input: ComposerToolsRowsInput): { thisChat:
   const { t } = useTranslation(["playground"])
   const sources = sourcesValueLine({ ...input.sources, savedRoleplay: input.savedRoleplay }, t)
   const webSearch = webSearchRowState(
-    { on: input.webSearch, sourcesOnly: input.sources.sourcesOnly, savedRoleplay: input.savedRoleplay },
+    {
+      on: input.webSearch,
+      sourcesOnly: input.sources.sourcesOnly,
+      savedRoleplay: input.savedRoleplay,
+      unavailable: input.hasWebSearch === false
+    },
     t
   )
   const interactive = interactiveRowState({ ...input.interactive, savedRoleplay: input.savedRoleplay }, t)
@@ -62,29 +68,31 @@ export function useComposerToolsRows(input: ComposerToolsRowsInput): { thisChat:
           </button>
         }
       />
-      {input.hasWebSearch ? (
-        <ToolsRow
-          id="webSearch"
-          icon={Globe}
-          name={webSearchName}
-          value={webSearch.value}
-          reason={webSearch.reason}
-          control={
-            <Switch
-              data-testid="web-search-toggle"
-              aria-label={webSearchName}
-              checked={input.webSearch}
-              disabled={!webSearch.canTurnOn}
-              onChange={() => input.onToggleWebSearch()}
-            />
-          }
-        />
-      ) : null}
+      <ToolsRow
+        id="webSearch"
+        icon={Globe}
+        name={webSearchName}
+        value={webSearch.value}
+        reason={webSearch.reason}
+        control={
+          <Switch
+            data-testid="web-search-toggle"
+            aria-label={webSearchName}
+            checked={input.webSearch}
+            disabled={!webSearch.canTurnOn}
+            onChange={() => input.onToggleWebSearch()}
+          />
+        }
+      />
       <ToolsRow
         id="instructions"
         icon={FileText}
         name={t("playground:composer.instructions", "Instructions")}
-        value={input.instructions.summary ? instructionsSourceLabel(input.instructions.summary, t, input.instructions.character) : ""}
+        value={
+          input.instructions.summary
+            ? instructionsSourceLabel(input.instructions.summary, t, input.instructions.character)
+            : t("playground:composer.tools.loading", "Loading…")
+        }
         control={
           <button
             type="button"

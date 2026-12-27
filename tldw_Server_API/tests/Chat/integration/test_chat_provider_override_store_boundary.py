@@ -117,7 +117,7 @@ def test_legacy_chat_key_resolver_cannot_bypass_unhealthy_override_store(
     monkeypatch.setattr(
         config_llm_providers,
         "get_api_keys",
-        lambda: {"openai": "configured-static-key"},
+        lambda **_: {"openai": "configured-static-key"},
     )
     overrides_module.set_llm_provider_overrides_cache_for_tests(
         {"openai": LLMProviderOverride(provider="openai", api_key="stale-key")},
@@ -361,7 +361,7 @@ def test_chat_static_fallback_freezes_one_config_generation_at_adapter_boundary(
     dynamic_key_reads = 0
     adapter_calls: list[dict[str, Any]] = []
 
-    def legacy_dynamic_keys() -> dict[str, str]:
+    def legacy_dynamic_keys(**_kwargs: Any) -> dict[str, str]:
         nonlocal dynamic_key_reads, legacy_lookup_finished
         dynamic_key_reads += 1
         legacy_lookup_finished = True
@@ -453,7 +453,9 @@ def test_late_chat_override_policy_change_blocks_provider_dispatch(
     validation_complete = threading.Event()
     release_validation = threading.Event()
     dispatch_calls: list[str] = []
-    original_validate = chat_endpoint.validate_provider_override
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import validate_provider_override
+
+    original_validate = validate_provider_override
 
     def gated_validate(provider: str, model: str | None, **kwargs: Any):
         decision = original_validate(provider, model, **kwargs)

@@ -374,7 +374,7 @@ async def _handle_persona_live_turn(
             session_id=session_id,
         )
         memory_context = [m.content for m in memories]
-    companion_context = {
+    companion_context: dict[str, Any] = {
         "knowledge_lines": [],
         "activity_lines": [],
         "card_count": 0,
@@ -658,7 +658,7 @@ def _start_persona_live_turn(st: PersonaLiveStream, *, msg: dict[str, Any], text
             # The retired owner needs a terminal signal even when a
             # different connection stopped the session. It grants no action.
             with contextlib.suppress(Exception, asyncio.CancelledError):
-                await st.stream.send_json({
+                await st.active_stream.send_json({
                     "event": "notice", "session_id": session_id,
                     "client_message_id": _bounded_client_message_id(msg.get("client_message_id")),
                     "reason_code": "TURN_CANCELLED", "level": "info",

@@ -3,13 +3,15 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import tldw_Server_API.app.core.Sandbox.runners.firecracker_runner as firecracker_module
 import tldw_Server_API.app.core.Sandbox.runners.lima_runner as lima_module
-from tldw_Server_API.app.core.Sandbox.models import RunSpec, RuntimeType
+from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunSpec, RunStatus, RuntimeType
 from tldw_Server_API.app.core.Sandbox.runners.firecracker_runner import FirecrackerRunner
 from tldw_Server_API.app.core.Sandbox.runners.lima_runner import LimaRunner
 
@@ -35,7 +37,6 @@ def _run_entry_script_with_local_workspace(workspace: Path) -> subprocess.Comple
     entry = workspace / "entry.sh"
     local_entry = workspace / "entry.local.sh"
     script = entry.read_text(encoding="utf-8").replace("/workspace", str(workspace))
-    script = script.replace("date +%s%3N 2>/dev/null || date +%s", "date +%s")
     local_entry.write_text(script, encoding="utf-8")
     local_entry.chmod(0o700)
     return subprocess.run(
@@ -44,16 +45,14 @@ def _run_entry_script_with_local_workspace(workspace: Path) -> subprocess.Comple
         text=True,
         capture_output=True,
         check=False,
+        timeout=10,
     )
 
 
 def _source_env_file(workspace: Path) -> str:
     probe = workspace / "source-env.sh"
     probe.write_text(
-        "#!/bin/sh\n"
-        "set -e\n"
-        ". ./.env\n"
-        "printf '%s' \"$SAFE_VALUE\" > sourced-value.txt\n",
+        "#!/bin/sh\nset -e\n. ./.env\nprintf '%s' \"$SAFE_VALUE\" > sourced-value.txt\n",
         encoding="utf-8",
     )
     result = subprocess.run(
@@ -69,27 +68,28 @@ def _source_env_file(workspace: Path) -> str:
 
 
 @_requires_posix_shell
-def test_lima_entry_script_writes_status_for_nonzero_user_command(tmp_path: Path) -> None:
-    LimaRunner._write_entry_script(str(tmp_path), ["false"])
+@pytest.mark.parametrize(
+    "write_entry", [LimaRunner._write_entry_script, firecracker_module._write_entry_script], ids=["lima", "firecracker"]
+)
+@pytest.mark.parametrize("code", [0, 7])
+def test_guest_entry_replaces_status_atomically(
+    tmp_path: Path, write_entry: Callable[[str, list[str]], None], code: int
+) -> None:
+    write_entry(str(tmp_path), ["/bin/sh", "-c", f"echo done; exit {code}"])
+    marker = tmp_path / ".sandbox_status.json"
+    marker.write_text("previous", encoding="utf-8")
+    # An observer holding the prior file must never see an in-place write.
+    with marker.open(encoding="utf-8") as previous:
+        result = _run_entry_script_with_local_workspace(tmp_path)
+        assert result.returncode == code, result.stderr
+        assert previous.read() == "previous"
 
-    result = _run_entry_script_with_local_workspace(tmp_path)
-
-    assert result.returncode == 1
-    status = json.loads((tmp_path / ".sandbox_status.json").read_text(encoding="utf-8"))
-    assert status["exit_code"] == 1
+    status = json.loads(marker.read_text(encoding="utf-8"))
+    assert status["exit_code"] == code
     assert status["reason"] == "exit"
-
-
-@_requires_posix_shell
-def test_firecracker_entry_script_writes_status_for_nonzero_user_command(tmp_path: Path) -> None:
-    firecracker_module._write_entry_script(str(tmp_path), ["false"])
-
-    result = _run_entry_script_with_local_workspace(tmp_path)
-
-    assert result.returncode == 1
-    status = json.loads((tmp_path / ".sandbox_status.json").read_text(encoding="utf-8"))
-    assert status["exit_code"] == 1
-    assert status["reason"] == "exit"
+    assert status["duration_ms"] >= 0
+    assert status["timestamp"].endswith("Z")
+    assert (tmp_path / "run.log").read_text(encoding="utf-8") == "done\n"
 
 
 @_requires_posix_shell
@@ -275,49 +275,92 @@ def test_firecracker_real_run_waits_for_spawned_processes_on_setup_failure(
         pytest.fail("Firecracker process should be waited after terminate")
 
 
-def test_firecracker_real_run_logs_status_parse_failures(
+def _run_firecracker_guest(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-) -> None:
+    spec: RunSpec,
+    launch: Callable[[Path], object],
+) -> RunStatus:
+    """Exercise real runner polling with a local guest in place of a VM."""
     kernel = tmp_path / "vmlinux"
     rootfs = tmp_path / "rootfs.ext4"
     kernel.write_bytes(b"kernel")
     rootfs.write_bytes(b"rootfs")
-    warnings: list[str] = []
-
-    class _Logger:
-        def warning(self, message: str, *args: object, **kwargs: object) -> None:
-            del args, kwargs
-            warnings.append(message)
 
     def _fake_popen(args: list[str], **kwargs: object) -> _FakeProcess:
-        proc = _FakeProcess()
         if "--api-sock" in args:
-            cwd = kwargs.get("cwd")
-            if not isinstance(cwd, str):
-                pytest.fail("Firecracker Popen should receive a string cwd")
-            (Path(cwd) / "fc.sock").touch()
-        if "--socket-path" in args:
-            source_arg = next((arg for arg in args if arg.startswith("source=")), None)
-            if source_arg is None:
-                pytest.fail("virtiofsd Popen should receive a source mount option")
-            workspace = Path(source_arg.removeprefix("source="))
-            (workspace / ".sandbox_status.json").write_text("{not-json", encoding="utf-8")
-        return proc
+            Path(args[args.index("--api-sock") + 1]).touch()
+        return _FakeProcess()
+
+    def _api_request(sock: str, method: str, path: str, payload: dict) -> None:
+        if path == "/actions":
+            launch(Path(sock).parent / "workspace")
 
     monkeypatch.setenv("SANDBOX_FC_KERNEL_PATH", str(kernel))
     monkeypatch.setenv("SANDBOX_FC_ROOTFS_PATH", str(rootfs))
+    monkeypatch.setenv("SANDBOX_FC_USE_VIRTIOFS", "1")
     monkeypatch.setenv("TLDW_SANDBOX_FIRECRACKER_VERSION", "test-version")
-    monkeypatch.setattr(firecracker_module.subprocess, "Popen", _fake_popen)
-    monkeypatch.setattr(firecracker_module, "_fc_api_request", lambda *args, **kwargs: None)
-    monkeypatch.setattr(firecracker_module, "logger", _Logger(), raising=False)
+    monkeypatch.setattr(
+        firecracker_module, "subprocess", SimpleNamespace(Popen=_fake_popen, DEVNULL=subprocess.DEVNULL)
+    )
+    monkeypatch.setattr(firecracker_module, "_fc_api_request", _api_request)
+    return FirecrackerRunner()._run_real("run-firecracker-status", spec)
 
-    FirecrackerRunner()._run_real("run-firecracker-status-parse", _spec(RuntimeType.firecracker))
 
-    if not warnings:
-        pytest.fail("Firecracker status parse failures should be logged")
-    if "status" not in warnings[0]:
-        pytest.fail(f"expected status parse context in warning, got: {warnings[0]}")
+@_requires_posix_shell
+@pytest.mark.parametrize(("code", "phase"), [(0, RunPhase.completed), (7, RunPhase.failed)])
+def test_firecracker_real_run_reports_guest_exit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, code: int, phase: RunPhase
+) -> None:
+    spec = _spec(RuntimeType.firecracker)
+    spec.command = ["/bin/sh", "-c", f"exit {code}"]
+    result = _run_firecracker_guest(monkeypatch, tmp_path, spec, _run_entry_script_with_local_workspace)
+
+    assert (result.phase, result.exit_code, result.message) == (phase, code, "exit")
+    assert result.resource_usage["wall_time_sec"] < spec.timeout_sec
+
+
+_VALID_EXIT = {"exit_code": 0, "reason": "exit", "duration_ms": 1, "timestamp": "2026-12-11T00:00:00Z"}
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        '{"exit_code": 0',
+        '{"exit_code": 0}',
+        pytest.param('{"exit_code":7,' + json.dumps(_VALID_EXIT)[1:], id="duplicate-exit-code"),
+        pytest.param(json.dumps(dict(_VALID_EXIT, junk="a" * 4096)), id="oversized-marker"),
+        json.dumps(dict(_VALID_EXIT, exit_code=False)),
+        json.dumps(dict(_VALID_EXIT, exit_code="0")),
+        json.dumps(dict(_VALID_EXIT, exit_code=0.5)),
+        json.dumps(dict(_VALID_EXIT, exit_code=256)),
+        json.dumps(dict(_VALID_EXIT, duration_ms=-1)),
+        json.dumps(dict(_VALID_EXIT, timestamp="invalid")),
+        json.dumps(dict(_VALID_EXIT, reason="")),
+    ],
+)
+def test_firecracker_real_run_logs_status_parse_failures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, marker: str
+) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(firecracker_module, "logger", SimpleNamespace(warning=warnings.append))
+
+    def _publish(workspace: Path) -> None:
+        (workspace / ".sandbox_status.json").write_text(marker, encoding="utf-8")
+
+    result = _run_firecracker_guest(monkeypatch, tmp_path, _spec(RuntimeType.firecracker), _publish)
+    assert (result.phase, result.exit_code, result.message) == (RunPhase.failed, None, "invalid_guest_status")
+    assert any("status" in warning for warning in warnings)
+
+
+def test_firecracker_unfinished_guest_ignores_preexisting_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    spec = _spec(RuntimeType.firecracker)
+    spec.files_inline = [(".sandbox_status.json", json.dumps(_VALID_EXIT).encode())]
+    spec.timeout_sec = 1
+    result = _run_firecracker_guest(monkeypatch, tmp_path, spec, lambda workspace: None)
+    assert (result.phase, result.exit_code, result.message) == (RunPhase.timed_out, None, "execution_timeout")
 
 
 class _FakeProcess:

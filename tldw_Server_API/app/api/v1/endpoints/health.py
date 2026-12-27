@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import JSONResponse
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.DB_Manager as _DB_Manager
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission
 from tldw_Server_API.app.api.v1.schemas.health_schemas import ReadinessResponse
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
@@ -16,7 +17,6 @@ from tldw_Server_API.app.core.Metrics.system_resources import sample_system_reso
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
 from tldw_Server_API.app.core.Workflows.engine import WorkflowScheduler
 from tldw_Server_API.app.services import readiness_service
-import tldw_Server_API.app.core.DB_Management.DB_Manager as _DB_Manager
 
 _HEALTH_NONCRITICAL_EXCEPTIONS = (
     AttributeError,

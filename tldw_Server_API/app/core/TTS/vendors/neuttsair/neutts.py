@@ -290,14 +290,14 @@ class NeuTTSAir:
         speech_ids = [int(num) for num in re.findall(r"<\|speech_(\d+)\|>", codes)]
         if len(speech_ids) > 0:
             if self._is_onnx_codec:
-                codes = np.array(speech_ids, dtype=np.int32)[np.newaxis, np.newaxis, :]
-                recon = self.codec.decode_code(codes)
+                onnx_codes = np.array(speech_ids, dtype=np.int32)[np.newaxis, np.newaxis, :]
+                recon = self.codec.decode_code(onnx_codes)
             else:
                 with torch.no_grad():
-                    codes = torch.tensor(speech_ids, dtype=torch.long)[None, None, :].to(
+                    tensor_codes = torch.tensor(speech_ids, dtype=torch.long)[None, None, :].to(
                         self.codec.device
                     )
-                    recon = self.codec.decode_code(codes).cpu().numpy()
+                    recon = self.codec.decode_code(tensor_codes).cpu().numpy()
             return recon[0, 0, :]
         else:
             raise ValueError("No valid speech tokens found in the output.")

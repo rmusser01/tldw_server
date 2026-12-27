@@ -140,6 +140,24 @@ DEFAULT_USER_ROLE=user
 EOF
 ```
 
+## MCP Hub startup checks
+
+AuthNZ prepares MCP Hub storage once per live pool. An owner connection can
+apply the Hub schema. A serving role only verifies that the required public
+tables resolve on its search path and are readable. Grant write permissions
+separately for the operations the role serves. A failed check leaves the Hub
+unready and logs a warning. After repair, the next Hub request retries. Restart
+the pool after out-of-band schema changes to refresh a successful check.
+
+For older installations, check for the legacy unique index
+`public.uq_mcp_credential_bindings_target_server`. It prevents a second slot
+on the same target and server. The runtime cannot drop that index. Have the
+schema owner migrate the bindings to the slot-aware schema and verify the unique
+index `uq_mcp_credential_bindings_target_server_slot` covers
+`(binding_target_type, binding_target_id, external_server_id, slot_name)`
+before retiring the legacy index in an owner migration. The profile revisions
+command below does not migrate binding indexes.
+
 ## Installing MCP Hub Profile Revisions
 
 After normal AuthNZ and MCP Hub initialization has created
