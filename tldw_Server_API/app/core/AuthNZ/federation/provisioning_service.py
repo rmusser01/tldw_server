@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -31,6 +31,23 @@ from tldw_Server_API.app.core.DB_Management import federated_grants as storage
 _FEDERATION_MEMBERSHIP_CONTEXT = TrustedMembershipWriteContext(
     trusted_reason=TrustedMembershipReason.BOOTSTRAP,
 )
+
+UNVERIFIED_EMAIL_REFUSAL = (
+    "The identity provider did not confirm this email address (email_verified), "
+    "so it cannot be used to link or create an account."
+)
+UNVERIFIED_EMAIL_WARNING = (
+    "The identity provider did not confirm this email address (email_verified); "
+    "set provisioning_policy.assume_email_verified only if it verifies every address"
+)
+
+
+def email_claim_trusted(provider: Mapping[str, Any], mapped_claims: Mapping[str, Any]) -> bool:
+    """True when the provider vouched for the mapped email, by claim or by policy."""
+    verified = mapped_claims.get("email_verified")
+    if verified is None:
+        return (provider.get("provisioning_policy") or {}).get("assume_email_verified") is True
+    return verified is True
 
 
 def _claims_hash(claims: dict[str, Any]) -> str:
@@ -137,7 +154,7 @@ class FederationProvisioningService:
                     return user
 
         policy = provider.get("provisioning_policy") or {}
-        if bool(policy.get("allow_email_account_linking")) and email:
+        if bool(policy.get("allow_email_account_linking")) and email and email_claim_trusted(provider, mapped_claims):
             return await users_repo.get_user_by_email(email)
 
         return None
@@ -189,6 +206,15 @@ class FederationProvisioningService:
                     "warnings": warnings,
                 }
             warnings.append("Federated identity link points to a missing local user")
+
+        if email and (allow_email_account_linking or jit_create) and not email_claim_trusted(provider, mapped_claims):
+            return {
+                "provisioning_action": "deny_unverified_email",
+                "matched_user_id": None,
+                "identity_link_found": False,
+                "email_match_found": False,
+                "warnings": [*warnings, UNVERIFIED_EMAIL_WARNING],
+            }
 
         email_user = await users_repo.get_user_by_email(email) if email else None
         email_match_found = email_user is not None
