@@ -378,8 +378,8 @@ class TestOrgInviteService:
         assert kwargs["user_id"] == 100
         assert kwargs["org_role"] == "member"
         assert kwargs["context"] == _REGISTRATION_MEMBERSHIP_CONTEXT
-        mock_invites_repo.record_redemption.assert_called_once()
-        mock_invites_repo.increment_uses_count.assert_called_once()
+        mock_invites_repo.record_redemption.assert_awaited_once()
+        assert mock_invites_repo.record_redemption.await_args.kwargs["conn"] is kwargs["conn"]
 
     @pytest.mark.asyncio
     async def test_redeem_invite_uses_registration_writer_on_caller_transaction(
@@ -497,7 +497,6 @@ class TestOrgInviteService:
             await service.redeem_invite(code="VALIDCODE", user_id=100)
 
         mock_invites_repo.record_redemption.assert_not_awaited()
-        mock_invites_repo.increment_uses_count.assert_not_awaited()
         mock_orgs_repo.provision_org_membership_on_connection.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -667,6 +666,9 @@ class TestOrgInviteService:
         assert logger_stub.errors == ["Failed to add user to organization"]
         mock_invites_repo.record_redemption.assert_not_called()
         mock_invites_repo.increment_uses_count.assert_awaited_once()
+        assert mock_invites_repo.increment_uses_count.await_args.kwargs["conn"] is (
+            mock_orgs_repo.provision_org_membership_on_connection.await_args.kwargs["conn"]
+        )
 
     @pytest.mark.asyncio
     async def test_redeem_invite_with_team(self, service, mock_invites_repo, mock_orgs_repo):

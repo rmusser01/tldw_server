@@ -144,7 +144,8 @@ async def test_usage_tracker_inserts_sqlite(monkeypatch, fresh_services):
 
 
 @pytest.mark.asyncio
-async def test_usage_tracker_persists_normalized_cache_fields(monkeypatch, fresh_services):
+@pytest.mark.parametrize("shape", ["native", "recorder", "adapter"])
+async def test_usage_tracker_persists_normalized_cache_fields(monkeypatch, fresh_services, shape):
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setenv("SINGLE_USER_API_KEY", "ut-key-" + uuid.uuid4().hex)
     monkeypatch.setenv(
@@ -177,6 +178,20 @@ async def test_usage_tracker_persists_normalized_cache_fields(monkeypatch, fresh
     await _ensure_llm_tables(pool)
     await _ensure_llm_cache_columns(pool)
 
+    from tldw_Server_API.app.core.LLM_Calls.providers.anthropic_adapter import AnthropicAdapter
+
+    usage = {
+        "input_tokens": 100,
+        "output_tokens": 25,
+        "cache_creation_input_tokens": 10,
+        "cache_read_input_tokens": 70,
+        "api_key": "sk-secret",
+    }
+    if shape == "adapter":
+        usage = AnthropicAdapter._normalize_to_openai_shape({"type": "message", "usage": usage})["usage"]
+    # ADR-075's recorder passes the total prompt alongside the original native metadata.
+    prompt = 180 if shape == "recorder" else usage["prompt_tokens"] if shape == "adapter" else usage["input_tokens"]
+
     await log_llm_usage(
         user_id=1,
         key_id=None,
@@ -186,17 +201,11 @@ async def test_usage_tracker_persists_normalized_cache_fields(monkeypatch, fresh
         model="claude-3-sonnet",
         status=200,
         latency_ms=123,
-        prompt_tokens=100,
+        prompt_tokens=prompt,
         completion_tokens=25,
-        total_tokens=125,
+        total_tokens=prompt + 25,
         request_id="req-cache-fields",
-        usage_metadata={
-            "input_tokens": 100,
-            "output_tokens": 25,
-            "cache_creation_input_tokens": 10,
-            "cache_read_input_tokens": 70,
-            "api_key": "sk-secret",
-        },
+        usage_metadata=usage,
         choice_count=2,
         estimate_source="provider_usage",
         prompt_fingerprint="prompt-v1:abc",
@@ -207,7 +216,8 @@ async def test_usage_tracker_persists_normalized_cache_fields(monkeypatch, fresh
     if pool.pool:
         row = await pool.fetchone(
             """
-            SELECT cached_input_tokens, cache_write_input_tokens, cache_read_input_tokens,
+            SELECT prompt_tokens, completion_tokens, total_tokens,
+                   cached_input_tokens, cache_write_input_tokens, cache_read_input_tokens,
                    billable_input_tokens, reasoning_tokens, choice_count, estimate_source,
                    prompt_fingerprint, prompt_fingerprint_version, world_book_fingerprint,
                    raw_usage_metadata_json, prompt_cost_usd, completion_cost_usd, total_cost_usd
@@ -218,7 +228,8 @@ async def test_usage_tracker_persists_normalized_cache_fields(monkeypatch, fresh
     else:
         row = await pool.fetchone(
             """
-            SELECT cached_input_tokens, cache_write_input_tokens, cache_read_input_tokens,
+            SELECT prompt_tokens, completion_tokens, total_tokens,
+                   cached_input_tokens, cache_write_input_tokens, cache_read_input_tokens,
                    billable_input_tokens, reasoning_tokens, choice_count, estimate_source,
                    prompt_fingerprint, prompt_fingerprint_version, world_book_fingerprint,
                    raw_usage_metadata_json, prompt_cost_usd, completion_cost_usd, total_cost_usd
@@ -231,7 +242,8 @@ async def test_usage_tracker_persists_normalized_cache_fields(monkeypatch, fresh
     assert int(row["cached_input_tokens"]) == 70
     assert int(row["cache_write_input_tokens"]) == 10
     assert int(row["cache_read_input_tokens"]) == 70
-    assert int(row["billable_input_tokens"]) == 20
+    assert (row["prompt_tokens"], row["completion_tokens"], row["total_tokens"]) == (180, 25, 205)
+    assert int(row["billable_input_tokens"]) == 100
     assert int(row["reasoning_tokens"]) == 0
     assert int(row["choice_count"]) == 2
     assert row["estimate_source"] == "provider_usage"
@@ -240,7 +252,7 @@ async def test_usage_tracker_persists_normalized_cache_fields(monkeypatch, fresh
     assert row["world_book_fingerprint"] == "world-v1:def"
     assert "sk-secret" not in row["raw_usage_metadata_json"]
     assert "cache_read_input_tokens" in row["raw_usage_metadata_json"]
-    assert float(row["prompt_cost_usd"]) == pytest.approx(((20 * 0.010) + (70 * 0.001) + (10 * 0.005)) / 1000.0)
+    assert float(row["prompt_cost_usd"]) == pytest.approx(((100 * 0.010) + (70 * 0.001) + (10 * 0.005)) / 1000.0)
     assert float(row["completion_cost_usd"]) == pytest.approx((25 * 0.030) / 1000.0)
     assert float(row["total_cost_usd"]) == pytest.approx(
         float(row["prompt_cost_usd"]) + float(row["completion_cost_usd"])

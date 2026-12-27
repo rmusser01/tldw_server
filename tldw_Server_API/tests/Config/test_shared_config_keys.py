@@ -91,6 +91,18 @@ def _parser(auth_mode: str | None, *, full: bool = False) -> configparser.Config
 _REAL_CONFIG = config.load_comprehensive_config
 
 
+@pytest.fixture(autouse=True)
+def isolate_dotenv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep absent test keys absent in both the config and AuthNZ readers."""
+    env_file = tmp_path / "empty.env"
+    env_file.touch()
+    monkeypatch.setenv("TLDW_ENV_FILE", str(env_file))
+    monkeypatch.setenv("TLDW_ENV_FILE_EXCLUSIVE", "1")
+    # AuthNZ captures its dotenv path when the settings class is defined.
+    monkeypatch.setattr(authnz_settings, "AUTHNZ_DEFAULT_ENV_FILE", env_file)
+    monkeypatch.setitem(authnz_settings.Settings.model_config, "env_file", str(env_file))
+
+
 @pytest.fixture
 def apply_case(monkeypatch, tmp_path):
     def apply(case: str) -> configparser.ConfigParser:

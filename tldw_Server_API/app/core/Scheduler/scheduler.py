@@ -4,6 +4,7 @@ Main Scheduler class that orchestrates all components.
 
 import asyncio
 import contextlib
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -598,11 +599,12 @@ class Scheduler:
 
         # Metadata is required
         metadata = self._validate_metadata(metadata)
+        owner = metadata["user_id"]
+        if auth_context is not None and not auth_context.is_admin and auth_context.user_id != owner:
+            raise PermissionError("Task owner must match the submitting user")
 
         sanitized_payload = payload
         if payload is not None:
-            import json
-
             if self._has_code_injection(payload):
                 logger.warning("Code injection patterns detected in payload")
                 raise ValueError("Payload contains potentially malicious content")
@@ -625,21 +627,20 @@ class Scheduler:
                 logger.warning(f"Suspicious content still present after sanitization for handler {handler}")
                 raise ValueError("Payload contains potentially malicious content")
 
+        # An empty string is not a key.
+        if idempotency_key == "":
+            idempotency_key = None
         if idempotency_key is not None:
             if len(idempotency_key) > 255:
                 raise ValueError(f"Idempotency key too long: {len(idempotency_key)} > 255")
 
-            owner = metadata["user_id"]
-            if auth_context and not auth_context.is_admin and auth_context.user_id != owner:
-                raise PermissionError("Not authorized to submit a keyed task for this owner")
+            # The backends enforce uniqueness per (key, owner).
             if pending_idempotency is not None and (idempotency_key, owner) in pending_idempotency:
                 return None, pending_idempotency[idempotency_key, owner]
 
             existing_task_id = await self.backend.get_task_by_idempotency_key(idempotency_key, owner)
             if existing_task_id:
-                logger.info(
-                    f"Idempotent task submission: key '{idempotency_key}' already exists, returning task {existing_task_id}"
-                )
+                logger.info(f"Idempotent task submission: returning existing task {existing_task_id}")
                 return None, existing_task_id
 
         if self.payload_service:
