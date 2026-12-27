@@ -58,6 +58,7 @@ services:
       - *tldw-env-file
     environment:
       AUTH_MODE: multi_user
+      USAGE_QUOTAS_ENABLED: ${USAGE_QUOTAS_ENABLED:-true}
       tldw_production: "true"
       TLDW_SETUP_ALLOW_REMOTE: "0"
       FORWARDED_ALLOW_IPS: ${TLDW_EDGE_SUBNET:?Set private TLDW_EDGE_SUBNET}
