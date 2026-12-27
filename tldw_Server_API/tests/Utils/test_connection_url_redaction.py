@@ -1,6 +1,7 @@
 """Database and Redis passwords stay out of the log. Every password here is made up."""
 
 import asyncio
+import logging
 import time
 import traceback
 from pathlib import Path
@@ -624,18 +625,23 @@ REFUSED = "postgresql://app:FAKEone@127.0.0.1:1/app?connect_timeout=2"
 
 
 @pytest.fixture
-def pool_log(caplog):
+def pool_log(caplog, monkeypatch):
     """psycopg_pool logs through the standard library, not Loguru."""
     pytest.importorskip("psycopg_pool")
     caplog.set_level("DEBUG", logger="psycopg.pool")
-    return caplog
+    lines = []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append(handler.format(record))
+    # Set directly: once a test has imported app.main, addHandler drops handlers and caplog stays empty.
+    monkeypatch.setattr(logging.getLogger("psycopg.pool"), "handlers", [handler])
+    return lines
 
 
 def wait_for_pool_warning(pool_log):
     deadline = time.monotonic() + 10
-    while "error connecting" not in pool_log.text and time.monotonic() < deadline:
+    while "error connecting" not in "".join(pool_log) and time.monotonic() < deadline:
         time.sleep(0.02)
-    return pool_log.text
+    return "".join(pool_log)
 
 
 @pytest.mark.parametrize("url", MISREAD_PG_URLS + ["postgresql+psycopg://app:FAKEone@db/app", "password=FAKEone FAKEtwo"])
@@ -701,7 +707,7 @@ def test_content_backend_does_not_log_password(url, pool_log):
         PostgreSQLBackend(config).connect()
     except Exception as error:  # noqa: BLE001 - any driver error may quote the password
         errors.append("".join(traceback.format_exception(error)))
-    assert_hidden(pool_log.text)
+    assert_hidden("".join(pool_log))
     assert_hidden("".join(errors), "malformed")
 
 
@@ -723,7 +729,7 @@ async def test_pgvector_does_not_log_password(url, pool_log, log, monkeypatch):
     if pools:
         wait_for_pool_warning(pool_log)
         pools[0].close()
-    assert_hidden(pool_log.text)
+    assert_hidden("".join(pool_log))
     assert_hidden("".join(log), "malformed")
 
 
