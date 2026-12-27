@@ -658,9 +658,30 @@ def _staged_media(backend) -> int:
         ).fetchone()["n"]
 
 
+async def _stage_and_exit(harness: _Harness) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Copy into staged rows, then stop as a worker that dies before it reports would."""
+    job = harness.jobs.acquire_next_job(
+        domain="sharing",
+        queue="workspace-clone",
+        worker_id="clone-hard-exit-worker",
+        lease_seconds=60,
+        job_type="workspace_clone",
+    )
+    return job, await handle_shared_workspace_clone_job(job, runtime=harness.runtime)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("clone_harness", ["sqlite"], indirect=True)
-@pytest.mark.parametrize("ambient_scope", [None, {"user_id": 999, "is_admin": True}])
+@pytest.mark.parametrize(
+    "ambient_scope",
+    [
+        None,
+        {"user_id": 999, "is_admin": True},
+        # Only this one fails when the source read alone loses its scope.
+        {"user_id": 999, "is_admin": False},
+    ],
+    ids=["no-scope", "other-admin", "other-user"],
+)
 @pytest.mark.parametrize("hard_exit", [False, True], ids=["finalized", "reconciled"])
 async def test_worker_copies_media_as_each_session_owner_under_row_security(
     restricted_media_clone: _Harness,
@@ -676,14 +697,7 @@ async def test_worker_copies_media_as_each_session_owner_under_row_security(
         if not hard_exit:
             assert await _run_worker_once(harness) is CloneFinalizationOutcome.PUBLISHED
             return
-        job = harness.jobs.acquire_next_job(
-            domain="sharing",
-            queue="workspace-clone",
-            worker_id="clone-hard-exit-worker",
-            lease_seconds=60,
-            job_type="workspace_clone",
-        )
-        result = await handle_shared_workspace_clone_job(job, runtime=harness.runtime)
+        job, result = await _stage_and_exit(harness)
         assert harness.jobs.complete_job(
             int(job["id"]),
             result=result,
@@ -740,3 +754,31 @@ async def test_permission_removed_after_media_is_staged_deletes_the_staged_copy(
     assert staged == [1]
     assert _staged_media(pg_restricted_backend) == 0
     assert target.get_workspace(admitted["workspace_id"]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clone_harness", ["sqlite"], indirect=True)
+async def test_reconciliation_deletes_media_left_staged_by_a_failed_worker(
+    restricted_media_clone: _Harness,
+    pg_restricted_backend,
+) -> None:
+    """An unscoped listing would look empty and record a cleanup that never happened."""
+    harness = restricted_media_clone
+    admitted = _post(harness).json()
+    job, _result = await _stage_and_exit(harness)
+    assert _staged_media(pg_restricted_backend) == 1
+    assert harness.jobs.fail_job(
+        int(job["id"]),
+        error="worker exited",
+        retryable=False,
+        worker_id="clone-hard-exit-worker",
+        lease_id=str(job["lease_id"]),
+    )
+
+    summary = await reconcile_shared_workspace_clone_jobs(
+        jobs=harness.jobs, runtime=harness.runtime, limit=10
+    )
+
+    assert summary["cleaned"] == 1
+    assert _staged_media(pg_restricted_backend) == 0
+    assert harness.target.workspace_store.get_workspace(admitted["workspace_id"]) is None

@@ -185,14 +185,28 @@ class _CloneReconciliationState:
     archived: _ArchiveReconciliationCursor | None = None
 
 
+# Direct calls that finish before they return, so a scope around the call covers them.
+_CLONE_MEDIA_CALLS = frozenset(
+    {
+        "confirm_operation_owned_clone_media",
+        "delete_operation_owned_clone_media",
+        "insert_operation_owned_clone_media",
+        "list_operation_owned_clone_media",
+        "read_media_clone_snapshots",
+        "read_operation_owned_clone_media_publication_state",
+        "read_operation_owned_clone_media_readiness",
+    }
+)
+
+
 class _OwnerScopedMedia:
     """Run each Media call as the user the session belongs to.
 
     PostgreSQL row security uses the content scope that is active when a call
     checks out its connection. A clone holds the source and target sessions at
     the same time, so the scope has to be set per call, not around both.
-    It ends when the call returns: do not use this for methods that return a
-    context manager or an iterator.
+    Anything else is refused: a method such as ``transaction()`` would do its
+    work after the scope has ended.
     """
 
     def __init__(self, session: Any, owner_user_id: int) -> None:
@@ -200,6 +214,8 @@ class _OwnerScopedMedia:
         self._owner_user_id = owner_user_id
 
     def __getattr__(self, name: str) -> Callable[..., Any]:
+        if name not in _CLONE_MEDIA_CALLS:
+            raise AttributeError(f"{name} is not a scoped clone Media call")
         method = getattr(self._session, name)
 
         def call(*args: Any, **kwargs: Any) -> Any:
