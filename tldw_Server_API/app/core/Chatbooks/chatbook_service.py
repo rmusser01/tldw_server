@@ -169,6 +169,10 @@ _CHATBOOK_SCOPE_COUNT_EXCEPTIONS: tuple[type[BaseException], ...] = (
     *_CHATBOOK_NONCRITICAL_EXCEPTIONS,
     CharactersRAGDBError,
 )
+_CHATBOOK_METADATA_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_CHATBOOK_NONCRITICAL_EXCEPTIONS,
+    CharactersRAGDBError,
+)
 
 _CHATBOOK_TEMPLATE_MODES = {"pass_through", "render_on_export", "render_on_import"}
 # Same-title local chats compared when looking for an earlier import of an archive chat.
@@ -1804,16 +1808,17 @@ class ChatbookService:
                     truncated = True
 
             metadata: dict[str, dict[str, Any]] = {}
-            message_ids = [row["id"] for row in batch if row.get("id")]
+            message_ids = [row["id"] for row in batch if isinstance(row.get("id"), str) and row.get("id")]
             metadata_loader = getattr(self.db, "get_message_metadata_map", None)
             if message_ids and callable(metadata_loader):
                 try:
                     metadata = metadata_loader(message_ids, required_ids=set()) or {}
-                except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError) as meta_err:
+                except _CHATBOOK_METADATA_EXCEPTIONS as meta_err:
                     logger.debug(f"Failed to batch-load message metadata for conversation {conversation_id}: {meta_err}")
                     metadata = {}
             for row in batch:
-                meta = metadata.get(row.get("id"))
+                msg_id = row.get("id")
+                meta = metadata.get(msg_id) if isinstance(msg_id, str) else None
                 if isinstance(meta, dict):
                     if meta.get("tool_calls"):
                         row["tool_calls"] = meta["tool_calls"]
