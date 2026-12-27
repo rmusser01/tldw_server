@@ -144,8 +144,8 @@ class PrototypePreviewBroker:
             raise PrototypeTerminalRuntimeError("prototype session not found in workspace")
         if session.get("is_revoked"):
             raise PrototypeTerminalRuntimeError("revoked session cannot receive preview grants")
-        expires_at = _normalize_iso8601(session.get("expires_at"))
-        if expires_at and expires_at <= _utc_now():
+        session_expires_at = _normalize_iso8601(session.get("expires_at"))
+        if session_expires_at and session_expires_at <= _utc_now():
             raise PrototypeTerminalRuntimeError("expired session cannot receive preview grants")
         await self._assert_session_actor_active(session)
         actor_key = actor_key_for_session(
@@ -289,7 +289,7 @@ class PrototypePreviewBroker:
         )
         actor_key = f"workspace:{workspace_id}"
         row = await writer.get_active_preview_handle_for_scope(scope_id)
-        if not self._active_record_matches_request(
+        if not row or not self._active_record_matches_request(
             row,
             actor_key=actor_key,
             target_ref=target,
@@ -314,11 +314,8 @@ class PrototypePreviewBroker:
         return record, self._grant_for_record(record)
 
     def cache_committed_preview(self, record: PrototypePreviewHandleRecord) -> None:
-        """Publish only committed handles. Durable reads remain authoritative across workers."""
-        with self._lock:
-            if self._active_scope_handles.get(record.scope_id) != record.handle_id:
-                self._revoke_scope_locked(scope_id=record.scope_id, revoked_at=_utc_now().isoformat())
-            self._sync_record_cache(record)
+        """Retained post-commit hook; durable repository reads are authoritative across workers."""
+        _ = record
 
     def _grant_for_record(self, record: PrototypePreviewHandleRecord) -> dict[str, Any]:
         """Sign an active preview record for the caller."""

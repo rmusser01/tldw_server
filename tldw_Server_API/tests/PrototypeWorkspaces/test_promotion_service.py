@@ -487,7 +487,6 @@ async def test_failed_promotion_keeps_previous_preview_and_pending_request(
     assert (await repo.get_promotion_request(request["id"]))["status"] == "pending"
     assert len(handles) == 1
     assert not (await broker.get_preview_record_async(handles[0]) or {}).get("is_active")
-    assert not (broker.get_preview_record(handles[0]) or {}).get("is_active")
     active = await broker.resolve_preview_target(
         preview_handle=previous["preview_handle"],
         token=previous["token"],
