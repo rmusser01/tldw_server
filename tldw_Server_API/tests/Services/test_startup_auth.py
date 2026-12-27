@@ -628,6 +628,7 @@ async def test_pg_authnz_core_readiness_failure_blocks_startup(
         ("ensure_resource_daily_ledger_pg", "AUTHNZ_PG_DAILY_LEDGER_NOT_READY"),
         ("ensure_org_stt_settings_pg", "AUTHNZ_PG_STT_SCHEMA_NOT_READY"),
         ("ensure_admin_monitoring_tables_pg", "AUTHNZ_PG_MONITORING_SCHEMA_NOT_READY"),
+        ("ensure_tool_catalogs_tables_pg", "AUTHNZ_PG_TOOL_CATALOGS_NOT_READY"),
     ],
 )
 @pytest.mark.unit

@@ -5,6 +5,8 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.tool_catalog_schema import CATALOG_KEY
+
 _TOOL_CATALOG_LOOKUP_EXCEPTIONS = (
     AttributeError,
     ConnectionError,
@@ -50,6 +52,36 @@ def _row_value(row: Any, key: str, index: int) -> Any:
         return row[index]
     except (IndexError, KeyError, TypeError):
         return None
+
+
+async def insert_tool_catalog(
+    db: Any,
+    *,
+    name: str,
+    description: str | None,
+    org_id: int | None,
+    team_id: int | None,
+    is_active: bool,
+    postgres: bool,
+) -> dict[str, Any] | None:
+    """Return the inserted catalog, or None only on an exact-scope name collision."""
+    sql = (
+        "INSERT INTO tool_catalogs (name, description, org_id, team_id, is_active) "  # nosec B608 - fixed index expression, bound values
+        "VALUES ($1, $2, $3, $4, $5) ON CONFLICT "
+        + CATALOG_KEY
+        + " DO NOTHING RETURNING id, name, description, org_id, team_id, is_active, created_at, updated_at"
+    )
+    args = (name, description, org_id, team_id, is_active)
+    if postgres:
+        row = await db.fetchrow(sql, *args)
+        return dict(row) if row else None
+    cursor = await db.execute(sql.replace("$", "?"), args)
+    row = await cursor.fetchone()
+    if not row:
+        return None
+    result = dict(zip((field[0] for field in cursor.description), row, strict=True))
+    result["is_active"] = bool(result["is_active"])
+    return result
 
 
 async def _resolve_tool_catalog_name(

@@ -239,46 +239,26 @@ async def list_visible_tool_catalogs(
         raise
 
 
-async def create_tool_catalog(db, *, name: str, description: str | None, org_id: int | None, team_id: int | None, is_active: bool) -> dict[str, Any]:
-    pg = _is_postgres_connection(db)
+async def create_tool_catalog(
+    db: Any, *, name: str, description: str | None, org_id: int | None, team_id: int | None, is_active: bool
+) -> dict[str, Any]:
+    """Create a catalog using the database's exact scope as the conflict authority."""
     try:
-        if pg:
-            # Pre-check case-insensitive existence within scope
-            exists = await db.fetchrow(
-                "SELECT 1 FROM tool_catalogs WHERE LOWER(name) = LOWER($1) AND ((org_id IS NOT DISTINCT FROM $2) AND (team_id IS NOT DISTINCT FROM $3))",
-                name, org_id, team_id,
-            )
-            if exists:
-                raise ToolCatalogConflictError("Catalog already exists")
-            await db.execute(
-                "INSERT INTO tool_catalogs (name, description, org_id, team_id, is_active) VALUES ($1, $2, $3, $4, $5)",
-                name, description, org_id, team_id, is_active,
-            )
-            row = await db.fetchrow(
-                "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) as is_active, created_at, updated_at FROM tool_catalogs WHERE name = $1 AND ((org_id IS NOT DISTINCT FROM $2) AND (team_id IS NOT DISTINCT FROM $3))",
-                name, org_id, team_id,
-            )
-            return dict(row)
-        # SQLite path
-        cur = await db.execute(
-            "SELECT id FROM tool_catalogs WHERE LOWER(name) = LOWER(?) AND ( (org_id IS ? OR org_id = ?) AND (team_id IS ? OR team_id = ?) )",
-            (name, None, org_id, None, team_id),
+        row = await tool_catalog_db.insert_tool_catalog(
+            db,
+            name=name,
+            description=description,
+            org_id=org_id,
+            team_id=team_id,
+            is_active=is_active,
+            postgres=_is_postgres_connection(db),
         )
-        if await cur.fetchone():
-            raise ToolCatalogConflictError("Catalog already exists")
-        await db.execute(
-            "INSERT INTO tool_catalogs (name, description, org_id, team_id, is_active) VALUES (?, ?, ?, ?, ?)",
-            (name, description, org_id, team_id, 1 if is_active else 0),
-        )
-        cur2 = await db.execute(
-            "SELECT id, name, description, org_id, team_id, is_active, created_at, updated_at FROM tool_catalogs WHERE name = ? AND ( (org_id IS ? OR org_id = ?) AND (team_id IS ? OR team_id = ?) )",
-            (name, None, org_id, None, team_id),
-        )
-        r = await cur2.fetchone()
-        return {"id": r[0], "name": r[1], "description": r[2], "org_id": r[3], "team_id": r[4], "is_active": bool(r[5]), "created_at": r[6], "updated_at": r[7]}
     except Exception:
         logger.error("Failed to create tool catalog")
         raise
+    if row is None:
+        raise ToolCatalogConflictError("Catalog already exists")
+    return row
 
 
 async def get_tool_catalog(db, catalog_id: int) -> dict[str, Any] | None:
