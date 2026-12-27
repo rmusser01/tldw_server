@@ -13,27 +13,28 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from tldw_Server_API.app.api.v1.API_Deps.acp_run_controls import validate_run_controls
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 
 
 router = APIRouter(prefix="/acp/triggers", tags=["acp-triggers"])
 
+_INVALID_RUN_CONTROLS = (
+    "unsupported_model",
+    "unsupported_token_budget",
+    "sandbox_unavailable",
+    "invalid_sandbox_enabled",
+    "invalid_acp_config",
+)
 _WEBHOOK_ERROR_STATUS = {
     "trigger_not_found": 404,
     "verification_failed": 403,
     "signature_invalid": 403,
     "rate_limit_exceeded": 429,
+    **dict.fromkeys(_INVALID_RUN_CONTROLS, 422),
 }
 
-_WEBHOOK_CLIENT_ERROR_CODES = frozenset(
-    {
-        "trigger_not_found",
-        "trigger_disabled",
-        "verification_failed",
-        "signature_invalid",
-        "rate_limit_exceeded",
-    }
-)
+_WEBHOOK_CLIENT_ERROR_CODES = frozenset(_WEBHOOK_ERROR_STATUS) | {"trigger_disabled"}
 
 
 # ---------------------------------------------------------------------------
@@ -50,7 +51,10 @@ class TriggerCreateRequest(BaseModel):
     secret: str = Field(..., description="HMAC shared secret (will be encrypted at rest)")
     agent_config: dict[str, Any] = Field(
         default_factory=dict,
-        description="Agent configuration (cwd, agent_type, model, etc.)",
+        description=(
+            "Agent configuration including cwd, agent_type and sandbox_enabled. "
+            "Model and token budget overrides are unsupported."
+        ),
     )
     prompt_template: str = Field(
         "",
@@ -199,6 +203,7 @@ async def create_trigger(
             detail=f"Invalid source_type '{body.source_type}'; must be github, slack, or generic",
         )
 
+    validate_run_controls(body.agent_config)
     mgr = _get_trigger_manager()
     trigger_id = mgr.create_trigger(
         name=body.name,
@@ -263,6 +268,14 @@ async def update_trigger(
             status_code=422,
             detail=f"Invalid source_type '{body.source_type}'",
         )
+
+    effective_enabled = bool(existing.get("enabled", True)) if body.enabled is None else bool(body.enabled)
+    if body.agent_config is not None:
+        validate_run_controls(body.agent_config)
+    elif effective_enabled:
+        if existing.get("_invalid_agent_config"):
+            raise HTTPException(status_code=422, detail="invalid_acp_config")
+        validate_run_controls(existing.get("agent_config", {}))
 
     update_kwargs: dict[str, Any] = {}
     if body.name is not None:
