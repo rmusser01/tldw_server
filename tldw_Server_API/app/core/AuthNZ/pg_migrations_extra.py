@@ -30,6 +30,7 @@ from tldw_Server_API.app.core.DB_Management.media_original_usage import ensure_m
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
 )
+from tldw_Server_API.app.core.DB_Management.provider_credential_scope import ensure_provider_policy
 from tldw_Server_API.app.core.exceptions import (
     PGUsageSchemaError,
     SchemaReadinessError,
@@ -1046,6 +1047,21 @@ _CREATE_PRIVILEGE_SNAPSHOTS = [
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_priv_snapshots_team ON privilege_snapshots(team_id)",
+        (),
+    ),
+    ("ALTER TABLE privilege_snapshots ADD COLUMN IF NOT EXISTS scope_index TEXT", ()),
+    ("ALTER TABLE privilege_snapshots ADD COLUMN IF NOT EXISTS target_scope TEXT", ()),
+    ("ALTER TABLE privilege_snapshots ADD COLUMN IF NOT EXISTS downsampled INTEGER DEFAULT 0", ()),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS privilege_snapshot_details (
+            snapshot_id TEXT NOT NULL,
+            row_index INTEGER NOT NULL,
+            row_json TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (snapshot_id, row_index)
+        )
+        """,
         (),
     ),
 ]
@@ -2731,6 +2747,7 @@ async def ensure_byok_validation_runs_table_pg(pool: DatabasePool | None = None)
                 await db_pool.execute(sql, *params)
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure BYOK validation run DDL failed: {exc}")
+        await ensure_provider_policy(db_pool, "byok_validation_runs")
         logger.info("Ensured PostgreSQL BYOK validation runs table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -4285,6 +4302,19 @@ async def ensure_api_keys_tables_pg(pool: DatabasePool | None = None) -> bool:
         return False
 
 
+async def ensure_provider_credentials_pg(pool: DatabasePool) -> None:
+    """Require all credential stores and their policies during owner bootstrap."""
+    for ensure in (
+        ensure_user_provider_secrets_pg,
+        ensure_org_provider_secrets_pg,
+        ensure_byok_oauth_state_pg,
+        ensure_llm_provider_overrides_pg,
+        ensure_byok_validation_runs_table_pg,
+    ):
+        if not await ensure(pool):
+            raise RuntimeError("PostgreSQL provider credential migration failed")
+
+
 async def ensure_user_provider_secrets_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure user_provider_secrets table exists for PostgreSQL backends."""
     try:
@@ -4304,6 +4334,7 @@ async def ensure_user_provider_secrets_pg(pool: DatabasePool | None = None) -> b
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure user_provider_secrets DDL failed: {exc}")
 
+        await ensure_provider_policy(db_pool, "user_provider_secrets")
         logger.info("Ensured PostgreSQL user_provider_secrets table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -4330,6 +4361,7 @@ async def ensure_org_provider_secrets_pg(pool: DatabasePool | None = None) -> bo
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure org_provider_secrets DDL failed: {exc}")
 
+        await ensure_provider_policy(db_pool, "org_provider_secrets")
         logger.info("Ensured PostgreSQL org_provider_secrets table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -4452,6 +4484,7 @@ async def ensure_byok_oauth_state_pg(pool: DatabasePool | None = None) -> bool:
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure byok_oauth_state DDL failed: {exc}")
 
+        await ensure_provider_policy(db_pool, "byok_oauth_state")
         logger.info("Ensured PostgreSQL byok_oauth_state table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -4472,6 +4505,7 @@ async def ensure_llm_provider_overrides_pg(pool: DatabasePool | None = None) -> 
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure llm_provider_overrides DDL failed: {exc}")
 
+        await ensure_provider_policy(db_pool, "llm_provider_overrides")
         logger.info("Ensured PostgreSQL llm_provider_overrides table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:

@@ -1046,6 +1046,8 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
     Manages projects, signatures, test cases, evaluations, and optimizations.
     """
 
+    # _row_to_dict parses declared timestamps. Keep explicit column hints only.
+    _SQLITE_DETECT_TYPES = sqlite3.PARSE_COLNAMES
     _PROMPT_STUDIO_SCHEMA_VERSION = 1
     _MIGRATION_FILES_SQL = (
         "001_prompt_studio_schema.sql",
@@ -1317,7 +1319,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
                         raise
 
         # Parse datetime fields
-        for field in _BackendPromptStudioDatabase._DATETIME_FIELDS:
+        for field in _BackendPromptStudioDatabase._DATETIME_FIELDS | {"leased_until"}:
             if field in result and result[field]:
                 try:
                     if isinstance(result[field], str):
