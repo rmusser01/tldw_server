@@ -357,10 +357,11 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
         except asyncio.CancelledError:
             logger.info("Core Jobs worker cancellation received; exiting worker loop")
             raise
-        except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
+        except Exception as exc:  # noqa: BLE001 - nothing restarts this worker, so a database outage must not end it
             if claiming and stop_event is not None and stop_event.is_set():
                 raise
-            logger.exception("Core Jobs worker loop error")
+            # Type only: the standalone log prints variable values, and a traceback here holds the database password.
+            logger.error("Core Jobs worker loop error ({})", type(exc).__name__)
             try:
                 get_metrics_registry().increment(
                     "app_exception_events_total",

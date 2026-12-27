@@ -512,6 +512,50 @@ def _normalize_url(url: str) -> str:
         return url
 
 
+def _evaluate_ingested_item_alerts(
+    db: WatchlistsDatabase,
+    *,
+    item: Any,
+    source: Any,
+    job_watchlist_id: int | None,
+    use_source_memberships: bool,
+    alert_caches: tuple[Any, Any],
+) -> None:
+    """Evaluate cached content alert rules for a newly ingested Watchlist item."""
+    rules_for_watchlist, memberships_for_source = alert_caches
+    try:
+        if use_source_memberships:
+            # Source refreshes use their memberships, not the system job's imported scope.
+            target_watchlist_ids = memberships_for_source(int(source.id))
+        else:
+            target_watchlist_id = job_watchlist_id
+            if target_watchlist_id is None:
+                source_watchlist_ids = memberships_for_source(int(source.id))
+                target_watchlist_id = source_watchlist_ids[0] if source_watchlist_ids else None
+            target_watchlist_ids = [target_watchlist_id] if target_watchlist_id is not None else []
+        for target_watchlist_id in target_watchlist_ids:
+            # One watchlist's failed rule snapshot must not skip the item's other watchlists.
+            try:
+                evaluate_content_alert_rules_for_item(
+                    db,
+                    watchlist_id=int(target_watchlist_id),
+                    item=item,
+                    source=source,
+                    rules=rules_for_watchlist(int(target_watchlist_id)),
+                )
+            except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as alert_err:
+                logger.debug(
+                    "watchlist content alert evaluation failed "
+                    f"(watchlist_id={target_watchlist_id}, item_id={getattr(item, 'id', '?')}): "
+                    f"{type(alert_err).__name__}"
+                )
+    except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as alert_err:
+        logger.debug(
+            "watchlist content alert evaluation failed "
+            f"(source_id={getattr(source, 'id', '?')}, item_id={getattr(item, 'id', '?')}): {type(alert_err).__name__}"
+        )
+
+
 def _resolve_collections_origin(
     source_settings: dict[str, Any] | None,
     job_output_prefs: dict[str, Any] | None,
@@ -900,37 +944,14 @@ async def run_watchlist_job(
                                 )
                             )
                         if status == "ingested":
-                            try:
-                                if override_ids:
-                                    # Source refreshes use their memberships, not the system job's imported scope.
-                                    target_watchlist_ids = memberships_for_source(int(_src.id))
-                                else:
-                                    target_watchlist_id = getattr(job, "watchlist_id", None)
-                                    if target_watchlist_id is None:
-                                        source_watchlist_ids = memberships_for_source(int(_src.id))
-                                        target_watchlist_id = source_watchlist_ids[0] if source_watchlist_ids else None
-                                    target_watchlist_ids = [target_watchlist_id] if target_watchlist_id is not None else []
-                                for target_watchlist_id in target_watchlist_ids:
-                                    # One watchlist's failed rule snapshot must not skip the item's other watchlists.
-                                    try:
-                                        evaluate_content_alert_rules_for_item(
-                                            db,
-                                            watchlist_id=int(target_watchlist_id),
-                                            item=item,
-                                            source=_src,
-                                            rules=rules_for_watchlist(int(target_watchlist_id)),
-                                        )
-                                    except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as alert_err:
-                                        logger.debug(
-                                            "watchlist content alert evaluation failed "
-                                            f"(watchlist_id={target_watchlist_id}, item_id={getattr(item, 'id', '?')}): "
-                                            f"{type(alert_err).__name__}"
-                                        )
-                            except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as alert_err:
-                                logger.debug(
-                                    "watchlist content alert evaluation failed "
-                                    f"(source_id={getattr(_src, 'id', '?')}, item_id={getattr(item, 'id', '?')}): {type(alert_err).__name__}"
-                                )
+                            _evaluate_ingested_item_alerts(
+                                db,
+                                item=item,
+                                source=_src,
+                                job_watchlist_id=getattr(job, "watchlist_id", None),
+                                use_source_memberships=bool(override_ids),
+                                alert_caches=(rules_for_watchlist, memberships_for_source),
+                            )
                     except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as rec_err:
                         logger.debug(f"record_scraped_item failed (source_id={getattr(_src, 'id', '?')}): {rec_err}")
 

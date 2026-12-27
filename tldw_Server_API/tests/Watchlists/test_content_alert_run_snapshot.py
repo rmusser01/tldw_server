@@ -155,7 +155,10 @@ def pipeline_db(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "fetch_rss_feed", feed)
     monkeypatch.setattr(pipeline, "enqueue_embeddings_job_for_item", AsyncMock())
     monkeypatch.setattr(WatchlistsDatabase, "for_user", staticmethod(lambda _user: db))
-    return db
+    try:
+        yield db
+    finally:
+        db.backend.get_pool().close_all()
 
 
 @pytest.mark.asyncio
@@ -202,7 +205,7 @@ async def test_refresh_reuses_rules_and_source_until_next_run(monkeypatch, pipel
     second = await pipeline.run_watchlist_job(9073, job.id, source_ids_override=[source.id])
     assert second["items_ingested"] == 10
     assert notifications == [rule.id] + created * 10
-    assert reads == {"rules": 1, "source": reads["source"], "memberships": 1}
+    assert (reads["rules"], reads["memberships"]) == (1, 1)
     assert reads["source"] <= 2
 
 

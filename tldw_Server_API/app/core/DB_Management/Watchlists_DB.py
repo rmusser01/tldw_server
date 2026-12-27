@@ -3551,6 +3551,8 @@ class WatchlistsDatabase:
     # Groups
     # ------------------------
     def create_group(self, name: str, description: str | None, parent_group_id: int | None) -> GroupRow:
+        if parent_group_id is not None:
+            self.get_group(parent_group_id)
         # Idempotent by (user_id, name)
         try:
             res = self._execute_insert(
@@ -3602,6 +3604,8 @@ class WatchlistsDatabase:
                 fields.append(f"{key} = ?")
                 params.append(patch[key])
         if "parent_group_id" in patch:
+            if patch["parent_group_id"] is not None:
+                self.get_group(patch["parent_group_id"])
             fields.append("parent_group_id = ?")
             params.append(patch["parent_group_id"])
         if fields:
@@ -6684,11 +6688,19 @@ class WatchlistsDatabase:
             FROM watchlist_content_alert_rules r
             JOIN watchlists w ON w.id = r.watchlist_id AND w.user_id = r.user_id
             JOIN scrape_jobs j ON j.user_id = r.user_id AND j.id = ?
-            JOIN scraped_items i ON i.job_id = j.id AND i.id = ?
+            JOIN scrape_runs sr ON sr.id = ? AND sr.job_id = j.id
+            JOIN scraped_items i ON i.job_id = j.id AND i.run_id = sr.id AND i.id = ?
             JOIN sources s ON s.id = i.source_id AND s.user_id = r.user_id
             WHERE r.user_id = ? AND r.watchlist_id = ? AND r.id = ?
               AND r.enabled = ? AND w.deleted_at IS NULL
-              AND i.source_id = ? AND i.run_id = ?
+              AND i.source_id = ?
+              AND (
+                  j.watchlist_id = w.id
+                  OR EXISTS (
+                      SELECT 1 FROM watchlist_sources ws
+                      WHERE ws.watchlist_id = w.id AND ws.source_id = s.id
+                  )
+              )
             ON CONFLICT (dedupe_key) DO NOTHING
             RETURNING id, user_id, watchlist_id, rule_id, item_id, run_id, job_id, source_id,
                       severity, status, title, snippet, matched_text, evidence_json,
@@ -6701,13 +6713,13 @@ class WatchlistsDatabase:
                 dedupe_key,
                 _utcnow_iso(),
                 item.job_id,
+                item.run_id,
                 item.id,
                 self.user_id,
                 rule.watchlist_id,
                 rule.id,
                 1,
                 item.source_id,
-                item.run_id,
             ),
         ).first
         return WatchlistContentAlertRow(**row) if row else None
@@ -6737,7 +6749,13 @@ class WatchlistsDatabase:
             return existing
         self.get_watchlist(int(watchlist_id))
         self.get_content_alert_rule(int(rule_id), watchlist_id=int(watchlist_id))
-        self.get_item(int(item_id))
+        item = self.get_item(int(item_id))
+        if (item.run_id, item.job_id, item.source_id) != (int(run_id), int(job_id), int(source_id)):
+            raise KeyError("item_not_found")
+        # get_item scopes the job. Check the other two parents independently.
+        self.get_source(item.source_id)
+        if self.get_run(item.run_id).job_id != item.job_id:
+            raise KeyError("run_not_found")
         clean_severity = self._validate_content_alert_severity(severity)
         clean_status = self._validate_content_alert_status(status)
         evidence_json = self._json_dict_or_none(evidence or {}, field_name="evidence")

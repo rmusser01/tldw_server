@@ -9,7 +9,7 @@ import contextlib
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Optional
 
@@ -45,7 +45,7 @@ class MetricData:
     type: MetricType
     value: float
     labels: dict[str, str] = field(default_factory=dict)
-    timestamp: datetime = field(default_factory=datetime.utcnow)
+    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     description: str = ""
 
 
@@ -691,7 +691,7 @@ class MetricsCollector:
         Returns:
             Aggregated metrics dictionary
         """
-        cutoff_time = datetime.utcnow() - timedelta(seconds=period_seconds)
+        cutoff_time = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=period_seconds)
         aggregated = {}
 
         for metric_name, metric_deque in self._metrics.items():
@@ -834,7 +834,7 @@ class MetricsCollector:
 
     def _clean_old_metrics(self, max_age_hours: int = 24):
         """Clean metrics older than max_age"""
-        cutoff_time = datetime.utcnow() - timedelta(hours=max_age_hours)
+        cutoff_time = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=max_age_hours)
 
         for metric_deque in self._metrics.values():
             # deque automatically maintains max size, but we can clean by time

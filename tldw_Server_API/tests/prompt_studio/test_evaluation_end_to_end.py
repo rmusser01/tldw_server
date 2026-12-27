@@ -11,7 +11,7 @@ from typing import Dict, List, Any, Optional
 
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager import EvaluationManager
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner as StudioTestRunner
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_metrics import EvaluationMetrics
 from loguru import logger
 
@@ -508,7 +508,7 @@ class TestPromptStudioEvaluationEndToEnd:
             'tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner.TestRunner._call_adapter',
             mock_chat_api_call,
         ):
-            test_runner = TestRunner(test_db)
+            test_runner = StudioTestRunner(test_db)
 
             # Run single test case
             result = await test_runner.run_test_case(
