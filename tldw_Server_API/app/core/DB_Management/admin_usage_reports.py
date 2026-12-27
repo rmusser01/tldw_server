@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import as_dict, fetch_all
+from tldw_Server_API.app.core.DB_Management.transaction_queries import as_dict, fetch_all
 
 
 async def tokens_today(db: Any, *, postgres: bool) -> dict[str, Any]:
