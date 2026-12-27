@@ -1279,6 +1279,7 @@ shards:
       - tldw_Server_API/tests/Watchlists/test_run_*.py
       - tldw_Server_API/tests/Watchlists/test_runs_*.py
       - tldw_Server_API/tests/Watchlists/test_preference_defaults.py
+      - tldw_Server_API/tests/Watchlists/test_feed_poll_validators.py
   product-watchlists-core:
     paths:
       - tldw_Server_API/tests/Watchlists/test_scheduler_*.py
