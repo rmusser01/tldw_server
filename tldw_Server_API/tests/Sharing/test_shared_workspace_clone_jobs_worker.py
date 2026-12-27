@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Sharing import (
     shared_workspace_clone_jobs_worker as clone_worker_module,
@@ -300,6 +301,49 @@ def _runtime(
         authorization_timeout_seconds=1.0,
     )
     return runtime, source_chacha, target_chacha, media, close_threads
+
+
+def test_open_media_scopes_each_call_to_its_own_session_user() -> None:
+    """Source and target sessions overlap, so the scope must follow the call."""
+    seen: list[tuple[str, int | None, bool]] = []
+
+    class _Session:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def record(self, *, fail: bool = False) -> None:
+            scope = get_scope()
+            assert scope is not None
+            seen.append((self.label, scope.user_id, scope.is_admin))
+            if fail:
+                raise RuntimeError("media call failed")
+
+    @contextmanager
+    def _open(owner_user_id: int):
+        yield _Session(f"media-{owner_user_id}")
+
+    runtime = SharedWorkspaceCloneRuntime(
+        jobs=MagicMock(),
+        access_service=MagicMock(),
+        load_chacha_db=AsyncMock(),
+        media_session_factory=_open,
+    )
+
+    with scoped_context(user_id=999, is_admin=True) as ambient:
+        with runtime.open_media(7) as source, runtime.open_media(9) as target:
+            source.record()
+            target.record()
+            source.record()
+            with pytest.raises(RuntimeError):
+                target.record(fail=True)
+            assert get_scope() is ambient
+
+    assert seen == [
+        ("media-7", 7, False),
+        ("media-9", 9, False),
+        ("media-7", 7, False),
+        ("media-9", 9, False),
+    ]
 
 
 @pytest.mark.asyncio

@@ -9,7 +9,7 @@ import math
 import os
 import re
 import threading
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -21,6 +21,7 @@ from loguru import logger
 from pydantic import ValidationError
 
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Jobs.operations.contracts import (
     TerminalOperationResultPatchCommand,
     TerminalOperationResultPatchOutcome,
@@ -184,6 +185,30 @@ class _CloneReconciliationState:
     archived: _ArchiveReconciliationCursor | None = None
 
 
+class _OwnerScopedMedia:
+    """Run each Media call as the user the session belongs to.
+
+    PostgreSQL row security uses the content scope that is active when a call
+    checks out its connection. A clone holds the source and target sessions at
+    the same time, so the scope has to be set per call, not around both.
+    It ends when the call returns: do not use this for methods that return a
+    context manager or an iterator.
+    """
+
+    def __init__(self, session: Any, owner_user_id: int) -> None:
+        self._session = session
+        self._owner_user_id = owner_user_id
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        method = getattr(self._session, name)
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            with scoped_context(user_id=self._owner_user_id, is_admin=False):
+                return method(*args, **kwargs)
+
+        return call
+
+
 @dataclass(slots=True)
 class SharedWorkspaceCloneRuntime:
     """Explicit runtime dependencies shared by handler and reconciler."""
@@ -212,6 +237,12 @@ class SharedWorkspaceCloneRuntime:
             raise TypeError("vector_retrieval_configured must be a boolean")
         if float(self.authorization_timeout_seconds) <= 0:
             raise ValueError("authorization_timeout_seconds must be positive")
+
+    @contextlib.contextmanager
+    def open_media(self, owner_user_id: int) -> Iterator[_OwnerScopedMedia]:
+        """Open a user's Media session whose calls all run in that user's scope."""
+        with self.media_session_factory(owner_user_id) as session:
+            yield _OwnerScopedMedia(session, owner_user_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -554,8 +585,8 @@ async def handle_shared_workspace_clone_job(
 
     def _run_clone() -> dict[str, Any]:
         try:
-            with runtime.media_session_factory(context.owner_user_id) as source_media:
-                with runtime.media_session_factory(identity.recipient_user_id) as target_media:
+            with runtime.open_media(context.owner_user_id) as source_media:
+                with runtime.open_media(identity.recipient_user_id) as target_media:
                     service = runtime.clone_service_factory(
                         source_chacha,
                         source_media,
@@ -765,7 +796,7 @@ async def _run_target_resource_action(
 
     def _run() -> bool:
         try:
-            with runtime.media_session_factory(identity.recipient_user_id) as target_media:
+            with runtime.open_media(identity.recipient_user_id) as target_media:
                 return action(target_chacha, target_media)
         finally:
             _close_chacha_thread_connection(target_chacha)
@@ -1188,7 +1219,7 @@ async def cleanup_shared_workspace_clone(
 
         def _cleanup() -> bool:
             try:
-                with runtime.media_session_factory(identity.recipient_user_id) as target_media:
+                with runtime.open_media(identity.recipient_user_id) as target_media:
                     return _cleanup_clone_resources(
                         identity,
                         target_chacha=target_chacha,
