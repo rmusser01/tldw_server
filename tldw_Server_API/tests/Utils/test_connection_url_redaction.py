@@ -950,7 +950,7 @@ def test_refusal_hides_password_when_tracebacks_show_values(connect, url, monkey
     pytest.importorskip("psycopg")
     monkeypatch.setenv("SANDBOX_STORE_BACKEND", "cluster")
     monkeypatch.setattr(sandbox_store, "_resolve_pg_dsn", lambda: url)
-    with pytest.raises(Exception) as error:  # noqa: B017  # each path has its own type
+    with pytest.raises(Exception) as error:  # noqa: B017 -- each path has its own type
         connect(url)
     tb = error.value.__traceback__
     while tb and Path(tb.tb_frame.f_code.co_filename) == Path(__file__):
