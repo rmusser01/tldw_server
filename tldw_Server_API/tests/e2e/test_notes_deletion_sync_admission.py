@@ -253,12 +253,14 @@ def test_restored_sync_database_replays_the_external_suffix_before_serving(enrol
 
 
 def test_production_composition_enforces_the_same_http_pause(enrolled, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import sync_owner_storage
     from tldw_Server_API.app.core.Sync.v2 import factory
     from tldw_Server_API.tests.e2e.test_chatbook_sync_v2_restore import _sync_client, _test_user
 
     harness, dataset, ledger, _, _ = enrolled
     monkeypatch.setattr(factory, "_sync_v2_store_for_user", lambda *args: harness.service.store)
     monkeypatch.setattr(factory, "_chacha_notes_db_for_user", lambda *args: harness.chacha_db)
+    monkeypatch.setattr(sync_owner_storage, "chacha_notes_db_for_user", lambda *args: harness.chacha_db)
     service = factory.sync_v2_service_for_user(OWNER)
     client = _sync_client(service, _test_user())
     ledger.location.path.unlink()

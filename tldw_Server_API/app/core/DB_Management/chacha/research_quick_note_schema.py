@@ -33,7 +33,7 @@ def statements(postgres: bool) -> tuple[str, ...]:
         "ALTER TABLE workspaces ADD COLUMN quick_note_revision TEXT",
     )
     random = "gen_random_uuid()::text" if postgres else "lower(hex(randomblob(16)))"
-    extra = []
+    extra: list[str] = []
     for table in ("workspace_notes", "research_quick_note_links"):
         for event in ("insert", "update", "delete"):
             ref = "OLD" if event == "delete" else "NEW"

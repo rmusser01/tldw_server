@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tldw_Server_API.tests.CI.test_merge_queue_gate_workflows import _evaluate, _value
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -56,6 +58,51 @@ def test_backend_required_only_uses_direct_event_sources() -> None:
     event_sources = yaml.safe_dump(workflow)
     assert "needs.admission" not in event_sources
     assert "github.event.workflow_run" not in event_sources
+
+
+@pytest.mark.parametrize("job_name", ["changes", "light-backend"])
+def test_ci_classification_and_smoke_use_the_qualification_commit(job_name: str) -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    assert "workflow_run" not in workflow.get("on", workflow.get(True))
+    steps = workflow["jobs"][job_name]["steps"]
+    checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+    assert checkouts == [steps[0]]
+    assert steps[0]["with"]["ref"] == "${{ github.sha }}"
+    assert steps[0]["with"]["persist-credentials"] is False
+
+
+@pytest.mark.parametrize("event, expected", [("pull_request", "pr-head"), ("workflow_dispatch", "event-sha")])
+def test_drift_report_scans_the_head_only_on_pull_requests(event: str, expected: str) -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ui-design-system-drift-report.yml").read_text())
+    checkout = workflow["jobs"]["drift-report"]["steps"][0]
+    expression = checkout["with"]["ref"].removeprefix("${{").removesuffix("}}")
+    context = {"github.event_name": event, "github.event.pull_request.head.sha": "pr-head", "github.sha": "event-sha"}
+    assert _value(expression, context) == expected
+
+
+@pytest.mark.parametrize(
+    "event, ref, allowed",
+    [
+        ("push", "refs/heads/dev", True),
+        ("push", "refs/heads/main", True),
+        ("push", "refs/heads/topic", False),
+        ("push", "refs/tags/main", False),
+        ("pull_request", "refs/pull/12/merge", False),
+        ("workflow_dispatch", "refs/heads/main", False),
+        ("schedule", "refs/heads/main", False),
+    ],
+)
+def test_pip_cache_save_requires_a_trusted_branch_push(event: str, ref: str, allowed: bool) -> None:
+    action = yaml.safe_load((ROOT / ".github/actions/setup-python-deps/action.yml").read_text())
+    saves = [s for s in action["runs"]["steps"] if s.get("uses", "").startswith("actions/cache/save@")]
+    assert len(saves) == 1
+    context = {
+        "github.event_name": event,
+        "github.ref": ref,
+        "inputs.enable-pip-cache": "true",
+        "steps.pip-cache.outputs.cache-hit": "false",
+    }
+    assert _evaluate(saves[0]["if"], context) is allowed
 
 
 def non_pr_checkout_ref(expression: str, jobs: dict[str, Any], job: dict[str, Any]) -> str:

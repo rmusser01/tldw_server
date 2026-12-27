@@ -296,6 +296,13 @@ def _coerce_patch(patch: dict[str, Any] | None, kwargs: dict[str, Any]) -> dict[
     return merged
 
 
+def _inserted_id(cursor: sqlite3.Cursor) -> int:
+    """Return the row ID from a successful calendar insert or raise a database error."""
+    if cursor.lastrowid is None:
+        raise sqlite3.DatabaseError("Calendar insert did not return a row ID")
+    return cursor.lastrowid
+
+
 @dataclass(frozen=True)
 class CalendarRow:
     """Immutable calendar ownership, display policy, and archive-state snapshot."""
@@ -702,7 +709,7 @@ class CalendarSecretStore:
         if provider is not None:
             clauses.append("provider = ?")
             params.append(provider)
-        row = conn.execute(
+        row: sqlite3.Row | None = conn.execute(
             f"""
             SELECT encrypted_payload
             FROM calendar_external_account_secrets
@@ -846,7 +853,7 @@ class CalendarDatabase:
                     now,
                 ),
             )
-            calendar_id = int(cursor.lastrowid)
+            calendar_id = _inserted_id(cursor)
             conn.execute(
                 """
                 INSERT INTO calendar_memberships (
@@ -1085,7 +1092,7 @@ class CalendarDatabase:
                     now,
                 ),
             )
-            return self._get_item_row(conn, int(cursor.lastrowid), include_deleted=True)
+            return self._get_item_row(conn, _inserted_id(cursor), include_deleted=True)
 
     def get_item(self, item_id: int, *, include_deleted: bool = False) -> CalendarItemRow:
         """Return an item or raise CalendarItemNotFound, hiding local/remote tombstones unless requested."""
@@ -1291,7 +1298,7 @@ class CalendarDatabase:
                         now,
                     ),
                 )
-                return self._get_recurrence_row(conn, int(cursor.lastrowid))
+                return self._get_recurrence_row(conn, _inserted_id(cursor))
             self._apply_update(
                 conn,
                 "calendar_recurrences",
@@ -1551,7 +1558,7 @@ class CalendarDatabase:
                 """,
                 (calendar_item_id, author_user_id, body, _json_or_none(tags_json), now, now),
             )
-            return self._get_annotation_row(conn, int(cursor.lastrowid), include_deleted=True)
+            return self._get_annotation_row(conn, _inserted_id(cursor), include_deleted=True)
 
     def update_annotation(
         self,
@@ -1682,7 +1689,7 @@ class CalendarDatabase:
                     now,
                 ),
             )
-            return self._get_link_row(conn, int(cursor.lastrowid))
+            return self._get_link_row(conn, _inserted_id(cursor))
 
     def delete_link(self, link_id: int) -> int:
         """Physically remove a context link and return the affected-row count, including 0 for missing IDs."""
@@ -1853,7 +1860,7 @@ class CalendarDatabase:
                     now,
                 ),
             )
-            return self._get_external_account_row(conn, int(cursor.lastrowid), include_deleted=True)
+            return self._get_external_account_row(conn, _inserted_id(cursor), include_deleted=True)
 
     def get_external_account(
         self,
@@ -2086,7 +2093,7 @@ class CalendarDatabase:
                     now,
                 ),
             )
-            return self._get_external_binding_row(conn, int(cursor.lastrowid), include_deleted=True)
+            return self._get_external_binding_row(conn, _inserted_id(cursor), include_deleted=True)
 
     def list_provider_binding_owners(
         self, binding_ids: Iterable[int], *, tenant_id: str,
@@ -2393,7 +2400,7 @@ class CalendarDatabase:
                     created_at,
                 ),
             )
-            return self._get_sync_event_row(conn, int(cursor.lastrowid))
+            return self._get_sync_event_row(conn, _inserted_id(cursor))
 
     def list_sync_events(
         self,

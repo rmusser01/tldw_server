@@ -11,7 +11,7 @@ TARGET_FILES = [
     "tldw_Server_API/app/api/v1/endpoints/rag_unified.py",
     "tldw_Server_API/app/api/v1/endpoints/evaluations/evaluations_unified.py",
     "tldw_Server_API/app/api/v1/endpoints/setup.py",
-    "tldw_Server_API/app/api/v1/endpoints/sync.py",
+    "tldw_Server_API/app/api/v1/endpoints/sync/__init__.py",
     "tldw_Server_API/app/core/Setup/install_manager.py",
     "tldw_Server_API/app/core/TTS/tts_config.py",
     "tldw_Server_API/app/core/TTS/adapter_registry.py",

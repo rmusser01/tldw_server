@@ -35,6 +35,7 @@ from ..chatterbox_catalog import (
     resolve_chatterbox_model_family,
 )
 from ..tts_exceptions import (
+    TTSInvalidVoiceReferenceError,
     TTSModelLoadError,
 )
 from ..utils import parse_bool, run_tts_blocking_call
@@ -487,6 +488,10 @@ class ChatterboxAdapter(TTSAdapter):
         voice_reference_path = None
         if request.voice_reference:
             voice_reference_path = await self._prepare_voice_reference(request.voice_reference)
+            if not voice_reference_path:
+                raise TTSInvalidVoiceReferenceError(
+                    "Voice reference preparation failed", provider=self.provider_name,
+                )
 
         # Compute exaggeration from emotion + intensity
         exaggeration = self._map_emotion_to_exaggeration(
@@ -563,8 +568,9 @@ class ChatterboxAdapter(TTSAdapter):
     ) -> AsyncGenerator[bytes, None]:
         """Yield a Chatterbox stream and remove its temp voice reference afterwards."""
         try:
-            async for chunk in stream:
-                yield chunk
+            async with contextlib.aclosing(stream):
+                async for chunk in stream:
+                    yield chunk
         finally:
             self._cleanup_voice_reference_path(voice_reference_path)
 
@@ -1081,15 +1087,17 @@ class ChatterboxAdapter(TTSAdapter):
             audio_tensor = await run_tts_blocking_call(_generate_audio_tensor)
             # Stream using shared waveform streamer
             from tldw_Server_API.app.core.TTS.waveform_streamer import stream_encoded_waveform
-            async for chunk in stream_encoded_waveform(
+            encoded = stream_encoded_waveform(
                 audio_tensor,
                 format=request.format.value,
                 sample_rate=self.sample_rate,
                 channels=1,
                 chunk_duration_sec=self._stream_chunk_duration_sec(),
-            ):
-                if chunk:
-                    yield chunk
+            )
+            async with contextlib.aclosing(encoded):
+                async for chunk in encoded:
+                    if chunk:
+                        yield chunk
 
         finally:
             pass
@@ -1184,15 +1192,17 @@ class ChatterboxAdapter(TTSAdapter):
 
         from tldw_Server_API.app.core.TTS.waveform_streamer import stream_encoded_waveform
 
-        async for chunk in stream_encoded_waveform(
+        encoded = stream_encoded_waveform(
             audio_tensor,
             format=format.value,
             sample_rate=self.sample_rate,
             channels=1,
             chunk_duration_sec=self._stream_chunk_duration_sec(),
-        ):
-            if chunk:
-                yield chunk
+        )
+        async with contextlib.aclosing(encoded):
+            async for chunk in encoded:
+                if chunk:
+                    yield chunk
 
     async def _generate_complete_voice_conversion(
         self,

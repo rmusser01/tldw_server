@@ -9,6 +9,9 @@ import re
 from collections import defaultdict
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.evaluation_evidence import (
+    has_training_provenance as has_training_provenance,
+)
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import split_system_message
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts import StructuredPromptAssemblyError
 
@@ -88,13 +91,6 @@ def _grading_contract(case: dict, program_enabled: bool) -> tuple[str | None, st
     if not isinstance(expected.get("response"), str) or not expected["response"].strip():
         return None, "missing_expectation"
     return mode or "response_overlap", None
-
-
-def has_training_provenance(example: dict) -> bool:
-    """A manual API example has a null source ID. Even a partial digest requires verification."""
-    return (
-        example.get("source_case_id") is not None or "source_task_digest" in example or "source_task_digests" in example
-    )
 
 
 class IncompleteTrainingProvenance(ValueError):
@@ -180,7 +176,8 @@ def freeze_bootstrap(
     """Freeze effective source data, rendered messages, grading contracts and membership."""
 
     def select(record: dict, fields: tuple[str, ...]) -> dict:
-        return _normalized({field: record[field] for field in fields if field in record})
+        selected: dict = _normalized({field: record[field] for field in fields if field in record})
+        return selected
 
     snapshot: dict = {
         "renderer_version": RENDERER_VERSION,

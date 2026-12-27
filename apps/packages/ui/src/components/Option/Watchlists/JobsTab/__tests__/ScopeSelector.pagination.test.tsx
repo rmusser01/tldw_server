@@ -14,15 +14,19 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (
       key: string,
-      fallbackOrOptions?: string | { defaultValue?: string }
+      fallbackOrOptions?: string | { defaultValue?: string },
+      maybeOptions?: Record<string, unknown>
     ) => {
-      if (typeof fallbackOrOptions === "string") return fallbackOrOptions
-      if (fallbackOrOptions && typeof fallbackOrOptions === "object") {
-        if (typeof fallbackOrOptions.defaultValue === "string") {
-          return fallbackOrOptions.defaultValue
-        }
-      }
-      return key
+      const raw =
+        typeof fallbackOrOptions === "string"
+          ? fallbackOrOptions
+          : fallbackOrOptions && typeof fallbackOrOptions === "object" && typeof fallbackOrOptions.defaultValue === "string"
+            ? fallbackOrOptions.defaultValue
+            : key
+      if (!maybeOptions) return raw
+      return raw.replace(/\{\{(\w+)\}\}/g, (_match, token) =>
+        maybeOptions[token] == null ? "" : String(maybeOptions[token])
+      )
     }
   })
 }))
@@ -182,5 +186,7 @@ describe("ScopeSelector source pagination", () => {
 
     expect(screen.getByTestId("scope-tabs")).toHaveAttribute("data-active-key", "groups")
     expect(screen.getByTestId("scope-count-groups")).toHaveTextContent("(1)")
+    expect(screen.getByTestId("scope-union-explainer")).toHaveTextContent(/combined \(OR\)/i)
+    expect(screen.getByTestId("scope-resolved-feed-count")).toHaveTextContent("1 unique feeds matched")
   })
 })

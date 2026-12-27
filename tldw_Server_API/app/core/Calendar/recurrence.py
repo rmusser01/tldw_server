@@ -29,7 +29,7 @@ _FREQUENCY_TO_DATEUTIL = {
     "weekly": rrule.WEEKLY,
     "monthly": rrule.MONTHLY,
 }
-_DATEUTIL_TO_FREQUENCY = {
+_DATEUTIL_TO_FREQUENCY: dict[str, RecurrenceFrequency] = {
     "DAILY": "daily",
     "WEEKLY": "weekly",
     "MONTHLY": "monthly",
@@ -197,9 +197,10 @@ def resolve_provider_timezone(timezone_name: str, vtimezone_text: str) -> tzinfo
     try:
         validate_provider_timezones(vtimezone_text)
         component = Timezone.from_ical(vtimezone_text)
-        if component.name != "VTIMEZONE" or str(component.get("TZID")) != timezone_name:
+        if not isinstance(component, Timezone) or component.name != "VTIMEZONE" or str(component.get("TZID")) != timezone_name:
             raise CalendarValidationError("VTIMEZONE does not match the recurrence timezone")
-        return component.to_tz(lookup_tzid=False)
+        zone: tzinfo = component.to_tz(lookup_tzid=False)
+        return zone
     except (TypeError, ValueError, KeyError, IndexError, OverflowError) as exc:
         raise CalendarValidationError("Invalid provider VTIMEZONE") from exc
 
@@ -279,7 +280,7 @@ class LocalRecurrenceRule:
         except (TypeError, ValueError) as exc:
             raise CalendarValidationError("Recurrence UNTIL must be a valid date or timestamp") from exc
         return cls(
-            frequency=frequency,  # type: ignore[arg-type]
+            frequency=frequency,
             interval=interval,
             weekdays=weekdays,
             count=count,
@@ -418,14 +419,14 @@ def expand_recurrence_set(
             rules.exdate(_coerce_datetime(value, zone).astimezone(timezone.utc))
     except (TypeError, ValueError, OverflowError) as exc:
         raise CalendarValidationError("Invalid recurrence dates or rule") from exc
-    occurrences = []
+    occurrences: list[RecurrenceOccurrence] = []
     # Bound scanning too: an old high-frequency provider rule must not monopolize a request.
     for index, candidate in enumerate(rules):
         if index >= 100_000:
             raise CalendarValidationError("Recurrence exceeds expansion scan limit")
         if candidate >= query_end_utc:
             break
-        local_candidate = candidate.astimezone(zone)
+        local_candidate: datetime = candidate.astimezone(zone)
         occurrence_end = (
             add_ical_duration(local_candidate, duration_text) if duration_text
             else local_candidate + duration if all_day else (candidate + duration).astimezone(zone)
@@ -729,7 +730,7 @@ def _coerce_date(value: TemporalValue | None, tz: ZoneInfo | timezone) -> date:
         return value.astimezone(tz).date() if value.tzinfo is not None else value.date()
     if isinstance(value, date):
         return value
-    parsed = date_parser.isoparse(value)
+    parsed: datetime = date_parser.isoparse(value)
     return parsed.astimezone(tz).date() if parsed.tzinfo is not None else parsed.date()
 
 
@@ -754,7 +755,8 @@ def _format_until(value: TemporalValue) -> str:
 def _parse_until(value: str) -> date | datetime:
     if len(value) == 8 and value.isdigit():
         return datetime.strptime(value, "%Y%m%d").date()
-    return date_parser.parse(value)
+    parsed: datetime = date_parser.parse(value)
+    return parsed
 
 
 __all__ = [

@@ -17,17 +17,18 @@ import re
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Literal
+from typing import Any, Literal
 
 from tldw_Server_API.app.core.Chat.retained_thinking import strip_run_bound_continuation
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import (
     _sync_cannot_carry_conversation,
 )
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 SyncH4Operation = Literal["upsert", "append", "edit", "tombstone", "restore"]
 SyncH4Domain = Literal["chat.conversation", "chat.message"]
@@ -532,7 +533,7 @@ class ChatSyncH4Service:
         if domain == "chat.message" and operation not in {"tombstone", "restore"}:
             payload = env.get("payload") or {}
             conv_id = str(payload.get("conversation_id") or "").strip()
-            existing_msg = self._chat_db.get_message_by_id(object_id)
+            existing_msg = self._chat_db.message_store.get_message_by_id(object_id)
             in_batch = batch_message_ids is not None and object_id in batch_message_ids
             if existing_msg is None and not in_batch and not conv_id:
                 raise SyncH4Error(
@@ -563,7 +564,7 @@ class ChatSyncH4Service:
         now_iso = self._chat_db._get_current_utc_timestamp_iso()
         client_id = self._chat_db.client_id
         if domain == "chat.conversation":
-            existing = self._chat_db.get_conversation_by_id(object_id)
+            existing = self._chat_db.conversation_store.get_conversation_by_id(object_id)
             self._assert_conversation_sync_eligible(existing)
             if operation == "tombstone":
                 if existing:
@@ -596,7 +597,7 @@ class ChatSyncH4Service:
                     conv_data["parent_conversation_id"] = payload["parent_conversation_id"]
                 if payload.get("forked_from_message_id"):
                     conv_data["forked_from_message_id"] = payload["forked_from_message_id"]
-                self._chat_db.add_conversation(conv_data)
+                self._chat_db.conversation_store.add_conversation(conv_data)
             else:
                 with self._chat_db.transaction() as conn:
                     conn.execute(
@@ -609,19 +610,19 @@ class ChatSyncH4Service:
                             client_id,
                         ),
                     )
-            if isinstance(payload.get("settings"), dict) and hasattr(self._chat_db, "upsert_conversation_settings"):
-                self._chat_db.upsert_conversation_settings(object_id, payload["settings"])
+            if isinstance(payload.get("settings"), dict) and hasattr(self._chat_db.conversation_store, "upsert_conversation_settings"):
+                self._chat_db.conversation_store.upsert_conversation_settings(object_id, payload["settings"])
             return
 
         # domain == "chat.message"
-        existing_msg = self._chat_db.get_message_by_id(object_id)
+        existing_msg = self._chat_db.message_store.get_message_by_id(object_id)
         target_conv_id = (
             str(existing_msg.get("conversation_id") or "")
             if existing_msg is not None
             else str(payload.get("conversation_id") or "").strip()
         )
         if target_conv_id:
-            self._assert_conversation_sync_eligible(self._chat_db.get_conversation_by_id(target_conv_id))
+            self._assert_conversation_sync_eligible(self._chat_db.conversation_store.get_conversation_by_id(target_conv_id))
         if operation == "tombstone":
             if existing_msg:
                 with self._chat_db.transaction() as conn:
@@ -647,9 +648,9 @@ class ChatSyncH4Service:
                     f"Message envelope {object_id} requires a non-empty payload.conversation_id.",
                     status_code=422,
                 )
-            if self._chat_db.get_conversation_by_id(conv_id) is None:
-                self._chat_db.add_conversation({"id": conv_id, "title": "Synced Conversation", "character_id": None})
-            self._chat_db.add_message(
+            if self._chat_db.conversation_store.get_conversation_by_id(conv_id) is None:
+                self._chat_db.conversation_store.add_conversation({"id": conv_id, "title": "Synced Conversation", "character_id": None})
+            self._chat_db.message_store.add_message(
                 {
                     "id": object_id,
                     "conversation_id": conv_id,
@@ -672,8 +673,8 @@ class ChatSyncH4Service:
                 )
         extra = payload.get("extra_metadata")
         tool_calls = payload.get("tool_calls")
-        if (extra or tool_calls) and hasattr(self._chat_db, "add_message_metadata"):
-            self._chat_db.add_message_metadata(
+        if (extra or tool_calls) and hasattr(self._chat_db.message_store, "add_message_metadata"):
+            self._chat_db.message_store.add_message_metadata(
                 object_id,
                 tool_calls=tool_calls if isinstance(tool_calls, list) else None,
                 extra=extra if isinstance(extra, dict) else None,
@@ -805,14 +806,12 @@ class ChatSyncH4Service:
                     if current is not None:
                         cur_rev = int(current["revision"])
                         cur_hash = str(current["content_hash"])
-                        if base_revision is not None and int(base_revision) != cur_rev:
-                            has_conflict = True
-                        elif base_hash is not None and str(base_hash) != cur_hash:
-                            has_conflict = True
-                        elif operation == "append" and cur_hash != content_hash:
-                            has_conflict = True
-                        elif operation == "edit" and base_revision is None and base_hash is None:
-                            has_conflict = True
+                        has_conflict = (
+                            (base_revision is not None and int(base_revision) != cur_rev)
+                            or (base_hash is not None and str(base_hash) != cur_hash)
+                            or (operation == "append" and cur_hash != content_hash)
+                            or (operation == "edit" and base_revision is None and base_hash is None)
+                        )
 
                     if has_conflict and current is not None:
                         conflict_id = str(uuid.uuid4())
@@ -1373,7 +1372,7 @@ class ChatSyncH4Service:
                 elif domain == "chat.message":
                     # Edit conflicts may omit conversation_id/sender; inherit from existing server message.
                     if not str(dup_payload.get("conversation_id") or "").strip():
-                        existing_msg = self._chat_db.get_message_by_id(object_id) or {}
+                        existing_msg = self._chat_db.message_store.get_message_by_id(object_id) or {}
                         inherited_conv = (
                             existing_msg.get("conversation_id")
                             or remote_payload.get("conversation_id")
@@ -1381,7 +1380,7 @@ class ChatSyncH4Service:
                         if inherited_conv:
                             dup_payload["conversation_id"] = inherited_conv
                     if not (dup_payload.get("sender") or dup_payload.get("role")):
-                        existing_msg = self._chat_db.get_message_by_id(object_id) or {}
+                        existing_msg = self._chat_db.message_store.get_message_by_id(object_id) or {}
                         inherited_sender = (
                             existing_msg.get("sender")
                             or remote_payload.get("sender")

@@ -2,7 +2,6 @@
 package tools
 
 import (
-	"bufio"
 	"fmt"
 	"io/fs"
 	"os"
@@ -171,29 +170,6 @@ func (t *FSTools) Read(args map[string]interface{}) (*types.ToolResult, error) {
 		}, nil
 	}
 
-	// Check file size
-	info, err := os.Stat(absPath)
-	if err != nil {
-		return &types.ToolResult{
-			OK:    false,
-			Error: fmt.Sprintf("failed to stat file: %v", err),
-		}, nil
-	}
-
-	if info.IsDir() {
-		return &types.ToolResult{
-			OK:    false,
-			Error: "path is a directory, not a file",
-		}, nil
-	}
-
-	if info.Size() > t.config.Workspace.MaxFileSizeBytes {
-		return &types.ToolResult{
-			OK:    false,
-			Error: fmt.Sprintf("file too large: %d bytes (max %d)", info.Size(), t.config.Workspace.MaxFileSizeBytes),
-		}, nil
-	}
-
 	// Parse line range
 	startLine := 0
 	endLine := 0
@@ -204,47 +180,35 @@ func (t *FSTools) Read(args map[string]interface{}) (*types.ToolResult, error) {
 		endLine = int(e)
 	}
 
-	// Read file
-	file, err := os.Open(absPath)
-	if err != nil {
-		return &types.ToolResult{
-			OK:    false,
-			Error: fmt.Sprintf("failed to open file: %v", err),
-		}, nil
-	}
-	defer file.Close()
-
-	var lines []string
-	scanner := bufio.NewScanner(file)
+	var content strings.Builder
+	wroteLine := false
 	lineNum := 0
-
-	for scanner.Scan() {
-		lineNum++
-		if startLine > 0 && lineNum < startLine {
-			continue
+	size, err := scanTextFile(absPath, t.config.Workspace.MaxFileSizeBytes, func(number int, line string) bool {
+		lineNum = number
+		if startLine > 0 && number < startLine {
+			return true
 		}
-		if endLine > 0 && lineNum > endLine {
-			break
+		if endLine > 0 && number > endLine {
+			return false
 		}
-		lines = append(lines, scanner.Text())
+		if wroteLine {
+			content.WriteByte('\n')
+		}
+		content.WriteString(line)
+		wroteLine = true
+		return true
+	})
+	if err != nil {
+		return &types.ToolResult{OK: false, Error: err.Error()}, nil
 	}
-
-	if err := scanner.Err(); err != nil {
-		return &types.ToolResult{
-			OK:    false,
-			Error: fmt.Sprintf("failed to read file: %v", err),
-		}, nil
-	}
-
-	content := strings.Join(lines, "\n")
 
 	return &types.ToolResult{
 		OK: true,
 		Data: map[string]interface{}{
 			"path":       path,
-			"content":    content,
+			"content":    content.String(),
 			"line_count": lineNum,
-			"size":       info.Size(),
+			"size":       size,
 		},
 	}, nil
 }
