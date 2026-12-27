@@ -52,6 +52,7 @@ def test_claim_vector_recovery_is_registered_and_test_mode_defaults_disabled() -
     [
         (None, None, False, True),
         ("", "", False, True),
+        ("", "false", False, True),
         (None, None, True, False),
         ("false", None, False, False),
         (None, "false", False, False),
@@ -61,6 +62,7 @@ def test_claim_vector_recovery_is_registered_and_test_mode_defaults_disabled() -
     ids=[
         "default-on",
         "blank-is-unset",
+        "blank-environment-hides-the-file",
         "test-mode-default-off",
         "environment",
         "config-file",
