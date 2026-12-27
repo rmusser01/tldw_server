@@ -686,7 +686,7 @@ async def read_file_page_items(db, source_id: int, page_key: str, *, postgres: b
         ready = await probe.fetchone()
     if not ready:
         await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
-    await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
+    await _mark_sources_needing_rescan(db, is_postgres=postgres)
     if postgres:
         rows = await db.fetch(
             "SELECT event_key FROM external_file_sync_page_items WHERE source_id=$1 AND page_key=$2",
