@@ -54,11 +54,15 @@ class QueueBackend(ABC):
         """The memory backend retains tasks only for the lifetime of the queue."""
         return await self.get_task(task_id) is not None
 
-    async def enqueue_occurrence(self, task: Task, occurrence_key: str) -> str:
-        """Resolve retry and concurrent receipt conflicts to the original task."""
+    async def prepare_occurrence(self, task: Task, occurrence_key: str) -> bool:
+        """Bind the stable queue identity and report whether this slot was admitted."""
         task.id = str(uuid.uuid5(uuid.NAMESPACE_URL, occurrence_key))
         task.metadata["recurring_task_id"] = task.id
-        if await self._has_occurrence_receipt(task.id):
+        return await self._has_occurrence_receipt(task.id)
+
+    async def enqueue_occurrence(self, task: Task, occurrence_key: str) -> str:
+        """Resolve retry and concurrent receipt conflicts to the original task."""
+        if await self.prepare_occurrence(task, occurrence_key):
             return task.id
         try:
             # Native backends reserve NEW.id in the same transaction as the task.
