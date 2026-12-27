@@ -368,7 +368,7 @@ async def test_canonical_mutations_require_invalidation_before_writing(monkeypat
         key = "media_1_chunk_0"
         manager.store_in_chroma(_SHARED, ["prior"], [[1.0, 0.0]], [key], [{"media_id": "1"}])
         monkeypatch.setattr(journal, "invalidate_media_proofs", unavailable, raising=False)
-        with pytest.raises(RuntimeError, match="proof unavailable"):
+        with pytest.raises(RuntimeError) as failure:
             if mutation == "store":
                 manager.store_in_chroma(_SHARED, ["changed"], [[0.0, 1.0]], [key], [{"media_id": "2"}])
             elif mutation == "delete_ids":
@@ -377,6 +377,9 @@ async def test_canonical_mutations_require_invalidation_before_writing(monkeypat
                 manager.reset_chroma_collection(_SHARED)
             else:
                 manager.delete_collection(_SHARED)
+        # Writes and ID deletes keep the reason out of their own message.
+        refused = failure.value.__cause__ if mutation in {"store", "delete_ids"} else failure.value
+        assert str(refused) == "proof unavailable"
         assert seen == [(_OWNER, {"store": {1, 2}, "delete_ids": {1}}.get(mutation))]
         assert manager.get_collection(_SHARED).get()["documents"] == ["prior"]
 

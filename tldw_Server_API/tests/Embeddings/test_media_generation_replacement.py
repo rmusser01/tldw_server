@@ -1172,9 +1172,10 @@ def test_only_proven_publications_limit_what_they_replace(durable_owner):
         _publish(manager, 2, ["large"] * 1025)  # Positive legacy replacements remain supported.
         collection = manager.get_collection(journal.media_embedding_collection("43"))
         # Positive writes run preflight inside the Chroma writer's wrapped callback.
-        with pytest.raises(RuntimeError, match="media_vector_undo_limit") as failure:
+        with pytest.raises(RuntimeError) as failure:
             _proven(manager, journal.reserve_media_generation("43", durable_owner))
         assert isinstance(failure.value.__cause__, ChromaStorageError)  # nosec B101
+        assert failure.value.__cause__.code == "media_vector_undo_limit"  # nosec B101
         assert collection.count() == 1025  # nosec B101
         assert collection.get(limit=1)["documents"] == ["large"]  # nosec B101
         _publish(manager, journal.reserve_media_generation("43", durable_owner), [])

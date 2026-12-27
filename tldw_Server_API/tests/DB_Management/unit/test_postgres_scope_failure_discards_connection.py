@@ -307,7 +307,7 @@ def test_direct_and_pooled_conninfo_round_trip(monkeypatch: pytest.MonkeyPatch, 
         return _Conn()
 
     monkeypatch.setattr(pg_backend.psycopg_pool, "ConnectionPool", connect)
-    monkeypatch.setattr(pg_backend.psycopg, "connect", connect)
+    monkeypatch.setattr(pg_backend._PublicationPostgreSQLConnection, "connect", connect)
     backend = pg_backend.PostgreSQLBackend(cfg)
     backend.get_pool()
     backend.connect()
