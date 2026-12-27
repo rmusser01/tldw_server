@@ -48,6 +48,8 @@ Left for TASK-18264: driver error text that quotes part of a malformed URL in th
 Verification before the merge: new tests 113 passed; before the fixes 60 of the first 83 failed, then 12 and 2 of those added for review findings. Real migrate up/down with five made-up URLs: 1-2 leaking lines each before, none after. Jobs on PostgreSQL 191 passed; static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Failures seen in related suites also occur on the base commit.
 
 Verification after the merge: 115 redaction tests and dev's 14 connection diagnostics tests pass; 38 of the checks added for the second review failed first. Real migrate up/down with five made-up passwords: ten runs, no leaking line. Jobs on PostgreSQL 194 passed. Static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Scheduler, Infrastructure, Resource Governance, AuthNZ and startup suites: 20 failures; 18 fail the same way on dev, one passes on both once tldw_profile_core is on the path, which that run lacked, and one expected the old sandbox wording and is updated.
+
+Verification after the last reviews and the live check: 212 redaction and startup check tests pass; the new ones failed first. Real server with five DATABASE_URLs and the real migrate command with five passwords: no password or key in any file they wrote (three files before the last fixes). Jobs on PostgreSQL 194 passed. The remaining test failures also occur on dev. Static lint suite 117 passed; ruff and mypy ratchets and bandit report nothing new. Opus found nothing in the last round.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
