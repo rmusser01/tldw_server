@@ -480,6 +480,7 @@ async def upsert_policy(db, org_id: int, policy: dict[str, Any]) -> dict[str, An
 
 def _decode_policy(row: dict[str, Any]) -> dict[str, Any]:
     """Normalize stored list and JSON values for single and batched policy reads."""
+    decoded = dict(row)
     for field in (
         "enabled_providers",
         "allowed_export_formats",
@@ -490,15 +491,18 @@ def _decode_policy(row: dict[str, Any]) -> dict[str, Any]:
         "allowed_notion_workspaces",
         "denied_notion_workspaces",
     ):
-        row[field] = row[field].split(",") if row.get(field) else []
-    row["quotas_per_role"] = _json_object(row.get("quotas_per_role"))
-    return row
+        decoded[field] = decoded[field].split(",") if decoded.get(field) else []
+    decoded["quotas_per_role"] = _json_object(decoded.get("quotas_per_role"))
+    return decoded
 
 
 async def get_policies(db: Any, org_ids: list[int]) -> dict[int, dict[str, Any] | None]:
     """Map configured policies by organization, distinguishing malformed from absent rows."""
     if not org_ids:
         return {}
+    if _is_db_pool_object(db):
+        async with db.acquire() as connection:
+            return await get_policies(connection, org_ids)
     is_pg = _is_postgres_connection(db)
     if not is_pg:
         await _ensure_tables(db)

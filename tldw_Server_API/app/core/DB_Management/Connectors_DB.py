@@ -53,6 +53,9 @@ async def fetch_org_policies(db: Any, org_ids: list[int], *, is_postgres: bool) 
     """Fetch policy rows in one bound collection without provisioning PostgreSQL tables."""
     if not org_ids:
         return []
+    if hasattr(db, "acquire"):
+        async with db.acquire() as connection:
+            return await fetch_org_policies(connection, org_ids, is_postgres=is_postgres)
     if is_postgres:
         if not await db.fetchval("SELECT to_regclass('public.org_connector_policy') IS NOT NULL"):
             return []

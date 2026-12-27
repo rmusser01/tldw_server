@@ -5,6 +5,7 @@ User profile service for assembling profile sections.
 from __future__ import annotations
 
 import os
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -14,9 +15,10 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError, UserNotFoundError
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, StorageError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.mfa_service import get_mfa_service
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+from tldw_Server_API.app.core.exceptions import MembershipReadError
 from tldw_Server_API.app.core.Provider_Credentials.repos.user_provider_secrets_repo import (
     AuthnzUserProviderSecretsRepo,
 )
@@ -60,15 +62,37 @@ DEFAULT_SECTIONS: set[str] = {
 
 _PROFILE_METRICS_REGISTERED = False
 
-_PROFILE_NONCRITICAL_EXCEPTIONS = (
+_PROFILE_DB_DRIVER_EXCEPTIONS: tuple[type[Exception], ...] = (sqlite3.Error,)
+try:
+    import aiosqlite as _aiosqlite
+
+    _PROFILE_DB_DRIVER_EXCEPTIONS = (*_PROFILE_DB_DRIVER_EXCEPTIONS, _aiosqlite.Error)
+except ImportError:
+    pass
+try:
+    import asyncpg as _asyncpg
+
+    _PROFILE_DB_DRIVER_EXCEPTIONS = (*_PROFILE_DB_DRIVER_EXCEPTIONS, _asyncpg.PostgresError)
+except ImportError:
+    pass
+try:
+    import psycopg as _psycopg
+
+    _PROFILE_DB_DRIVER_EXCEPTIONS = (*_PROFILE_DB_DRIVER_EXCEPTIONS, _psycopg.Error)
+except ImportError:
+    pass
+
+_PROFILE_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     AssertionError,
     AttributeError,
     ConnectionError,
+    DatabaseError,
     FileNotFoundError,
     ImportError,
     IndexError,
     KeyError,
     LookupError,
+    MembershipReadError,
     OSError,
     PermissionError,
     RuntimeError,
@@ -78,6 +102,7 @@ _PROFILE_NONCRITICAL_EXCEPTIONS = (
     UnicodeDecodeError,
     UserNotFoundError,
     ValueError,
+    *_PROFILE_DB_DRIVER_EXCEPTIONS,
 )
 
 
@@ -478,7 +503,9 @@ class UserProfileService:
         if memberships_requested and membership_ids is None:
             return layers
         try:
-            org_ids, team_ids = membership_ids or await self._get_membership_ids(user_id)
+            org_ids, team_ids = (
+                membership_ids if membership_ids is not None else await self._get_membership_ids(user_id)
+            )
             if org_ids:
                 org_repo = OrgProfileOverridesRepo(self._db_pool)
                 await org_repo.ensure_tables()
@@ -944,7 +971,10 @@ class UserProfileService:
                         {
                             int(row["team_id"])
                             for row in teams
-                            if row.get("override_eligible") and row.get("org_id") in active_orgs
+                            if row.get("override_eligible")
+                            and row.get("team_id") is not None
+                            and row.get("org_id") is not None
+                            and int(row["org_id"]) in active_orgs
                         }
                     )
                     membership_ids = (org_ids, team_ids)

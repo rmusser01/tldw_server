@@ -96,7 +96,7 @@ async def user_quota(
     if hit is not None and hit[0] > now:
         return hit[1].get(key)
     summary = _profile_limits.get()
-    if db_pool is None and summary is not None and summary[0] == user_id:
+    if not strict and db_pool is None and summary is not None and summary[0] == user_id:
         return summary[1].get(key)
     try:
         if db_pool is None:
