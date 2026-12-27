@@ -8,13 +8,14 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
-from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import (
-    fold_provider_credential_rows,
-)
+from tldw_Server_API.app.core.DB_Management.provider_credential_scope import scoped
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
     canonical_builtin_llm_provider_name,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import provider_lookup_names
+from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import (
+    fold_provider_credential_rows,
+)
 
 _PATCHABLE_OVERRIDE_COLUMNS = (
     "is_enabled",
@@ -177,7 +178,7 @@ class AuthnzLLMProviderOverridesRepo:
             else None
         )
         try:
-            rows = await self.db_pool.fetchall(
+            rows = await scoped(self.db_pool, "overrides").fetchall(
                 """
                 SELECT provider, is_enabled, allowed_models, denied_models, config_json, secret_blob,
                        api_key_hint, created_at, updated_at
@@ -225,7 +226,7 @@ class AuthnzLLMProviderOverridesRepo:
         try:
             await self._initialize_db_pool_if_needed()
             postgres = getattr(self.db_pool, "pool", None) is not None
-            async with self.db_pool.transaction() as conn:
+            async with scoped(self.db_pool, "overrides").transaction() as conn:
                 await self._canonicalize_legacy_rows_for_write(
                     conn,
                     provider_norm,
@@ -319,7 +320,7 @@ class AuthnzLLMProviderOverridesRepo:
         try:
             await self._initialize_db_pool_if_needed()
             postgres = getattr(self.db_pool, "pool", None) is not None
-            async with self.db_pool.transaction() as conn:
+            async with scoped(self.db_pool, "overrides").transaction() as conn:
                 await self._canonicalize_legacy_rows_for_write(
                     conn,
                     provider_norm,
@@ -459,7 +460,7 @@ class AuthnzLLMProviderOverridesRepo:
                 placeholders = ", ".join(
                     f"${index}" for index in range(1, len(lookup_names) + 1)
                 )
-                result = await self.db_pool.execute(
+                result = await scoped(self.db_pool, "overrides").execute(
                     f"DELETE FROM llm_provider_overrides WHERE provider IN ({placeholders})",  # nosec B608
                     *lookup_names,
                 )
@@ -470,7 +471,7 @@ class AuthnzLLMProviderOverridesRepo:
                 return True
 
             placeholders = ", ".join("?" for _ in lookup_names)
-            cursor = await self.db_pool.execute(
+            cursor = await scoped(self.db_pool, "overrides").execute(
                 f"DELETE FROM llm_provider_overrides WHERE provider IN ({placeholders})",  # nosec B608
                 lookup_names,
             )

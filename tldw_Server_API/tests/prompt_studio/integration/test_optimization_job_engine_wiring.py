@@ -35,7 +35,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engin
     OptimizationEngine,
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.services import jobs_worker
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner as StudioTestRunner
 from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 
 pytestmark = pytest.mark.integration
@@ -126,7 +126,7 @@ def optimization_runtime_boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, 
             raising=False,
         )
 
-    original_run_single_test = TestRunner.run_single_test
+    original_run_single_test = StudioTestRunner.run_single_test
     state["original_runner"] = original_run_single_test
 
     async def boundary_then_synthetic_score(
@@ -160,7 +160,7 @@ def optimization_runtime_boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         return {"success": True, "scores": {"aggregate_score": score}}
 
     monkeypatch.setattr(
-        TestRunner,
+        StudioTestRunner,
         "run_single_test",
         boundary_then_synthetic_score,
         raising=True,
@@ -396,7 +396,7 @@ async def test_process_optimization_job_routes_mcts_to_engine_and_persists_runti
     ) -> None:
         return None
 
-    monkeypatch.setattr(TestRunner, "run_single_test", fake_run_single_test, raising=True)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", fake_run_single_test, raising=True)
     monkeypatch.setattr(MCTSOptimizer, "_rephrase_segment", fake_rephrase_segment, raising=True)
 
     payload = {
@@ -757,14 +757,14 @@ async def test_simple_endpoint_compat_strategy_uses_real_provider_boundaries(
     _project, prompt, case = _seed_prompt_and_case(db)
     case_ids = [case["id"]]
     if strategy == "iterative":
-        monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
+        monkeypatch.setattr(StudioTestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
     if strategy == "bootstrap":
         # Three distinct model-visible inputs make a runnable bootstrap launch.
         db.update_test_case(case["id"], {"expected_outputs": {"response": "not hello"}})
         for i in range(2):
             case_ids.append(db.create_test_case(_project["id"], f"Additional {i}", inputs={"text": str(i)},
                                                 expected_outputs={"response": "not hello"})["id"])
-        monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
+        monkeypatch.setattr(StudioTestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
     adapter_requests: list[tuple[str, dict[str, Any]]] = []
 
     class _Adapter:
@@ -955,7 +955,7 @@ async def test_worker_path_respects_cancelled_optimization_for_queued_and_runnin
     ) -> None:
         return None
 
-    monkeypatch.setattr(TestRunner, "run_single_test", fake_run_single_test, raising=True)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", fake_run_single_test, raising=True)
     monkeypatch.setattr(MCTSOptimizer, "_rephrase_segment", fake_rephrase_segment, raising=True)
     monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db), raising=True)
     monkeypatch.setattr(mcts_optimizer_mod, "EventBroadcaster", _RecordingBroadcaster, raising=True)
@@ -1072,7 +1072,7 @@ async def test_jobs_failure_write_losing_to_prompt_cancellation_cancels_exact_jo
         "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access", allow_access
     )
     monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db))
-    monkeypatch.setattr(TestRunner, "run_single_test", failed_provider)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", failed_provider)
     opt_id, job_id, _ = await _create_optimization_via_endpoint(
         db,
         {
@@ -1304,7 +1304,7 @@ async def test_measured_worker_stops_between_sides_under_live_authority(
     leased = manager.acquire_next_job(domain="prompt_studio", queue="default", lease_seconds=60, worker_id="initial")
     assert leased["uuid"] == created["uuid"]
     monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db))
-    monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
     calls = []
     checkpoint = db.checkpoint_bootstrap_side
     stopped = False
@@ -1316,7 +1316,7 @@ async def test_measured_worker_stops_between_sides_under_live_authority(
             stopped = True
         return "Unassigned"
 
-    monkeypatch.setattr(TestRunner, "_call_adapter", provider)
+    monkeypatch.setattr(StudioTestRunner, "_call_adapter", provider)
 
     class Users:
         @classmethod

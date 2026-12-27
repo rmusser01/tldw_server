@@ -910,3 +910,20 @@ def test_pdf_acquisition_failure_retires_acquired_resources(tmp_path, pdf_render
     else:
         browser.close.assert_awaited_once()
     context.stop.assert_awaited_once()
+
+
+def test_builtin_slide_themes_do_not_fetch_google_fonts() -> None:
+    """Check real assets as well as the CSS shipped inside an exported deck."""
+    assets = Path(__file__).parents[2] / "app/core/Slides/revealjs"
+    styles = list((assets / "theme").rglob("*.css"))
+    assert styles
+    bundle = export_presentation_bundle(
+        title="Local", slides=[{"markdown": "Slide"}], theme="night",
+        settings={}, custom_css=None, assets_dir=assets,
+    )
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        css = [archive.read(name) for name in archive.namelist() if name.endswith(".css")]
+    assert css
+    for style in css + [path.read_bytes() for path in styles]:
+        assert b"fonts.googleapis.com" not in style
+        assert b"fonts.gstatic.com" not in style

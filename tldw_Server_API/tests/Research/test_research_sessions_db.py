@@ -1,6 +1,5 @@
 import pytest
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -225,3 +224,21 @@ def test_delete_expired_discovery_snapshots_only_removes_expired_rows(tmp_path):
     assert deleted_count == 1
     assert db.get_discovery_snapshot(expired.id, owner_user_id="1") is None
     assert db.get_discovery_snapshot(active.id, owner_user_id="1") is not None
+
+
+
+@pytest.mark.parametrize("kind", ["handoff", "event"])
+def test_research_child_requires_matching_session_owner(tmp_path, kind):
+    from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+
+    db = ResearchSessionsDB(tmp_path / "shared.db")
+    session = db.create_session(
+        owner_user_id="11", query="Owner only", source_policy="balanced",
+        autonomy_mode="checkpointed", limits_json={},
+    )
+    with pytest.raises(KeyError):
+        if kind == "handoff":
+            db.create_chat_handoff(session_id=session.id, owner_user_id="22", chat_id="chat")
+        else:
+            db.record_run_event(session_id=session.id, owner_user_id="22", event_type="status", event_payload={})
+    assert db.get_chat_handoff(session.id) is None
