@@ -773,6 +773,13 @@ def test_jobs_schema_setup_refuses_a_misread_url(url):
     assert_traceback_hidden(error, "malformed")
 
 
+@pytest.mark.parametrize("url", UNPARSEABLE_URLS)
+def test_jobs_url_error_hides_password_that_urlparse_quotes(url):
+    with pytest.raises(ValueError) as error:
+        pg_util.negotiate_pg_dsn(url)
+    assert_traceback_hidden(error, "malformed")
+
+
 def test_jobs_url_keeps_a_password_with_a_hash():
     conninfo = pytest.importorskip("psycopg.conninfo")
     url = pg_util.normalize_pg_dsn("postgresql://app:FAKE#x@db.example/app?application_name=a#b")

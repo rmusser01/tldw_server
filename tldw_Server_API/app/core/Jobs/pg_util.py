@@ -30,7 +30,11 @@ def normalize_pg_dsn(
     """
     if not dsn or not dsn.strip().lower().startswith("postgres"):
         return dsn
-    p = urlparse(dsn.replace("#", "%23"))  # libpq has no fragments
+    try:
+        p = urlparse(dsn.replace("#", "%23"))  # libpq has no fragments
+    except ValueError:
+        # The text can quote the password.
+        raise ValueError("the database URL is malformed; percent-encode special characters in the password") from None
     # A "+" is literal for libpq. "options" keeps "+" as a space, because existing URLs can depend on it here.
     query = re.sub(r"(?:^|(?<=&))(?!options=)[^&]+", lambda pair: pair[0].replace("+", "%2B"), p.query)
     q = dict(parse_qsl(query, keep_blank_values=True))
