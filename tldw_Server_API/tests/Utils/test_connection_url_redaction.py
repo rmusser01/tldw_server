@@ -24,6 +24,8 @@ from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import (
     PostgreSQLConnectionPool,
 )
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_owner_notes_reads
+from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
 from tldw_Server_API.app.core.DB_Management.sync_storage_target import parse_sync_storage_target
 from tldw_Server_API.app.core.DB_Management.UserDatabase_v2 import UserDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
@@ -912,6 +914,14 @@ def test_sync_storage_error_hides_password(url, tmp_path):
     with pytest.raises(SyncStoreConfigurationError) as error:
         parse_sync_storage_target(url, "", tmp_path / "sync.db")
     assert_traceback_hidden(error, "SYNC_V2_DATABASE_URL is malformed")
+
+
+def test_notes_paused_by_a_refused_sync_url_name_the_setting(monkeypatch, log):
+    # The answer to the client only says that Notes are paused.
+    monkeypatch.setenv("SYNC_V2_DATABASE_URL", "app_user:FAKEone@db.example/app")
+    with pytest.raises(LedgerUnavailable):
+        require_owner_notes_reads("1")
+    assert_hidden("".join(log), "SYNC_V2_DATABASE_URL is malformed")
 
 
 def test_sync_storage_port_error_hides_password(tmp_path):

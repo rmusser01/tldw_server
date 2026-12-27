@@ -10,7 +10,10 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.config_sections.database import sync_notes_deletion_bindings_env
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreConfigurationError
 
 from .backends.base import BackendType, DatabaseError
 from .notes_deletion_ledger import (
@@ -419,6 +422,10 @@ def require_owner_notes_reads(owner_id: str) -> bool:
         return bool(rows)
     except LedgerUnavailable:
         raise
+    except SyncStoreConfigurationError as error:
+        # Clients are only told that Notes are paused. This text names the setting to correct, never its value.
+        logger.error("Notes are unavailable: {}", error)
+        raise LedgerUnavailable("Cannot establish the owner's Notes recovery status") from error
     except Exception as error:
         # This is a trust boundary. Driver and deployment errors cannot authorize product access.
         raise LedgerUnavailable("Cannot establish the owner's Notes recovery status") from error
