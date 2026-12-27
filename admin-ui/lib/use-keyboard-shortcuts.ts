@@ -208,9 +208,18 @@ export function useKeyboardShortcuts() {
         return;
       }
 
+      // Suppress global shortcuts while a modal dialog is open so routes cannot orphan active confirmations
+      if (document.querySelector('[role="dialog"]') !== null) {
+        setPendingPrefix(null);
+        clearPendingPrefixTimeout();
+        return;
+      }
+
       // Handle ? for help (works across US and non-US layouts without requiring shiftKey)
       if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
+        setPendingPrefix(null);
+        clearPendingPrefixTimeout();
         setIsHelpOpen(true);
         return;
       }

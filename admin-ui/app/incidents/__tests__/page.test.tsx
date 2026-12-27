@@ -1200,7 +1200,7 @@ describe('IncidentsPage Stage 3 workflows', () => {
     const uncertainOutcome = results.querySelector('[data-delivery-outcome="uncertain"]');
     expect(uncertainOutcome).toBeInTheDocument();
     expect(uncertainOutcome?.textContent).toContain('Unknown (verify before resending)');
-    expect(uncertainOutcome?.innerHTML).toContain('text-amber-');
+    expect(uncertainOutcome?.innerHTML).toContain('text-uncertain');
     expect(uncertainOutcome?.innerHTML).not.toContain('destructive');
     expect(uncertainOutcome?.innerHTML).not.toContain('text-red-');
 

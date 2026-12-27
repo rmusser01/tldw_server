@@ -85,4 +85,34 @@ describe('keyboard shortcut navigation', () => {
     fireEvent.keyDown(window, { key: 'u' });
     expect(mocks.push).not.toHaveBeenCalled();
   });
+
+  it('suppresses navigation and help shortcuts while a modal dialog is open and clears pending g prefix on ?', () => {
+    const { rerender } = render(
+      <KeyboardShortcutsProvider>
+        <div role="dialog" aria-modal="true">
+          Confirm
+        </div>
+      </KeyboardShortcutsProvider>
+    );
+
+    fireEvent.keyDown(window, { key: 'g' });
+    fireEvent.keyDown(window, { key: 'u' });
+    expect(mocks.push).not.toHaveBeenCalled();
+    expect(screen.queryByText('waiting for next key...')).toBeNull();
+
+    fireEvent.keyDown(window, { key: '?' });
+    expect(screen.queryByText('Keyboard Shortcuts')).toBeNull();
+
+    rerender(
+      <KeyboardShortcutsProvider>
+        <div>App</div>
+      </KeyboardShortcutsProvider>
+    );
+
+    fireEvent.keyDown(window, { key: 'g' });
+    expect(screen.getByText('waiting for next key...')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: '?' });
+    expect(screen.getByText('Keyboard Shortcuts')).toBeInTheDocument();
+    expect(screen.queryByText('waiting for next key...')).toBeNull();
+  });
 });

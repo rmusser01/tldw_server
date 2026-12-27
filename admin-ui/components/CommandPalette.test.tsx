@@ -93,7 +93,9 @@ describe('CommandPalette', () => {
 
     fireEvent.change(input, { target: { value: 'no-such-route' } });
     expect(screen.queryAllByRole('option')).toHaveLength(0);
-    expect(screen.getByText('No matching pages found.')).toBeInTheDocument();
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(input.getAttribute('aria-controls')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('No matching pages found.');
   });
 
   it('navigates via ArrowDown, ArrowUp, and Enter while tracking aria-activedescendant, tabIndex=-1, and scrollIntoView', () => {
@@ -154,5 +156,22 @@ describe('CommandPalette', () => {
 
     fireEvent.keyDown(window, { key: 'k', metaKey: true, shiftKey: true });
     expect(screen.getByRole('combobox', { name: 'Search pages' })).toBeInTheDocument();
+  });
+
+  it('does not open on Meta+k or Ctrl+k while another modal dialog is open', () => {
+    render(
+      <>
+        <div role="dialog" aria-modal="true">
+          Confirm action
+        </div>
+        <ControlledPalette />
+      </>
+    );
+
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    expect(screen.queryByRole('combobox', { name: 'Search pages' })).toBeNull();
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(screen.queryByRole('combobox', { name: 'Search pages' })).toBeNull();
   });
 });

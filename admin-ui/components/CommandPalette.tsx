@@ -50,6 +50,9 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
   useEffect(() => {
     const handleGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+        if (!open && document.querySelector('[role="dialog"]') !== null) {
+          return;
+        }
         event.preventDefault();
         handleOpenChange(!open);
       }
@@ -139,7 +142,7 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
           <Input
             role="combobox"
             aria-expanded={open}
-            aria-controls={listboxId}
+            aria-controls={filteredItems.length > 0 ? listboxId : undefined}
             aria-autocomplete="list"
             aria-activedescendant={activeOptionId}
             aria-label="Search pages"
@@ -156,17 +159,19 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
           />
         </div>
 
-        <div
-          id={listboxId}
-          role="listbox"
-          aria-label="Navigation results"
-          className="max-h-80 overflow-y-auto p-2"
-        >
-          {filteredItems.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">
+        {filteredItems.length === 0 ? (
+          <div className="max-h-80 overflow-y-auto p-2">
+            <p role="status" className="py-6 text-center text-sm text-muted-foreground">
               No matching pages found.
             </p>
-          ) : (
+          </div>
+        ) : (
+          <div
+            id={listboxId}
+            role="listbox"
+            aria-label="Navigation results"
+            className="max-h-80 overflow-y-auto p-2"
+          >
             <div className="space-y-0.5">
               {filteredItems.map((item, index) => {
                 const Icon = item.icon;
@@ -224,8 +229,8 @@ export function CommandPalette({ open, onOpenChange, items }: CommandPaletteProp
                 );
               })}
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         <div className="flex items-center justify-between border-t bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
           <span>Use ↑↓ to navigate, Enter to jump</span>

@@ -691,4 +691,33 @@ describe('MonitoringPage', () => {
     expect(activeConnectionsLine.getAttribute('data-stroke')).toBe('hsl(var(--chart-5))');
     expect(queueDepthLine.getAttribute('data-stroke')).toBe('hsl(var(--chart-6))');
   });
+
+  it('surfaces a stale-data alert banner when a subsequent alerts poll fails while prior alerts remain visible', async () => {
+    const user = userEvent.setup();
+    apiMock.getAlerts
+      .mockResolvedValueOnce([
+        {
+          id: 'alert-stale-1',
+          severity: 'warning',
+          message: 'Initial active alert',
+          source: 'worker',
+          timestamp: '2026-02-17T12:00:00.000Z',
+          acknowledged: false,
+        },
+      ])
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'));
+
+    render(<MonitoringPage />);
+
+    expect(await screen.findByText('Initial active alert')).toBeInTheDocument();
+    expect(screen.queryByTestId('alerts-stale-read-error')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    expect(await screen.findByTestId('alerts-stale-read-error')).toBeInTheDocument();
+    expect(screen.getByTestId('alerts-stale-read-error').textContent).toContain(
+      'Alert refresh failed — showing last known alerts.'
+    );
+    expect(screen.getByText('Initial active alert')).toBeInTheDocument();
+  });
 });

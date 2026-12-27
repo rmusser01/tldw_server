@@ -1,3 +1,4 @@
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -171,6 +172,14 @@ export default function AlertsPanel({
           </div>
         ) : (
           <div className="space-y-3">
+            {readError && (
+              <Alert variant="destructive" data-testid="alerts-stale-read-error">
+                <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                <AlertDescription>
+                  Alert refresh failed — showing last known alerts.
+                </AlertDescription>
+              </Alert>
+            )}
             <div className="text-xs text-muted-foreground mb-2">
               Showing {paginatedAlerts.length} of {visibleAlerts.length} alerts
             </div>
