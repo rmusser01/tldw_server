@@ -443,14 +443,21 @@ def _resolve_sandbox_root_for_inventory_scan(
             code="sandbox_mount_resolution_failed",
             message="Workspace sandbox volume mount could not be resolved.",
         )
-    if mount.state != "ready" or not mount.local_path:
+    local_path = (mount.local_path or "").strip()
+    if mount.state != "ready" or not local_path:
         return _inventory_root_failure(
             backend="sandbox_volume",
             code=mount.reason_code or "sandbox_mount_not_ready",
             message="Workspace sandbox volume is not ready.",
         )
     try:
-        candidate = Path(mount.local_path).expanduser()
+        candidate = Path(local_path).expanduser()
+        if not candidate.is_absolute():
+            return _inventory_root_failure(
+                backend="sandbox_volume",
+                code="workspace_project_root_not_absolute",
+                message="Workspace sandbox mount root must be an absolute path.",
+            )
         if candidate.is_symlink():
             return _inventory_root_failure(
                 backend="sandbox_volume",

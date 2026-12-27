@@ -387,10 +387,6 @@
     "calls": 4,
     "reason": null
   },
-  "api/v1/endpoints/workspaces.py": {
-    "calls": 1,
-    "reason": null
-  },
   "api/v1/endpoints/writing_manuscripts.py": {
     "calls": 1,
     "reason": null

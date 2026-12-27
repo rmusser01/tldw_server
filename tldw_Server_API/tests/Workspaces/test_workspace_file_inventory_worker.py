@@ -228,7 +228,11 @@ async def test_worker_unexpected_scan_error_finalizes_scan_failed(
     assert str(tmp_path) not in updated["diagnostics_json"]
 
 
-async def test_worker_sandbox_root_without_mount_resolver_fails_closed(db: CharactersRAGDB) -> None:
+async def test_worker_sandbox_root_without_mount_resolver_fails_closed(
+    db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SANDBOX_STORE_BACKEND", "memory")
     root = _workspace_with_sandbox_root(db)
     policy = build_inventory_ignore_policy()
     scan = _attached_scan(db, root, policy.fingerprint)

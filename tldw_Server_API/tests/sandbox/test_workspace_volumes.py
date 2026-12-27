@@ -121,7 +121,16 @@ def test_service_validate_and_resolve_fail_closed_for_wrong_owner_and_missing_mo
         workspace_id="workspace-1",
         root_id="primary",
         sandbox_volume_id=volume.id,
+        user_id="user-1",
     )
+    wrong_mount = service.resolve_workspace_volume_mount(
+        workspace_id="workspace-1",
+        root_id="primary",
+        sandbox_volume_id=volume.id,
+        user_id="user-2",
+    )
+    assert wrong_mount.state == "unavailable"
+    assert wrong_mount.reason_code == "workspace_sandbox_volume_owner_mismatch"
 
     assert binding.state == "not_configured"
     assert binding.display_name == "Project root"
@@ -162,6 +171,7 @@ def test_store_updates_volume_state_and_bound_ready_mount_hint_round_trips(tmp_p
         workspace_id="workspace-1",
         root_id="primary",
         sandbox_volume_id=volume.id,
+        user_id="user-1",
     )
 
     assert reloaded.state == "ready"
@@ -172,6 +182,7 @@ def test_store_updates_volume_state_and_bound_ready_mount_hint_round_trips(tmp_p
         workspace_id="workspace-1",
         root_id="other-root",
         sandbox_volume_id=volume.id,
+        user_id="user-1",
     )
     assert mismatch.state == "unavailable"
     assert mismatch.reason_code == "workspace_sandbox_volume_root_mismatch"

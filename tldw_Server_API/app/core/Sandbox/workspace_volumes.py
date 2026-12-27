@@ -116,7 +116,8 @@ class SandboxWorkspaceVolumeService:
                 state=WorkspaceVolumeState.unavailable.value,
                 reason_code="workspace_sandbox_volume_not_found",
             )
-        if volume.workspace_id != str(workspace_id or "").strip() or volume.user_id != str(user_id or "").strip():
+        user_key = str(user_id or "").strip()
+        if not user_key or volume.workspace_id != str(workspace_id or "").strip() or volume.user_id != user_key:
             return WorkspaceVolumeBinding(
                 sandbox_volume_id=volume.id,
                 state=WorkspaceVolumeState.unavailable.value,
@@ -136,10 +137,11 @@ class SandboxWorkspaceVolumeService:
         workspace_id: str,
         root_id: str,
         sandbox_volume_id: str,
-        user_id: str | None = None,
+        user_id: str,
     ) -> WorkspaceVolumeMount:
         """Check a worker's owner against the same registry record that supplies the path."""
         root_key = str(root_id or "").strip()
+        user_key = str(user_id or "").strip()
         volume = self.store.get_workspace_volume(str(sandbox_volume_id or "").strip())
         if volume is None:
             return WorkspaceVolumeMount(
@@ -147,9 +149,7 @@ class SandboxWorkspaceVolumeService:
                 state=WorkspaceVolumeState.unavailable.value,
                 reason_code="workspace_sandbox_volume_not_found",
             )
-        if volume.workspace_id != str(workspace_id or "").strip() or (
-            user_id is not None and (not user_id.strip() or volume.user_id != user_id.strip())
-        ):
+        if not user_key or volume.workspace_id != str(workspace_id or "").strip() or volume.user_id != user_key:
             return WorkspaceVolumeMount(
                 sandbox_volume_id=volume.id,
                 state=WorkspaceVolumeState.unavailable.value,
