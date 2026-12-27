@@ -93,7 +93,10 @@ class MediaImportSelection:
 
     def _query_ids(self, columns: str, ids: list[int]) -> list[Any]:
         condition = " AND m.id IN (" + ", ".join("?" for _ in ids) + ")"
-        return self.db.execute_query("SELECT " + columns + self.where + condition, (*self.params, *ids)).fetchall()
+        rows: list[Any] = self.db.execute_query(
+            "SELECT " + columns + self.where + condition, (*self.params, *ids)
+        ).fetchall()
+        return rows
 
     @cached_property
     def _keyword_extent(self) -> tuple[int, int | None]:

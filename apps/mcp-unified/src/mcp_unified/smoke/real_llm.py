@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 import httpx
 
@@ -11,6 +10,10 @@ _DEFAULT_BASE_URL = "https://api.openai.com/v1"
 _DEFAULT_MODEL = "gpt-4o-mini"
 _DEFAULT_TIMEOUT_SECONDS = 15.0
 _MAX_RESPONSE_BYTES = 64 * 1024
+
+
+class InvalidCompletionError(ValueError):
+    """A successful provider response did not supply a usable text completion."""
 
 
 async def call_openai_compatible(
@@ -52,39 +55,43 @@ async def call_openai_compatible(
             response.raise_for_status()
             body = bytearray()
             async for chunk in response.aiter_bytes():
-                body.extend(chunk)
-                if len(body) > _MAX_RESPONSE_BYTES:
+                if len(body) + len(chunk) > _MAX_RESPONSE_BYTES:
                     raise ValueError("real LLM response exceeded size bound")
-            data = json.loads(bytes(body))
+                body.extend(chunk)
+            try:
+                data = json.loads(body)
+            except ValueError:
+                raise InvalidCompletionError("Expected a JSON completion") from None
     finally:
         if should_close:
             await client.aclose()
 
-    choice_text, finish_reason, choice_count = _extract_choice_metadata(data)
+    response_chars, finish_reason, choice_count = _extract_choice_metadata(data)
     return {
         "provider": "openai-compatible",
         "model": model_name,
         "choice_count": choice_count,
         "finish_reason": finish_reason,
-        "response_chars": len(choice_text),
+        "response_chars": response_chars,
     }
 
 
-def _extract_choice_metadata(data: Any) -> tuple[str, object | None, int]:
-    """Extract redaction-safe choice text length metadata from an LLM response."""
-    if not isinstance(data, dict):
-        return "", None, 0
-    choices = data.get("choices")
-    if not isinstance(choices, list) or not choices:
-        return "", None, 0
-    first_choice = choices[0]
-    if not isinstance(first_choice, dict):
-        return "", None, len(choices)
-    message = first_choice.get("message")
-    text = ""
-    if isinstance(message, dict) and isinstance(message.get("content"), str):
-        text = message["content"]
-    return text, first_choice.get("finish_reason"), len(choices)
+def _extract_choice_metadata(data: object) -> tuple[int, str | None, int]:
+    """Validate the first chat choice without returning provider-supplied text."""
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise InvalidCompletionError("Expected a first completion choice")
+    first = choices[0]
+    message = first.get("message")
+    text = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        raise InvalidCompletionError("Expected nonblank message content")
+
+    # A provider may put arbitrary text or structured data in this metadata field.
+    reason = first.get("finish_reason")
+    if reason not in ("stop", "length", "content_filter", "tool_calls", "function_call"):
+        reason = None
+    return len(text), reason, len(choices)
 
 
-__all__ = ["call_openai_compatible"]
+__all__ = ["InvalidCompletionError", "call_openai_compatible"]

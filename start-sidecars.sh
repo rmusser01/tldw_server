@@ -59,7 +59,7 @@ WORKER_SLUGS=()
 WORKER_MODULES=()
 
 while IFS= read -r line; do
-  if [[ -z "${DEFAULT_WORKERS}" ]]; then
+  if [[ "${line}" == DEFAULT_WORKERS=* ]]; then
     DEFAULT_WORKERS="${line#DEFAULT_WORKERS=}"
     continue
   fi
@@ -100,10 +100,53 @@ start_proc() {
   printf 'Started %s (pid=%s, log=%s)\n' "${name}" "${pid}" "${log}"
 }
 
+# Bash 3.2 (macOS) has no wait -n. Poll the small set of direct children,
+# then wait for an exited child to recover its status, including a clean exit.
+stop_requested=false
+retry_pid=""
+check_children() {
+  local i pid status=0
+  if [[ "${stop_requested}" == true ]]; then
+    exit 0
+  fi
+  for i in "${!PIDS[@]}"; do
+    pid="${PIDS[$i]}"
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      wait "${pid}" || status=$?
+      unset 'PIDS[i]'
+      if [[ "${stop_requested}" == true ]]; then
+        exit 0
+      fi
+      printf '%s exited unexpectedly (status=%s, log=%s/%s.log)\n' \
+        "${NAMES[$i]}" "${status}" "${LOG_DIR}" "${NAMES[$i]}" >&2
+      exit 1
+    fi
+  done
+}
+
 stop_all() {
+  trap '' INT TERM
+  local i pid deadline=$((SECONDS + 5))
   printf '\nStopping sidecar stack...\n'
-  for pid in "${PIDS[@]-}"; do
-    kill "${pid}" 2>/dev/null || true
+  if [[ -n "${retry_pid}" ]]; then
+    kill "${retry_pid}" 2>/dev/null || true
+  fi
+  for i in "${!PIDS[@]}"; do
+    kill "${PIDS[$i]}" 2>/dev/null || true
+  done
+  # All children share one grace period, even with a full worker profile.
+  while (( ${#PIDS[@]} )); do
+    for i in "${!PIDS[@]}"; do
+      pid="${PIDS[$i]}"
+      if ! kill -0 "${pid}" 2>/dev/null; then
+        unset 'PIDS[i]'
+      elif (( SECONDS >= deadline )); then
+        printf '%s did not stop after TERM, sending KILL\n' "${NAMES[$i]}" >&2
+        kill -KILL "${pid}" 2>/dev/null || true
+        unset 'PIDS[i]'
+      fi
+    done
+    if (( ${#PIDS[@]} )); then sleep 0.1; fi
   done
   wait || true
 }
@@ -119,17 +162,28 @@ wait_for_server_health() {
 
   local attempt=1
   while [[ "${attempt}" -le "${SERVER_HEALTH_RETRIES}" ]]; do
-    if curl -fsS "${SERVER_HEALTH_URL}" >/dev/null 2>&1; then
+    check_children
+    if curl -q -fsS --connect-timeout 1 --max-time 2 "${SERVER_HEALTH_URL}" >/dev/null 2>&1; then
+      check_children
       printf 'Server healthy at %s\n' "${SERVER_HEALTH_URL}"
       return 0
     fi
-    sleep "${SERVER_HEALTH_INTERVAL}"
+    check_children
+    if [[ "${attempt}" -lt "${SERVER_HEALTH_RETRIES}" ]]; then
+      sleep "${SERVER_HEALTH_INTERVAL}" &
+      retry_pid=$!
+      while kill -0 "${retry_pid}" 2>/dev/null; do
+        check_children
+        sleep 0.1
+      done
+      check_children
+      wait "${retry_pid}" || { retry_pid=""; check_children; return 1; }
+      retry_pid=""
+    fi
     attempt=$((attempt + 1))
   done
   return 1
 }
-
-trap stop_all INT TERM EXIT
 
 server_cmd=( "${PYTHON_BIN}" -m uvicorn tldw_Server_API.app.main:app --host "${UVICORN_HOST}" --port "${UVICORN_PORT}" )
 if [[ -n "${UVICORN_WORKERS}" && "${UVICORN_WORKERS}" != "0" ]]; then
@@ -150,25 +204,29 @@ IFS=',' read -r -a WORKER_LIST <<< "${WORKERS_CSV}"
 if [[ "${SIDECAR_DRY_RUN}" == "true" ]]; then
   printf 'Dry run enabled. Profile=%s selected_workers=%s\n' "${SIDECAR_PROFILE}" "${WORKERS_CSV}"
   printf 'Server command: %s\n' "${server_cmd[*]}"
-  for worker in "${WORKER_LIST[@]}"; do
+  for worker in "${WORKER_LIST[@]-}"; do
     [[ -z "${worker}" ]] && continue
     printf 'Worker key: %s\n' "${worker}"
   done
   exit 0
 fi
 
+# Defer operator stops until the just-started PID has been recorded.
+trap 'stop_requested=true' INT TERM
+trap stop_all EXIT
 start_proc "server" "${server_cmd[@]}"
-SERVER_PID="${PIDS[$(( ${#PIDS[@]} - 1 ))]}"
 
 if ! wait_for_server_health; then
+  check_children
   printf 'Server failed health check at %s (set TLDW_SERVER_HEALTH_URL to override)\n' "${SERVER_HEALTH_URL}" >&2
   exit 1
 fi
 
-for worker in "${WORKER_LIST[@]}"; do
+for worker in "${WORKER_LIST[@]-}"; do
   if [[ -z "${worker}" ]]; then
     continue
   fi
+  check_children
   module=""
   slug=""
   for i in "${!WORKER_KEYS[@]}"; do
@@ -188,5 +246,11 @@ for worker in "${WORKER_LIST[@]}"; do
   start_proc "${slug}-worker" "${PYTHON_BIN}" -m "${module}"
 done
 
+check_children
 printf 'Sidecar stack running. Logs: %s\n' "${LOG_DIR}"
-wait "${SERVER_PID}"
+while true; do
+  # A terminal interrupt also stops the foreground sleep. Let the trap
+  # handle that stop before errexit treats the interrupted sleep as failure.
+  sleep 0.2 || [[ "${stop_requested}" == true ]]
+  check_children
+done

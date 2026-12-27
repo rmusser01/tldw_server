@@ -13,7 +13,6 @@ from tldw_Server_API.app.api.v1.API_Deps.study_assistant_deps import (
     get_study_assistant_guidance,
     study_assistant_own_key,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.flashcards import (
     StudyAssistantContextResponse,
     StudyAssistantRespondRequest,
@@ -49,6 +48,7 @@ from tldw_Server_API.app.api.v1.schemas.quizzes import (
     QuizUpdate,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAPIError,
     ChatAuthenticationError,
@@ -938,8 +938,8 @@ async def generate_quiz(
 
 # Keep the OSCE API slice beneath the established quizzes router so router
 # registry ownership and the public /api/v1/quizzes prefix remain unchanged.
-from tldw_Server_API.app.api.v1.endpoints import quizzes_osce  # noqa: E402
 import tldw_Server_API.app.core.Flashcards.study_assistant as _study_assistant
 import tldw_Server_API.app.services.quiz_generator as _quiz_generator
+from tldw_Server_API.app.api.v1.endpoints import quizzes_osce  # noqa: E402 -- attach OSCE routes after the parent router is defined
 
 router.include_router(quizzes_osce.router)

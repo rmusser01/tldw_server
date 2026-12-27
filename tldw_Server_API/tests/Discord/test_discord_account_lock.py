@@ -10,7 +10,7 @@ import pytest
 
 from tldw_Server_API.app.api.v1.utils.chatops.policy import locked_actor_error
 from tldw_Server_API.app.core.AuthNZ import account_lock
-from tldw_Server_API.tests.Discord.test_discord_policy_hardening import (  # noqa: F401  (fixtures)
+from tldw_Server_API.tests.Discord.test_discord_policy_hardening import (  # noqa: F401 -- pytest discovers the imported fixtures in this module
     _post_interaction,
     discord_policy_client,
 )

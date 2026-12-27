@@ -626,28 +626,6 @@ def list_sla_policies(
     return [dict(row) for row in _rows(jm, sql, params)]
 
 
-def list_enabled_sla_policies(jm: JobManager) -> list[dict[str, Any]]:
-    enabled = "true" if jm.backend == "postgres" else "1"
-    return [
-        dict(row)
-        for row in _rows(jm, f"SELECT * FROM job_sla_policies WHERE enabled={enabled} ORDER BY domain,queue,job_type")  # nosec B608
-    ]
-
-
-def list_active_jobs(
-    jm: JobManager, *, domain: str | None = None, queue: str | None = None, job_type: str | None = None
-) -> list[dict[str, Any]]:
-    """Queued and processing jobs, oldest first, with the timestamps SLA checks need."""
-    where, params = _filters(
-        jm, [("domain", domain), ("queue", queue), ("job_type", job_type)], base=["status IN ('queued', 'processing')"]
-    )
-    sql = (
-        "SELECT id, domain, queue, job_type, status, created_at, acquired_at, started_at "  # nosec B608
-        f"FROM jobs WHERE {where} ORDER BY created_at"
-    )
-    return [dict(row) for row in _rows(jm, sql, params)]
-
-
 def archived_payload_presence(jm: JobManager, job_id: int) -> dict[str, bool] | None:
     """Which payload/result columns an archived job has, or None if it is not archived."""
     token = "%s" if jm.backend == "postgres" else "?"

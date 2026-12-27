@@ -1,0 +1,124 @@
+"""AuthNZ pool bootstrap for workspace installations and Telegram state."""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+import asyncpg
+from loguru import logger
+
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+
+
+def _workspace_statements(*, postgres: bool) -> tuple[str, ...]:
+    """Preserve installation identity, per-organization uniqueness and legacy timestamps."""
+    schema = "public." if postgres else ""
+    primary = "BIGSERIAL PRIMARY KEY" if postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    number = "BIGINT" if postgres else "INTEGER"
+    timestamp = "TIMESTAMPTZ" if postgres else "TEXT"
+    disabled = "BOOLEAN NOT NULL DEFAULT FALSE" if postgres else "INTEGER NOT NULL DEFAULT 0"
+    constraint = "CONSTRAINT uq_workspace_provider_installations " if postgres else ""
+    return (
+        f"""CREATE TABLE IF NOT EXISTS {schema}workspace_provider_installations (
+            id {primary},
+            org_id {number} NOT NULL,
+            provider TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            display_name TEXT NULL,
+            installed_by_user_id {number} NULL,
+            disabled {disabled},
+            created_at {timestamp} NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at {timestamp} NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            last_health_status TEXT NULL,
+            last_health_checked_at {timestamp} NULL,
+            metadata_json TEXT NULL,
+            {constraint}UNIQUE (org_id, provider, external_id)
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_workspace_provider_installations_org_provider "
+        f"ON {schema}workspace_provider_installations (org_id, provider)",
+        "CREATE INDEX IF NOT EXISTS idx_workspace_provider_installations_external_id "
+        f"ON {schema}workspace_provider_installations (external_id)",
+    )
+
+
+def _telegram_statements(*, postgres: bool) -> tuple[str, ...]:
+    """Keep active lookups and ordered retention scans on separate indexes."""
+    schema = "public." if postgres else ""
+    primary = "BIGSERIAL PRIMARY KEY" if postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    number = "BIGINT" if postgres else "INTEGER"
+    timestamp = "TIMESTAMP WITHOUT TIME ZONE" if postgres else "TEXT"
+    expiry = "expires_at" if postgres else "datetime(expires_at)"
+    return (
+        f"""CREATE TABLE IF NOT EXISTS {schema}telegram_webhook_receipts (
+            id {primary},
+            dedupe_key TEXT NOT NULL UNIQUE,
+            scope_type TEXT NOT NULL,
+            scope_id {number} NOT NULL,
+            update_id {number} NOT NULL,
+            expires_at {timestamp} NOT NULL,
+            created_at {timestamp} NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_telegram_webhook_receipts_expiry "
+        f"ON {schema}telegram_webhook_receipts (expires_at)",
+        f"""CREATE TABLE IF NOT EXISTS {schema}telegram_pairing_codes (
+            id {primary},
+            pairing_code TEXT NOT NULL UNIQUE,
+            scope_type TEXT NOT NULL,
+            scope_id {number} NOT NULL,
+            auth_user_id {number} NOT NULL,
+            created_at {timestamp} NOT NULL,
+            expires_at {timestamp} NOT NULL,
+            consumed_at {timestamp} NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_telegram_pairing_codes_active "
+        f"ON {schema}telegram_pairing_codes (pairing_code, consumed_at, expires_at)",
+        f"""CREATE TABLE IF NOT EXISTS {schema}telegram_actor_links (
+            id {primary},
+            scope_type TEXT NOT NULL,
+            scope_id {number} NOT NULL,
+            telegram_user_id {number} NOT NULL,
+            auth_user_id {number} NOT NULL,
+            telegram_username TEXT NULL,
+            created_at {timestamp} NOT NULL,
+            updated_at {timestamp} NOT NULL,
+            UNIQUE (scope_type, scope_id, telegram_user_id)
+        )""",
+        f"""CREATE TABLE IF NOT EXISTS {schema}telegram_pending_approvals (
+            id {primary},
+            approval_token TEXT NOT NULL UNIQUE,
+            scope_type TEXT NOT NULL,
+            scope_id {number} NOT NULL,
+            approval_policy_id INTEGER NULL,
+            context_key TEXT NOT NULL,
+            conversation_id TEXT NULL,
+            tool_name TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            initiating_auth_user_id {number} NOT NULL,
+            expires_at {timestamp} NOT NULL,
+            consumed_at {timestamp} NULL,
+            created_at {timestamp} NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_telegram_pending_approvals_active "
+        f"ON {schema}telegram_pending_approvals (approval_token, consumed_at, expires_at)",
+        "CREATE INDEX IF NOT EXISTS idx_telegram_webhook_receipts_retention "
+        f"ON {schema}telegram_webhook_receipts ({expiry}, id)",
+        "CREATE INDEX IF NOT EXISTS idx_telegram_pairing_codes_retention "
+        f"ON {schema}telegram_pairing_codes ({expiry}, id)",
+        "CREATE INDEX IF NOT EXISTS idx_telegram_pending_approvals_retention "
+        f"ON {schema}telegram_pending_approvals ({expiry}, id)",
+    )
+
+
+async def ensure_workspace_integration_schema(conn: Any, *, postgres: bool) -> None:
+    """Install all integration tables inside the pool owner's startup transaction."""
+    try:
+        if postgres:
+            # Other owners can start simultaneously. SQLite already holds BEGIN IMMEDIATE.
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('workspace_integrations', 0))")
+        for statement in _workspace_statements(postgres=postgres) + _telegram_statements(postgres=postgres):
+            await conn.execute(statement)
+    except (sqlite3.Error, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, RuntimeError, ValueError) as exc:
+        # Permissive legacy SQLite startup must also retry a failed transaction.
+        logger.bind(exception_type=type(exc).__name__).error("Workspace integration schema setup failed")
+        raise DatabaseError("Workspace integration schema setup failed") from None

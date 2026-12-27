@@ -5,13 +5,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
-
 from mcp_unified.gateway.external_registry import (
     GatewayExternalRegistryManagementError,
     GatewayExternalRegistryManager,
     GatewayStoreMetadata,
 )
-from mcp_unified.interfaces.storage import ExternalServerAlreadyExistsError
+from mcp_unified.interfaces.storage import ExternalServerAlreadyExistsError, GatewayPatchConflictError
 from mcp_unified.storage.models import (
     AuditEvent,
     CredentialGrant,
@@ -70,9 +69,13 @@ class InMemoryExternalRegistryStore:
     async def update_server(
         self,
         server: ExternalServerDefinition,
+        *,
+        expected: ExternalServerDefinition | None = None,
     ) -> ExternalServerDefinition | None:
         if server.id not in self.servers:
             return None
+        if expected is not None and self.servers[server.id] != expected:
+            raise GatewayPatchConflictError(server.id)
         self.servers[server.id] = server.model_copy(deep=True)
         return self.servers[server.id].model_copy(deep=True)
 
@@ -94,8 +97,10 @@ class StaleUpdateExternalRegistryStore(InMemoryExternalRegistryStore):
     async def update_server(
         self,
         server: ExternalServerDefinition,
+        *,
+        expected: ExternalServerDefinition | None = None,
     ) -> ExternalServerDefinition | None:
-        del server
+        del server, expected
         return None
 
 
@@ -808,3 +813,39 @@ def test_patch_request_model_accepts_http_transports_and_headers() -> None:
     assert request.transport == "streamable_http"
     assert request.headers == {"Authorization": "Bearer rotated"}
     assert PatchExternalServerRequest.model_validate({"transport": "sse"}).transport == "sse"
+
+
+@pytest.mark.asyncio
+async def test_gateway_external_registry_preserves_command_arguments_verbatim() -> None:
+    store = InMemoryExternalRegistryStore()
+    manager = _manager(store)
+
+    created = await manager.create_server(
+        _server(
+            id="stdio-args",
+            transport="stdio",
+            url=None,
+            command=["  python3  ", "-c", "", "  ", " --flag "],
+        )
+    )
+    assert created["server"]["command"] == ["python3", "-c", "", "  ", " --flag "]
+
+    patched_other = await manager.patch_server("stdio-args", {"name": "Updated Stdio"})
+    assert patched_other["server"]["command"] == ["python3", "-c", "", "  ", " --flag "]
+
+    patched_cmd = await manager.patch_server(
+        "stdio-args",
+        {"command": ["  node  ", "--sep", "", "\t"]},
+    )
+    assert patched_cmd["server"]["command"] == ["node", "--sep", "", "\t"]
+
+    draft = await manager.create_server(
+        _server(
+            id="stdio-draft",
+            transport="stdio",
+            url=None,
+            enabled=False,
+            command=["   ", "--keep-arg"],
+        )
+    )
+    assert draft["server"]["command"] == ["", "--keep-arg"]

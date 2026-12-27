@@ -60,7 +60,7 @@ class PromptVersionsRepository:
             check_root(source.get("uuid"))
             return []
         db = self.session
-        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.bootstrap_holdout import has_training_provenance
+        from tldw_Server_API.app.core.DB_Management.prompt_studio_db.evaluation_evidence import has_training_provenance
 
         fields = {"source_case_id", "source_task_digest", "source_task_digests"}
         # Follow parent links across renames. UNION deduplicates a corrupt cycle before we validate it.
@@ -280,7 +280,7 @@ class PromptVersionsRepository:
         def _revert() -> dict[str, Any]:
             with db._write_lock, db.transaction() as conn:
                 current = self._load_live_prompt(conn, prompt_id)
-                key = (current.get("project_id"), current.get("name"))
+                key = (current["project_id"], current["name"])
                 cursor = db._cursor_exec(
                     conn,
                     "SELECT * FROM prompt_studio_prompts"

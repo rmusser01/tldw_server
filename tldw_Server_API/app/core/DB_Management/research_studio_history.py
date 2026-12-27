@@ -5,8 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ..Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
-from ..Sync_Contracts.research_studio import (
+from ..Utils.sync_wire.research_studio import (
     ARTIFACT_TYPES,
     MAX_BYTES,
     encoded,
@@ -14,13 +13,14 @@ from ..Sync_Contracts.research_studio import (
     translate,
     validate_history,
 )
-from ..Sync_Contracts.research_studio_files import FILE_TYPES
+from ..Utils.sync_wire.research_studio_files import FILE_TYPES
 from . import owned_workspace_exchange as parents
 from . import research_studio_exchange as studio
 from . import research_studio_files as transfer
 from . import research_studio_projection as projection
 from .backends.base import BackendType
 from .ChaChaNotes_DB import CharactersRAGDB, InputError
+from .reading_bookmark_store import BookmarkConflict, BookmarkSelectionError
 
 
 def _key(db: CharactersRAGDB, row: dict) -> tuple[str, str, str]:
