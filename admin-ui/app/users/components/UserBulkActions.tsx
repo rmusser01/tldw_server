@@ -46,85 +46,101 @@ export function UserBulkActions({
           Bulk actions apply to selected users.
         </span>
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Select
-          value={bulkRole}
-          onChange={(event) => onBulkRoleChange(event.target.value)}
-          className="min-w-[160px]"
-          aria-label="Bulk role selection"
-          disabled={bulkBusy}
+      <div className="flex flex-wrap items-center gap-2">
+        <div
+          role="group"
+          aria-label="Routine bulk actions"
+          className="flex flex-wrap items-center gap-2"
         >
-          {bulkRoleOptions.map((role) => (
-            <option key={role} value={role}>
-              {role}
-            </option>
-          ))}
-        </Select>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={onAssignRole}
-          loading={bulkAction === 'assign-role'}
-          loadingText="Assigning..."
-          disabled={bulkBusy && bulkAction !== 'assign-role'}
+          <Select
+            value={bulkRole}
+            onChange={(event) => onBulkRoleChange(event.target.value)}
+            className="min-w-[160px]"
+            aria-label="Bulk role selection"
+            disabled={bulkBusy}
+          >
+            {bulkRoleOptions.map((role) => (
+              <option key={role} value={role}>
+                {role}
+              </option>
+            ))}
+          </Select>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onAssignRole}
+            loading={bulkAction === 'assign-role'}
+            loadingText="Assigning..."
+            disabled={bulkBusy && bulkAction !== 'assign-role'}
+          >
+            Assign Role
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onActivate}
+            loading={bulkAction === 'activate'}
+            loadingText="Activating..."
+            disabled={bulkBusy && bulkAction !== 'activate'}
+          >
+            <UserCheck className="mr-2 h-4 w-4" aria-hidden="true" />
+            Activate
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onRequireMfa}
+            loading={bulkAction === 'mfa-require'}
+            loadingText="Applying..."
+            disabled={bulkBusy && bulkAction !== 'mfa-require'}
+          >
+            <ShieldCheck className="mr-2 h-4 w-4" aria-hidden="true" />
+            Require MFA
+          </Button>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Destructive bulk actions"
+          className="flex flex-wrap items-center gap-2 border-l border-border pl-2"
         >
-          Assign Role
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={onActivate}
-          loading={bulkAction === 'activate'}
-          loadingText="Activating..."
-          disabled={bulkBusy && bulkAction !== 'activate'}
-        >
-          <UserCheck className="mr-2 h-4 w-4" />
-          Activate
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={onDeactivate}
-          loading={bulkAction === 'deactivate'}
-          loadingText="Deactivating..."
-          disabled={bulkBusy && bulkAction !== 'deactivate'}
-        >
-          <UserX className="mr-2 h-4 w-4" />
-          Deactivate
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={onRequireMfa}
-          loading={bulkAction === 'mfa-require'}
-          loadingText="Applying..."
-          disabled={bulkBusy && bulkAction !== 'mfa-require'}
-        >
-          <ShieldCheck className="mr-2 h-4 w-4" />
-          Require MFA
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={onClearMfa}
-          loading={bulkAction === 'mfa-clear'}
-          loadingText="Clearing..."
-          disabled={bulkBusy && bulkAction !== 'mfa-clear'}
-        >
-          <ShieldOff className="mr-2 h-4 w-4" />
-          Clear MFA
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={onDelete}
-          loading={bulkAction === 'delete'}
-          loadingText="Deleting..."
-          disabled={bulkBusy && bulkAction !== 'delete'}
-        >
-          <Trash2 className="mr-2 h-4 w-4 text-destructive" />
-          Delete
-        </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="border-amber-600/50 text-amber-800 hover:bg-amber-50 hover:text-amber-900 dark:border-amber-500/50 dark:text-amber-300 dark:hover:bg-amber-950/50 dark:hover:text-amber-200"
+            onClick={onDeactivate}
+            loading={bulkAction === 'deactivate'}
+            loadingText="Deactivating..."
+            disabled={bulkBusy && bulkAction !== 'deactivate'}
+          >
+            <UserX className="mr-2 h-4 w-4" aria-hidden="true" />
+            Deactivate
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="border-red-600/50 text-red-700 hover:bg-red-50 hover:text-red-800 dark:border-red-500/60 dark:text-red-300 dark:hover:bg-red-950/50 dark:hover:text-red-200"
+            onClick={onClearMfa}
+            loading={bulkAction === 'mfa-clear'}
+            loadingText="Clearing..."
+            disabled={bulkBusy && bulkAction !== 'mfa-clear'}
+          >
+            <ShieldOff className="mr-2 h-4 w-4" aria-hidden="true" />
+            Clear MFA
+          </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={onDelete}
+            loading={bulkAction === 'delete'}
+            loadingText="Deleting..."
+            disabled={bulkBusy && bulkAction !== 'delete'}
+          >
+            <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />
+            Delete
+          </Button>
+        </div>
+
         <Button
           variant="ghost"
           size="sm"

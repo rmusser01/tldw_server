@@ -30,22 +30,22 @@ const getActivitySeverity = (log: AuditLog): ActivitySeverity => {
 
 const getSeverityIcon = (severity: ActivitySeverity) => {
   if (severity === 'critical') {
-    return <ShieldAlert className="h-3 w-3 text-red-600" />;
+    return <ShieldAlert className="h-3 w-3 text-red-700 dark:text-red-300" />;
   }
   if (severity === 'warning') {
-    return <AlertTriangle className="h-3 w-3 text-yellow-600" />;
+    return <AlertTriangle className="h-3 w-3 text-amber-700 dark:text-amber-300" />;
   }
-  return <Activity className="h-3 w-3 text-blue-600" />;
+  return <Activity className="h-3 w-3 text-blue-700 dark:text-blue-300" />;
 };
 
 const getSeverityContainerClass = (severity: ActivitySeverity) => {
   if (severity === 'critical') {
-    return 'bg-red-100';
+    return 'bg-red-100 dark:bg-red-950/70';
   }
   if (severity === 'warning') {
-    return 'bg-yellow-100';
+    return 'bg-amber-100 dark:bg-amber-950/70';
   }
-  return 'bg-blue-100';
+  return 'bg-blue-100 dark:bg-blue-950/70';
 };
 
 export const getResourceTypeLabel = (resource?: string) => {
@@ -73,9 +73,9 @@ const SEVERITY_LABELS: Record<ActivitySeverity, string> = {
 };
 
 const SEVERITY_BADGE_CLASS: Record<ActivitySeverity, string> = {
-  critical: 'bg-red-100 text-red-700 border-red-200',
-  warning: 'bg-yellow-100 text-yellow-700 border-yellow-200',
-  info: 'bg-blue-100 text-blue-700 border-blue-200',
+  critical: 'bg-red-100 text-red-900 border-red-300 dark:bg-red-950 dark:text-red-200 dark:border-red-800',
+  warning: 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950 dark:text-amber-200 dark:border-amber-800',
+  info: 'bg-blue-100 text-blue-900 border-blue-300 dark:bg-blue-950 dark:text-blue-200 dark:border-blue-800',
 };
 
 export const RecentActivityCard = ({

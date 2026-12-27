@@ -24,7 +24,7 @@ const themeInitScript = `
 `;
 
 export const metadata: Metadata = {
-  title: "tldw Admin Panel",
+  title: "tldw Admin",
   description: "tldw_server Administration Dashboard",
 };
 

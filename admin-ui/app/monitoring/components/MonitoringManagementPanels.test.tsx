@@ -132,5 +132,11 @@ describe('MonitoringManagementPanels', () => {
     expect(
       screen.queryByText('Alert assignment, snoozing, and escalation are unavailable until backend alert mutation endpoints are available.')
     ).not.toBeInTheDocument();
+
+    const alertsPanel = screen.getByTestId('alerts-panel');
+    const alertRulesPanel = screen.getByTestId('alert-rules-panel');
+    expect(
+      Boolean(alertsPanel.compareDocumentPosition(alertRulesPanel) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
   });
 });

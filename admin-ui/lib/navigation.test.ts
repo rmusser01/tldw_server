@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildBreadcrumbs,
+  findActiveNavigationHref,
   getPageTitleForPath,
   matchesNavigationQuery,
   navigation,
@@ -9,12 +10,26 @@ import {
 } from './navigation';
 
 describe('navigation information architecture', () => {
-  it('exposes one searchable Registration and Webhooks destination', () => {
+  it('exposes one searchable Registration Codes and Webhooks destination', () => {
     for (const [href, keyword] of [['/users/registration', 'codes'], ['/webhooks', 'hooks']]) {
       const items = navigation.filter(item => item.href === href);
       expect(items).toHaveLength(1);
       expect(matchesNavigationQuery(items[0], '', keyword)).toBe(true);
     }
+  });
+
+  it('disambiguates colliding Security Posture, Registration Codes, and Org Invitations labels while keeping search keywords', () => {
+    const security = navigation.find((item) => item.href === '/security');
+    const registration = navigation.find((item) => item.href === '/users/registration');
+    const invitations = navigation.find((item) => item.href === '/invitations');
+
+    expect(security?.name).toBe('Security Posture');
+    expect(registration?.name).toBe('Registration Codes');
+    expect(invitations?.name).toBe('Org Invitations');
+
+    expect(matchesNavigationQuery(security as NavigationItem, 'Security & Compliance', 'security')).toBe(true);
+    expect(matchesNavigationQuery(registration as NavigationItem, 'Identity & Access', 'registration')).toBe(true);
+    expect(matchesNavigationQuery(invitations as NavigationItem, 'Identity & Access', 'invitations')).toBe(true);
   });
   it('keeps sections in the intended order', () => {
     expect(navigationSections.map((section) => section.title)).toEqual([
@@ -101,9 +116,24 @@ describe('buildBreadcrumbs', () => {
   });
 });
 
+describe('findActiveNavigationHref', () => {
+  it('selects the longest exact or segment-prefix match so /users/registration never highlights /users', () => {
+    expect(findActiveNavigationHref('/users/registration', navigation)).toBe('/users/registration');
+    expect(findActiveNavigationHref('/users/registration/', navigation)).toBe('/users/registration');
+    expect(findActiveNavigationHref('/users/registration?tab=codes', navigation)).toBe('/users/registration');
+    expect(findActiveNavigationHref('/users/123', navigation)).toBe('/users');
+    expect(findActiveNavigationHref('/', navigation)).toBe('/');
+  });
+
+  it('enforces segment boundaries and avoids matching root for unknown paths', () => {
+    expect(findActiveNavigationHref('/users-extra', navigation)).toBeNull();
+    expect(findActiveNavigationHref('/unknown-page', navigation)).toBeNull();
+  });
+});
+
 describe('getPageTitleForPath', () => {
-  it('returns admin dashboard title format for route', () => {
-    expect(getPageTitleForPath('/users')).toBe('Users | Admin Dashboard');
-    expect(getPageTitleForPath('/users/123')).toBe('User 123 | Admin Dashboard');
+  it('returns standardized tldw Admin title format for route', () => {
+    expect(getPageTitleForPath('/users')).toBe('Users | tldw Admin');
+    expect(getPageTitleForPath('/users/123')).toBe('User 123 | tldw Admin');
   });
 });

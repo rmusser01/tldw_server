@@ -29,6 +29,8 @@ type UseMonitoringManagementPanelsPropsArgs = {
   setShowSnoozedAlerts: (updater: (prev: boolean) => boolean) => void;
   assignableUsers: AlertAssignableUser[];
   loading: boolean;
+  lastCheckedAt?: string | null;
+  alertsReadError?: string | null;
   handleAcknowledgeAlert: (alert: SystemAlert) => void;
   handleDismissAlert: (alert: SystemAlert) => void;
   handleAssignAlert: (alert: SystemAlert, userId: string) => void;
@@ -65,6 +67,8 @@ export const useMonitoringManagementPanelsProps = ({
   setShowSnoozedAlerts,
   assignableUsers,
   loading,
+  lastCheckedAt,
+  alertsReadError,
   handleAcknowledgeAlert,
   handleDismissAlert,
   handleAssignAlert,
@@ -109,6 +113,8 @@ export const useMonitoringManagementPanelsProps = ({
         assignableUsers,
         loading,
         localActionsEnabled: true,
+        lastCheckedAt,
+        readError: alertsReadError,
         onToggleShowSnoozed: handleToggleShowSnoozed,
         onAcknowledge: handleAcknowledgeAlert,
         onDismiss: handleDismissAlert,
@@ -147,6 +153,7 @@ export const useMonitoringManagementPanelsProps = ({
       alertRules,
       alertRulesSaving,
       alerts,
+      alertsReadError,
       assignableUsers,
       canSaveNotificationSettings,
       deletingWatchlistId,
@@ -163,6 +170,7 @@ export const useMonitoringManagementPanelsProps = ({
       handleSnoozeAlert,
       handleTestNotification,
       handleToggleShowSnoozed,
+      lastCheckedAt,
       loading,
       newWatchlist,
       notificationSettings,

@@ -64,14 +64,14 @@ const navigationItems = {
   teams: { name: 'Teams', href: '/teams', icon: UserCog, role: ['admin'], keywords: ['groups'] },
   rolesPermissions: { name: 'Roles & Permissions', href: '/roles', icon: Shield, role: ['admin', 'super_admin', 'owner'], keywords: ['rbac', 'authz'] },
   apiKeys: { name: 'API Keys', href: '/api-keys', icon: Key, role: ['admin'], keywords: ['credentials', 'tokens'] },
-  registration: { name: 'Registration', href: '/users/registration', icon: UserPlus, role: ['admin'], keywords: ['invite', 'onboarding', 'codes'] },
-  invitations: { name: 'Invitations', href: '/invitations', icon: Mail, role: ['admin', 'super_admin', 'owner'], keywords: ['invite', 'org invite', 'invite code'] },
+  registration: { name: 'Registration Codes', href: '/users/registration', icon: UserPlus, role: ['admin'], keywords: ['registration', 'invite', 'onboarding', 'codes'] },
+  invitations: { name: 'Org Invitations', href: '/invitations', icon: Mail, role: ['admin', 'super_admin', 'owner'], keywords: ['invitations', 'invite', 'org invite', 'invite code'] },
   byok: { name: 'BYOK', href: '/byok', icon: KeyRound, role: ['admin', 'super_admin', 'owner'], keywords: ['provider keys', 'bring your own key'] },
   aiOverview: { name: 'AI Overview', href: '/ai-overview', icon: Brain, role: ['admin', 'super_admin', 'owner'], keywords: ['ai', 'spend', 'tokens', 'agents', 'governance'] },
   providers: { name: 'LLM Providers', href: '/providers', icon: Cpu, role: ['admin'], keywords: ['models', 'inference'] },
   resourceGovernor: { name: 'Resource Governor', href: '/resource-governor', icon: Gauge, role: ['admin', 'super_admin', 'owner'], keywords: ['limits', 'quotas', 'rate limits'] },
   compliance: { name: 'Compliance', href: '/compliance', icon: ShieldCheck, role: ['admin', 'super_admin', 'owner'], keywords: ['compliance', 'posture', 'mfa adoption', 'key rotation', 'score'] },
-  security: { name: 'Security', href: '/security', icon: ShieldAlert, role: ['admin', 'super_admin', 'owner'], keywords: ['risk', 'mfa', 'sessions'] },
+  security: { name: 'Security Posture', href: '/security', icon: ShieldAlert, role: ['admin', 'super_admin', 'owner'], keywords: ['security', 'risk', 'mfa', 'sessions'] },
   auditLogs: { name: 'Audit Logs', href: '/audit', icon: FileText, role: ['admin'], keywords: ['audit', 'events', 'history'] },
   monitoring: { name: 'Monitoring', href: '/monitoring', icon: Activity, role: ['admin', 'super_admin', 'owner'], keywords: ['health', 'alerts', 'metrics'] },
   dependencies: { name: 'Dependencies', href: '/dependencies', icon: PlugZap, role: ['admin', 'super_admin', 'owner'], keywords: ['providers', 'connectivity', 'health checks'] },
@@ -304,8 +304,29 @@ export const buildBreadcrumbs = (pathname: string): BreadcrumbItem[] => {
   return items;
 };
 
+export const findActiveNavigationHref = (
+  pathname: string,
+  items: NavigationItem[]
+): string | null => {
+  const normalizedPath = normalizePathname(pathname);
+  let bestMatch: { href: string; normalizedLength: number } | null = null;
+
+  for (const item of items) {
+    const normalizedHref = normalizePathname(item.href);
+    const isMatch = normalizedHref === '/'
+      ? normalizedPath === '/'
+      : normalizedPath === normalizedHref || normalizedPath.startsWith(`${normalizedHref}/`);
+
+    if (isMatch && (!bestMatch || normalizedHref.length > bestMatch.normalizedLength)) {
+      bestMatch = { href: item.href, normalizedLength: normalizedHref.length };
+    }
+  }
+
+  return bestMatch?.href ?? null;
+};
+
 export const getPageTitleForPath = (pathname: string): string => {
   const breadcrumbs = buildBreadcrumbs(pathname);
   const currentLabel = breadcrumbs[breadcrumbs.length - 1]?.label || 'Dashboard';
-  return `${currentLabel} | Admin Dashboard`;
+  return `${currentLabel} | tldw Admin`;
 };

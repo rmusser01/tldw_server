@@ -31,6 +31,7 @@ type UseMonitoringDataLoaderArgs = {
   setMetrics: (value: Metric[]) => void;
   setWatchlists: (value: Watchlist[]) => void;
   setAlerts: (value: SystemAlert[]) => void;
+  setAlertsReadError?: (value: string | null) => void;
   setAlertHistory: (value: AlertHistoryEntry[]) => void;
   setAssignableUsers: (value: AlertAssignableUser[]) => void;
   setSystemStatus: (value: SystemStatusItem[]) => void;
@@ -50,6 +51,7 @@ export const useMonitoringDataLoader = ({
   setMetrics,
   setWatchlists,
   setAlerts,
+  setAlertsReadError,
   setAlertHistory,
   setAssignableUsers,
   setSystemStatus,
@@ -93,6 +95,7 @@ export const useMonitoringDataLoader = ({
         alertsRef.current = resolvedState.alerts;
         setAlerts(resolvedState.alerts);
       }
+      setAlertsReadError?.(resolvedState.alertsReadError ?? null);
       if (resolvedState.alertHistory) {
         alertHistoryRef.current = resolvedState.alertHistory;
         setAlertHistory(resolvedState.alertHistory);
@@ -103,7 +106,9 @@ export const useMonitoringDataLoader = ({
       markMonitoringDataUpdated();
     } catch (err: unknown) {
       logger.error('Failed to load monitoring data', { component: 'useMonitoringDataLoader', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error && err.message ? err.message : 'Failed to load monitoring data');
+      const message = err instanceof Error && err.message ? err.message : 'Failed to load monitoring data';
+      setError(message);
+      setAlertsReadError?.(message);
       setNotificationSettingsStatus('rejected');
       setNotificationSettings(null);
     } finally {
@@ -117,6 +122,7 @@ export const useMonitoringDataLoader = ({
     metricWarningThreshold,
     setAlertHistory,
     setAlerts,
+    setAlertsReadError,
     setAssignableUsers,
     setError,
     setLoading,

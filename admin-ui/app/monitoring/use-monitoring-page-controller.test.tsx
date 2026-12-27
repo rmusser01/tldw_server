@@ -388,4 +388,18 @@ describe('useMonitoringPageController', () => {
     expect(loadData).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
+
+  it('does not propagate unrelated page-level mutation errors into alertsPanelProps.readError', () => {
+    useMonitoringMessagesMock.mockReturnValue({
+      error: 'Watchlist creation failed',
+      setError: vi.fn(),
+      success: '',
+      setSuccess: vi.fn(),
+    });
+
+    const { result } = renderHook(() => useMonitoringPageController());
+
+    expect(result.current.feedbackBannersProps.error).toBe('Watchlist creation failed');
+    expect(result.current.managementPanelsProps.alertsPanelProps.readError).toBeNull();
+  });
 });

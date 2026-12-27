@@ -20,8 +20,11 @@ export function KeyboardShortcutsProvider({ children }: { children: React.ReactN
 
       {/* Pending prefix indicator */}
       {pendingPrefix && (
-        <div className="fixed bottom-4 right-4 bg-primary text-primary-foreground px-3 py-2 rounded-lg shadow-lg z-50 flex items-center gap-2">
-          <Keyboard className="h-4 w-4" />
+        <div
+          data-testid="keyboard-prefix-indicator"
+          className="fixed bottom-4 left-4 bg-primary text-primary-foreground px-3 py-2 rounded-lg shadow-lg z-50 flex items-center gap-2"
+        >
+          <Keyboard className="h-4 w-4" aria-hidden="true" />
           <span className="font-mono font-bold">{pendingPrefix.toUpperCase()}</span>
           <span className="text-sm opacity-80">waiting for next key...</span>
         </div>
@@ -100,11 +103,12 @@ function ShortcutBadge({ shortcut }: { shortcut: string }) {
 export function KeyboardShortcutsButton() {
   return (
     <button
+      type="button"
       onClick={openShortcutsHelp}
-      className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
-      title="Keyboard shortcuts (Shift+?)"
+      className="flex items-center gap-2 px-2 py-1.5 rounded-md text-sm text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+      title="Keyboard shortcuts (?)"
     >
-      <Keyboard className="h-4 w-4" />
+      <Keyboard className="h-4 w-4" aria-hidden="true" />
       <span className="hidden lg:inline">Shortcuts</span>
       <kbd className="hidden lg:inline px-1.5 py-0.5 bg-muted border rounded text-xs font-mono">
         ?

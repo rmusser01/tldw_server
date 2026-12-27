@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { StatsGrid, type RealtimeStats } from './StatsGrid';
 import { DEFAULT_DASHBOARD_OPERATIONAL_KPIS, type DashboardOperationalKpis } from '@/lib/dashboard-kpis';
 import type { DashboardUIStats } from '@/lib/dashboard';
@@ -45,7 +45,7 @@ afterEach(() => {
 });
 
 describe('StatsGrid', () => {
-  it('announces stat updates in a polite live region', () => {
+  it('announces concise stat updates in a dedicated sr-only live region without wrapping cards', () => {
     render(
       <StatsGrid
         loading={false}
@@ -59,7 +59,56 @@ describe('StatsGrid', () => {
     const liveRegion = screen.getByTestId('dashboard-stats-live-region');
     expect(liveRegion.getAttribute('role')).toBe('status');
     expect(liveRegion.getAttribute('aria-live')).toBe('polite');
-    expect(screen.getByText(/Dashboard metrics updated\./)).toBeInTheDocument();
+    expect(liveRegion.className).toContain('sr-only');
+    expect(liveRegion.querySelectorAll('div.rounded-lg.border.bg-card')).toHaveLength(0);
+    expect(liveRegion.textContent).toMatch(/Dashboard metrics updated/);
+
+    const liveOpsSection = screen.getByRole('region', { name: 'Live Operations' });
+    const inventorySection = screen.getByRole('region', { name: 'Platform Inventory' });
+    expect(liveOpsSection.closest('[role="status"]')).toBeNull();
+    expect(inventorySection.closest('[role="status"]')).toBeNull();
+  });
+
+  it('groups cards into labeled Live Operations and Platform Inventory sections with dark-safe storage bar', () => {
+    render(
+      <StatsGrid
+        loading={false}
+        stats={baseStats}
+        storagePercentage={25}
+        operationalKpis={baseOperationalKpis}
+        realtimeStats={baseRealtimeStats}
+        cacheHitRatePct={84.3}
+      />
+    );
+
+    const liveOpsSection = screen.getByRole('region', { name: 'Live Operations' });
+    expect(within(liveOpsSection).getByText('Request Latency (p95)')).toBeInTheDocument();
+    expect(within(liveOpsSection).getByText('Error Rate')).toBeInTheDocument();
+    expect(within(liveOpsSection).getByText('Jobs & Queue')).toBeInTheDocument();
+    expect(within(liveOpsSection).getByText('Storage')).toBeInTheDocument();
+    expect(within(liveOpsSection).getByText('Active Sessions')).toBeInTheDocument();
+    expect(within(liveOpsSection).getByText('Cache Hit Rate')).toBeInTheDocument();
+
+    const storageBar = within(liveOpsSection).getByRole('progressbar');
+    expect(storageBar.className).toContain('bg-muted');
+    expect(storageBar.className).not.toContain('bg-gray-200');
+    const storageFill = storageBar.firstElementChild as HTMLElement;
+    expect(storageFill.className).toContain('dark:bg-emerald-400');
+
+    const improvementTrend = within(liveOpsSection).getByText(/7\.2% down vs previous day/);
+    expect(improvementTrend.className).toContain('text-emerald-700');
+    expect(improvementTrend.className).toContain('dark:text-emerald-400');
+
+    const inventorySection = screen.getByRole('region', { name: 'Platform Inventory' });
+    const regressionTrend = within(inventorySection).getByText(/13\.0% up vs previous day/);
+    expect(regressionTrend.className).toContain('text-amber-700');
+    expect(regressionTrend.className).toContain('dark:text-amber-400');
+    expect(within(inventorySection).getByText('Total Users')).toBeInTheDocument();
+    expect(within(inventorySection).getByText('Organizations')).toBeInTheDocument();
+    expect(within(inventorySection).getByText('LLM Providers')).toBeInTheDocument();
+    expect(within(inventorySection).getByText('Daily LLM Cost')).toBeInTheDocument();
+    expect(within(inventorySection).getByText('Token Consumption')).toBeInTheDocument();
+    expect(within(inventorySection).getByText('MCP Tool Invocations')).toBeInTheDocument();
   });
 
   it('renders 12 dashboard cards including operational KPI, realtime, cache, and MCP cards', () => {

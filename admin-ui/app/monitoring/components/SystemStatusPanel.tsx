@@ -11,11 +11,11 @@ type SystemStatusPanelProps = {
 const getSystemStatusIcon = (status: SystemHealthStatus) => {
   switch (status) {
     case 'healthy':
-      return <CheckCircle className="h-8 w-8 text-green-500" aria-hidden="true" />;
+      return <CheckCircle className="h-8 w-8 text-success" aria-hidden="true" />;
     case 'warning':
-      return <AlertTriangle className="h-8 w-8 text-yellow-500" aria-hidden="true" />;
+      return <AlertTriangle className="h-8 w-8 text-warning" aria-hidden="true" />;
     case 'critical':
-      return <AlertTriangle className="h-8 w-8 text-red-500" aria-hidden="true" />;
+      return <AlertTriangle className="h-8 w-8 text-red-600 dark:text-red-400" aria-hidden="true" />;
     default:
       return <Clock className="h-8 w-8 text-muted-foreground" aria-hidden="true" />;
   }
@@ -37,9 +37,23 @@ const getStatusLabel = (status: SystemHealthStatus) => {
 const getStatusBadge = (status: SystemHealthStatus) => {
   switch (status) {
     case 'healthy':
-      return <Badge className="bg-green-500">Healthy</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-success-border bg-success-surface text-success"
+        >
+          Healthy
+        </Badge>
+      );
     case 'warning':
-      return <Badge className="bg-yellow-500">Warning</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-warning-border bg-warning-surface text-warning"
+        >
+          Warning
+        </Badge>
+      );
     case 'critical':
       return <Badge variant="destructive">Critical</Badge>;
     default:
@@ -78,7 +92,7 @@ export default function SystemStatusPanel({ systemStatus }: SystemStatusPanelPro
   }, [systemStatus]);
 
   return (
-    <Card className="mt-6">
+    <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Server className="h-5 w-5" />

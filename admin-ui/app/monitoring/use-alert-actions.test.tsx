@@ -194,6 +194,12 @@ describe('useAlertActions', () => {
     await waitFor(() => {
       expect(confirm).toHaveBeenCalledTimes(1);
     });
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Dismiss Alert',
+        message: expect.stringMatching(/warning.*High CPU/i),
+      })
+    );
     expect(apiClient.dismissAlert).not.toHaveBeenCalled();
     expect(onReloadRequested).not.toHaveBeenCalled();
     expect(readAlerts().some((item) => item.id === '1')).toBe(true);

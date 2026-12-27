@@ -23,9 +23,15 @@ describe('MonitoringPageHeader', () => {
       />
     );
 
-    expect(screen.getByRole('heading', { name: 'Monitoring' })).toBeInTheDocument();
+    const heading = screen.getByRole('heading', { name: 'Monitoring' });
+    expect(heading).toBeInTheDocument();
+    expect(heading.className).toContain('text-2xl');
+    expect(heading.className).toContain('font-semibold');
+    expect(heading.className).toContain('tracking-tight');
     expect(screen.getByText('System health, metrics, and alerts')).toBeInTheDocument();
-    expect(screen.getByTestId('last-updated-label')).toBeInTheDocument();
+    const lastUpdatedEl = screen.getByTestId('last-updated-label');
+    expect(lastUpdatedEl).toBeInTheDocument();
+    expect(lastUpdatedEl.getAttribute('aria-live')).toBeNull();
     expect(screen.getByTestId('auto-refresh-toggle')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));

@@ -13,6 +13,7 @@ const confirmMock = vi.hoisted(() => vi.fn());
 const privilegedActionMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
+const toastWarningMock = vi.hoisted(() => vi.fn());
 const toastInfoMock = vi.hoisted(() => vi.fn());
 
 const permissionUser = vi.hoisted(() => ({
@@ -67,6 +68,7 @@ vi.mock('@/components/ui/toast', () => ({
   useToast: () => ({
     success: toastSuccessMock,
     error: toastErrorMock,
+    warning: toastWarningMock,
     info: toastInfoMock,
   }),
 }));
@@ -145,6 +147,7 @@ beforeEach(() => {
   });
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
+  toastWarningMock.mockClear();
   toastInfoMock.mockClear();
 
   const defaultUsers = [
@@ -305,21 +308,102 @@ describe('UsersPage', () => {
     expect(deleteButton).toBeDisabled();
   });
 
-  it('shows the dormant badge for missing and stale logins, but not recent logins', async () => {
-    apiMock.getUsers.mockResolvedValue([
-      makeUser({ id: 1, username: 'Alice', last_login: new Date().toISOString() }),
-      makeUser({ id: 2, uuid: 'user-2', username: 'Bob', last_login: null }),
-      makeUser({ id: 3, uuid: 'user-3', username: 'Carol', last_login: '2024-01-01T00:00:00Z' }),
-    ]);
+  it('renders Users List before collapsed Pending Invitations and Organization Invitations panels with count badges', async () => {
     render(<UsersPage />);
 
-    const never = (await screen.findByRole('checkbox', { name: /select user bob/i })).closest('tr')!;
-    const recent = screen.getByRole('checkbox', { name: /select user alice/i }).closest('tr')!;
-    const stale = screen.getByRole('checkbox', { name: /select user carol/i }).closest('tr')!;
-    expect(within(never).getByText('Never')).toBeInTheDocument();
-    expect(within(never).getByText('Dormant')).toBeInTheDocument();
-    expect(within(stale).getByText('Dormant')).toBeInTheDocument();
-    expect(within(recent).queryByText('Dormant')).not.toBeInTheDocument();
+    const usersHeading = await screen.findByText('Users List');
+    const pendingHeading = await screen.findByText('Pending Invitations');
+    const orgHeading = await screen.findByText('Organization Invitations');
+
+    expect(
+      usersHeading.compareDocumentPosition(pendingHeading) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      usersHeading.compareDocumentPosition(orgHeading) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    const pendingDetails = pendingHeading.closest('details') as HTMLDetailsElement | null;
+    const orgDetails = orgHeading.closest('details') as HTMLDetailsElement | null;
+    expect(pendingDetails).not.toBeNull();
+    expect(orgDetails).not.toBeNull();
+    expect(pendingDetails?.open).toBe(false);
+    expect(orgDetails?.open).toBe(false);
+
+    expect(screen.getByTestId('pending-invitations-count').textContent).toMatch(/1/);
+    expect(screen.getByTestId('org-invitations-count').textContent).toMatch(/3/);
+    expect(screen.getByTestId('org-invitations-expired-count').textContent).toMatch(/1/);
+
+    const pendingSummary = pendingDetails?.querySelector('summary') as HTMLElement;
+    const orgSummary = orgDetails?.querySelector('summary') as HTMLElement;
+    for (const summary of [pendingSummary, orgSummary]) {
+      expect(summary.className).toContain('[&::-webkit-details-marker]:hidden');
+      expect(summary.querySelector('span div')).toBeNull();
+    }
+  });
+
+  it('surfaces Error loading badges inside collapsed invitation summaries when API loads fail', async () => {
+    apiMock.getInvitations.mockRejectedValue(new Error('Direct invites unavailable'));
+    apiMock.getOrgInvites.mockRejectedValue(new Error('Org invites unavailable'));
+
+    render(<UsersPage />);
+
+    const pendingPanel = await screen.findByTestId('pending-invitations-panel') as HTMLDetailsElement;
+    const orgPanel = await screen.findByTestId('org-invitations-panel') as HTMLDetailsElement;
+    expect(pendingPanel.open).toBe(false);
+    expect(orgPanel.open).toBe(false);
+
+    const pendingSummary = pendingPanel.querySelector('summary') as HTMLElement;
+    const orgSummary = orgPanel.querySelector('summary') as HTMLElement;
+
+    const pendingErrorBadge = await within(pendingSummary).findByTestId('pending-invitations-error-badge');
+    expect(pendingErrorBadge.textContent).toBe('Error loading');
+    expect(pendingErrorBadge.className).toContain('bg-destructive');
+
+    const orgErrorBadge = await within(orgSummary).findByTestId('org-invitations-error-badge');
+    expect(orgErrorBadge.textContent).toBe('Error loading');
+    expect(orgErrorBadge.className).toContain('bg-destructive');
+  });
+
+  it('renders accessible MFA icons with text, secondary text-xs Dormant badge, and dark-safe bg-muted storage track', async () => {
+    apiMock.getUsersPage.mockResolvedValue({
+      items: [
+        makeUser({ id: 1, username: 'Alice', mfa_enabled: true, last_login: new Date().toISOString() }),
+        makeUser({ id: 2, uuid: 'user-2', username: 'Bob', mfa_enabled: false, last_login: '2024-01-01T00:00:00Z' }),
+      ],
+      total: 2,
+      page: 1,
+      limit: 20,
+      pages: 1,
+    });
+
+    render(<UsersPage />);
+
+    const aliceRow = (await screen.findByRole('checkbox', { name: /select user alice/i })).closest('tr') as HTMLElement;
+    const bobRow = screen.getByRole('checkbox', { name: /select user bob/i }).closest('tr') as HTMLElement;
+
+    const mfaEnabled = within(aliceRow).getByText('Enabled');
+    expect(mfaEnabled).toBeInTheDocument();
+    expect(mfaEnabled.parentElement?.className).toContain('text-emerald-700');
+    expect(mfaEnabled.parentElement?.className).not.toContain('text-emerald-600');
+    expect(mfaEnabled.parentElement?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(aliceRow.textContent).not.toContain('\u2713');
+
+    const mfaOff = within(bobRow).getByText('Off');
+    expect(mfaOff).toBeInTheDocument();
+    expect(mfaOff.parentElement?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+
+    const dormantBadge = within(bobRow).getByText('Dormant');
+    expect(dormantBadge.className).toContain('text-xs');
+    expect(dormantBadge.className).toContain('bg-secondary');
+    expect(dormantBadge.className).not.toContain('text-[10px]');
+    expect(dormantBadge.className).not.toContain('bg-destructive');
+
+    const progressBars = screen.getAllByRole('progressbar');
+    expect(progressBars.length).toBeGreaterThan(0);
+    for (const bar of progressBars) {
+      expect(bar.className).toContain('bg-muted');
+      expect(bar.className).not.toContain('bg-gray-200');
+    }
   });
 
   it('marks only valid logins strictly older than 90 days as dormant', async () => {
@@ -726,6 +810,97 @@ describe('UsersPage', () => {
 
     await waitFor(() => {
       expect(apiMock.resendInvitation).toHaveBeenCalledWith('inv-click');
+    });
+  });
+
+  it('emits a persistent warning toast instead of success when invite or resend email delivery fails', async () => {
+    const user = userEvent.setup();
+    apiMock.inviteUser.mockResolvedValueOnce({
+      id: 'inv-unsent',
+      email: 'unsent@example.com',
+      role: 'user',
+      status: 'pending',
+      email_sent: false,
+      email_error: 'SMTP unreachable',
+    });
+    apiMock.resendInvitation.mockResolvedValueOnce({
+      id: 'inv-001',
+      email: 'invited@example.com',
+      role: 'user',
+      status: 'pending',
+      email_sent: false,
+      email_error: 'SMTP timeout',
+      resend_count: 1,
+      last_resent_at: '2026-03-27T12:00:00Z',
+    });
+
+    render(<UsersPage />);
+
+    await user.click(await screen.findByRole('button', { name: /invite user/i }));
+    await user.type(screen.getByLabelText('Email address'), 'unsent@example.com');
+    await user.click(screen.getByRole('button', { name: /send invitation/i }));
+
+    await waitFor(() => {
+      expect(toastWarningMock).toHaveBeenCalledWith(
+        'Invitation created',
+        expect.stringContaining('SMTP unreachable'),
+      );
+    });
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+
+    toastWarningMock.mockClear();
+    const row = await screen.findByTestId('direct-invitation-row-inv-001');
+    await user.click(within(row).getByLabelText('Resend invitation'));
+
+    await waitFor(() => {
+      expect(toastWarningMock).toHaveBeenCalledWith(
+        'Invitation renewed',
+        expect.stringContaining('SMTP timeout'),
+      );
+    });
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+  });
+
+  it('passes confirmVariant destructive to privileged action dialogs for delete, bulk delete, and bulk Clear MFA', async () => {
+    const user = userEvent.setup();
+    render(<UsersPage />);
+
+    const bobRow = (await screen.findByRole('checkbox', { name: /select user bob/i })).closest('tr') as HTMLElement;
+    await user.click(within(bobRow).getByRole('button', { name: 'Delete user' }));
+
+    await waitFor(() => {
+      expect(privilegedActionMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Delete User',
+          confirmVariant: 'destructive',
+        }),
+      );
+    });
+
+    privilegedActionMock.mockClear();
+    await user.click(screen.getByRole('checkbox', { name: /select user bob/i }));
+    await user.click(screen.getByRole('button', { name: 'Clear MFA' }));
+
+    await waitFor(() => {
+      expect(privilegedActionMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Clear MFA requirement for selected users',
+          confirmVariant: 'destructive',
+        }),
+      );
+    });
+
+    privilegedActionMock.mockClear();
+    await user.click(screen.getByRole('checkbox', { name: /select user bob/i }));
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(privilegedActionMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Delete selected users',
+          confirmVariant: 'destructive',
+        }),
+      );
     });
   });
 

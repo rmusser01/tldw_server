@@ -26,19 +26,25 @@ export default function MonitoringFeedbackBanners({
       </p>
 
       {error ? (
-        <Alert variant="destructive" className="mb-6">
+        <Alert
+          variant="destructive"
+          className="mb-6 border-red-200 bg-red-50 text-red-900 [&>svg]:text-red-700 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200 dark:[&>svg]:text-red-300"
+        >
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
 
       {success ? (
-        <Alert className="mb-6 bg-green-50 border-green-200">
-          <AlertDescription className="text-green-800">{success}</AlertDescription>
+        <Alert className="mb-6 border-success-border bg-success-surface text-success">
+          <AlertDescription className="text-success">{success}</AlertDescription>
         </Alert>
       ) : null}
 
       {activeAlertsCount > 0 ? (
-        <Alert variant="destructive" className="mb-6">
+        <Alert
+          variant="destructive"
+          className="mb-6 border-red-200 bg-red-50 text-red-900 [&>svg]:text-red-700 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200 dark:[&>svg]:text-red-300"
+        >
           <AlertTriangle className="h-4 w-4" />
           <AlertDescription>
             {activeAlertsCount} active alert{activeAlertsCount !== 1 ? 's' : ''} require attention

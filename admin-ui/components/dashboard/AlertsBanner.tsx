@@ -80,22 +80,22 @@ export const findMostRelevantAlert = (
 const getAlertToneClasses = (critical: number, warning: number) => {
   if (critical > 0) {
     return {
-      container: 'border-red-200 bg-red-50',
-      icon: 'text-red-700',
-      description: 'text-red-900',
+      container: 'border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-950/60',
+      icon: 'text-red-700 dark:text-red-300',
+      description: 'text-red-900 dark:text-red-200',
     };
   }
   if (warning > 0) {
     return {
-      container: 'border-yellow-200 bg-yellow-50',
-      icon: 'text-yellow-700',
-      description: 'text-yellow-900',
+      container: 'border-warning-border bg-warning-surface',
+      icon: 'text-warning',
+      description: 'text-warning',
     };
   }
   return {
-    container: 'border-blue-200 bg-blue-50',
-    icon: 'text-blue-700',
-    description: 'text-blue-900',
+    container: 'border-blue-200 bg-blue-50 dark:border-blue-800 dark:bg-blue-950/60',
+    icon: 'text-blue-700 dark:text-blue-300',
+    description: 'text-blue-900 dark:text-blue-200',
   };
 };
 
@@ -115,10 +115,16 @@ export const AlertsBanner = ({ alerts, acknowledging, onAcknowledgeAll }: Alerts
           <Badge variant={summary.critical > 0 ? 'destructive' : 'secondary'}>
             {summary.critical} critical
           </Badge>
-          <Badge className="bg-yellow-500 text-white">
+          <Badge
+            variant="outline"
+            className="border-warning-border bg-warning-surface text-warning"
+          >
             {summary.warning} warning
           </Badge>
-          <Badge className="bg-blue-500 text-white">
+          <Badge
+            variant="outline"
+            className="border-blue-300 bg-blue-100 text-blue-900 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-200"
+          >
             {summary.info} info
           </Badge>
           {topAlert?.message && (
@@ -136,14 +142,16 @@ export const AlertsBanner = ({ alerts, acknowledging, onAcknowledgeAll }: Alerts
             <Button
               type="button"
               size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs"
+              variant="outline"
+              className="h-7 border-border bg-background px-2.5 text-xs text-foreground hover:bg-accent hover:text-accent-foreground"
               disabled={acknowledging}
+              loading={acknowledging}
+              loadingText="Acknowledging..."
               onClick={onAcknowledgeAll}
               title="Acknowledge all alerts"
               data-testid="acknowledge-alerts-btn"
             >
-              <CheckCheck className="h-3.5 w-3.5 mr-1" />
+              <CheckCheck className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
               Acknowledge All
             </Button>
           )}

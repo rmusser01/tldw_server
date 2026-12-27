@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/react';
 import DashboardPage from '../page';
 import { api } from '@/lib/api-client';
 import { formatAxeViolations, getCriticalAndSeriousAxeViolations } from '@/test-utils/axe';
@@ -184,6 +184,10 @@ beforeEach(() => {
   apiMock.createOrganization.mockResolvedValue({});
 });
 
+afterEach(() => {
+  cleanup();
+});
+
 describe('DashboardPage accessibility', () => {
   it('has no critical/serious axe violations', async () => {
     const { container } = render(<DashboardPage />);
@@ -191,5 +195,54 @@ describe('DashboardPage accessibility', () => {
 
     const violations = await getCriticalAndSeriousAxeViolations(container);
     expect(violations, formatAxeViolations(violations)).toEqual([]);
+  });
+
+  it('omits redundant bottom management summary cards while preserving core dashboard sections', async () => {
+    render(<DashboardPage />);
+    await screen.findByText('Security Overview');
+
+    expect(screen.queryByText('User Registration')).toBeNull();
+    expect(screen.queryByText('Organization Management')).toBeNull();
+    expect(screen.queryByText('Server & Governance')).toBeNull();
+
+    expect(screen.getByRole('region', { name: 'Dashboard alerts' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Dashboard stats' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Dashboard activity' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Recent activity' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Quick actions' })).toBeInTheDocument();
+    expect(screen.getByText('Security Overview')).toBeInTheDocument();
+  });
+
+  it('uses WCAG AA text-success and text-warning tokens in Security Overview instead of text-green-500 / text-yellow-500', async () => {
+    apiMock.getSecurityHealth.mockResolvedValueOnce({
+      risk_score: 52,
+      recent_security_events: 4,
+      failed_logins_24h: 2,
+      suspicious_activity: 3,
+      mfa_adoption_rate: 80,
+    });
+    const { unmount } = render(<DashboardPage />);
+
+    const riskWarning = await screen.findByText('52');
+    expect(riskWarning.className).toContain('text-warning');
+    expect(riskWarning.className).not.toContain('text-yellow-500');
+
+    const suspiciousWarning = screen.getByText('3');
+    expect(suspiciousWarning.className).toContain('text-warning');
+    expect(suspiciousWarning.className).not.toContain('text-yellow-500');
+
+    unmount();
+    apiMock.getSecurityHealth.mockResolvedValueOnce({
+      risk_score: 12,
+      recent_security_events: 1,
+      failed_logins_24h: 0,
+      suspicious_activity: 0,
+      mfa_adoption_rate: 95,
+    });
+    render(<DashboardPage />);
+
+    const riskSuccess = await screen.findByText('12');
+    expect(riskSuccess.className).toContain('text-success');
+    expect(riskSuccess.className).not.toContain('text-green-500');
   });
 });

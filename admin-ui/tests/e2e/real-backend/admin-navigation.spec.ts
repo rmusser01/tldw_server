@@ -8,8 +8,12 @@ test('authorized admins reach registration through desktop and mobile navigation
     await page.goto('/');
     if (width < 1024) await page.getByRole('button', { name: 'Open navigation menu' }).click();
     const search = page.getByRole('textbox', { name: 'Find navigation page' });
+    const integrationsToggle = page.getByRole('button', { name: 'Integrations' });
+    if ((await integrationsToggle.getAttribute('aria-expanded')) === 'false') {
+      await integrationsToggle.click();
+    }
     await expect(page.getByRole('link', { name: 'Webhooks', exact: true })).toHaveCount(1);
-    await expect(page.getByRole('link', { name: 'Registration', exact: true })).toHaveCount(1);
+    await expect(page.getByRole('link', { name: 'Registration Codes', exact: true })).toHaveCount(1);
     await search.fill('hooks');
     await page.getByRole('link', { name: 'Webhooks', exact: true }).focus();
     await page.keyboard.press('Enter');
@@ -17,7 +21,7 @@ test('authorized admins reach registration through desktop and mobile navigation
     await page.goto('/');
     if (width < 1024) await page.getByRole('button', { name: 'Open navigation menu' }).click();
     await search.fill('codes');
-    const link = page.getByRole('link', { name: 'Registration', exact: true });
+    const link = page.getByRole('link', { name: 'Registration Codes', exact: true });
     await link.focus();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('heading', { name: 'Registration Codes', exact: true, level: 1 })).toBeVisible();
@@ -36,7 +40,7 @@ test('an elevated display label and a non-admin cannot enter registration or the
     await expect(page.getByRole('textbox', { name: 'Find navigation page' }).or(
       page.getByText('You do not have permission to access this page.'),
     )).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Registration', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Registration Codes', exact: true })).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Organizations', exact: true })).toHaveCount(0);
     const caps = await page.request.get('/api/proxy/users/me/capabilities');
     expect((await caps.json()).can_access_admin).toBe(false);

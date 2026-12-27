@@ -44,7 +44,9 @@ vi.mock('recharts', () => ({
       {children}
     </div>
   ),
-  Line: () => null,
+  Line: ({ dataKey, stroke }: { dataKey?: string; stroke?: string }) => (
+    <div data-testid={`chart-line-${dataKey ?? 'unknown'}`} data-stroke={stroke} />
+  ),
   XAxis: () => null,
   YAxis: ({ yAxisId }: { yAxisId?: string }) => (
     <div data-testid={`y-axis-${yAxisId || 'default'}`} />
@@ -258,7 +260,8 @@ describe('MonitoringPage', () => {
     expect(statusRegion.getAttribute('role')).toBe('status');
     expect(statusRegion.getAttribute('aria-live')).toBe('polite');
     expect(screen.getByText('No watchlists configured')).toBeTruthy();
-    expect(screen.getByText('No alerts - system is healthy')).toBeTruthy();
+    expect(screen.getByText(/No active alerts reported at/i)).toBeTruthy();
+    expect(screen.queryByText(/system is healthy/i)).toBeNull();
 
     expectLoadDataCalls();
   });
@@ -455,11 +458,26 @@ describe('MonitoringPage', () => {
     await user.click(screen.getByTitle('Dismiss'));
 
     await waitFor(() => {
+      expect(confirmMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Dismiss Alert',
+          message: expect.stringMatching(/critical.*Service unavailable/i),
+        })
+      );
       expect(apiMock.dismissAlert).toHaveBeenCalledWith('alert-3');
       expect(apiMock.getAlerts).toHaveBeenCalledTimes(2);
     });
 
-    expect(screen.getByText('No alerts - system is healthy')).toBeTruthy();
+    expect(screen.getByText(/No active alerts reported at/i)).toBeTruthy();
+  });
+
+  it('shows unavailable alert empty state instead of healthy copy when getAlerts fails', async () => {
+    apiMock.getAlerts.mockRejectedValue(new Error('Alerts backend down'));
+
+    render(<MonitoringPage />);
+
+    expect(await screen.findByText('Alert status unavailable — refresh to retry.')).toBeTruthy();
+    expect(screen.queryByText(/system is healthy/i)).toBeNull();
   });
 
   it('shows error alert when watchlist creation fails', async () => {
@@ -475,6 +493,8 @@ describe('MonitoringPage', () => {
     await user.click(screen.getByRole('button', { name: 'Create Watchlist' }));
 
     expect(await screen.findByText('Create failed')).toBeTruthy();
+    expect(screen.getByText(/No active alerts reported at/i)).toBeTruthy();
+    expect(screen.queryByText('Alert status unavailable — refresh to retry.')).toBeNull();
     consoleError.mockRestore();
   });
 
@@ -631,5 +651,73 @@ describe('MonitoringPage', () => {
         }),
       );
     });
+  });
+
+  it('renders Alerts before Alert Rules, wraps alert diagnostics with snooze aria-label, omits dead CTA, and uses distinct chart-6 token for Queue Depth', async () => {
+    const longDiagnosticMessage =
+      'Database connection pool exhausted while draining background ingestion workers on primary replica shard 04';
+    apiMock.getAlerts.mockResolvedValue([
+      {
+        id: 'alert-long-1',
+        severity: 'critical',
+        message: longDiagnosticMessage,
+        source: 'database',
+        timestamp: '2026-02-17T12:00:00.000Z',
+        acknowledged: false,
+      },
+    ]);
+
+    render(<MonitoringPage />);
+
+    const alertsToggle = await screen.findByTestId('alerts-show-snoozed-toggle');
+    const alertRulesCreate = screen.getByTestId('alert-rule-create');
+    expect(
+      Boolean(alertsToggle.compareDocumentPosition(alertRulesCreate) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+
+    const messageEl = screen.getByText(longDiagnosticMessage);
+    expect(messageEl.className).not.toContain('truncate');
+    expect(messageEl.className).toContain('break-words');
+
+    const snoozeSelect = screen.getByLabelText('Snooze duration');
+    expect(snoozeSelect.getAttribute('data-testid')).toBe('alert-snooze-duration-alert-long-1');
+
+    expect(
+      screen.queryByRole('button', { name: 'Create Alert Rule for common patterns' })
+    ).toBeNull();
+
+    const activeConnectionsLine = screen.getByTestId('chart-line-activeConnections');
+    const queueDepthLine = screen.getByTestId('chart-line-queueDepth');
+    expect(activeConnectionsLine.getAttribute('data-stroke')).toBe('hsl(var(--chart-5))');
+    expect(queueDepthLine.getAttribute('data-stroke')).toBe('hsl(var(--chart-6))');
+  });
+
+  it('surfaces a stale-data alert banner when a subsequent alerts poll fails while prior alerts remain visible', async () => {
+    const user = userEvent.setup();
+    apiMock.getAlerts
+      .mockResolvedValueOnce([
+        {
+          id: 'alert-stale-1',
+          severity: 'warning',
+          message: 'Initial active alert',
+          source: 'worker',
+          timestamp: '2026-02-17T12:00:00.000Z',
+          acknowledged: false,
+        },
+      ])
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'));
+
+    render(<MonitoringPage />);
+
+    expect(await screen.findByText('Initial active alert')).toBeInTheDocument();
+    expect(screen.queryByTestId('alerts-stale-read-error')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    expect(await screen.findByTestId('alerts-stale-read-error')).toBeInTheDocument();
+    expect(screen.getByTestId('alerts-stale-read-error').textContent).toContain(
+      'Alert refresh failed — showing last known alerts.'
+    );
+    expect(screen.getByText('Initial active alert')).toBeInTheDocument();
   });
 });
