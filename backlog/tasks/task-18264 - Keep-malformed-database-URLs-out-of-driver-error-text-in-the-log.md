@@ -40,14 +40,14 @@ A later review of the whole change found six more points, all handled:
 - JobManager._connect raises a RuntimeError. The admin endpoints answered a ValueError with "400 Bad Request", although the request was fine.
 - normalize_pg_dsn keeps a "+" in the query, as libpq does. In "options" it still reads "+" as a space, because existing URLs can depend on that.
 - DatabaseConfig.from_env no longer repeats the urlparse error, which can quote the whole password.
-- For a "key=value" string the refusal now says to use single quotes; percent-encoding does not work there. Quoting the separate settings automatically was tried and dropped: it changes values that work today, such as a database name with a trailing space, and with them the check that keeps two datasets out of one backup.
+- For a "key=value" string the refusal now says to use single quotes; percent-encoding does not work there. DatabaseConfig quotes its separate settings itself since PR 6035, so this matters for the pgvector settings and hand-written strings.
 
 After TASK-18040 was merged into this branch, another review of the merged code led to these changes:
 - A URL that urlparse rejects, such as one with a full-width "?" in the password, is refused for DATABASE_URL, WORKFLOWS_SCHEDULER_DATABASE_URL, SYNC_V2_DATABASE_URL and the Jobs URL. The urlparse error quoted the password.
 - The migration lock names a refused Redis URL in its own message and no longer chains that error.
 - When the AuthNZ pool cannot start on PostgreSQL, the log says to check DATABASE_URL and to percent-encode the password. The pool itself uses asyncpg, which this check does not cover: it still looks up part of a misread password as a host name, but nothing of it is logged.
 
-Known limit until PR 6035 lands: the server's console log sinks (app/main.py) print the value of each variable in a traceback, which can show a whole URL, a valid one included. PR 6035 sets diagnose=False there; this change leaves the sinks alone. Refused URLs are already kept out: the Redis factory, Jobs, the sandbox store and the migration lock drop the frames that hold the URL, and DatabaseConfig leaves the URL and the password out of its repr.
+Tracebacks: PR 6035 turned off variable values in the server's console log sinks (app/main.py). As a second line of defence, the Redis factory, Jobs, the sandbox store and the migration lock drop the frames that hold a refused URL, and DatabaseConfig leaves the URL and the password out of its repr.
 
 Accepted limits, where a URL reads the same either way:
 - "user:one@two/three@host", without a port or a database name, is accepted, because a database can be named "three@host".

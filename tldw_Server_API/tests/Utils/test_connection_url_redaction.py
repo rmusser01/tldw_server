@@ -658,16 +658,14 @@ def test_valid_database_url_is_accepted(dsn):
     check_pg_conninfo(dsn)
 
 
-def test_separate_password_setting_with_a_space_needs_quotes():
+@pytest.mark.parametrize("password", ["FAKEone FAKEtwo", "FAKEone@FAKEtwo", "FAKEone/'\\FAKEtwo", ""])
+def test_separate_password_setting_is_accepted(password):
+    """DatabaseConfig quotes separate settings, so no password in them can be misread."""
     conninfo = pytest.importorskip("psycopg.conninfo")
-    config = DatabaseConfig(backend_type=BackendType.POSTGRESQL, pg_password="FAKEone FAKEtwo")
-    with pytest.raises(DatabaseError, match="single quotes") as error:
-        PostgreSQLBackend(config).connect()
-    assert_traceback_hidden(error, "malformed")
-    # The advice works.
-    config.pg_password = "'FAKEone FAKEtwo'"
-    check_pg_conninfo(config.postgres_connection_string())
-    assert conninfo.conninfo_to_dict(config.postgres_connection_string())["password"] == "FAKEone FAKEtwo"
+    dsn = DatabaseConfig(backend_type=BackendType.POSTGRESQL, pg_password=password).postgres_connection_string()
+    check_pg_conninfo(dsn)
+    info = conninfo.conninfo_to_dict(dsn)
+    assert (info["password"], info["sslmode"]) == (password, "prefer")
 
 
 @pytest.mark.parametrize(
