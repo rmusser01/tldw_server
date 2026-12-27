@@ -4648,9 +4648,9 @@ async def _verify_claims_with_fva_for(
             )
         )
 
-    # The request owns the media DB. The retriever closes its own adapters
+    # The request owns the media DB. The retriever awaits vector-store teardown
     # on success, failure or cancellation after the last counterevidence query.
-    with MultiDatabaseRetriever({}, user_id=str(owner_user_id), media_db=db) as retriever:
+    async with MultiDatabaseRetriever({}, user_id=str(owner_user_id), media_db=db) as retriever:
         # Retrieve base documents
         retrieval_config = RetrievalConfig(max_results=top_k)  # FTS and vector, merged: the hybrid search
         base_documents = await retriever.retrieve(
