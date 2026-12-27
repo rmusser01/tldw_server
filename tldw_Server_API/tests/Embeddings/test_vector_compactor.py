@@ -353,6 +353,13 @@ async def test_alternate_write_retires_only_affected_proof_and_cache_then_reset_
     assert invalidated[-1] == ([_OWNER], None)
 
 
+def test_storage_failure_log_names_our_code_but_not_other_text():
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaStorageError, _failure_label
+
+    assert _failure_label(ChromaStorageError("vector_closed", retryable=True)) == "ChromaStorageError: vector_closed"
+    assert _failure_label(RuntimeError("private text")) == "RuntimeError"
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("mutation", ["store", "delete_ids", "reset", "drop"])
 async def test_canonical_mutations_require_invalidation_before_writing(monkeypatch, mutation):

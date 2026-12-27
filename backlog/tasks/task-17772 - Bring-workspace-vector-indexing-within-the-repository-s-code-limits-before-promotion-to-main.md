@@ -9,6 +9,7 @@ labels:
 - jobs
 dependencies:
 - TASK-12020.45
+updated_date: 2026-12-27 18:46
 ---
 
 ## Description
@@ -32,6 +33,7 @@ Already cleared: function sizes, the undocumented setting and two stale endpoint
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+2026-12-27, after merging dev 23e8606b746: tests/CI/test_test_quality_ratchet.py (also skipped for PRs into dev) lists 75 entries. These six come from this branch: test_chromadb_delete_by_filter.py mock_density 1, test_vector_compactor.py mock_density 2, Jobs/test_workspace_vector_worker_matrix.py mock_density 1, Workspaces/test_workspace_vector_acceptance.py tautology_suspect 1, test_workspace_vector_command_api.py status_only 1, test_workspace_vector_provider.py mock_density 6. Clear them here too. rls_coverage_ratchet.py lists the same 44 tables on dev; none are from this branch.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

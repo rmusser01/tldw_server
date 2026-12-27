@@ -41,6 +41,11 @@ _CHROMA_SEGMENT_RETRY_DELAYS_SECONDS = (0.05, 0.1, 0.2, 0.5, 1.0)
 _CHROMA_PROCESS_PID = os.getpid()
 
 
+def _failure_label(exc: BaseException) -> str:
+    """Name a failure for the log. Our own storage codes are fixed text; other messages can hold user data."""
+    return f"{type(exc).__name__}: {exc.code}" if isinstance(exc, ChromaStorageError) else type(exc).__name__
+
+
 def _is_transient_chroma_segment_error(error: BaseException) -> bool:
     """Return True for Chroma's transient HNSW segment-reader race."""
     message = str(error).lower()
@@ -1661,7 +1666,7 @@ class ChromaDBManager:
             except ValueError:
                 raise
             except _CHROMA_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error(f"User '{self.user_id}': ChromaDB storage failed ({type(exc).__name__})")
+                logger.error(f"User '{self.user_id}': ChromaDB storage failed ({_failure_label(exc)})")
                 raise RuntimeError("Unexpected error during ChromaDB storage") from exc
         return target_collection
 
@@ -1857,7 +1862,7 @@ class ChromaDBManager:
                 with self._unverified_write(name, ids):
                     target_collection.delete(ids=ids)
             except _CHROMA_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error(f"User '{self.user_id}': ChromaDB deletion failed ({type(exc).__name__})")
+                logger.error(f"User '{self.user_id}': ChromaDB deletion failed ({_failure_label(exc)})")
                 raise RuntimeError("ChromaDB deletion failed") from exc
 
     # --- Ingest-time utilities ---

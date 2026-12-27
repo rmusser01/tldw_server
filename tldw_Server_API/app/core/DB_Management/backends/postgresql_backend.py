@@ -633,8 +633,9 @@ if PSYCOPG2_AVAILABLE:
                         psycopg.Cursor.close(cursor)
                     if not control.owner_began or control.rollback_only:
                         raise PublicationControlError()
-            except psycopg.Error:
+            except psycopg.Error as exc:
                 error = DatabaseError("PostgreSQL publication start failed")
+                error.sqlstate = exc.sqlstate
             else:
                 return
             raise error from None
@@ -657,14 +658,18 @@ if PSYCOPG2_AVAILABLE:
                 psycopg.Cursor.execute(cursor, query, params)
                 return psycopg.Cursor.fetchall(cursor) if cursor.description else []
             except psycopg.Error as exc:
-                lock_wait = exc.sqlstate == "55P03"
+                sqlstate = exc.sqlstate
             finally:
                 if cursor is not None:
                     psycopg.Cursor.close(cursor)
                 control._in_flight = False
-            if lock_wait:
-                raise LockWaitTimeoutError("PostgreSQL lock wait timed out") from None
-            raise DatabaseError("PostgreSQL publication admission failed") from None
+            error = (
+                LockWaitTimeoutError("PostgreSQL lock wait timed out")
+                if sqlstate == "55P03"
+                else DatabaseError("PostgreSQL publication admission failed")
+            )
+            error.sqlstate = sqlstate
+            raise error from None
 
         def _publication_owner_commit(self, control):
             with control.owner_control(self, "commit"):

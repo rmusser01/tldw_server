@@ -498,6 +498,38 @@ def test_pg_owner_start_fault_rolls_back_native_started_work(publication_db, mon
         db.workspace_store.upsert_workspace("fresh", "Fresh")
 
 
+@pytest.mark.parametrize("stage", ["start", "admission"])
+def test_pg_publication_driver_failure_keeps_its_sqlstate(publication_db, monkeypatch, stage):
+    from psycopg.errors import AdminShutdown
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+
+    db = publication_db
+    raw = db.get_connection()._connection
+    before = _baseline(db)
+    execute = Cursor.execute
+    began = []
+
+    def fault(cursor, query, *args, **kwargs):
+        if cursor.connection is raw:
+            if query == "BEGIN ISOLATION LEVEL READ COMMITTED":
+                began.append(True)
+                if stage == "start":
+                    raise AdminShutdown("private driver text")
+            elif began and raw._publication_control is not None and raw._publication_control.phase == "admitting":
+                raise AdminShutdown("private driver text")
+        return execute(cursor, query, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Cursor, "execute", fault)
+        with pytest.raises(DatabaseError, match=f"publication {stage} failed") as caught:
+            with db._keyword_publication():
+                pytest.fail("failed publication yielded")
+    assert caught.value.sqlstate == "57P01"
+    assert "private driver text" not in str(caught.value)
+    _observe(db, before)
+
+
 @pytest.mark.parametrize("guard", ["authority", "advisory"])
 def test_pg_guard_timeout_is_busy_and_reuses_fresh_connection(publication_db, guard):
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import KeywordPublicationBusyError
