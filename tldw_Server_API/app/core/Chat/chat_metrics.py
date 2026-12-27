@@ -2,8 +2,8 @@
 # Chat-specific metrics integration for telemetry
 
 import statistics
-import time
 import threading
+import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -13,6 +13,8 @@ from typing import Any, Optional
 from loguru import logger
 
 from ..Metrics.telemetry import get_telemetry_manager
+from ..Usage.cost_estimate import estimate_usage_cost
+from ..Usage.llm_usage_normalizer import NormalizedLLMUsage
 
 RUN_FIRST_INELIGIBLE_REASONS = frozenset(
     {
@@ -190,12 +192,15 @@ class ChatMetricsCollector:
         self.active_transactions = 0
         self._active_lock = threading.Lock()
 
-        # Cost tracking
-        self.token_costs = {
-            "gpt-4": {"prompt": 0.03, "completion": 0.06},  # per 1K tokens
-            "gpt-3.5-turbo": {"prompt": 0.001, "completion": 0.002},
-            "claude-3": {"prompt": 0.015, "completion": 0.075},
-            # Add more models as needed
+    @property
+    def token_costs(self) -> dict[str, str]:
+        """Describe pricing without publishing configured model names or duplicating rates."""
+        return {
+            "source": "Usage.pricing_catalog",
+            "unit": "USD per 1000 tokens",
+            "lookup": "provider and model",
+            "unknown_model": "estimated catalog fallback",
+            "total_only": "split evenly, odd token assigned to completion",
         }
 
     def _initialize_metrics(self) -> ChatMetrics:
@@ -657,8 +662,10 @@ class ChatMetricsCollector:
         prompt_tokens: int,
         completion_tokens: int,
         model: str,
-        provider: str
-    ):
+        provider: str,
+        *,
+        usage: NormalizedLLMUsage | None = None,
+    ) -> None:
         """
         Track token usage and estimate costs.
 
@@ -667,6 +674,7 @@ class ChatMetricsCollector:
             completion_tokens: Number of completion tokens
             model: Model name
             provider: Provider name
+            usage: Normalized provider total, cache counters and pricing details, when reported.
         """
         labels = {
             ChatMetricLabels.MODEL.value: model,
@@ -676,24 +684,29 @@ class ChatMetricsCollector:
         # Record token counts
         self.metrics.tokens_prompt.record(prompt_tokens, labels)
         self.metrics.tokens_completion.record(completion_tokens, labels)
-        self.metrics.tokens_total.record(prompt_tokens + completion_tokens, labels)
+        if usage is None:
+            usage = NormalizedLLMUsage(
+                input_tokens=prompt_tokens,
+                output_tokens=completion_tokens,
+                total_tokens=prompt_tokens + completion_tokens,
+            )
+        self.metrics.tokens_total.record(usage.total_tokens, labels)
+        _record_endpoint_metric("chat_tokens_total", float(usage.total_tokens))
         _record_endpoint_metric("chat_tokens_prompt", float(prompt_tokens))
         _record_endpoint_metric("chat_tokens_completion", float(completion_tokens))
 
-        # Estimate cost
-        if model in self.token_costs:
-            costs = self.token_costs[model]
-            prompt_cost = (prompt_tokens / 1000) * costs["prompt"]
-            completion_cost = (completion_tokens / 1000) * costs["completion"]
-            total_cost = prompt_cost + completion_cost
-
-            self.metrics.llm_cost_estimate.record(total_cost, labels)
-            _record_endpoint_metric("chat_llm_cost_estimate_usd", total_cost)
-
-            logger.debug(
-                f"Token usage: {prompt_tokens} prompt, {completion_tokens} completion. "
-                f"Estimated cost: ${total_cost:.4f}"
-            )
+        estimate = estimate_usage_cost(provider, model, usage)
+        cost_labels = {
+            **labels,
+            "rate_estimated": estimate.rate_estimated,
+            "token_split_estimated": estimate.token_split_estimated,
+        }
+        self.metrics.llm_cost_estimate.record(estimate.usd, cost_labels)
+        _record_endpoint_metric("chat_llm_cost_estimate_usd", estimate.usd)
+        logger.debug(
+            f"Token usage: {prompt_tokens} prompt, {completion_tokens} completion. "
+            f"Estimated cost: ${estimate.usd:.4f}"
+        )
 
     def track_character_access(self, character_id: str, cache_hit: bool):
         """

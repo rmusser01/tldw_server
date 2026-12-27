@@ -333,6 +333,13 @@ Sample PromQL queries:
 - Tokens/Cost: `prompt_studio.tokens.used{provider,model,type}`, `prompt_studio.cost.total{provider,model}`.
 - Tests/Evals: `prompt_studio.tests.total{project,status}`, `prompt_studio.evaluations.score{project,metric_type}`, `prompt_studio.evaluations.duration_seconds{project}`.
 
+### Chat and Prompt Studio cost estimates
+
+- `GET /api/v1/metrics/chat` returns `active_operations`, recent samples in `metrics`, and pricing metadata in `token_costs`. The metadata describes the catalog, units and fallback rules without listing configured models.
+- Chat and Prompt Studio calculate USD estimates using the Usage catalog for the selected provider and model. Rates are USD per 1,000 tokens. `PRICING_OVERRIDES` takes precedence over `Config_Files/model_pricing.json`.
+- The `chat_llm_cost_estimate_usd` histogram labels and Prompt Studio execution metadata flag estimated rates with `rate_estimated`. An unpriced model uses the catalog's estimated fallback. An explicit zero rate stays zero.
+- When only a total is available, the display estimate splits it evenly, assigning any odd token to completion. For example, 41 tokens use 20 input and 21 output tokens with `token_split_estimated=true`. This split does not change recorded token counts. Prompt Studio test runs store a reported zero as zero and leave missing measurements null.
+
 ## Chatbook Tools (Templating / Commands / Validator)
 
 New counters and histograms added for Chatbook tooling. Examples assume a Prometheus datasource and $__rate_interval.

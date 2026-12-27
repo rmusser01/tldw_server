@@ -98,6 +98,7 @@ async def _record_dict_response_usage(
                 completion_tokens=completion_tokens,
                 model=model_name,
                 provider=provider_name,
+                usage=normalized_usage,
             )
             user_id = None
             api_key_id = None
