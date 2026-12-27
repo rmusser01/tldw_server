@@ -42,8 +42,15 @@ A later review of the whole change found six more points, all handled:
 - DatabaseConfig.from_env no longer repeats the urlparse error, which can quote the whole password.
 - For a "key=value" string the refusal now says to use single quotes; percent-encoding does not work there. Quoting the separate settings automatically was tried and dropped: it changes values that work today, such as a database name with a trailing space, and with them the check that keeps two datasets out of one backup.
 
+After TASK-18040 was merged into this branch, another review of the merged code led to these changes:
+- A URL that urlparse rejects, such as one with a full-width "?" in the password, is refused for DATABASE_URL, WORKFLOWS_SCHEDULER_DATABASE_URL, SYNC_V2_DATABASE_URL and the Jobs URL. The urlparse error quoted the password.
+- The server's console log sinks (app/main.py) set diagnose=False. By default Loguru prints the value of each variable in a traceback, which showed whole URLs, valid ones included.
+- The migration lock names a refused Redis URL in its own message and no longer chains that error.
+- When the AuthNZ pool cannot start on PostgreSQL, the log says to check DATABASE_URL and to percent-encode the password. The pool itself uses asyncpg, which this check does not cover: it still looks up part of a misread password as a host name, but nothing of it is logged.
+
 Accepted limits, where a URL reads the same either way:
 - "user:one@two/three@host", without a port or a database name, is accepted, because a database can be named "three@host".
+- "user:one@@host" is accepted, because "@host" can be an abstract socket. Only the "@" of the password is exposed.
 - An unescaped "@" in a socket directory in the host part, an abstract socket after a comma, a database named "a@b:c" or "a@b/c", and an "@" in the database name after a port without a user are now refused. They work when percent-encoded or given in the query. Jobs URLs with neither a user nor a host part ("postgresql:///app?host=/tmp") still fail in schema setup; that is the separate Unix-socket task.
 - For Redis, unix://:password@/dir@/redis.sock is refused; so is a directory that ends in "@localhost". Both work with "%40".
 - Jobs schema setup still refuses an unescaped "?" in a password, which libpq allows. It never worked there, because normalize_pg_dsn splits the URL at the "?". The error says to percent-encode it.

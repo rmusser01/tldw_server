@@ -1,5 +1,6 @@
 """Database and Redis passwords stay out of the log. Every password here is made up."""
 
+import ast
 import time
 import traceback
 from pathlib import Path
@@ -12,6 +13,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ import database, startup_integrity
 from tldw_Server_API.app.core.AuthNZ import settings as authnz_settings
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthDatabaseError
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import TokenBlacklist
@@ -21,6 +23,7 @@ from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import (
     PostgreSQLConnectionPool,
 )
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+from tldw_Server_API.app.core.DB_Management.sync_storage_target import parse_sync_storage_target
 from tldw_Server_API.app.core.DB_Management.UserDatabase_v2 import UserDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
@@ -37,6 +40,7 @@ from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
 from tldw_Server_API.app.core.Scheduler.migrations import migrate
 from tldw_Server_API.app.core.security_utils import check_pg_conninfo, redact_connection_url
 from tldw_Server_API.app.core.startup_preflight import check_database_connectivity
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
 from tldw_Server_API.app.services import startup_core_initialization, startup_resource_governor
 
 pytestmark = pytest.mark.unit
@@ -883,6 +887,40 @@ def test_migration_lock_error_hides_password_of_a_misread_url(url, tmp_path):
     with pytest.raises(LockAcquisitionError) as error, acquire_migration_lock(lock_dir=tmp_path, redis_url=url):
         pass
     assert_traceback_hidden(error, "Invalid Redis URL")
+    assert "Invalid Redis URL" in str(error.value)
+    # The frames of the cause hold the whole URL, and the server's log can print their variables.
+    assert error.value.__cause__ is None
+
+
+@pytest.mark.asyncio
+async def test_authnz_pool_error_says_how_to_fix_a_misread_url(log):
+    # asyncpg looks up "FAKEtwo@127.0.0.1" as a host.
+    url = "postgresql://app:FAKEone@FAKEtwo@127.0.0.1:1/app"
+    pool = database.DatabasePool(SimpleNamespace(DATABASE_URL=url, AUTH_MODE="multi_user"))
+    with pytest.raises(AuthDatabaseError) as error:
+        await pool.initialize()
+    assert_traceback_hidden(error, "Database initialization failed")
+    assert_hidden("".join(log), "percent-encode special characters")
+
+
+def test_server_log_does_not_print_variables_in_tracebacks():
+    """By default, Loguru prints the value of each variable, such as a URL that a caller passed on."""
+    source = Path(__file__).parents[2] / "app" / "main.py"
+    sinks = [
+        node
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call) and ast.unparse(node.func) in {"logger.add", "_ROOT_LOGGER.add"}
+    ]
+    assert len(sinks) >= 3
+    for sink in sinks:
+        assert "diagnose=False" in [ast.unparse(keyword) for keyword in sink.keywords], f"main.py:{sink.lineno}"
+
+
+@pytest.mark.parametrize("url", UNPARSEABLE_URLS)
+def test_sync_storage_error_hides_password(url, tmp_path):
+    with pytest.raises(SyncStoreError) as error:
+        parse_sync_storage_target(url, "", tmp_path / "sync.db")
+    assert_traceback_hidden(error, "SYNC_V2_DATABASE_URL is malformed")
 
 
 def test_migration_lock_error_still_names_the_cause_for_a_valid_url(tmp_path):

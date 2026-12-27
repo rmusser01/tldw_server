@@ -380,8 +380,8 @@ def acquire_migration_lock(
                     client = None
                 if not allow_file_fallback_on_redis_error:
                     message = "Redis unavailable for migration lock; refusing local file fallback"
-                    if isinstance(exc, (TypeError, ValueError)):
-                        # The text can quote part of the password.
+                    if isinstance(exc, (TypeError, ValueError)) or str(exc) == INVALID_REDIS_URL:
+                        # The text can quote part of the password, and the frames hold the whole URL.
                         raise LockAcquisitionError(f"{message} ({INVALID_REDIS_URL})") from None
                     raise LockAcquisitionError(message) from exc
                 logger.debug(

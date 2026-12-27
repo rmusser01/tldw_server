@@ -78,7 +78,13 @@ class SyncStorageTarget:
 def parse_sync_storage_target(database_url: str, sqlite_path: str, default_path: Path) -> SyncStorageTarget:
     """Apply Sync URL and path precedence, retaining the existing relative-URL base."""
     if database_url:
-        url = urlparse(database_url)
+        try:
+            url = urlparse(database_url)
+        except ValueError:
+            # The text can quote the password.
+            raise SyncStoreError(
+                "SYNC_V2_DATABASE_URL is malformed; percent-encode special characters in the password"
+            ) from None
         scheme = url.scheme.lower().split("+", 1)[0]
         if scheme in {"postgres", "postgresql"}:
             return SyncStorageTarget(BackendType.POSTGRESQL, database_url, True)

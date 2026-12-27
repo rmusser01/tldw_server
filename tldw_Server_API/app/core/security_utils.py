@@ -67,6 +67,7 @@ def check_pg_conninfo(dsn: str) -> None:
     Some URLs read the same either way:
     - Without a port or a database name, "user:one@two/three@host" is accepted, because a database can be named
       "three@host".
+    - "user:one@@host" is accepted, because "@host" can be an abstract socket.
     - A database name such as "a@b:c" or "a@b/c", an "@" in a database name after a port but no user, an "@" in a
       socket directory and an abstract socket after a comma are refused unless they are percent-encoded or given in
       the query.

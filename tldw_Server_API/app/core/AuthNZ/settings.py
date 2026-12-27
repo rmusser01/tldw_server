@@ -1306,7 +1306,8 @@ class Settings(BaseSettings):
         if is_mangled_connection_string(v):
             problem = (
                 "DATABASE_URL is malformed: remove any quotes around it and use the form "
-                "postgresql://user:password@host:5432/database, with special characters in the password percent-encoded"
+                "postgresql://user:password@host:5432/database, with special characters in the password "
+                "percent-encoded, or sqlite:///path"
             )
         # A single letter is a Windows drive.
         elif auth_mode == "multi_user" and len(scheme) > 1 and not scheme.startswith(("postgres", "sqlite", "file")):
