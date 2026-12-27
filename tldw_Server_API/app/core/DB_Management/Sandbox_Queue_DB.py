@@ -14,11 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from contextlib import contextmanager
-from typing import Any, Generator
-
-from loguru import logger
-
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # SQLite implementation
@@ -149,6 +145,8 @@ class PostgresRunQueueDB:
             row = cur.fetchone()
             if not row:
                 return None
+            if isinstance(row, dict):
+                row = (row["run_id"], row["user_id"], row["priority"], row["enqueued_at"])
             return {
                 "run_id": row[0],
                 "user_id": row[1],

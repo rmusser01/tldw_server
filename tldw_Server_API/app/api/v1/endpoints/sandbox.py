@@ -1791,7 +1791,13 @@ async def cancel_run(
     try:
         _require_run_owner(run_id, current_user)
         ok = _sandbox_default.sandbox_service.cancel_run(run_id)
-        return CancelResponse(id=run_id, cancelled=bool(ok), message=("canceled_by_user" if ok else "not_running_or_not_found"))
+        if ok:
+            return CancelResponse(id=run_id, cancelled=True, message="canceled_by_user")
+        current = _sandbox_default.sandbox_service.get_run(run_id)
+        pending = current is not None and current.message == "cancellation_requested"
+        return CancelResponse(
+            id=run_id, cancelled=False, message="cancellation_requested" if pending else "not_running_or_not_found"
+        )
     except _SANDBOX_NONCRITICAL_EXCEPTIONS as e:
         raise HTTPException(status_code=500, detail={
             "error": {

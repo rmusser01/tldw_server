@@ -7,7 +7,8 @@ import re
 import sqlite3
 import threading
 import time
-from dataclasses import replace
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -16,6 +17,8 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.DB_Management.Sandbox_Admission_DB import SandboxAdmissionDB, admission_transaction
+from tldw_Server_API.app.core.DB_Management.Sandbox_Lifecycle_DB import locked_run, request_cancellation
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
@@ -77,6 +80,38 @@ def _parse_optional_iso_datetime(value: Any) -> datetime | None:
         return datetime.fromisoformat(text)
     except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
         return None
+
+
+def _live_claim(expiry: Any) -> bool:
+    """A missing or invalid expiry never grants a worker another lease."""
+    expires = _parse_optional_iso_datetime(expiry)
+    return bool(expires and expires.tzinfo and expires > datetime.now(timezone.utc))
+
+
+def _accept_run_update(
+    current: dict[str, Any] | None, status: RunStatus, *, confirmed_stop: bool
+) -> bool:
+    """Fence late writes, including results racing a request to stop the backend."""
+    if not current or current["phase"] not in ("queued", "starting", "running"):
+        return False
+    owner = current["claim_owner"]
+    if status.claim_owner != owner:
+        # Explicitly dropping a prelaunch claim must still retain its active slot.
+        return bool(
+            owner and status.claim_owner is None and status.claim_expires_at is None
+            and current["phase"] == "starting" and status.phase == RunPhase.starting
+            and not current["backend_owner"] and current["message"] != "cancellation_requested"
+        )
+    if status.phase == RunPhase.killed and confirmed_stop:
+        return True
+    if status.phase == RunPhase.killed and current["phase"] == "starting" and not current["backend_owner"]:
+        # An operator can retire a stranded dispatch before backend launch.
+        return True
+    if current["message"] == "cancellation_requested":
+        return False
+    if current["phase"] != "queued" and status.phase == RunPhase.queued:
+        return False
+    return not owner or _live_claim(current["claim_expires_at"])
 
 
 def _normalize_string_dict(value: Any) -> dict[str, str]:
@@ -229,6 +264,34 @@ class ClusterStoreUnavailable(RuntimeError):
     """Raised when cluster store backend is requested but unavailable."""
 
 
+@dataclass
+class RunAdmission:
+    """The replay winner or the queue effects of a committed insertion."""
+
+    replay_id: str | None = None
+    enqueued_at: float = 0
+    ahead: int = 0
+    expired: list[tuple[str, str | None]] = field(default_factory=list)
+
+
+def _run_response(st: RunStatus) -> dict[str, Any]:
+    """Persist the original queued response independently of future state transitions."""
+    return {
+        "id": st.id,
+        "phase": st.phase.value,
+        "spec_version": st.spec_version,
+        "runtime": st.runtime.value if st.runtime else None,
+        "base_image": st.base_image,
+        "session_id": st.session_id,
+        "persona_id": st.persona_id,
+        "workspace_id": st.workspace_id,
+        "workspace_group_id": st.workspace_group_id,
+        "scope_snapshot_id": st.scope_snapshot_id,
+        "policy_hash": st.policy_hash,
+        "exit_code": st.exit_code,
+    }
+
+
 class SandboxStore:
     """Abstract store for runs, idempotency, and usage counters."""
 
@@ -236,6 +299,24 @@ class SandboxStore:
 
     def check_health(self) -> None:
         """Raise if the configured store is unavailable without initializing it."""
+        raise NotImplementedError
+
+    def admit_session(
+        self, owner: str, key: str | None, body: dict[str, Any], response: dict[str, Any], path: str | None
+    ) -> str | None:
+        """Create a session and receipt together or return the existing session ID."""
+        raise NotImplementedError
+
+    def admit_run(
+        self,
+        owner: str,
+        key: str | None,
+        body: dict[str, Any],
+        status: RunStatus,
+        ttl: int,
+        check_capacity: Callable[[dict[str, int]], None],
+    ) -> RunAdmission:
+        """Resolve replay before enforcing queue limits and committing a new run."""
         raise NotImplementedError
 
     def check_idempotency(self, endpoint: str, user_id: Any, key: str | None, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -250,10 +331,14 @@ class SandboxStore:
     def get_run(self, run_id: str) -> RunStatus | None:
         raise NotImplementedError
 
-    def update_run(self, st: RunStatus) -> None:
+    def update_run(self, st: RunStatus, *, confirmed_stop: bool = False) -> bool:
         raise NotImplementedError
 
     # Durable claim fencing helpers for run execution dispatch.
+    def request_run_cancellation(self, run_id: str) -> bool:
+        """Leave a durable stop request for the executing worker."""
+        raise NotImplementedError
+
     def cancel_queued_run(self, run_id: str) -> bool:
         """Cancel only if execution has not atomically left the queue."""
         raise NotImplementedError
@@ -624,6 +709,83 @@ class InMemoryStore(SandboxStore):
         with self._lock:
             return self._gc_idem()
 
+    def admit_session(
+        self, owner: str, key: str | None, body: dict[str, Any], response: dict[str, Any], path: str | None
+    ) -> str | None:
+        """Create a session and receipt together or return the existing session ID."""
+        with self._lock, contextlib.ExitStack() as rollback:
+            replay = self.check_idempotency("sessions", owner, key, body)
+            if replay is not None:
+                return str(replay["id"])
+            fields = dict(response)
+            sid = fields.pop("id")
+            if sid in self._sessions:
+                raise ValueError("duplicate sandbox session ID")
+            rollback.callback(self._sessions.pop, sid, None)
+            self.put_session(
+                owner, session_id=sid, workspace_path=path, expires_at_iso=fields.pop("expires_at"), **fields
+            )
+            if key:
+                rollback.callback(self._idem.pop, ("sessions", owner, key), None)
+                self.store_idempotency("sessions", owner, key, body, sid, response)
+            rollback.pop_all()
+            return None
+
+    def admit_run(
+        self,
+        owner: str,
+        key: str | None,
+        body: dict[str, Any],
+        status: RunStatus,
+        ttl: int,
+        check_capacity: Callable[[dict[str, int]], None],
+    ) -> RunAdmission:
+        """Resolve replay before enforcing queue limits and committing a new run."""
+        with self._lock, contextlib.ExitStack() as rollback:
+            replay = self.check_idempotency("runs", owner, key, body)
+            if replay is not None:
+                return RunAdmission(replay_id=replay["id"])
+            if status.id in self._runs:
+                raise ValueError("duplicate sandbox run ID")
+            now = time.time()
+            timestamp = datetime.fromtimestamp(now, timezone.utc)
+            expired = {}
+            for entry in self._run_queue:
+                st = self._runs.get(entry["run_id"])
+                if st is None or st.phase != RunPhase.queued or entry["enqueued_at"] >= now - ttl:
+                    continue
+                if st.claim_owner and _live_claim(st.claim_expires_at):
+                    continue
+                expired[st.id] = st.runtime.value if st.runtime else None
+
+            counts = dict.fromkeys(("total", "user_id", "persona_id", "workspace_id", "workspace_group_id"), 0)
+            for st in self._runs.values():
+                if st.phase != RunPhase.queued or st.id in expired:
+                    continue
+                counts["total"] += 1
+                counts["user_id"] += self._owners.get(st.id) == owner
+                for scope in ("persona_id", "workspace_id", "workspace_group_id"):
+                    counts[scope] += getattr(st, scope) == getattr(status, scope)
+            check_capacity(counts)
+
+            rollback.callback(self._runs.pop, status.id, None)
+            rollback.callback(self._owners.pop, status.id, None)
+            self.put_run(owner, status)
+            rollback.callback(self.remove_from_queue, status.id)
+            self.enqueue_run(status.id, owner)
+            if key:
+                rollback.callback(self._idem.pop, ("runs", owner, key), None)
+                self.store_idempotency("runs", owner, key, body, status.id, _run_response(status))
+            for rid in expired:
+                self._runs[rid] = replace(
+                    self._runs[rid], phase=RunPhase.failed, message="queue_ttl_expired",
+                    finished_at=timestamp.replace(tzinfo=None), claim_owner=None, claim_expires_at=None,
+                )
+            if expired:
+                self._run_queue = [entry for entry in self._run_queue if entry["run_id"] not in expired]
+            rollback.pop_all()
+            return RunAdmission(enqueued_at=now, ahead=counts["total"], expired=list(expired.items()))
+
     def put_run(self, user_id: Any, st: RunStatus) -> None:
         with self._lock:
             self._runs[st.id] = replace(st)
@@ -634,19 +796,33 @@ class InMemoryStore(SandboxStore):
             status = self._runs.get(run_id)
             return replace(status) if status is not None else None
 
-    def update_run(self, st: RunStatus) -> None:
-        st = replace(st)
-        if st.phase in (RunPhase.completed, RunPhase.failed, RunPhase.killed, RunPhase.timed_out):
-            st.claim_owner = None
-            st.claim_expires_at = None
+    def update_run(self, st: RunStatus, *, confirmed_stop: bool = False) -> bool:
         with self._lock:
             current = self._runs.get(st.id)
-            if current is not None:
-                if current.phase == RunPhase.killed and st.phase != RunPhase.killed:
-                    return
-                st.backend_id = st.backend_id or current.backend_id
-                st.backend_owner = st.backend_owner or current.backend_owner
+            if current is None or not _accept_run_update({
+                "phase": current.phase.value,
+                "claim_owner": current.claim_owner,
+                "claim_expires_at": current.claim_expires_at,
+                "message": current.message,
+                "backend_owner": current.backend_owner,
+            }, st, confirmed_stop=confirmed_stop):
+                return False
+            st = replace(st)
+            if st.phase in (RunPhase.completed, RunPhase.failed, RunPhase.killed, RunPhase.timed_out):
+                st.claim_owner = None
+                st.claim_expires_at = None
+            st.backend_id = st.backend_id or current.backend_id
+            st.backend_owner = st.backend_owner or current.backend_owner
             self._runs[st.id] = st
+            return True
+
+    def request_run_cancellation(self, run_id: str) -> bool:
+        with self._lock:
+            current = self._runs.get(run_id)
+            if not current or current.phase not in (RunPhase.starting, RunPhase.running):
+                return False
+            current.message = "cancellation_requested"
+            return True
 
     def cancel_queued_run(self, run_id: str) -> bool:
         """Cancel only if execution has not atomically left the queue."""
@@ -691,7 +867,7 @@ class InMemoryStore(SandboxStore):
             if st is None:
                 return False
             owner = str(getattr(st, "claim_owner", "") or "").strip()
-            if owner != wid:
+            if owner != wid or not _live_claim(st.claim_expires_at):
                 return False
             st.claim_expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
             self._runs[st.id] = st
@@ -1341,7 +1517,68 @@ class InMemoryStore(SandboxStore):
         return len(self.list_usage(user_id=user_id, limit=10**9, offset=0, sort_desc=True))
 
 
-class SQLiteStore(SandboxStore):
+class _SQLSandboxStore(SandboxStore):
+    """Keep SQLite and PostgreSQL admission ordering and replay semantics identical."""
+
+    _lock: threading.RLock
+    idem_ttl_sec: int
+
+    def _conn(self) -> Any:
+        raise NotImplementedError
+
+    def _fp(self, body: dict[str, Any]) -> str:
+        raise NotImplementedError
+
+    @contextlib.contextmanager
+    def _admission(
+        self, endpoint: str, owner: str, key: str | None, body: dict[str, Any], response: dict[str, Any]
+    ) -> Iterator[tuple[SandboxAdmissionDB, str | None, float]]:
+        """Write the receipt last so any failure rolls back every admission effect."""
+        fingerprint = self._fp(body) if key else ""
+        with self._lock, self._conn() as con, admission_transaction(con) as db:
+            now = time.time()
+            if key:
+                row = db.lookup(endpoint, owner, key, now - max(1, int(self.idem_ttl_sec)))
+                if row is not None:
+                    if row["fingerprint"] != fingerprint:
+                        raise IdempotencyConflict(row["object_id"], key=key, created_at=row["created_at"])
+                    yield db, row["object_id"], now
+                    return
+            yield db, None, now
+            if key:
+                db.record(endpoint, owner, key, fingerprint, response, now)
+
+    def admit_session(
+        self, owner: str, key: str | None, body: dict[str, Any], response: dict[str, Any], path: str | None
+    ) -> str | None:
+        """Create a session and receipt together or return the existing session ID."""
+        with self._admission("sessions", owner, key, body, response) as (db, replay_id, now):
+            if replay_id is None:
+                db.insert_session(owner, response, path, now)
+            return replay_id
+
+    def admit_run(
+        self,
+        owner: str,
+        key: str | None,
+        body: dict[str, Any],
+        status: RunStatus,
+        ttl: int,
+        check_capacity: Callable[[dict[str, int]], None],
+    ) -> RunAdmission:
+        """Resolve replay before enforcing queue limits and committing a new run."""
+        response = _run_response(status)
+        with self._admission("runs", owner, key, body, response) as (db, replay_id, now):
+            if replay_id is not None:
+                return RunAdmission(replay_id=replay_id)
+            expired = db.expire_queued(now, ttl)
+            counts = db.counts(owner, response)
+            check_capacity(counts)
+            db.insert_run(owner, response, now)
+            return RunAdmission(enqueued_at=now, ahead=counts["total"], expired=expired)
+
+
+class SQLiteStore(_SQLSandboxStore):
     mode = "sqlite"
 
     def check_health(self) -> None:
@@ -1748,13 +1985,15 @@ class SQLiteStore(SandboxStore):
             except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
                 return None
 
-    def update_run(self, st: RunStatus) -> None:
+    def update_run(self, st: RunStatus, *, confirmed_stop: bool = False) -> bool:
         claim_owner = (str(st.claim_owner) if getattr(st, "claim_owner", None) is not None else None)
         claim_expires_at = _coerce_optional_iso_datetime(getattr(st, "claim_expires_at", None))
         if st.phase in (RunPhase.completed, RunPhase.failed, RunPhase.killed, RunPhase.timed_out):
             claim_owner = None
             claim_expires_at = None
-        with self._lock, self._conn() as con:
+        with self._lock, self._conn() as con, locked_run(con, st.id) as current:
+            if not _accept_run_update(current, st, confirmed_stop=confirmed_stop):
+                return False
             cur = con.execute(
                 (
                     "UPDATE sandbox_runs SET "
@@ -1796,6 +2035,11 @@ class SQLiteStore(SandboxStore):
                 updated = 0
             if updated <= 0:
                 logger.debug("SQLiteStore.update_run skipped missing run_id={}", st.id)
+            return updated > 0
+
+    def request_run_cancellation(self, run_id: str) -> bool:
+        with self._lock, self._conn() as con:
+            return request_cancellation(con, run_id)
 
     def cancel_queued_run(self, run_id: str) -> bool:
         """Cancel only if execution has not atomically left the queue."""
@@ -1843,17 +2087,15 @@ class SQLiteStore(SandboxStore):
         if not wid:
             return False
         ttl = max(1, int(lease_seconds or 0))
-        exp_iso = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
-        with self._lock, self._conn() as con:
+        with self._lock, self._conn() as con, locked_run(con, run_id) as current:
+            if not current or current["claim_owner"] != wid or not _live_claim(current["claim_expires_at"]):
+                return False
+            exp_iso = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
             cur = con.execute(
                 "UPDATE sandbox_runs SET claim_expires_at=? WHERE id=? AND claim_owner=?",
                 (exp_iso, str(run_id), wid),
             )
-            try:
-                updated = int(getattr(cur, "rowcount", 0))
-            except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-                updated = 0
-        return updated > 0
+            return bool(cur.rowcount == 1)
 
     def release_run_claim(self, run_id: str, *, worker_id: str) -> bool:
         wid = str(worker_id or "").strip()
@@ -2860,7 +3102,7 @@ class SQLiteStore(SandboxStore):
         return len(self.list_usage(user_id=user_id, limit=10**9, offset=0, sort_desc=True))
 
 
-class PostgresStore(SandboxStore):
+class PostgresStore(_SQLSandboxStore):
     """Cluster/durable store backed by Postgres.
 
     - Requires psycopg (v3).
@@ -3290,13 +3532,15 @@ class PostgresStore(SandboxStore):
                 logger.debug(f"pg get_run parse error: {e}")
                 return None
 
-    def update_run(self, st: RunStatus) -> None:
+    def update_run(self, st: RunStatus, *, confirmed_stop: bool = False) -> bool:
         claim_owner = (str(st.claim_owner) if getattr(st, "claim_owner", None) is not None else None)
         claim_expires_at = _coerce_optional_iso_datetime(getattr(st, "claim_expires_at", None))
         if st.phase in (RunPhase.completed, RunPhase.failed, RunPhase.killed, RunPhase.timed_out):
             claim_owner = None
             claim_expires_at = None
-        with self._lock, self._conn() as con:
+        with self._lock, self._conn() as con, locked_run(con, st.id) as current:
+            if not _accept_run_update(current, st, confirmed_stop=confirmed_stop):
+                return False
             with con.cursor() as cur:
                 cur.execute(
                     """
@@ -3356,6 +3600,11 @@ class PostgresStore(SandboxStore):
                     updated = 0
                 if updated <= 0:
                     logger.debug("PostgresStore.update_run skipped missing run_id={}", st.id)
+            return updated > 0
+
+    def request_run_cancellation(self, run_id: str) -> bool:
+        with self._lock, self._conn() as con:
+            return request_cancellation(con, run_id)
 
     def cancel_queued_run(self, run_id: str) -> bool:
         """Cancel only if execution has not atomically left the queue."""
@@ -3410,17 +3659,15 @@ class PostgresStore(SandboxStore):
         if not wid:
             return False
         ttl = max(1, int(lease_seconds or 0))
-        exp_iso = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
-        with self._lock, self._conn() as con, con.cursor() as cur:
-            cur.execute(
+        with self._lock, self._conn() as con, locked_run(con, run_id) as current:
+            if not current or current["claim_owner"] != wid or not _live_claim(current["claim_expires_at"]):
+                return False
+            exp_iso = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
+            cur = con.execute(
                 "UPDATE sandbox_runs SET claim_expires_at=%s WHERE id=%s AND claim_owner=%s",
                 (exp_iso, str(run_id), wid),
             )
-            try:
-                updated = int(getattr(cur, "rowcount", 0))
-            except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-                updated = 0
-        return updated > 0
+            return bool(cur.rowcount == 1)
 
     def release_run_claim(self, run_id: str, *, worker_id: str) -> bool:
         wid = str(worker_id or "").strip()
