@@ -1783,7 +1783,9 @@ async def list_reading_digest_outputs(
         name = meta.get("schedule_name")
         count = meta.get("item_count")
         try:
-            item_count = int(count) if type(count) in (str, int, float) else None
+            item_count = (
+                int(count) if isinstance(count, (str, int, float)) and not isinstance(count, bool) else None
+            )
         except (ValueError, OverflowError):
             item_count = None
         page.append(
