@@ -56,7 +56,9 @@ Accepted limits, where a URL reads the same either way:
 - For Redis, unix://:password@/dir@/redis.sock is refused; so is a directory that ends in "@localhost". Both work with "%40".
 - Jobs schema setup still refuses an unescaped "?" in a password, which libpq allows. It never worked there, because normalize_pg_dsn splits the URL at the "?". The error says to percent-encode it.
 
-Verification on the merged code:
+Sync: reading the port of a misread SYNC_V2_DATABASE_URL raised an error that quoted the password, and refused a valid URL with several hosts. Such a URL now reaches the shared check.
+
+Verification at 5a47e8d7ac8, before PR 6035 was merged in:
 - 390 redaction tests pass; 144 of them fail on the TASK-18040 code (7b0db6f8b32) with a do-nothing stub for the new function.
 - The real server was started 14 times against a private PostgreSQL 18 and Redis, with valid, misread and unreachable URLs. No file it wrote held any part of a password. A valid configuration starts normally.
 - Full suites (Jobs, Utils, Services, Logging, sandbox stores, database, vector stores, Infrastructure, AuthNZ unit and SQLite, Sync): 16206 passed, 32 failed. 21 fail the same way on dev 5c90d7348f1. 9 depend on test order: test_research_chat_details.py leaves a user scope set, which breaks the same 9 tests on dev. 2 were in this change's own test file, whose log fixture saw nothing once app.main was imported; fixed and rerun.

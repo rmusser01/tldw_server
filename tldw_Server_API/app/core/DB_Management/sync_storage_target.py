@@ -49,11 +49,15 @@ class SyncStorageTarget:
         """Describe the selected target without opening or creating a database."""
         if self.backend == BackendType.POSTGRESQL:
             url = urlparse(self.location)
+            try:
+                port = int(url.port or 5432)
+            except ValueError:  # Several hosts, or a misread password that the backend refuses without quoting it.
+                port = 5432
             return DatabaseConfig(
                 backend_type=self.backend,
                 connection_string=self.location,
                 pg_host=url.hostname or "localhost",
-                pg_port=int(url.port or 5432),
+                pg_port=port,
                 pg_database=url.path.lstrip("/") or None,
                 pg_user=url.username or None,
                 pg_password=url.password or None,

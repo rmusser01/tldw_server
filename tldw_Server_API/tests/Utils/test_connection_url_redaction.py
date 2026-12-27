@@ -914,6 +914,20 @@ def test_sync_storage_error_hides_password(url, tmp_path):
     assert_traceback_hidden(error, "SYNC_V2_DATABASE_URL is malformed")
 
 
+def test_sync_storage_port_error_hides_password(tmp_path):
+    # urlparse accepts this URL; reading its port fails and quotes "FAKEone".
+    target = parse_sync_storage_target("postgresql://app:FAKEone/FAKEtwo@db.invalid/app", "", tmp_path / "sync.db")
+    with pytest.raises(DatabaseError) as error:
+        target.open_backend().connect()
+    assert_traceback_hidden(error, "malformed")
+
+
+def test_sync_storage_accepts_two_hosts(tmp_path):
+    url = "postgresql://app:FAKEone@one.invalid:5432,two.invalid:5433/app"
+    config = parse_sync_storage_target(url, "", tmp_path / "sync.db").database_config()
+    assert (config.connection_string, config.pg_port) == (url, 5432)
+
+
 def content_connection(url):
     PostgreSQLBackend(DatabaseConfig(backend_type=BackendType.POSTGRESQL, connection_string=url)).connect()
 
