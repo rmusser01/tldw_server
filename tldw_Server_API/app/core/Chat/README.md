@@ -130,7 +130,7 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases
 
 ## Streaming & Moderation
 - `streaming_utils.StreamingResponseHandler` wraps provider streams, tracks heartbeats, enforces idle timeout, enforces max response size, and handles provider-specific SSE normalization (`_extract_text_from_upstream_sse`).
-- Moderation and topic monitoring services (`Moderation.moderation_service`, `Monitoring.topic_monitoring_service`) are invoked from `chat_service.moderate_input_messages` and post-response redaction hooks.
+- Moderation and topic monitoring services (`Moderation.moderation_service`, `Monitoring.topic_monitoring_service`) are invoked from `chat_service.moderate_input_messages` and output safety / streaming chunk hooks (see `Reply topic monitoring` below).
 - Streaming responses integrate with FastAPI via `create_streaming_response_with_timeout`.
 
 ---

@@ -126,7 +126,7 @@ async def test_topic_check_uses_self_monitored_text_before_moderation_redaction(
 
 
 def _unmoderated_runtime(
-    service: topic_monitoring_service.TopicMonitoringService,
+    service: topic_monitoring_service.TopicMonitoringService | Mock,
 ) -> moderation_pipeline.OutputModerationRuntime:
     return moderation_pipeline.OutputModerationRuntime(
         request=None,
@@ -160,10 +160,16 @@ async def test_skip_empty_output_and_monitor_plain_fallback(monitor: Mock, has_c
 
 
 async def test_disabled_topic_service_does_not_evaluate_reply(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    watchlists_file = tmp_path / "watchlists.json"
+    watchlists_file.write_text(
+        '{"watchlists":[{"name":"w","enabled":true,"scope_type":"global","rules":[{"pattern":"Hello"}]}]}',
+        encoding="utf-8",
+    )
     monkeypatch.setattr(topic_monitoring_service, "load_and_log_configs", lambda: {"monitoring": {"enabled": False}})
     monkeypatch.setenv("MONITORING_ALERTS_DB", str(tmp_path / "alerts.db"))
-    monkeypatch.setenv("MONITORING_WATCHLISTS_FILE", str(tmp_path / "watchlists.json"))
+    monkeypatch.setenv("MONITORING_WATCHLISTS_FILE", str(watchlists_file))
     service = topic_monitoring_service.TopicMonitoringService()
+    assert any(wl.enabled for wl in service._watchlists.values())
     watchlists = Mock()
     monkeypatch.setattr(service, "_applicable_watchlists", watchlists)
     runtime = _unmoderated_runtime(service)
