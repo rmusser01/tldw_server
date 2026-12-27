@@ -69,6 +69,7 @@ quotas, metrics, events, audit hooks, and worker SDK utilities.
 
 - Postgres paths preserve RLS and domain allowlist behavior through endpoint context and manager calls. Do not fabricate owner or principal context to make an admin route easier.
 - Destructive admin operations such as prune, batch cancel, and quarantine requeue require scoped filters and confirmation behavior outside test mode.
+- Pruning fixes the age cutoff and highest job ID at the start. Each page of up to 100 candidates commits independently, including any required archive copy, dependency updates, counters and source deletion. After an interruption, rerun the same filters. Already committed jobs are absent from the live table. A dry run counts the full matching set without deleting jobs.
 - Leases are the concurrency boundary. Workers must complete, fail, or renew with the expected worker and lease identifiers rather than updating rows directly.
 
 ### Extension Checklist
@@ -105,3 +106,14 @@ quotas, metrics, events, audit hooks, and worker SDK utilities.
   JSON-serializable, and version-tolerant.
 - Prune/reschedule/retry operations are admin-sensitive and often require
   confirmation headers outside test mode.
+
+## Event delivery
+
+`JOBS_EVENTS_ENABLED` controls process logging and `JOBS_EVENTS_OUTBOX` controls
+optional event inserts. Transactional lifecycle history remains independent.
+With `JOBS_AUDIT_ENABLED`, one worker per process accepts scalar lifecycle metadata.
+`JOBS_AUDIT_BUFFER_SIZE` sets both the waiting queue capacity and sink buffer size
+(default 100, range 1–100000). A full or closing queue drops the newest event.
+Warnings report the cumulative count at powers of two and on shutdown.
+Shutdown drains accepted events in order. If draining takes longer than five
+seconds the worker retains ownership until it exits, preventing a second consumer.

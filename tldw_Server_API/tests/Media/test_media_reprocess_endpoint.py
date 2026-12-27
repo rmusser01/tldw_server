@@ -745,7 +745,9 @@ def test_reprocess_embeddings_retries_mark_processed_conflicts(tmp_path, monkeyp
     )
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.rag_cache.invalidate_rag_caches", lambda *_, **__: None)
 
-    original_mark_media_as_processed = reprocess_endpoint.mark_media_as_processed
+    from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
+
+    original_mark_media_as_processed = mark_media_as_processed
     attempts = {"processed": 0}
 
     def _flaky_mark_media_as_processed(*, db_instance, media_id):  # noqa: ANN001

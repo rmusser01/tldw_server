@@ -7,6 +7,8 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
+from tldw_Server_API.app.core.Sync_Contracts.native_note_edits import ProjectionFailure
+
 from .adapters import (
     AdapterAccepted,
     AdapterConflict,
@@ -103,7 +105,7 @@ class SyncServerOriginBatchIdempotencyConflictError(SyncIdempotencyConflictError
         self.mutation_group_id = mutation_group_id
 
 
-class SyncServerOriginBatchMaterializationError(SyncStoreError):
+class SyncServerOriginBatchMaterializationError(ProjectionFailure):
     """Raised when a durable group has an incomplete product projection."""
 
     error_code = "sync_server_origin_batch_materialization_failed"

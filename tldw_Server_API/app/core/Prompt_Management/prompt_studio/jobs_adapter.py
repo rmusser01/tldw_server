@@ -5,8 +5,8 @@ import json
 import os
 import sqlite3
 from datetime import datetime
-from typing import Any
-from uuid import NAMESPACE_URL, uuid5
+from typing import Any, TypedDict
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from loguru import logger
 
@@ -18,6 +18,18 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.quota_config impor
 
 _PROMPT_STUDIO_DOMAIN = "prompt_studio"
 _ENTITY_LOOKUP_PAGE_SIZE = 100
+
+
+class _JobCursor(TypedDict, total=False):
+    created_after: datetime | str | None
+    after_id: int | None
+    created_before: datetime | str | None
+    before_id: int | None
+
+
+class _JobOptions(TypedDict, total=False):
+    idempotency_key: str
+    job_uuid: UUID
 
 
 def _jobs_backend() -> str:
@@ -147,8 +159,13 @@ class PromptStudioJobsAdapter:
         user_id: str | None,
         job_type: str | None = None,
         limit: int = 100,
+        project_id: int | None = None,
     ) -> list[dict[str, Any]]:
         owner_id = _require_user_id(user_id)
+        if project_id is not None:
+            return self._list_matching_jobs(
+                owner_id=owner_id, job_type=job_type, project_id=project_id, limit=limit, ascending=False
+            )
         if self._backend == "core":
             jobs = self._jm.list_jobs(
                 domain=_PROMPT_STUDIO_DOMAIN,
@@ -197,7 +214,21 @@ class PromptStudioJobsAdapter:
         limit: int = 50,
         ascending: bool = True,
     ) -> list[dict[str, Any]]:
-        owner_id = _require_user_id(user_id)
+        return self._list_matching_jobs(
+            owner_id=_require_user_id(user_id), job_type=job_type, entity_id=entity_id, limit=limit, ascending=ascending
+        )
+
+    def _list_matching_jobs(
+        self,
+        *,
+        owner_id: str,
+        job_type: str | None,
+        limit: int,
+        ascending: bool,
+        project_id: int | None = None,
+        entity_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Apply project or entity filters across stable owner pages before limiting."""
         if self._backend == "core":
             requested_limit = max(0, int(limit))
             if requested_limit == 0:
@@ -207,17 +238,18 @@ class PromptStudioJobsAdapter:
             cursor_time: datetime | str | None = None
             cursor_id: int | None = None
             while len(matched) < requested_limit:
+                cursor: _JobCursor = (
+                    {"created_after": cursor_time, "after_id": cursor_id}
+                    if ascending
+                    else {"created_before": cursor_time, "before_id": cursor_id}
+                )
                 raw_jobs = self._jm.list_jobs(
                     domain=_PROMPT_STUDIO_DOMAIN,
                     queue=None,
                     status=None,
                     owner_user_id=owner_id,
                     job_type=job_type,
-                    **(
-                        {"created_after": cursor_time, "after_id": cursor_id}
-                        if ascending
-                        else {"created_before": cursor_time, "before_id": cursor_id}
-                    ),
+                    **cursor,
                     limit=_ENTITY_LOOKUP_PAGE_SIZE,
                     sort_by="created_at",
                     sort_order="asc" if ascending else "desc",
@@ -230,10 +262,20 @@ class PromptStudioJobsAdapter:
                     ):
                         continue
                     payload = _normalize_payload(job.get("payload"))
-                    if _entity_id_from_payload(payload) == int(entity_id):
-                        matched.append(job)
-                        if len(matched) == requested_limit:
-                            break
+                    if project_id is not None:
+                        # Older jobs may only carry a project in the payload.
+                        stored_project = job.get("project_id")
+                        if stored_project is None:
+                            stored_project = payload.get("project_id")
+                        if str(stored_project) != str(project_id):
+                            continue
+                        if payload.get("project_id") is not None and str(payload["project_id"]) != str(project_id):
+                            continue
+                    if entity_id is not None and _entity_id_from_payload(payload) != int(entity_id):
+                        continue
+                    matched.append(job)
+                    if len(matched) == requested_limit:
+                        break
 
                 if len(matched) == requested_limit or len(raw_jobs) < _ENTITY_LOOKUP_PAGE_SIZE:
                     break
@@ -280,15 +322,20 @@ class PromptStudioJobsAdapter:
                 payload_dict.setdefault("entity_id", int(entity_id))
             except (TypeError, ValueError):
                 payload_dict.setdefault("entity_id", entity_id)
-        arguments = {
-            "domain": _PROMPT_STUDIO_DOMAIN, "queue": _jobs_queue(), "job_type": str(job_type), "payload": payload_dict,
-            "owner_user_id": owner_id, "project_id": project_id, "priority": priority, "max_retries": max_retries,
-            "request_id": request_id, "trace_id": trace_id,
-        }
+        options: _JobOptions = {}
+        queue = _jobs_queue()
+
+        def submit() -> dict[str, Any]:
+            return self._jm.create_job(
+                domain=_PROMPT_STUDIO_DOMAIN, queue=queue, job_type=str(job_type), payload=payload_dict,
+                owner_user_id=owner_id, project_id=project_id, priority=priority, max_retries=max_retries,
+                request_id=request_id, trace_id=trace_id, **options,
+            )
+
         if idempotency_key is not None:
-            arguments["idempotency_key"] = idempotency_key
+            options["idempotency_key"] = idempotency_key
         if normalized_job_type != "optimization" or not idempotency_key or not idempotency_key.startswith("studio-bootstrap:"):
-            return self._jm.create_job(**arguments)
+            return submit()
 
         if idempotency_key != "studio-bootstrap:" + payload_dict["optimization_uuid"]:
             raise ValueError("Bootstrap dispatch identity conflict")
@@ -317,10 +364,10 @@ class PromptStudioJobsAdapter:
             return validate(existing)
         # The normal Jobs key is queue-scoped. A stable UUID also fences simultaneous dispatchers
         # configured for different queues, even when both find an empty receipt.
-        arguments["job_uuid"] = uuid5(NAMESPACE_URL, json.dumps([_PROMPT_STUDIO_DOMAIN, owner_id, idempotency_key]))
+        options["job_uuid"] = uuid5(NAMESPACE_URL, json.dumps([_PROMPT_STUDIO_DOMAIN, owner_id, idempotency_key]))
         try:
-            job = self._jm.create_job(**arguments)
-        except (RuntimeError, ValueError, sqlite3.Error, *_PG_ERRORS):
+            job = submit()
+        except ((RuntimeError, ValueError, sqlite3.Error) + _PG_ERRORS):
             existing = recover()
             if existing is None:
                 raise

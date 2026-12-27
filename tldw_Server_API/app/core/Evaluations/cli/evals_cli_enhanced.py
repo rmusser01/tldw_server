@@ -327,14 +327,14 @@ def run_evaluation_with_llm(
             )
 
             if isinstance(response, str) and response.lstrip().startswith("Error:"):
-                result = {"error": "judge_call_failed", "score": None}
+                result: dict[str, str | float | None] = {"error": "judge_call_failed", "score": None}
             else:
                 score, _ = parse_benchmark_reply(response, scale_max=1)
                 if score is None:
                     result = {"error": "invalid_judge_score", "score": None}
                 else:
                     result = {"score": score, "response": response}
-        except (ChatAPIError, *_EVALS_CLI_NONCRITICAL_EXCEPTIONS) as e:
+        except ((ChatAPIError,) + _EVALS_CLI_NONCRITICAL_EXCEPTIONS) as e:
             logger.error("Benchmark judge call failed for sample {} ({})", i, type(e).__name__)
             result = {"error": "judge_call_failed", "score": None}
 

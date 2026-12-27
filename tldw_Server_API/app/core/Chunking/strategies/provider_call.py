@@ -12,7 +12,7 @@ def call_chunk_analyzer(
     callback: Callable[..., Any], config: dict[str, Any], args: tuple[Any, ...], *, include_default_model: bool = False
 ) -> str | None:
     """Pass supported model/budget settings by name and recognize legacy error results."""
-    kwargs = {
+    kwargs: dict[str, object] = {
         key: config[key] for key in ("app_config", "credentials_resolved", "provider_credentials") if key in config
     }
     parameters = inspect.signature(callback).parameters

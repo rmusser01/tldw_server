@@ -215,3 +215,91 @@ def test_stats_only_page_files(backup_root, monkeypatch):
     assert constructions == [f"backup_{index:02d}.db" for index in range(24, 14, -1)]
     assert len(constructions) == 10
     assert [item.filename for item in page] == constructions
+
+
+def test_scan_keeps_only_the_requested_prefix(backup_root, monkeypatch):
+    """Count live scan rows, including intermediate lists and the cached window."""
+    from weakref import WeakSet
+
+    directory = _dataset_dir(backup_root, "media", 1)
+    for index in range(180):
+        _write_backup_file(directory, f"row-{index}.db", mtime=1_000.0 + index)
+
+    live = WeakSet()
+    peak = 0
+    row_type = svc._BackupScanRow
+
+    def track(**kwargs):
+        nonlocal peak
+        row = row_type(**kwargs)
+        live.add(row)
+        peak = max(peak, len(live))
+        return row
+
+    monkeypatch.setattr(svc, "_BackupScanRow", track)
+    page, total = svc.list_backup_items(dataset="media", user_id=1, offset=3, limit=4)
+    assert total == 180
+    assert [item.filename for item in page] == [f"row-{i}.db" for i in range(176, 172, -1)]
+    # The generator and selection loop can each hold a current row.
+    assert peak <= 3 + 4 + 2
+    assert len(live) <= 3 + 4
+
+
+def test_backup_window_growth_keeps_stable_order_and_ownership(backup_root, monkeypatch):
+    """Compare expanding and shrinking pages against a stable full-sort reference."""
+    # Include ties across directories and within one directory in its actual scan order.
+    media = _dataset_dir(backup_root, "media", 7)
+    prompts = _dataset_dir(backup_root, "prompts", 7)
+    global_dir = _dataset_dir(backup_root, "authnz", None)
+    newest = _write_backup_file(media, "first.db", mtime=3_000)
+    _write_backup_file(media, "tie.db", mtime=2_000)
+    _write_backup_file(media, "also.sqlib", mtime=2_000)
+    _write_backup_file(prompts, "other.db", mtime=2_000)
+    _write_backup_file(global_dir, "old.dump", mtime=1_000)
+    _write_backup_file(_dataset_dir(backup_root, "media", 8), "foreign.db", mtime=5_000)
+    _write_backup_file(media, "unsupported.txt", mtime=6_000)
+    (media / "redirect.db").symlink_to(newest)
+    (prompts / "directory.db").mkdir()
+
+    entries = [
+        path for directory in (media, prompts, global_dir) for path in directory.iterdir()
+        if path.is_file() and not path.is_symlink() and path.suffix in (".db", ".sqlib", ".dump")
+    ]
+    expected = sorted(entries, key=lambda path: path.stat().st_mtime, reverse=True)
+    spy = _count_scandir(monkeypatch)
+    for offset, limit in [(0, 1), (1, 2), (3, 2), (0, 3), (10000, 3)]:
+        before = spy.calls
+        items, total = svc.list_backup_items(dataset=None, user_id=7, offset=offset, limit=limit)
+        assert total == len(expected)
+        assert [Path(item.path) for item in items] == expected[offset:offset + limit]
+        if before and offset in (0, 10000):
+            assert spy.calls == before
+
+    everyone, total = svc.list_backup_items(dataset=None, user_id=None, offset=0, limit=2)
+    assert total == len(expected) + 1
+    assert [(item.user_id, item.filename) for item in everyone] == [(8, "foreign.db"), (7, "first.db")]
+
+
+def test_empty_backup_inventory(backup_root):
+    assert svc.list_backup_items(dataset=None, user_id=None, offset=200, limit=5) == ([], 0)
+
+
+def test_cached_total_answers_out_of_range_without_growing_window(backup_root, monkeypatch):
+    directory = _dataset_dir(backup_root, "media", 1)
+    for index in range(4):
+        _write_backup_file(directory, f"item{index}.db", 1_000 + index)
+    spy = _count_scandir(monkeypatch)
+    svc.list_backup_items(dataset="media", user_id=1, offset=0, limit=1)
+    scans = spy.calls
+    assert svc.list_backup_items(dataset="media", user_id=1, offset=10_000, limit=2) == ([], 4)
+    assert spy.calls == scans
+
+
+def test_cached_file_replaced_by_link_is_skipped(backup_root):
+    directory = _dataset_dir(backup_root, "media", 1)
+    file = _write_backup_file(directory, "entry.db", 1_000)
+    target = _write_backup_file(directory, "other.txt", 2_000)
+    svc.list_backup_items(dataset="media", user_id=1, offset=0, limit=1)
+    file.unlink()
+    file.symlink_to(target)
+    assert svc.list_backup_items(dataset="media", user_id=1, offset=0, limit=1) == ([], 1)

@@ -33,6 +33,7 @@ async def create_resource(
     if prior and not prior.dispatch_pending:
         return prior
 
+    evaluation = None
     if entity == "run":
         evaluation = await anyio.to_thread.run_sync(
             partial(service.db.get_evaluation, data["eval_id"], created_by=owner)
@@ -57,8 +58,13 @@ async def create_resource(
                 user_id=owner, eval_id=entity_id, name=data["name"], eval_type=data["eval_type"]
             )
 
-    creation = prior or await anyio.to_thread.run_sync(repo.publish, partial(anyio.from_thread.run, audit))
+    def audit_from_worker(entity_id: str) -> None:
+        anyio.from_thread.run(audit, entity_id)
+
+    creation = prior if prior is not None else await anyio.to_thread.run_sync(repo.publish, audit_from_worker)
     if creation.dispatch_pending:
+        if evaluation is None:
+            raise ValueError("Run dispatch requires an evaluation")
         run_id = creation.row["id"]
         config = {
             "eval_type": evaluation["eval_type"],

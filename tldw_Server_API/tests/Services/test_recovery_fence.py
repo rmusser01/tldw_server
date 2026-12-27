@@ -11,6 +11,15 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="local POSIX fence")
 EVIDENCE = "a" * 64
 
 
+def test_documented_controller_uses_the_worker_fence():
+    from tldw_Server_API.app.core import recovery_fence as documented
+    from tldw_Server_API.app.core.Utils import recovery_fence as worker
+
+    assert documented.Controller is worker.Controller
+    assert documented.Refused is worker.Refused
+    assert documented.require_connection is worker.require_connection
+
+
 def _line(process):
     if not select.select([process.stdout], [], [], 15)[0]:
         process.kill()
@@ -20,16 +29,16 @@ def _line(process):
 
 @pytest.fixture
 def fence(tmp_path, monkeypatch):
-    from tldw_Server_API.app.core import recovery_fence as gate
+    from tldw_Server_API.app.core.Utils import recovery_fence as gate
 
     root = tmp_path / "control"
     monkeypatch.setenv("TLDW_RECOVERY_DIR", str(root))
-    monkeypatch.setattr(gate, "_participant", None)
+    monkeypatch.setattr(gate._process, "participant", None)
     controller = gate.Controller(root)
     controller.initialize(1)
     yield gate, controller
-    if gate._participant is not None:
-        gate._close_lock(gate._participant.fd)
+    if gate._process.participant is not None:
+        gate._close_lock(gate._process.participant.fd)
 
 
 def advance(controller, phase):
@@ -87,8 +96,8 @@ def test_missing_roster_and_replacement_after_verification(fence):
         controller.advance(controller.state()["revision"], "verified", EVIDENCE, roster=["b" * 32])
     worker = gate.start_worker()
     controller.advance(controller.state()["revision"], "verified", EVIDENCE, roster=[worker])
-    gate._close_lock(gate._participant.fd)
-    gate._participant = None
+    gate._close_lock(gate._process.participant.fd)
+    gate._process.participant = None
     with pytest.raises(gate.Refused):
         advance(controller, "released")
     with pytest.raises(gate.Refused):
@@ -140,7 +149,7 @@ def test_fork_during_admission_does_not_hold_controller_lock(fence):
     cold(controller)
     release(gate, controller)
     code = """import os, sys
-from tldw_Server_API.app.core import recovery_fence as gate
+from tldw_Server_API.app.core.Utils import recovery_fence as gate
 with gate._locked(gate._root()):
     if os.fork():
         os._exit(0)
@@ -164,7 +173,7 @@ def test_interrupted_replacement_consumes_revision_and_stays_closed(fence):
     excluded = advance(controller, "excluded")
     code = """import os
 from pathlib import Path
-from tldw_Server_API.app.core import recovery_fence as gate
+from tldw_Server_API.app.core.Utils import recovery_fence as gate
 controller = gate.Controller(Path(os.environ["TLDW_RECOVERY_DIR"]))
 with controller.replacement(controller.state()["revision"]):
     print("replacing", flush=True)
@@ -189,7 +198,7 @@ with controller.replacement(controller.state()["revision"]):
 def test_real_consumer_death_and_new_generation(fence):
     gate, controller = fence
     cold(controller)
-    code = """from tldw_Server_API.app.core import recovery_fence as gate
+    code = """from tldw_Server_API.app.core.Utils import recovery_fence as gate
 print(gate.start_worker(), flush=True)
 input()
 print(gate.admitted(), flush=True)
@@ -403,7 +412,7 @@ def test_fork_cannot_keep_dead_worker_admitted(fence):
     gate, controller = fence
     cold(controller)
     code = """import os, sys
-from tldw_Server_API.app.core import recovery_fence as gate
+from tldw_Server_API.app.core.Utils import recovery_fence as gate
 print(gate.start_worker(), flush=True)
 input()
 if os.fork():
@@ -472,7 +481,7 @@ def test_surviving_peer_refuses_after_roster_loss(fence, tmp_path, monkeypatch):
     monkeypatch.setenv("TLDW_RECOVERY_DIR", str(controller.root))
     cold(controller)
     original = gate.start_worker()
-    code = """from tldw_Server_API.app.core import recovery_fence as gate
+    code = """from tldw_Server_API.app.core.Utils import recovery_fence as gate
 print(gate.start_worker(), flush=True)
 input()
 """

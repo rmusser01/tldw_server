@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 from time import monotonic
-from typing import Any
+from typing import Any, TypedDict
 from uuid import uuid4
 
 from loguru import logger
@@ -68,6 +68,12 @@ def _parse_owner_user_id(owner_value: Any) -> int | None:
         return int(raw)
     except (TypeError, ValueError):
         return None
+
+
+class _BridgeLease(TypedDict):
+    consumer_name: str
+    lease_owner_id: str
+    lease_seconds: int
 
 
 class JobsNotificationsService:
@@ -171,26 +177,33 @@ class JobsNotificationsService:
     async def _poll(self) -> dict[str, int | bool]:
         self._lease_generation += 1
         token = f"{self.lease_owner_id}:{self._lease_generation}"
-        lease = {
+        lease: _BridgeLease = {
             "consumer_name": self.consumer_name,
             "lease_owner_id": token,
             "lease_seconds": self.lease_seconds,
         }
         renew_at = monotonic() + self.lease_seconds / 2
-        with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
-            state = state_db.try_claim_notification_bridge_lease(previous_lease_owner_id=self._previous_token, **lease)
-            if state is None:
-                return {
-                    "claimed": False,
-                    "checkpointed": False,
-                    "processed": 0,
-                    "notifications_created": 0,
-                    "skipped": 0,
-                    "failed": 0,
-                    "cursor": 0,
-                }
-            self._previous_token = token
-            after_id = state.last_event_id
+
+        def claim() -> Any:
+            with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
+                return state_db.try_claim_notification_bridge_lease(
+                    previous_lease_owner_id=self._previous_token, **lease
+                )
+
+        # Off the event loop: with the database down this waits for the whole pool timeout on every poll.
+        state = await asyncio.to_thread(claim)
+        if state is None:
+            return {
+                "claimed": False,
+                "checkpointed": False,
+                "processed": 0,
+                "notifications_created": 0,
+                "skipped": 0,
+                "failed": 0,
+                "cursor": 0,
+            }
+        self._previous_token = token
+        after_id = state.last_event_id
 
         try:
             JobManager.set_rls_context(is_admin=True, domain_allowlist=None, owner_user_id=None)
@@ -223,7 +236,7 @@ class JobsNotificationsService:
                 continue
             try:
                 notif = await self.process_event(row)
-            except _JOBS_NOTIFICATIONS_NONCRITICAL_EXCEPTIONS as exc:
+            except Exception as exc:  # noqa: BLE001 - keep the events already delivered, whatever stopped this one
                 failed += 1
                 logger.warning(
                     "jobs_notifications_bridge: failed processing event_id={} type={} exception_type={}",
@@ -280,7 +293,7 @@ class JobsNotificationsService:
                 if summary.get("processed", 0):
                     sleep_s = min(0.05, self.poll_interval_seconds)
                 await asyncio.sleep(sleep_s)
-            except _JOBS_NOTIFICATIONS_NONCRITICAL_EXCEPTIONS as exc:
+            except Exception as exc:  # noqa: BLE001 - nothing restarts this bridge, so a database outage must not end it
                 logger.warning("jobs_notifications_bridge loop error exception_type={}", type(exc).__name__)
                 await asyncio.sleep(self.poll_interval_seconds)
 

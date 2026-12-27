@@ -97,10 +97,10 @@ def provision_home(journal, tmp_path_factory, tmp_path, monkeypatch, *, reserved
             }
         ),
     )
-    from tldw_Server_API.app.core.Sync.v2 import factory
+    from tldw_Server_API.app.core.DB_Management import sync_owner_storage
 
     config = journal.service.store.db.backend.config
-    monkeypatch.setattr(factory, "_chacha_notes_db_for_user", lambda owner: journal.chacha_db)
+    monkeypatch.setattr(sync_owner_storage, "chacha_notes_db_for_user", lambda owner: journal.chacha_db)
     if journal.service.store.db.backend_type.value == "postgresql":
         from urllib.parse import quote
 

@@ -110,7 +110,7 @@ def test_init_local_initializer_uses_resolved_env_file_values(tmp_path, monkeypa
     )
     seen: dict[str, str] = {}
 
-    def fake_run(_cmd, *, check, env=None):
+    def fake_run(_cmd, *, check, env=None, stdout=None, stderr=None):
         assert check is False
         assert env is not None
         seen.update(env)
