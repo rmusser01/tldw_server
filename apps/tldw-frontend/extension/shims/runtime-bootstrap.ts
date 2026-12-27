@@ -23,9 +23,8 @@ import {
 } from "@/services/settings/ui-settings"
 import {
   COOKIE_SESSION_CONFIG_KEY,
-  isExactOriginCookieSessionConfig,
-  resolveWebUiQuickstartServerUrl,
-  type BrowserSurface
+  getQuickstartWebUiServerUrl,
+  isExactOriginCookieSessionConfig
 } from "@/services/tldw/browser-networking"
 import {
   activateCookieSessionConfig,
@@ -103,40 +102,6 @@ const isCurrentBrowserOrigin = (value?: string | null): boolean => {
   const currentOrigin = getCurrentBrowserOrigin()
   const normalized = normalizeBaseUrl(value)
   return Boolean(currentOrigin && normalized && currentOrigin === normalized)
-}
-
-const getCurrentBrowserSurface = (): BrowserSurface => {
-  if (typeof window === "undefined") {
-    return "extension"
-  }
-
-  try {
-    const protocol = String(window.location?.protocol || "").trim().toLowerCase()
-    if (protocol === "chrome-extension:" || protocol === "moz-extension:") {
-      return "extension"
-    }
-    if (protocol === "http:" || protocol === "https:") {
-      return "webui-page"
-    }
-  } catch {
-    // Fall through to the browser-app default.
-  }
-
-  return "browser-app"
-}
-
-const getQuickstartWebUiServerUrl = (
-): string | null => {
-  try {
-    return resolveWebUiQuickstartServerUrl({
-      surface: getCurrentBrowserSurface(),
-      deploymentMode: process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE,
-      pageOrigin: getCurrentBrowserOrigin(),
-      apiOrigin: process.env.NEXT_PUBLIC_API_URL
-    })
-  } catch {
-    return null
-  }
 }
 
 const getCurrentBrowserHostname = (): string | null => {
