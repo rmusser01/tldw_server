@@ -3417,9 +3417,10 @@ def _resolve_chat_turn_context(
     # Bound SQL parameters even for large saved groups. Database order does not
     # determine the primary speaker, alias precedence or round-robin order.
     participants: list[dict[str, Any]] = []
+    get_cards_by_ids = getattr(db, "get_character_cards_by_ids", None)
     for start in range(0, len(participant_ids), _TURN_CARD_BATCH_SIZE):
         batch = participant_ids[start : start + _TURN_CARD_BATCH_SIZE]
-        cards = db.get_character_cards_by_ids(batch)
+        cards = get_cards_by_ids(batch) if callable(get_cards_by_ids) else db.character_store.get_character_cards_by_ids(batch)
         for participant_id in batch:
             card = cards.get(participant_id)
             if not isinstance(card, dict):
