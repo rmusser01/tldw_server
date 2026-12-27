@@ -56,7 +56,13 @@ Accepted limits, where a URL reads the same either way:
 - For Redis, unix://:password@/dir@/redis.sock is refused; so is a directory that ends in "@localhost". Both work with "%40".
 - Jobs schema setup still refuses an unescaped "?" in a password, which libpq allows. It never worked there, because normalize_pg_dsn splits the URL at the "?". The error says to percent-encode it.
 
-Verification: 246 redaction tests pass; 97 of them fail against 6b38ef85953 with a do-nothing stub for the new function. On a private PostgreSQL 18, 23 combinations of connection path and valid URL connect (two hosts, "@" in a socket directory, raw and escaped passwords, key=value strings), and a wrong password still logs "password authentication failed". Jobs, sandbox and database tests on PostgreSQL: 135 and 16 passed. The sandbox tests that need SANDBOX_TEST_PG_DSN and the outbox tests that need RUN_PG_JOBS_TESTS: 8 passed, 1 failed; that one (test_postgres_idempotency_filters_with_iso_and_z) fails the same way on 6b38ef85953. Related unit tests pass, one of them only when rerun on its own (Hypothesis found input generation too slow under load). Static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Three Opus review passes; every finding is fixed or listed as a limit above.
+Verification on the merged code:
+- 390 redaction tests pass; 144 of them fail on the TASK-18040 code (7b0db6f8b32) with a do-nothing stub for the new function.
+- The real server was started 14 times against a private PostgreSQL 18 and Redis, with valid, misread and unreachable URLs. No file it wrote held any part of a password. A valid configuration starts normally.
+- Full suites (Jobs, Utils, Services, Logging, sandbox stores, database, vector stores, Infrastructure, AuthNZ unit and SQLite, Sync): 16206 passed, 32 failed. 21 fail the same way on dev 5c90d7348f1. 9 depend on test order: test_research_chat_details.py leaves a user scope set, which breaks the same 9 tests on dev. 2 were in this change's own test file, whose log fixture saw nothing once app.main was imported; fixed and rerun.
+- ruff and mypy ratchets, bandit and pre-commit: nothing new.
+- Earlier, on the same private server: 23 combinations of connection path and valid URL connect (two hosts, "@" in a socket directory, raw and escaped passwords, key=value strings), and a wrong password still logs "password authentication failed".
+- Opus reviews: every finding is fixed or listed as a limit above. The last pass found nothing.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
