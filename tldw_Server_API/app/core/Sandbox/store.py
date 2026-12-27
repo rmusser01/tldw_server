@@ -244,7 +244,7 @@ class SandboxStore:
     def store_idempotency(self, endpoint: str, user_id: Any, key: str | None, body: dict[str, Any], object_id: str, response: dict[str, Any]) -> None:
         raise NotImplementedError
 
-    def put_run(self, user_id: Any, st: RunStatus) -> None:
+    def put_run(self, user_id: Any, st: RunStatus, *, enqueue: bool = False) -> None:
         raise NotImplementedError
 
     def get_run(self, run_id: str) -> RunStatus | None:
@@ -535,11 +535,16 @@ class SandboxStore:
         raise NotImplementedError
 
     def dequeue_run(self, worker_id: str) -> dict | None:
-        """Remove and return the highest-priority queued run, or None.
+        """Claim the highest-priority available run in FIFO order.
 
-        Returns a dict with keys: run_id, user_id, priority, enqueued_at.
-        Within the same priority, FIFO order (earliest enqueued_at first).
+        A run retains its queue metadata until it leaves queued or expires.
+        The worker can renew or release the standard 30-second claim. Legacy
+        metadata-only entries with no run status are popped immediately.
         """
+        raise NotImplementedError
+
+    def expire_queued_runs(self, cutoff: datetime, now: datetime) -> list[tuple[str, str | None]]:
+        """Return only runs that this call transitioned to queue_ttl_expired."""
         raise NotImplementedError
 
     def remove_from_queue(self, run_id: str) -> bool:
@@ -624,10 +629,12 @@ class InMemoryStore(SandboxStore):
         with self._lock:
             return self._gc_idem()
 
-    def put_run(self, user_id: Any, st: RunStatus) -> None:
+    def put_run(self, user_id: Any, st: RunStatus, *, enqueue: bool = False) -> None:
         with self._lock:
             self._runs[st.id] = replace(st)
             self._owners[st.id] = self._user_key(user_id)
+            if enqueue:
+                self.enqueue_run(st.id, self._owners[st.id])
 
     def get_run(self, run_id: str) -> RunStatus | None:
         with self._lock:
@@ -643,6 +650,8 @@ class InMemoryStore(SandboxStore):
             current = self._runs.get(st.id)
             if current is not None:
                 if current.phase == RunPhase.killed and st.phase != RunPhase.killed:
+                    return
+                if current.phase == RunPhase.failed and current.message == "queue_ttl_expired":
                     return
                 st.backend_id = st.backend_id or current.backend_id
                 st.backend_owner = st.backend_owner or current.backend_owner
@@ -1321,10 +1330,41 @@ class InMemoryStore(SandboxStore):
             self._run_queue.sort(key=lambda e: (-e["priority"], e["enqueued_at"]))
 
     def dequeue_run(self, worker_id: str) -> dict | None:
+        if not worker_id.strip():
+            return None
         with self._lock:
-            if not self._run_queue:
-                return None
-            return self._run_queue.pop(0)
+            now = datetime.now(timezone.utc)
+            for index, entry in enumerate(self._run_queue):
+                status = self._runs.get(entry["run_id"])
+                if status is None:
+                    return self._run_queue.pop(index)
+                if status.claim_owner and status.claim_expires_at and status.claim_expires_at > now:
+                    continue
+                if self.try_claim_run(status.id, worker_id=worker_id):
+                    return dict(entry)
+            return None
+
+    def expire_queued_runs(self, cutoff: datetime, now: datetime) -> list[tuple[str, str | None]]:
+        """Apply the same TTL and claim guards as the durable stores."""
+        expired = []
+        with self._lock:
+            kept = []
+            for entry in self._run_queue:
+                st = self._runs.get(entry["run_id"])
+                if entry["enqueued_at"] >= cutoff.timestamp():
+                    kept.append(entry)
+                elif st and st.phase == RunPhase.queued:
+                    if st.claim_owner and st.claim_expires_at and st.claim_expires_at > now:
+                        kept.append(entry)
+                        continue
+                    st.phase = RunPhase.failed
+                    st.message = "queue_ttl_expired"
+                    st.finished_at = now.replace(tzinfo=None)
+                    st.claim_owner = None
+                    st.claim_expires_at = None
+                    expired.append((st.id, st.runtime.value if st.runtime else None))
+            self._run_queue = kept
+        return expired
 
     def remove_from_queue(self, run_id: str) -> bool:
         rid = str(run_id)
@@ -1649,7 +1689,7 @@ class SQLiteStore(SandboxStore):
             except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
                 return 0
 
-    def put_run(self, user_id: Any, st: RunStatus) -> None:
+    def put_run(self, user_id: Any, st: RunStatus, *, enqueue: bool = False) -> None:
         """
         Persist a RunStatus for the given user, replacing any existing record with the same run id.
 
@@ -1698,6 +1738,8 @@ class SQLiteStore(SandboxStore):
                     (json.dumps(st.resource_usage) if isinstance(st.resource_usage, dict) else None),
                 ),
             )
+            if enqueue:
+                self._queue_db.enqueue_in_transaction(con, st.id, self._user_key(user_id))
 
     def get_run(self, run_id: str) -> RunStatus | None:
         """
@@ -1762,7 +1804,8 @@ class SQLiteStore(SandboxStore):
                     "session_id=?, persona_id=?, workspace_id=?, workspace_group_id=?, scope_snapshot_id=?, "
                     "claim_owner=?, claim_expires_at=?, backend_id=COALESCE(?,backend_id), backend_owner=COALESCE(?,backend_owner), "
                     "started_at=?, finished_at=?, message=?, image_digest=?, policy_hash=?, resource_usage=? "
-                    "WHERE id=? AND (phase <> 'killed' OR ? = 'killed')"
+                    "WHERE id=? AND (phase <> 'killed' OR ? = 'killed') "
+                    "AND NOT (phase='failed' AND COALESCE(message, '')='queue_ttl_expired')"
                 ),
                 (
                     st.spec_version,
@@ -2845,6 +2888,9 @@ class SQLiteStore(SandboxStore):
             logger.debug(f"dequeue_run failed (sqlite): {e}")
             return None
 
+    def expire_queued_runs(self, cutoff: datetime, now: datetime) -> list[tuple[str, str | None]]:
+        return self._queue_db.expire(cutoff, now)
+
     def remove_from_queue(self, run_id: str) -> bool:
         try:
             return self._queue_db.remove(run_id)
@@ -3066,6 +3112,7 @@ class PostgresStore(SandboxStore):
                         f"Postgres migration failed while adding required column {table}.{col}"
                     ) from exc
 
+            _ensure_column("run_queue", "enqueue_order", "BIGSERIAL")
             _ensure_column("sandbox_runs", "resource_usage", "JSONB")
             _ensure_column("sandbox_runs", "runtime_version", "TEXT")
             _ensure_column("sandbox_runs", "session_id", "TEXT")
@@ -3184,8 +3231,8 @@ class PostgresStore(SandboxStore):
                 except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS as e:
                     logger.debug(f"idempotency store failed (pg): {e}")
 
-    def put_run(self, user_id: Any, st: RunStatus) -> None:
-        with self._lock, self._conn() as con:
+    def put_run(self, user_id: Any, st: RunStatus, *, enqueue: bool = False) -> None:
+        with self._lock, self._conn() as con, con.transaction():
             with con.cursor() as cur:
                 cur.execute(
                     """
@@ -3246,6 +3293,8 @@ class PostgresStore(SandboxStore):
                         (json.dumps(st.resource_usage) if isinstance(st.resource_usage, dict) else None),
                     ),
                 )
+                if enqueue:
+                    self._queue_db.enqueue_in_transaction(cur, st.id, self._user_key(user_id))
 
     def get_run(self, run_id: str) -> RunStatus | None:
         with self._lock, self._conn() as con, con.cursor() as cur:
@@ -3323,6 +3372,7 @@ class PostgresStore(SandboxStore):
                         policy_hash=%s,
                         resource_usage=%s
                     WHERE id=%s AND (phase <> 'killed' OR %s = 'killed')
+                      AND NOT (phase='failed' AND COALESCE(message, '')='queue_ttl_expired')
                     """,
                     (
                         st.spec_version,
@@ -4409,6 +4459,9 @@ class PostgresStore(SandboxStore):
         except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"dequeue_run failed (pg): {e}")
             return None
+
+    def expire_queued_runs(self, cutoff: datetime, now: datetime) -> list[tuple[str, str | None]]:
+        return self._queue_db.expire(cutoff, now)
 
     def remove_from_queue(self, run_id: str) -> bool:
         try:
