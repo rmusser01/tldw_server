@@ -4,6 +4,7 @@ import base64
 
 import pytest
 
+from tldw_Server_API.app.core.Sandbox.inline_files import decode_inline_files
 from tldw_Server_API.app.core.Sandbox.policy import SandboxPolicy, SandboxPolicyConfig
 from tldw_Server_API.app.core.Sandbox.service import SandboxService
 
@@ -55,7 +56,24 @@ def test_aggregate_boundary(service, tail):
     assert sum(len(data) for _, data in service.parse_inline_files(files)) == 4 * MIB - tail
 
 
-@pytest.mark.parametrize("bad_path", ["", ".", "./", "..", "a/../b", "/abs", "C:\\test", "a\x00b", "x" * 4097])
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "",
+        ".",
+        "./",
+        "..",
+        "a/../b",
+        "/abs",
+        "C:\\test",
+        "./C:/evil.txt",
+        "./C:\\evil.txt",
+        "dir/C:/evil.txt",
+        "dir/C:evil.txt",
+        "a\x00b",
+        "x" * 4097,
+    ],
+)
 def test_invalid_path_is_rejected(service, bad_path):
     with pytest.raises(ValueError):
         service.parse_inline_files([{**entry(1), "path": bad_path}])
@@ -77,3 +95,9 @@ def test_non_positive_policy_cap_means_unset(service, monkeypatch, limit, cap):
 def test_bad_encoding_preserves_error_and_index(service, bad):
     with pytest.raises(ValueError, match="invalid inline file at index 1"):
         service.parse_inline_files([entry(1), {"path": "bad", "content_b64": bad}])
+
+
+def test_mcp_accepts_empty_inline_file_and_rejects_null_content(service):
+    assert decode_inline_files([entry(0)], service.policy.cfg, mcp=True) == [("dir/test.bin", b"")]
+    with pytest.raises(ValueError, match=r"files\[0\] must include path and content_b64"):
+        decode_inline_files([{"path": "dir/test.bin", "content_b64": None}], service.policy.cfg, mcp=True)

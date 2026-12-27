@@ -28,7 +28,7 @@ def _relative_path(path: object) -> str | None:
         return None
     # "./main.py" and "a//b" name a file in the workspace; ".." could leave it.
     parts = [part for part in path.replace("\\", "/").split("/") if part not in {"", "."}]
-    if not parts or ".." in parts:
+    if not parts or ".." in parts or any(PureWindowsPath(part).anchor for part in parts):
         return None
     return "/".join(parts)
 
@@ -69,7 +69,7 @@ def validate_inline_files(
                     " without '..' or control characters"
                 )
             raise _invalid(index, mcp)
-        if mcp and not encoded:
+        if mcp and encoded is None:
             raise ValueError(f"files[{index}] must include path and content_b64")
         if not isinstance(encoded, str) or len(encoded) % 4:
             raise _invalid(index, mcp)
