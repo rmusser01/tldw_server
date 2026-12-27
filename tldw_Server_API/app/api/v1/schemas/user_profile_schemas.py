@@ -97,7 +97,7 @@ class UserProfileByokSummary(BaseModel):
 class UserProfileSecurity(BaseModel):
     """Security section of the profile response."""
 
-    mfa_enabled: bool = Field(..., description="Whether MFA is enabled")
+    mfa_enabled: bool | None = Field(..., description="Whether MFA is enabled, or null when unavailable")
     active_sessions: int = Field(..., description="Active session count")
     api_keys: list[UserProfileApiKeySummary] = Field(default_factory=list)
     byok_keys: list[UserProfileByokSummary] = Field(default_factory=list)

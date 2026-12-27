@@ -136,7 +136,7 @@ cannot be recovered from the row.
     - Inspect sessions: `...AuthNZ.initialize --list-sessions --user alice@example.com`
     - Create virtual key: `...AuthNZ.initialize --create-virtual-key --user-id 3 --day-tokens 100000 --month-usd 50 --allow-endpoints chat.completions embeddings`
 - Pitfalls & Gotchas:
-  - MFA endpoints require multi-user mode and PostgreSQL backend.
+  - MFA endpoints require multi-user mode and support SQLite and PostgreSQL. See [MFA sign-in](API_INTEGRATION_GUIDE.md#mfa-integration).
   - LLM budget enforcement relies on correct `LLM_BUDGET_ENDPOINTS` and middleware placement.
   - Single-user `X-API-KEY` may be additionally constrained by IP allowlist.
   - Tests may rely on relaxed foreign keys for usage tables; do not tighten without updating fixtures.
