@@ -148,6 +148,17 @@ class MediaFilesRepository:
         except Exception as exc:
             raise DatabaseError(f"Failed to list MediaFiles for media_id={media_id}: {exc}") from exc  # noqa: TRY003
 
+    def original_usage_bytes(self, user_id: int, media_id: int) -> tuple[int, int]:
+        """Count this owner's active bytes and the subset a replacement retires."""
+        row = self.session.execute_query(
+            """SELECT COALESCE(SUM(file_size), 0) AS active_bytes,
+                      COALESCE(SUM(CASE WHEN media_id = ? THEN file_size ELSE 0 END), 0) AS replaced_bytes
+               FROM MediaFiles WHERE file_type = 'original' AND deleted = 0
+               AND REPLACE(storage_path, ?, '/') LIKE ?""",
+            (media_id, chr(92), f"{int(user_id)}/media/%"),
+        ).fetchone()
+        return int(row["active_bytes"]), int(row["replaced_bytes"])
+
     def shared_storage_owner_ids(self, conn: Any) -> set[int]:
         """Discover owners from the shared database, including deleted media."""
         rows = self.session._fetchall_with_connection(
@@ -161,7 +172,7 @@ class MediaFilesRepository:
         """Read every registration in the owner scope, including recoverable files."""
         if shared_owner is None:
             query = "SELECT storage_path FROM main.MediaFiles"
-            params = ()
+            params: tuple[int, str] | tuple[()] = ()
         else:
             if for_removal:
                 self.session._execute_with_connection(

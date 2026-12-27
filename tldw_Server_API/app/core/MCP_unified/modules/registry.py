@@ -478,8 +478,10 @@ class ModuleRegistry:
                 and self._is_current_operational_instance_locked(module_id, module)
             }
 
-    async def find_module_for_tool(self, tool_name: str) -> Optional[BaseModule]:
-        """Find module that provides a specific tool"""
+    async def find_module_for_tool(
+        self, tool_name: str, *, indexed_only: bool = False
+    ) -> Optional[BaseModule]:
+        """Resolve a live tool, optionally excluding discovery on an index miss."""
         async with self._lock:
             module_id = self._tool_registry.get(tool_name)
             observed_module = self._module_instances.get(module_id) if module_id else None
@@ -512,6 +514,9 @@ class ModuleRegistry:
                 ):
                     self._tool_registry.pop(tool_name, None)
                     self._retire_workspace_name_locked(tool_name)
+
+        if indexed_only:
+            return None
 
         # Fallback: search all modules
         async with self._lock:

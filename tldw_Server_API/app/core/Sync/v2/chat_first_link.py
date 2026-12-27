@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import selected_for_device
+from tldw_Server_API.app.core.Sync_Contracts.models import normalize_sync_timestamp
 
 from . import chat_files
 from .adapters import AdapterRejected, SyncAdapterContext
@@ -19,7 +20,6 @@ from .models import (
     SyncEnvelope,
     SyncEnvelopeCreate,
     SyncObjectState,
-    normalize_sync_timestamp,
 )
 
 if TYPE_CHECKING:
@@ -114,6 +114,7 @@ def available(service: SyncV2Service, dataset: SyncDataset | None) -> bool:
     from .materializers.chat import ChatConversationMaterializer, ChatMessageMaterializer
 
     db = getattr(service.materializers.get("chat.conversation"), "note_db", None)
+    messages = service.materializers.get("chat.message")
     return (
         service.settings.server_trusted_encryption.ready
         and "server_trusted_v1" in service.settings.encryption_policies
@@ -121,8 +122,8 @@ def available(service: SyncV2Service, dataset: SyncDataset | None) -> bool:
         and {"upsert", "tombstone"}.issubset(service.settings.operations.get("chat.conversation", ()))
         and {"append", "tombstone"}.issubset(service.settings.operations.get("chat.message", ()))
         and isinstance(service.materializers.get("chat.conversation"), ChatConversationMaterializer)
-        and isinstance(service.materializers.get("chat.message"), ChatMessageMaterializer)
-        and service.materializers["chat.message"].note_db is db
+        and isinstance(messages, ChatMessageMaterializer)
+        and messages.note_db is db
         and all(service.adapters.has_domain(d) and service.adapters.supports_version(d, 1) for d in CHAT_DOMAINS)
         and (
             dataset is None
@@ -189,7 +190,7 @@ def qualify_peer_chat_write(
             or str(payload.get("sender")).casefold() not in {"user", "assistant", "system"}
             or not isinstance(payload.get("content"), str)
         )
-    if unsupported:
+    if unsupported or envelope.object_id is None:
         return AdapterRejected(
             client_envelope_id=envelope.client_envelope_id,
             error_code="chat_content_unsupported",
@@ -197,7 +198,12 @@ def qualify_peer_chat_write(
         )
     if service.store.get_object_state(dataset.dataset_id, envelope.domain, envelope.object_id) is not None:
         return None
-    db = service.materializers[envelope.domain].note_db
+    from .materializers.chat import ChatConversationMaterializer, ChatMessageMaterializer
+
+    materializer = service.materializers[envelope.domain]
+    if not isinstance(materializer, (ChatConversationMaterializer, ChatMessageMaterializer)):
+        raise SyncStoreError("Chat materializer unavailable")
+    db = materializer.note_db
     sql = (
         "SELECT id FROM conversations WHERE id=?"
         if envelope.domain == "chat.conversation"
@@ -299,7 +305,7 @@ def chat_frontier(
                 and witness.status == "accepted"
                 and witness.apply_status == "applied"
             )
-            result["witness_envelope_id"] = witness.client_envelope_id if own_write else None
+            result["witness_envelope_id"] = witness.client_envelope_id if own_write and witness is not None else None
         return result
 
 
@@ -319,7 +325,12 @@ def capture_page(
     if phase not in {"conversations", "messages"} or type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Invalid Chat capture page")
     dataset = _require_chat_binding(service, user_id, dataset_id, device_id)
-    db = service.materializers["chat.conversation"].note_db
+    from .materializers.chat import ChatConversationMaterializer
+
+    materializer = service.materializers["chat.conversation"]
+    if not isinstance(materializer, ChatConversationMaterializer):
+        raise SyncStoreError("Chat materializer unavailable")
+    db = materializer.note_db
     domain: SyncDomain = "chat.conversation" if phase == "conversations" else "chat.message"
     counts = dict.fromkeys(("captured", "projected", "held", "waiting"), 0)
     binary = chat_files.available(service, dataset) and chat_files.selected(service.store.get_device(user_id, device_id), dataset)
@@ -415,7 +426,10 @@ def capture_page(
                     counts["held"] += 1
                     continue
                 if phase == "messages":
-                    parents = [("chat.conversation", parent_id)]
+                    if parent_id is None:
+                        counts["waiting"] += 1
+                        continue
+                    parents: list[tuple[SyncDomain, str]] = [("chat.conversation", parent_id)]
                     if row["parent_message_id"]:
                         parent = conn.execute(
                             "SELECT conversation_id FROM messages WHERE id=?", (row["parent_message_id"],)

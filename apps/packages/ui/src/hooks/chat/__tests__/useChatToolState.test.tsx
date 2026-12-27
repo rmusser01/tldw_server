@@ -282,4 +282,157 @@ describe("useChatToolState", () => {
     expect(model().systemPrompt).toBe("Keep these instructions")
     read.mockRestore()
   })
+
+  it("opens a chat whose record is malformed and saves later changes", async () => {
+    await db().chatToolStates.put({ history_id: "bad", webSearch: true, updatedAt: 1 } as never)
+    renderHook(() => useChatToolState())
+    await open("bad")
+    await waitFor(() => expect(option().webSearch).toBe(true))
+    await typeDraft({ toolChoice: "auto" })
+    await waitFor(async () => expect((await getChatToolState("bad"))?.toolChoice).toBe("auto"))
+    expect((await getChatToolState("bad"))?.instructions).toEqual({ systemPrompt: "", templateId: null, selectedSystemPrompt: null })
+  })
+
+  it("retries a failed record read and keeps saving", async () => {
+    await saveChatToolState({
+      history_id: "c1", webSearch: false, toolChoice: "none",
+      instructions: { systemPrompt: "Keep", templateId: null, selectedSystemPrompt: null }, style: {}, updatedAt: 1
+    })
+    const read = vi.spyOn(db().chatToolStates, "get").mockRejectedValueOnce(new Error("temporary"))
+    try {
+      renderHook(() => useChatToolState())
+      await open("c1")
+      await waitFor(() => expect(model().systemPrompt).toBe("Keep"))
+      await typeDraft({ systemPrompt: "Revised" })
+      await waitFor(async () => expect((await getChatToolState("c1"))?.instructions.systemPrompt).toBe("Revised"))
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it("keeps an instruction edit made during a transient record read", async () => {
+    await saveChatToolState({
+      history_id: "c1", webSearch: true, toolChoice: "auto",
+      instructions: { systemPrompt: "Old", templateId: null, selectedSystemPrompt: null }, style: {}, updatedAt: 1
+    })
+    const read = vi.spyOn(db().chatToolStates, "get").mockRejectedValueOnce(new Error("temporary"))
+    try {
+      renderHook(() => useChatToolState())
+      await open("c1")
+      await typeDraft({ systemPrompt: "Typed during retry" })
+      await waitFor(() => expect(option().webSearch).toBe(true))
+      expect(model().systemPrompt).toBe("Typed during retry")
+      expect((await getChatToolState("c1"))?.instructions.systemPrompt).toBe("Typed during retry")
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it("stops retrying a chat once another has opened", async () => {
+    const read = vi.spyOn(db().chatToolStates, "get").mockRejectedValueOnce(new Error("temporary"))
+    try {
+      vi.useFakeTimers()
+      const view = renderHook(() => useChatToolState())
+      await open("c1")
+      await open("c2")
+      await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      expect(view.result.current).toBe(false)
+      expect(read.mock.calls.filter(([id]) => id === "c1")).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      read.mockRestore()
+    }
+  })
+
+  it("merges changes across two legacy retries without losing the original prompt", async () => {
+    const { pageAssistDatabase } = await import("@/db/dexie/chat")
+    await db().chatHistories.put({
+      id: "legacy", title: "Old chat", is_rag: false, createdAt: 1,
+      last_used_prompt: { prompt_content: "Original" }
+    } as never)
+    const read = vi.spyOn(pageAssistDatabase, "getHistoryInfo")
+      .mockRejectedValueOnce(new Error("first"))
+      .mockRejectedValueOnce(new Error("second"))
+    try {
+      renderHook(() => useChatToolState())
+      await open("legacy")
+      await typeDraft({ webSearch: true, temperature: 0.4 })
+      await loaded("legacy")
+      expect(await getChatToolState("legacy")).toMatchObject({
+        instructions: { systemPrompt: "Original" }, webSearch: true, style: { temperature: 0.4 }
+      })
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it("leaves unread data intact and keeps local edits visible after exhausting retries", async () => {
+    await saveChatToolState({
+      history_id: "c1", webSearch: true, toolChoice: "auto",
+      instructions: { systemPrompt: "Old", templateId: null, selectedSystemPrompt: null }, style: {}, updatedAt: 1
+    })
+    const read = vi.spyOn(db().chatToolStates, "get").mockRejectedValue(new Error("unavailable"))
+    try {
+      vi.useFakeTimers()
+      const view = renderHook(() => useChatToolState())
+      await open("c1")
+      await typeDraft({ systemPrompt: "Unsaved" })
+      await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(view.result.current).toBe(true)
+      expect(model().systemPrompt).toBe("Unsaved")
+    } finally {
+      vi.useRealTimers()
+      read.mockRestore()
+    }
+    await typeDraft({ webSearch: true })
+    expect((await getChatToolState("c1"))?.instructions.systemPrompt).toBe("Old")
+  })
+
+  it("saves a second edit while the first recovered edit is being persisted", async () => {
+    await saveChatToolState({
+      history_id: "c1", webSearch: true, toolChoice: "auto",
+      instructions: { systemPrompt: "Old", templateId: null, selectedSystemPrompt: null }, style: {}, updatedAt: 1
+    })
+    const read = vi.spyOn(db().chatToolStates, "get").mockRejectedValueOnce(new Error("temporary"))
+    const table = db().chatToolStates
+    const put = table.put.bind(table)
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => { finish = resolve })
+    const write = vi.spyOn(table, "put").mockImplementationOnce(async (record) => {
+      const result = await put(record)
+      await pending
+      return result
+    })
+    try {
+      renderHook(() => useChatToolState())
+      await open("c1")
+      await typeDraft({ systemPrompt: "First edit" })
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+      await typeDraft({ systemPrompt: "Second edit" })
+      finish()
+      expect((await getChatToolState("c1"))?.instructions.systemPrompt).toBe("Second edit")
+    } finally {
+      finish()
+      read.mockRestore()
+      write.mockRestore()
+    }
+  })
+
+  it("leaves a chat's record alone when /chat lets go of its values", async () => {
+    await saveChatToolState({
+      history_id: "c1", webSearch: false, toolChoice: "none",
+      instructions: { systemPrompt: "Keep", templateId: null, selectedSystemPrompt: null }, style: { temperature: 0.3 }, updatedAt: 1
+    })
+    const view = renderHook(() => useChatToolState())
+    await open("c1")
+    await waitFor(() => expect(model().systemPrompt).toBe("Keep"))
+    // Playground's cleanup runs before useChatToolState's, so the save subscription still listens.
+    act(() => model().setChatLevelKeys([]))
+    view.unmount()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(await getChatToolState("c1")).toMatchObject({
+      instructions: { systemPrompt: "Keep" }, style: { temperature: 0.3 }, updatedAt: 1
+    })
+  })
 })

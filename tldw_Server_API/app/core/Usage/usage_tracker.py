@@ -385,6 +385,7 @@ async def log_llm_usage(
     completion_tokens: int,
     total_tokens: int | None = None,
     currency: str = "USD",
+    operation_id: str | None = None,
     request_id: str | None = None,
     estimated: bool | None = None,
     request: Any | None = None,
@@ -402,6 +403,9 @@ async def log_llm_usage(
 ) -> None:
     """
     Insert a single llm_usage_log row. Computes costs if needed.
+
+    Pass a trusted server-generated ``operation_id`` only when retrying the same
+    token charge. Each call still records its own usage log for tracing.
 
     ``credential_source`` is whose provider key the call used (``user``,
     ``team``, ``org``, ``server_default``), or None when unknown; the LLM quota
@@ -595,9 +599,9 @@ async def log_llm_usage(
                         entity_value = None
 
                     if entity_scope and entity_value:
-                        # One entry per logged call. Not keyed on request_id: callers pass the
-                        # client's X-Request-ID, and a repeated key dedupes away real usage.
-                        op_id = f"llm:{operation}:{provider}:{model}:{uuid.uuid4().hex}"
+                        # The client-supplied request_id is tracing data only.
+                        identity = [operation, provider, model, operation_id or uuid.uuid4().hex]
+                        op_id = "llm:" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
                         entry = LedgerEntry(  # type: ignore[call-arg]
                             entity_scope=entity_scope,
                             entity_value=entity_value,

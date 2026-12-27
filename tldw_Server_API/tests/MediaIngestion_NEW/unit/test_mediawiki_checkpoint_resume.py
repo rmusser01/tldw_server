@@ -290,7 +290,9 @@ def test_native_postgres_replays_revisions_without_synthetic_owner_edits(tmp_pat
             assert [get_media_by_id(db, media_id) for media_id in ids] == before  # nosec B101
 
 
-@pytest.mark.parametrize("change", ["provider_model", "chunk_size", "collection", "endpoint", "vector_owner"])
+@pytest.mark.parametrize(
+    "change", ["provider_model", "chunk_size", "collection", "endpoint", "vector_owner", "vector_root"]
+)
 def test_resume_identity_differentiates_effective_vector_settings(tmp_path, writer, monkeypatch, change):
     options = {"store_to_vector_db": True}
     config = {
@@ -300,6 +302,7 @@ def test_resume_identity_differentiates_effective_vector_settings(tmp_path, writ
     }
     monkeypatch.setattr(Media_Wiki, "get_mediawiki_import_config", lambda: config)
     monkeypatch.setattr(Media_Wiki, "_store_mediawiki_chunks_in_vector_db", lambda **kwargs: (True, "stored"))
+    monkeypatch.setattr(Media_Wiki, "ChromaDBManager", lambda **kwargs: object())
     dump = _dump(tmp_path / "a.xml", [(1, "Dock", [11]), (2, "Grove", [21])])
     with closing(_import(dump, writer, **options)) as first:
         assert _first_result(first) == 11  # nosec B101
@@ -311,6 +314,8 @@ def test_resume_identity_differentiates_effective_vector_settings(tmp_path, writ
         config["chromadb"]["collection_prefix"] = "second_"
     elif change == "endpoint":
         config["embeddings"]["local_url"] = "http://fixture.invalid/two"
+    elif change == "vector_root":
+        monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "new-root"))
     else:
         options["vector_user_id"] = "alternate-owner"
     assert _processed(list(_import(dump, writer, **options))) == [11, 21]  # nosec B101
@@ -424,3 +429,64 @@ def test_blank_and_template_only_revisions_advance_checkpoint_with_vector_store(
     assert len(stored_writes) == 1  # nosec B101
     assert stored_writes[0]["texts"] == ["Harbor lighthouse beacon operates nightly."]  # nosec B101
     assert not list((tmp_path / "checkpoints").glob("*.json"))  # nosec B101
+
+
+def test_dump_sections_reach_provider_in_bounded_windows(tmp_path, writer, monkeypatch):
+    """Use real XML and SQLite, replacing only the embedding and vector services."""
+    paragraph = "Über the bay 🌊 " * 800 + "end"
+    plain = "Lighthouse" * 1200
+    dump = _dump(tmp_path / "sections.xml", [
+        (1, "Harbor", [(11, f"Start\n== Boats ==\n{paragraph}\n== Birds ==\nFinch")]),
+        (2, "Beacon", [(21, plain)]),
+    ])
+    inputs = []
+    stores = []
+
+    def embed(texts, provider, model_id, **kwargs):
+        inputs.append(list(texts))
+        return [[0.1, 0.2] for _ in texts]
+
+    class VectorStore:
+        def __init__(self, **kwargs):
+            pass
+
+        def store_in_chroma(self, **kwargs):
+            stores.append(kwargs)
+
+    monkeypatch.setattr(Media_Wiki, "create_embeddings_batch_blocking", embed)
+    monkeypatch.setattr(Media_Wiki, "ChromaDBManager", VectorStore)
+    events = list(_import(
+        dump, writer, store_to_vector_db=True,
+        api_name_vector_db="openai:text-embedding-3-small", chunk_options_override={"max_size": 37},
+    ))
+    assert _processed(events) == [11, 21]
+    assert len(inputs) == len(stores) == 2
+    assert all(0 < len(text) <= 37 for batch in inputs for text in batch)
+    assert inputs[0][0] == "Start" and inputs[0][-1] == "Finch"
+    assert "".join(inputs[0][1:-1]) == paragraph
+    assert "".join(inputs[1]) == plain
+    expected = [
+        ("Harbor", ["Introduction"] + ["Boats"] * (len(inputs[0]) - 2) + ["Birds"]),
+        ("Beacon", ["Introduction"] * len(inputs[1])),
+    ]
+    for batch, store, (title, labels) in zip(inputs, stores, expected, strict=True):
+        assert store["texts"] == batch
+        assert [(row["title"], row["chunk_index"], row["section"]) for row in store["metadatas"]] == [
+            (title, index, label) for index, label in enumerate(labels)
+        ]
+
+
+def test_dump_keeps_literal_headings_and_skips_empty_sections(tmp_path, writer):
+    markup = "== Empty ==\n== Signs ==\n<nowiki>Left\n== Mark ==\nRight</nowiki>"
+    dump = _dump(tmp_path / "signs.xml", [(1, "Signs", [(11, markup)])])
+    events = list(_import(dump, writer))
+    page, = [event["data"] for event in events if event["type"] == "item_result"]
+    assert page["chunks"] == [{"text": "Left\n== Mark ==\nRight", "metadata": {"section": "Signs"}}]
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_invalid_chunk_limit_does_not_emit_unbounded_page(tmp_path, writer, limit):
+    dump = _dump(tmp_path / "limits.xml", [(1, "Beacon", [11])])
+    events = list(_import(dump, writer, chunk_options_override={"max_size": limit}))
+    page, = [event["data"] for event in events if event["type"] == "item_result"]
+    assert page["status"] == "Error" and page["chunks"] == [] and page["media_id"] is None

@@ -53,6 +53,7 @@ from uuid import uuid4
 import aiosqlite
 from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.audit_integrity import compute_event_hash
+from tldw_Server_API.app.core.DB_Management import audit_store
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection_async,
 )
@@ -187,14 +188,14 @@ async def _fallback_queue_lock(path: Path) -> AsyncGenerator[None, None]:
         try:
             yield
         finally:
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await asyncio.to_thread(fcntl.flock, handle.fileno(), fcntl.LOCK_UN)
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await asyncio.to_thread(handle.close)
     elif _HAS_MSVCRT:
         def _open_and_lock() -> Any:
             fh = lock_path.open("a+b")
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 fh.seek(0)
             msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
             return fh
@@ -203,11 +204,11 @@ async def _fallback_queue_lock(path: Path) -> AsyncGenerator[None, None]:
         try:
             yield
         finally:
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await asyncio.to_thread(handle.seek, 0)
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await asyncio.to_thread(msvcrt.locking, handle.fileno(), msvcrt.LK_UNLCK, 1)
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await asyncio.to_thread(handle.close)
     else:
         lock = _get_fallback_thread_lock(lock_path)
@@ -215,7 +216,7 @@ async def _fallback_queue_lock(path: Path) -> AsyncGenerator[None, None]:
         try:
             yield
         finally:
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 lock.release()
 
 
@@ -260,9 +261,7 @@ def _resolve_storage_mode(explicit: Optional[str] = None) -> str:
 
 def _resolve_shared_db_path() -> Path:
     try:
-        from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-
-        return DatabasePaths.get_shared_audit_db_path()
+        return audit_store.shared_database_path()
     except _AUDIT_NONCRITICAL_EXCEPTIONS:
         db_dir = Path("./Databases")
         db_dir.mkdir(parents=True, exist_ok=True)
@@ -1151,7 +1150,7 @@ class UnifiedAuditService:
         worker = self._requested_flush_task
         if worker is not None and (worker.done() or self._task_loop(worker) is not current_loop):
             if not worker.done():
-                with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                     worker.cancel()
             self._requested_flush_task = None
         if self._requested_flush_task is None:
@@ -1204,7 +1203,7 @@ class UnifiedAuditService:
             committed = True
         finally:
             if not committed:
-                with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                     await db.rollback()
 
 
@@ -1236,7 +1235,7 @@ class UnifiedAuditService:
             try:
                 await configure_sqlite_connection_async(db)
                 # Enable incremental vacuum to reclaim space over time
-                with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                     await db.execute("PRAGMA auto_vacuum=INCREMENTAL;")
             except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Failed to apply SQLite PRAGMAs on audit DB: {e}")
@@ -1464,7 +1463,7 @@ class UnifiedAuditService:
                 """
             )
             # Migration: add duration_count column if missing (for existing databases)
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await db.execute("ALTER TABLE audit_daily_stats ADD COLUMN duration_count INTEGER DEFAULT 0")
             return
 
@@ -1533,12 +1532,12 @@ class UnifiedAuditService:
                     (self.unidentified_tenant_id,),
                 )
 
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await db.execute("DROP TABLE audit_daily_stats_legacy")
             return
 
         if "duration_count" not in existing:
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await db.execute("ALTER TABLE audit_daily_stats ADD COLUMN duration_count INTEGER DEFAULT 0")
 
     async def _ensure_schema_version(self, db: aiosqlite.Connection) -> None:
@@ -1566,7 +1565,7 @@ class UnifiedAuditService:
                 "DROP TRIGGER IF EXISTS audit_rate_limit_changes",
             ]
             for sql in legacy_objects:
-                with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                     await db.execute(sql)
 
         await db.execute("ALTER TABLE audit_events RENAME TO audit_events_legacy")
@@ -2021,7 +2020,7 @@ class UnifiedAuditService:
                 except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
                     # Close connection on failure to avoid resource leak
                     pass
-                    with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                    with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                         await conn.close()
                     logger.warning(f"Failed to initialize pooled audit DB connection: {e}")
                     raise
@@ -2033,13 +2032,13 @@ class UnifiedAuditService:
         conn = await aiosqlite.connect(self.db_path)
         try:
             conn.row_factory = aiosqlite.Row
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await configure_sqlite_connection_async(conn)
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await conn.execute("PRAGMA query_only=ON;")
             yield conn
         finally:
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await conn.close()
 
     async def start_background_tasks(self):
@@ -2075,7 +2074,7 @@ class UnifiedAuditService:
             same_loop = self._task_loop(worker) is current_loop
             if not worker.done():
                 if cancel or not same_loop:
-                    with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                    with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                         worker.cancel()
                 if same_loop:
                     try:
@@ -2114,7 +2113,7 @@ class UnifiedAuditService:
         async def _cancel_and_await(task: Optional[asyncio.Task]) -> None:
             if task is None:
                 return
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
 
             task_loop = self._task_loop(task)
@@ -2184,7 +2183,7 @@ class UnifiedAuditService:
             await self._drain_requested_flush_task(current_loop, cancel=True)
             # Close connection pool deterministically even when shutdown fails.
             if self._db_pool:
-                with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                     await self._db_pool.close()
                 self._db_pool = None
             self._owner_loop = None
@@ -2194,7 +2193,7 @@ class UnifiedAuditService:
         return self._owner_loop
 
     def _touch(self) -> None:
-        with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+        with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
             self._last_used_ts = time.monotonic()
 
     async def _flush_loop(self):
@@ -2630,7 +2629,7 @@ class UnifiedAuditService:
         try:
             await asyncio.shield(writer)
         except asyncio.CancelledError:
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 await asyncio.shield(writer)
             raise
         return fb_path
@@ -2650,21 +2649,18 @@ class UnifiedAuditService:
         from collections import defaultdict
 
         # Aggregate by date and category
-        stats = defaultdict(lambda: {
+        stats: defaultdict[tuple[str | None, date, str], dict[str, Any]] = defaultdict(lambda: {
             "total": 0, "high_risk": 0, "failed": 0,
             "cost": 0.0, "tokens": 0, "durations": []
         })
 
         for event in events:
             ts = event.timestamp
-            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 ts = _normalize_timestamp(ts)
-            date = ts.date() if isinstance(ts, datetime) else event.timestamp.date()
-            if self._shared_mode:
-                tenant_id = self._resolve_event_tenant_id(event)
-                key = (tenant_id, date, event.category.value)
-            else:
-                key = (date, event.category.value)
+            day = ts.date() if isinstance(ts, datetime) else event.timestamp.date()
+            tenant_id = self._resolve_event_tenant_id(event) if self._shared_mode else None
+            key = (tenant_id, day, event.category.value)
 
             stats[key]["total"] += 1
             if event.risk_score >= HIGH_RISK_SCORE:
@@ -2681,11 +2677,7 @@ class UnifiedAuditService:
                 stats[key]["durations"].append(event.duration_ms)
 
         # Update database
-        for key, data in stats.items():
-            if self._shared_mode:
-                tenant_id, date, category = key
-            else:
-                date, category = key
+        for (tenant_id, day, category), data in stats.items():
             duration_count = len(data["durations"])
             avg_duration = (
                 sum(data["durations"]) / duration_count
@@ -2718,7 +2710,7 @@ class UnifiedAuditService:
                         END
                     """,
                     (
-                        tenant_id, date, category, data["total"], data["high_risk"],
+                        tenant_id, day, category, data["total"], data["high_risk"],
                         data["failed"], data["cost"], data["tokens"], avg_duration,
                         duration_count,
                     ),
@@ -2749,7 +2741,7 @@ class UnifiedAuditService:
                         END
                     """,
                     (
-                        date, category, data["total"], data["high_risk"],
+                        day, category, data["total"], data["high_risk"],
                         data["failed"], data["cost"], data["tokens"], avg_duration,
                         duration_count,
                     ),
@@ -2801,7 +2793,7 @@ class UnifiedAuditService:
                 await db.commit()
 
                 # Reclaim space from deleted pages using incremental vacuum
-                with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                     await db.execute("PRAGMA incremental_vacuum")
 
                 if old_events_count or old_stats_count:
@@ -3160,7 +3152,7 @@ class UnifiedAuditService:
                     pass
             else:
                 if wrote_temp and temp_path.exists():
-                    with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                    with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                         temp_path.replace(fb_path)
                 else:
                     try:
@@ -3418,7 +3410,10 @@ class UnifiedAuditService:
                 if total > row_limit:
                     rows.pop()
                     async with db.execute("SELECT COUNT(*) " + base_query, params) as cursor:
-                        total = (await cursor.fetchone())[0]
+                        count_row = await cursor.fetchone()
+                        if count_row is None:
+                            raise AuditReadError("Buffered audit count returned no row")
+                        total = count_row[0]
         except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
             raise AuditReadError("Failed to read buffered audit export") from exc
 
@@ -3787,8 +3782,8 @@ class UnifiedAuditService:
             allow_cross_tenant: Allow cross-tenant aggregation in shared mode
 
         Returns:
-            Dictionary with summary stats: high_risk_events, failure_events,
-            unique_security_users, top_failing_ips
+            Total and high-risk events, distinct users, terminal failures and
+            the five nonempty IPs with the most failure or error results.
         """
         self._touch()
         try:
@@ -3800,101 +3795,17 @@ class UnifiedAuditService:
             raise AuditReadError("Failed to flush audit buffer before security summary") from e
 
         start_time = datetime.now(timezone.utc) - timedelta(hours=hours)
-        start_iso = start_time.isoformat()
-        cat = AuditEventCategory.SECURITY.value
-
-        async def _summarize(db: aiosqlite.Connection) -> dict[str, Any]:
-            tenant_clause = ""
-            tenant_params: list[Any] = []
-            if self._shared_mode:
-                if user_id:
-                    tenant_clause = " AND tenant_user_id = ?"
-                    tenant_params.append(self._normalize_tenant_id(user_id))
-                elif not allow_cross_tenant:
-                    tenant_clause = " AND 1=0"
-            user_field = "tenant_user_id" if self._shared_mode else "context_user_id"
-
-            def _params(*base: Any) -> list[Any]:
-                return list(base) + tenant_params
-
-            # Total security events in window
-            async with db.execute(
-                f"SELECT COUNT(*) FROM audit_events WHERE timestamp >= ? AND category = ?{tenant_clause}",  # nosec B608
-                _params(start_iso, cat),
-            ) as cur:
-                row = await cur.fetchone()
-                total_events = int(row[0]) if row else 0
-
-            # High-risk security events in window
-            async with db.execute(
-                (
-                    "SELECT COUNT(*) FROM audit_events "  # nosec B608
-                    f"WHERE timestamp >= ? AND category = ? AND risk_score >= ?{tenant_clause}"
-                ),
-                _params(start_iso, cat, HIGH_RISK_SCORE),
-            ) as cur:
-                row = await cur.fetchone()
-                high_risk_events = int(row[0]) if row else 0
-
-            # Failures (exclude non-terminal statuses like 'started')
-            async with db.execute(
-                """
-                SELECT COUNT(*)
-                FROM audit_events
-                WHERE timestamp >= ?
-                  AND category = ?
-                  AND LOWER(COALESCE(result, '')) IN ('failure', 'error')
-                """ + tenant_clause,  # nosec B608
-                _params(start_iso, cat),
-            ) as cur:
-                row = await cur.fetchone()
-                failure_events = int(row[0]) if row else 0
-
-            async with db.execute(
-                """
-                SELECT COUNT(DISTINCT {user_field})
-                FROM audit_events
-                WHERE timestamp >= ?
-                  AND category = ?
-                  AND {user_field} IS NOT NULL
-                  AND {user_field} != ''
-                {tenant_clause}
-                """.format_map(locals()),  # nosec B608
-                _params(start_iso, cat),
-            ) as cur:
-                row = await cur.fetchone()
-                unique_security_users = int(row[0]) if row else 0
-
-            # Top IPs observed for security events
-            top_failing_ips: list[str] = []
-            top_ips_sql_template = """
-                SELECT context_ip_address, COUNT(*) AS cnt
-                FROM audit_events
-                WHERE timestamp >= ?
-                  AND category = ?
-                  AND context_ip_address IS NOT NULL
-                  AND context_ip_address != ''
-                {tenant_clause}
-                GROUP BY context_ip_address
-                ORDER BY cnt DESC
-                LIMIT 5
-                """
-            top_ips_sql = top_ips_sql_template.format_map(locals())  # nosec B608
-            async with db.execute(top_ips_sql, _params(start_iso, cat)) as cur:
-                rows = await cur.fetchall()
-                top_failing_ips = [str(r[0]) for r in rows if r and r[0]]
-
-            return {
-                "high_risk_events": high_risk_events,
-                "failure_events": failure_events,
-                "unique_security_users": unique_security_users,
-                "top_failing_ips": top_failing_ips,
-                "total_events": total_events,
-            }
-
         try:
             async with self._read_db() as db:
-                return await _summarize(db)
+                return await audit_store.read_security_summary(
+                    db,
+                    start_iso=start_time.isoformat(),
+                    category=AuditEventCategory.SECURITY.value,
+                    high_risk_score=HIGH_RISK_SCORE,
+                    shared_mode=self._shared_mode,
+                    tenant_user_id=self._normalize_tenant_id(user_id) if self._shared_mode and user_id else None,
+                    allow_cross_tenant=allow_cross_tenant,
+                )
         except asyncio.CancelledError:
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as e:

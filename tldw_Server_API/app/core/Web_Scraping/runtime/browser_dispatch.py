@@ -78,6 +78,7 @@ class ChildSessions:
             finally:
                 self.pending.pop(ident, None)
 
+        task: asyncio.Task[Any] | None
         task, retention = self.lease.start_cleanup(wait_for_reply(), name="article-browser-child-command")
         if task is None:
             self.pending.pop(ident, None)
@@ -131,8 +132,8 @@ class ChildSessions:
         session = self.sessions.pop(identifier, None)
         if session is not None:
             session.handlers.clear()
-        for session, future in self.pending.values():
-            if session == identifier and not future.done():
+        for session_id, future in self.pending.values():
+            if session_id == identifier and not future.done():
                 future.set_exception(self.failure("browser_error", "callback"))
 
 
@@ -213,7 +214,7 @@ class TransferSessions:
 
     async def detach(self) -> None:
         self.closed = True
-        active = None
+        active: set[str] = set()
         if self.ports.sessions:
             targets = (await self.root.send("Target.getTargets"))["targetInfos"]
             if not isinstance(targets, list) or len(targets) > 64:

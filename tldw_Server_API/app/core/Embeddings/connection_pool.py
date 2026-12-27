@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
+from tldw_Server_API.app.core.exceptions import NetworkError
 from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitBreaker
 
@@ -173,10 +173,9 @@ class ConnectionPool:
             RetryExhaustedError: When retries are exhausted
             ValueError: On invalid responses
         """
-        start_time = time.time()
-
         async with self.acquire_connection():
-            resp = None
+            start_time = time.monotonic()
+            succeeded = False
             try:
                 retry = RetryPolicy(attempts=max(1, int(self.retry_attempts)))
                 resp = await afetch(
@@ -190,43 +189,33 @@ class ConnectionPool:
                     retry=retry,
                     sensitive_observability=sensitive_observability,
                 )
-                elapsed = time.time() - start_time
-                with self._lock:
-                    self._usage_stats['requests'] += 1
-                    self._usage_stats['total_time'] += elapsed
-
-                status = int(getattr(resp, "status_code", 0))
-                if status >= 400:
-                    logger.error(
-                        f"{self.provider} API error: "
-                        f"status={status}"
-                    )
-                    raise NetworkError(f"HTTP {status}")
-
-                ctype = (resp.headers.get("content-type", "") or "").lower()
-                if "application/json" in ctype:
-                    return resp.json()
                 try:
-                    text = resp.text
-                except Exception:
-                    text = ""
-                return {"text": text}
-
-            except (NetworkError, RetryExhaustedError) as e:
-                with self._lock:
-                    self._usage_stats['failures'] += 1
-                logger.error(f"{self.provider} request error: {e}")
-                raise
-            except Exception as e:
-                with self._lock:
-                    self._usage_stats['failures'] += 1
-                logger.error(f"{self.provider} unexpected error: {e}")
-                raise
-            finally:
-                if resp is not None:
+                    result = self._decode_response(resp)
+                finally:
                     close = getattr(resp, "aclose", None)
                     if callable(close):
                         await close()
+                succeeded = True
+                return result
+            finally:
+                # Complete the request and its outcome together, even on cancellation.
+                elapsed = time.monotonic() - start_time
+                with self._lock:
+                    self._usage_stats["requests"] += 1
+                    self._usage_stats["total_time"] += elapsed
+                    if not succeeded:
+                        self._usage_stats["failures"] += 1
+
+    def _decode_response(self, response: Any) -> Any:
+        """Preserve provider status for routing and propagate decoding failures."""
+        status = int(getattr(response, "status_code", 0))
+        if status >= 400:
+            logger.error("{} API error: status={}", self.provider, status)
+            raise NetworkError(f"HTTP {status}", status_code=status if status <= 599 else None)
+        content_type = (response.headers.get("content-type", "") or "").lower()
+        if "application/json" in content_type:
+            return response.json()
+        return {"text": response.text}
 
     async def close(self):
         """Close the connection pool and cleanup resources."""

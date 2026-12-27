@@ -6,7 +6,7 @@ Optimized for development and single-user deployments.
 import asyncio
 import json
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -52,7 +52,10 @@ class SQLiteBackend(QueueBackend):
         # Connection pool for read operations
         self._read_pool: list[aiosqlite.Connection] = []
         self._read_pool_size = getattr(config, 'sqlite_pool_size', 5)
-        self._pool_lock = asyncio.Lock()
+        self._pool_changed = asyncio.Condition()
+        self._active_reads = 0
+        self._accepting_reads = False
+        self._lifecycle_lock = asyncio.Lock()
 
         # Separate connection for write operations
         self._write_conn: Optional[aiosqlite.Connection] = None
@@ -61,7 +64,7 @@ class SQLiteBackend(QueueBackend):
         # Legacy lock for backward compatibility
         self._lock = self._write_lock
 
-        logger.info(f"Initializing SQLite backend with database: {self.db_path}, pool size: {self._read_pool_size}")
+        logger.info("Initializing SQLite backend with pool size {}", self._read_pool_size)
 
     def _extract_db_path(self, url: str) -> str:
         """Extract database path from URL"""
@@ -74,18 +77,29 @@ class SQLiteBackend(QueueBackend):
 
     @asynccontextmanager
     async def _get_read_connection(self):
-        """Get a connection from the read pool"""
-        async with self._pool_lock:
-            if not self._read_pool:
-                # Fallback to main connection if pool is empty
-                yield self._connection
-            else:
-                conn = self._read_pool.pop()
-                try:
-                    yield conn
-                finally:
-                    # Return connection to pool
+        """Limit active readers without holding the pool lock during SQL."""
+        async with self._pool_changed:
+            try:
+                await self._pool_changed.wait_for(
+                    lambda: not self._accepting_reads or self._active_reads < max(1, self._read_pool_size)
+                )
+            except BaseException:
+                if self._accepting_reads and self._active_reads < max(1, self._read_pool_size):
+                    self._pool_changed.notify()
+                raise
+            if not self._accepting_reads:
+                raise ConnectionError("SQLite read pool is closed")
+            # A disabled pool retains the single, serialized main-connection fallback.
+            conn = self._read_pool.pop() if self._read_pool_size > 0 else self._connection
+            self._active_reads += 1
+        try:
+            yield conn
+        finally:
+            async with self._pool_changed:
+                if self._read_pool_size > 0 and conn is not None:
                     self._read_pool.append(conn)
+                self._active_reads -= 1
+                self._pool_changed.notify()
 
     async def _get_write_connection(self):
         """Get the write connection (no context manager, uses lock directly)"""
@@ -93,14 +107,23 @@ class SQLiteBackend(QueueBackend):
 
     async def connect(self) -> None:
         """Initialize database connections and create schema"""
-        if self._connection:
-            return
+        async with self._lifecycle_lock:
+            if self._accepting_reads:
+                return
+            try:
+                await self._open_connections()
+            except BaseException:
+                await self._close_connections()
+                raise
+            self._accepting_reads = True
 
+    async def _open_connections(self) -> None:
+        """Prepare every connection and the schema before admitting readers."""
         # Ensure directory exists for file-based database
-        if self.db_path != ':memory:':
-            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-
         try:
+            if self.db_path != ':memory:':
+                Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+
             # Create main connection for backward compatibility
             self._connection = await aiosqlite.connect(
                 self.db_path,
@@ -139,27 +162,39 @@ class SQLiteBackend(QueueBackend):
             logger.info(f"SQLite backend connected with {self._read_pool_size} read connections")
 
         except Exception as e:
-            logger.error(f"Failed to connect to SQLite: {e}")
-            raise ConnectionError(f"SQLite connection failed: {e}") from e
+            logger.bind(exception_type=type(e).__name__).error("Failed to connect to SQLite")
+            raise ConnectionError("SQLite connection failed") from None
 
     async def disconnect(self) -> None:
-        """Close all database connections"""
-        # Close read pool
-        for conn in self._read_pool:
-            await conn.close()
-        self._read_pool.clear()
+        """Stop admission, wake queued readers, and drain active leases before closing."""
+        async with self._lifecycle_lock:
+            self._accepting_reads = False
+            # Do not let a cancelled shutdown expose partially closed state to connect().
+            cleanup = asyncio.create_task(self._drain_and_close())
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                await cleanup
+                raise
 
-        # Close write connection
-        if self._write_conn:
-            await self._write_conn.close()
-            self._write_conn = None
-
-        # Close main connection
-        if self._connection:
-            await self._connection.close()
-            self._connection = None
-
+    async def _drain_and_close(self) -> None:
+        """Keep connections alive until the last reader and writer have finished."""
+        async with self._pool_changed:
+            self._pool_changed.notify_all()
+            await self._pool_changed.wait_for(lambda: self._active_reads == 0)
+        async with self._lock:
+            await self._close_connections()
         logger.info("SQLite backend disconnected")
+
+    async def _close_connections(self) -> None:
+        """Attempt every close, including after partial startup or a failed close."""
+        async with AsyncExitStack() as cleanup:
+            for conn in (self._connection, self._write_conn, *self._read_pool):
+                if conn is not None:
+                    cleanup.push_async_callback(conn.close)
+            self._read_pool.clear()
+            self._write_conn = None
+            self._connection = None
 
     async def create_schema(self) -> None:
         """Create database schema (idempotent)"""
@@ -295,8 +330,11 @@ class SQLiteBackend(QueueBackend):
         """
 
         async with self._lock:
-            await self._connection.executescript(schema)
-            await self._connection.commit()
+            conn = self._connection
+            if conn is None:
+                raise ConnectionError("SQLite backend is not connected")
+            await conn.executescript(schema)
+            await conn.commit()
 
         async with self.transaction():
             # The generated column also scopes pre-existing raw keys without rewriting their rows.
@@ -923,7 +961,7 @@ class SQLiteBackend(QueueBackend):
         """Get backend status for monitoring"""
         return {
             'type': 'sqlite',
-            'database': self.db_path,
+            'database': self.config._safe_database_url(),
             'connected': self._connection is not None,
             'read_pool_size': len(self._read_pool),
             'write_connection': self._write_conn is not None

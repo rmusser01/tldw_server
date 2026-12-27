@@ -17,6 +17,11 @@ from loguru import logger
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.http_client as _http_client
+import tldw_Server_API.app.core.LLM_Calls.adapter_utils as _adapter_utils
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, check_rate_limit, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota
 from tldw_Server_API.app.api.v1.schemas.anthropic_messages import (
@@ -58,12 +63,18 @@ from tldw_Server_API.app.core.LLM_Calls.gateway import _validate_provider_model_
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.LLM_Calls.usage_accounting import accounted_direct_stream, record_direct_response
+from tldw_Server_API.app.core.Moderation.gateway_hooks import (
+    moderate_anthropic_request_async,
+    moderate_anthropic_response_async,
+    wrap_anthropic_stream,
+)
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
     record_byok_missing_credentials,
 )
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     capture_provider_override_call_snapshot,
+    enforce_provider_override,
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
@@ -72,18 +83,8 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     mark_provider_credential_used,
 )
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
-from tldw_Server_API.app.core.Moderation.gateway_hooks import (
-    moderate_anthropic_request_async,
-    moderate_anthropic_response_async,
-    wrap_anthropic_stream,
-)
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id
 from tldw_Server_API.app.core.Usage.llm_quota_gate import check_llm_call_async
-import tldw_Server_API.app.core.Chat.chat_service as _chat_service
-import tldw_Server_API.app.core.LLM_Calls.adapter_utils as _adapter_utils
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.config as _config
-import tldw_Server_API.app.core.http_client as _http_client
 
 router = APIRouter()
 public_router = APIRouter()
@@ -561,6 +562,8 @@ def _native_context_management_is_valid(value: Any) -> bool:
         if not isinstance(edit, dict):
             return False
         edit_type = edit.get("type")
+        if not isinstance(edit_type, str):
+            return False
         count_field = {
             "clear_thinking_20251015": "cleared_thinking_turns",
             "clear_tool_uses_20250919": "cleared_tool_uses",
@@ -2263,6 +2266,24 @@ async def _handle_messages(
             await await_owned_worker(resources.aclose())
 
 
+def _require_count_tokens_support(provider: str, model: str) -> None:
+    """Honor key-independent policy before rejecting a non-native provider."""
+    if provider in MESSAGES_NATIVE_PROVIDERS:
+        # The credential runtime enforces the same snapshot it uses for dispatch.
+        return
+
+    # Disabled providers and denied models apply to every key. The server-key
+    # allowlist only applies once a supported call has selected its credentials.
+    try:
+        enforce_provider_override(provider, model, allowlist=False)
+    except ByokResolutionError as exc:
+        raise_detached_error(_messages_credential_http_exception(exc))
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="count_tokens is only supported for Anthropic-compatible providers.",
+    )
+
+
 async def _handle_count_tokens(
     request_data: AnthropicCountTokensRequest,
     *,
@@ -2273,6 +2294,7 @@ async def _handle_count_tokens(
 ) -> JSONResponse:
     """Handle an Anthropic-compatible count_tokens request."""
     provider, model = _resolve_provider_and_model_for_request(request_data)
+    _require_count_tokens_support(provider, model)
     credential_runtime = _new_messages_credential_runtime(current_user, request)
     try:
         credentials = await _resolve_messages_credentials(
@@ -2285,12 +2307,6 @@ async def _handle_count_tokens(
         app_config_override = credentials.app_config or {}
         if provider == "llama.cpp" and not api_key:
             api_key = _resolve_llamacpp_api_key(app_config_override)
-
-        if provider not in MESSAGES_NATIVE_PROVIDERS:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="count_tokens is only supported for Anthropic-compatible providers.",
-            )
 
         base_url = _resolve_messages_base_url(provider, app_config_override)
         url = _join_messages_endpoint(base_url, "/messages/count_tokens")
