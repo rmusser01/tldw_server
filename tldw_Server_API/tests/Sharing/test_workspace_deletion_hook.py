@@ -157,6 +157,7 @@ async def test_workspace_erasure_ends_every_share_before_it_deletes_anything(
             "INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, 'hash')",
             (owner, f"user-{owner}", f"user-{owner}@test.com"),
         )
+        sharing_db.commit()
         for name in names:
             await repo.create_share(
                 workspace_id=name, owner_user_id=owner, share_scope_type="team", share_scope_id=10, created_by=owner
