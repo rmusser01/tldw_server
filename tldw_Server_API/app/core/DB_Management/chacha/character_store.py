@@ -1583,12 +1583,23 @@ class CharacterStore:
         Raises:
             CharactersRAGDBError: For database errors during the search.
         """
+        if limit <= 0 or offset > 2**63 - 1:
+            return []
+        if offset < 0:
+            raise InputError("offset must be >= 0")
+
         if not search_term.strip():
             logger.warning("Empty character card search term provided; returning no results.")
             return []
 
-        if character_ids is not None and not character_ids:
-            return []
+        if character_ids is not None:
+            character_ids = {
+                cid
+                for cid in character_ids
+                if isinstance(cid, int) and not isinstance(cid, bool) and 0 < cid <= 2**63 - 1
+            }
+            if not character_ids:
+                return []
 
         select = (
             "SELECT cc.id, cc.name, cc.description, cc.system_prompt, cc.created_at, cc.last_modified, cc.version"
@@ -1627,10 +1638,10 @@ class CharacterStore:
                 )
             )
             try:
-                cursor = self._db.execute_query(query, (tsquery, tsquery, self._db.client_id, *params))
+                cursor = self._db.execute_query(query, (tsquery, tsquery, self._db.client_id, *params), read_only=True)
                 rows = cursor.fetchall()
                 if summary_only:
-                    return [dict(row) for row in rows]
+                    return [dict(row) for row in rows if row]
                 return [
                     self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS) for row in rows if row
                 ]
@@ -1669,7 +1680,7 @@ class CharacterStore:
                     raise
                 rows = self._db.get_connection().execute(query, (normalized, *params)).fetchall()
             if summary_only:
-                return [dict(row) for row in rows]
+                return [dict(row) for row in rows if row]
             return [self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS) for row in rows if row]
         except sqlite3.Error as exc:
             raise CharactersRAGDBError(f"Character search failed: {exc}") from exc  # noqa: TRY003

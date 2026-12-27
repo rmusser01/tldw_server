@@ -10,6 +10,7 @@ from typing import Any
 
 from loguru import logger
 
+from ....DB_Management.backends.base import BackendType
 from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from ...persona_scope import assert_identifier_in_scope, get_explicit_scope_ids, merge_requested_ids_with_scope
 from ..base import BaseModule, create_tool_definition
@@ -115,8 +116,12 @@ class CharactersModule(BaseModule):
         chacha_path = context.db_paths.get("chacha")
         if not chacha_path:
             raise ValueError("ChaChaNotes DB path not available in context")
-        owner = getattr(context, "user_id", None) or getattr(context, "client_id", None)
-        return CharactersRAGDB(db_path=chacha_path, client_id=str(owner or f"mcp_characters_{self.config.name}"))
+        owner = str(getattr(context, "user_id", "") or "").strip()
+        db = CharactersRAGDB(db_path=chacha_path, client_id=owner or f"mcp_characters_{self.config.name}")
+        if not owner and db.backend_type == BackendType.POSTGRESQL:
+            db.close_all_connections()
+            raise ValueError("Characters require a user ID for shared storage")
+        return db
 
     async def _search(self, args: dict[str, Any], context: Any | None) -> dict[str, Any]:
         query: str = args.get("query")
@@ -244,6 +249,12 @@ class CharactersModule(BaseModule):
                 raise ValueError("offset must be >= 0")
             if snip < 50 or snip > 2000:
                 raise ValueError("snippet_length must be 50..2000")
+            cids = arguments.get("character_ids_filter")
+            if cids is not None and (
+                not isinstance(cids, list)
+                or any(isinstance(v, bool) or not isinstance(v, (int, str)) for v in cids)
+            ):
+                raise ValueError("character_ids_filter must be list[int | str] if provided")
         elif tool_name == "characters.get":
             cid = arguments.get("character_id")
             if not isinstance(cid, int) or cid <= 0:

@@ -96,10 +96,33 @@ async def test_character_pages_fetch_only_visible_summary_fields_and_lookahead(c
 
 
 async def test_character_search_uses_authenticated_owner_for_the_store(monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
     from tldw_Server_API.app.core.MCP_unified.modules.implementations import characters_module
+
+    closed = []
+
+    def _fake_db(**kwargs):
+        return SimpleNamespace(
+            **kwargs,
+            backend_type=BackendType.POSTGRESQL if kwargs.get("db_path") == "pg" else BackendType.SQLITE,
+            close_all_connections=lambda: closed.append(kwargs["db_path"]),
+        )
+
+    monkeypatch.setattr(characters_module, "CharactersRAGDB", _fake_db)
+    module = CharactersModule(ModuleConfig(name="characters"))
 
     ctx = context()
     ctx.db_paths = {"chacha": "cards.db"}
-    monkeypatch.setattr(characters_module, "CharactersRAGDB", SimpleNamespace)
-    module = CharactersModule(ModuleConfig(name="characters"))
     assert module._open_db(ctx).client_id == "1"
+
+    missing_pg = SimpleNamespace(user_id="   ", client_id="cli", db_paths={"chacha": "pg"})
+    with pytest.raises(ValueError, match="user ID"):
+        module._open_db(missing_pg)
+    assert closed == ["pg"]
+
+    missing_sqlite = SimpleNamespace(user_id="   ", client_id="cli", db_paths={"chacha": "cards.db"})
+    assert module._open_db(missing_sqlite).client_id == "mcp_characters_characters"
+
+    for bad_filter in ("12", {"id": 12}, [True]):
+        with pytest.raises(ValueError, match="character_ids_filter"):
+            module.validate_tool_arguments("characters.search", {"query": "Lantern", "character_ids_filter": bad_filter})
