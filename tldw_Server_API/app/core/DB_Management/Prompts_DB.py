@@ -2731,9 +2731,9 @@ class PromptsDatabase:
         all prompts, while None leaves the library unrestricted.
         """
         if page < 1:
-            raise ValueError("Page must be >= 1")  # noqa: TRY003
+            raise ValueError("Page must be >= 1")  # noqa: TRY003 -- match page validation errors
         if results_per_page < 1:
-            raise ValueError("Results per page must be >= 1")  # noqa: TRY003
+            raise ValueError("Results per page must be >= 1")  # noqa: TRY003 -- match page validation errors
         if offset is None:
             offset = (page - 1) * results_per_page
         elif offset < 0:
@@ -2760,7 +2760,7 @@ class PromptsDatabase:
                 rows = self.execute_query(page_sql, (*params, results_per_page, offset)).fetchall()
             except sqlite3.Error as exc:
                 # Errors while stepping a cursor occur after execute_query returns.
-                raise DatabaseError("Failed to read prompt search results") from exc  # noqa: TRY003
+                raise DatabaseError("Failed to read prompt search results") from exc  # noqa: TRY003 -- surface storage read failure context
             keywords = self.fetch_keywords_for_prompts([row["id"] for row in rows])
             return [dict(row, keywords=keywords.get(row["id"], [])) for row in rows], total
 
