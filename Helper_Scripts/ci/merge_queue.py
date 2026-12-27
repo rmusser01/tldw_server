@@ -107,6 +107,7 @@ STRIKE_GAP = timedelta(minutes=10)
 # permission"), and GITHUB_TOKEN can never hold that permission.
 WORKFLOW_REFUSAL = ("workflow", "permission")
 REBASE_CONFLICT = "PullRequest::RebaseConflictError"
+REBASE_BASE_CHANGED = "base changed"
 
 MISSING, RUNNING, PASSED, FAILED, FAILED_TWICE = "missing", "running", "passed", "failed", "failed twice"
 
@@ -1371,27 +1372,32 @@ def _rebase(gh: GhApi, pr: PrState, log: Callable[[str], None], sleep: Callable[
                 # A racing update may have been accepted with its ref change still landing.
                 sleep(REBASE_POLL_S)
                 fresh = read_pr(gh, pr.number)
-            rebase_conflict = method == "rebase" and REBASE_CONFLICT in str(exc)
-            if rebase_conflict:
+            exc_text = str(exc)
+            rebase_conflict = method == "rebase" and REBASE_CONFLICT in exc_text
+            rebase_base_changed = method == "rebase" and REBASE_BASE_CHANGED in exc_text.lower()
+            rebase_fallback = rebase_conflict or rebase_base_changed
+            if rebase_fallback and fresh.head_sha == pr.head_sha and fresh.armed_at == pr.armed_at and not fresh.is_draft:
                 fresh = settle_unknown(gh, fresh, sleep)
             if fresh.head_sha != pr.head_sha or fresh.armed_at != pr.armed_at or fresh.is_draft:
                 log(f"  update skipped on #{pr.number}: its head or queue enrollment changed")
                 return False
             if fresh.merge_state == "DIRTY":
                 return _evict(gh, fresh, Action("evict", "conflicts with dev (branch update refused)", slug="conflict"), log)
-            if all(word in str(exc).lower() for word in WORKFLOW_REFUSAL):
+            if all(word in exc_text.lower() for word in WORKFLOW_REFUSAL):
                 reason = (
                     "dev changed workflow files since this branch was cut, and the queue's token cannot update "
                     "across them. Rebase onto dev by hand (`git fetch origin dev && git rebase origin/dev`, "
                     "then force-push with lease)"
                 )
                 return _evict(gh, fresh, Action("evict", reason, slug="workflows"), log)
-            if rebase_conflict:
+            if rebase_fallback:
                 if fresh.merge_state == "UNKNOWN":
                     log(f"  update deferred on #{pr.number}: GitHub has not determined its merge state")
                     return False
-                # Replaying commits can discard an earlier conflict resolution. A merge update keeps it.
-                log(f"  rebase of #{pr.number} hit a conflict. Trying a pinned merge update from dev.")
+                # Replaying commits can discard an earlier conflict resolution, and GitHub can reject
+                # REBASE with "base changed" even on a clean behind branch. A merge update handles both.
+                detail = "hit a conflict" if rebase_conflict else "failed with 'base changed'"
+                log(f"  rebase of #{pr.number} {detail}. Trying a pinned merge update from dev.")
                 continue
             error = str(exc)[:200]
             operation = "rebasing onto dev" if method == "rebase" else "merging dev into this branch"

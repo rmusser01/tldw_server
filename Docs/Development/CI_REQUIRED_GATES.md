@@ -371,9 +371,10 @@ Fork PRs and PRs opened by bots or apps stay manual. Land them when the queue is
 
 ### What the queue does to the front PR
 
-- **Behind `dev`:** requests a rebase with a pinned head. If GitHub reports a rebase conflict and the current PR can
-  still take a merge update, it tries merging `dev` into the PR branch with the same pin, which can preserve resolutions
-  from an earlier merge. GitHub then holds the new head's `pull_request` runs for approval. For either update, the queue
+- **Behind `dev`:** requests a rebase with a pinned head. If GitHub reports a rebase conflict or `"base changed"` and
+  the current PR can still take a merge update, it tries merging `dev` into the PR branch with the same pin, which can
+  preserve resolutions from an earlier merge and bypass GitHub's `REBASE` `"base changed"` rejections. GitHub then holds
+  the new head's `pull_request` runs for approval. For either update, the queue
   dispatches `frontend-license-gate.yml` on `dev` with the PR number, approves the held run of `required-checks.yml`,
   deletes the other held runs, cancels the old head's runs and comments once. A dispatched gate would not count, so the
   queue never dispatches one.
