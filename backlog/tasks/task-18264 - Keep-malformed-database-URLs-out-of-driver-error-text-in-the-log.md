@@ -56,7 +56,7 @@ Accepted limits, where a URL reads the same either way:
 - For Redis, unix://:password@/dir@/redis.sock is refused; so is a directory that ends in "@localhost". Both work with "%40".
 - Jobs schema setup still refuses an unescaped "?" in a password, which libpq allows. It never worked there, because normalize_pg_dsn splits the URL at the "?". The error says to percent-encode it.
 
-Sync: reading the port of a misread SYNC_V2_DATABASE_URL raised an error that quoted the password, and refused a valid URL with several hosts. Such a URL now reaches the shared check.
+Sync: reading the port of a misread SYNC_V2_DATABASE_URL raised an error that quoted the password, and refused a valid URL with several hosts. Such a URL now reaches the shared check. A value with credentials but no usable scheme is refused as well; it used to become a SQLite file name.
 
 Verification at 5a47e8d7ac8, before PR 6035 was merged in:
 - 390 redaction tests pass; 144 of them fail on the TASK-18040 code (7b0db6f8b32) with a do-nothing stub for the new function.

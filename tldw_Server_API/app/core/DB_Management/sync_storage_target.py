@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, Da
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.security_utils import is_mangled_connection_string
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreConfigurationError, SyncStoreError
 
@@ -82,13 +83,13 @@ class SyncStorageTarget:
 def parse_sync_storage_target(database_url: str, sqlite_path: str, default_path: Path) -> SyncStorageTarget:
     """Apply Sync URL and path precedence, retaining the existing relative-URL base."""
     if database_url:
-        try:
-            url = urlparse(database_url)
-        except ValueError:
-            # The text can quote the password.
+        if is_mangled_connection_string(database_url):
             raise SyncStoreConfigurationError(
-                "SYNC_V2_DATABASE_URL is malformed; percent-encode special characters in the password"
-            ) from None
+                "SYNC_V2_DATABASE_URL is malformed: remove any quotes, use a full URL and percent-encode special "
+                "characters in the password. Sync data saved with it may be in a SQLite file named after it, below "
+                "the user's database directory (see TASK-18264 in CHANGELOG.md)"
+            )
+        url = urlparse(database_url)
         scheme = url.scheme.lower().split("+", 1)[0]
         if scheme in {"postgres", "postgresql"}:
             return SyncStorageTarget(BackendType.POSTGRESQL, database_url, True)

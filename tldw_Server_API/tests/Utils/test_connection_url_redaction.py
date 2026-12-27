@@ -907,7 +907,7 @@ async def test_authnz_pool_error_says_how_to_fix_a_misread_url(log):
     assert_hidden("".join(log), "percent-encode special characters")
 
 
-@pytest.mark.parametrize("url", UNPARSEABLE_URLS)
+@pytest.mark.parametrize("url", [*UNPARSEABLE_URLS, *(url for url in MANGLED_URLS if not url.startswith("app:"))])
 def test_sync_storage_error_hides_password(url, tmp_path):
     with pytest.raises(SyncStoreConfigurationError) as error:
         parse_sync_storage_target(url, "", tmp_path / "sync.db")
