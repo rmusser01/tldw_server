@@ -159,6 +159,8 @@ async def admin_kanban_fts_maintenance(
     try:
         await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
         await asyncio.to_thread(_run_kanban_fts_maintenance, user_id, action)
+    except HTTPException:
+        raise
     except InputError as exc:
         raise map_db_error_to_http(exc, default_detail="Kanban FTS maintenance failed") from exc
     except KanbanDBError as exc:
@@ -621,6 +623,8 @@ async def get_user_roles_admin(
             for r in rows
         ]
         return UserRoleListResponse(user_id=user_id, roles=roles)
+    except HTTPException:
+        raise
     except _RBAC_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to get user roles")
         raise HTTPException(status_code=500, detail="Failed to get user roles") from e
@@ -662,6 +666,8 @@ async def remove_role_from_user(
             db, is_postgres=await _get_is_postgres_backend_fn()(), user_id=user_id, role_id=role_id
         )
         return {"message": "Role removed from user"}
+    except HTTPException:
+        raise
     except _RBAC_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to remove role from user")
         raise HTTPException(status_code=500, detail="Failed to remove role from user") from e
@@ -686,6 +692,8 @@ async def list_user_overrides(
             for r in rows
         ]
         return UserOverridesResponse(user_id=user_id, overrides=entries)
+    except HTTPException:
+        raise
     except _RBAC_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to list user overrides")
         raise HTTPException(status_code=500, detail="Failed to list user overrides") from e
@@ -776,6 +784,8 @@ async def delete_user_override(
             db, is_postgres=await _get_is_postgres_backend_fn()(), user_id=user_id, permission_id=permission_id
         )
         return {"message": "Override deleted"}
+    except HTTPException:
+        raise
     except _RBAC_NONCRITICAL_EXCEPTIONS as e:
         logger.exception("Failed to delete user override")
         raise HTTPException(status_code=500, detail="Failed to delete user override") from e
@@ -797,6 +807,8 @@ async def get_effective_permissions_admin(
         loop = asyncio.get_event_loop()
         perms = await loop.run_in_executor(None, get_effective_permissions, user_id)
         return EffectivePermissionsResponse(user_id=user_id, permissions=sorted(perms))
+    except HTTPException:
+        raise
     except _RBAC_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to compute effective permissions")
         raise HTTPException(status_code=500, detail="Failed to compute effective permissions") from e

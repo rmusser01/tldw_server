@@ -2649,7 +2649,7 @@ class UnifiedAuditService:
         from collections import defaultdict
 
         # Aggregate by date and category
-        stats: defaultdict[tuple[str | None, date, str], dict[str, Any]] = defaultdict(lambda: {
+        stats: defaultdict[tuple[str | None, str, str], dict[str, Any]] = defaultdict(lambda: {
             "total": 0, "high_risk": 0, "failed": 0,
             "cost": 0.0, "tokens": 0, "durations": []
         })
@@ -2658,7 +2658,7 @@ class UnifiedAuditService:
             ts = event.timestamp
             with suppress(*_AUDIT_NONCRITICAL_EXCEPTIONS):
                 ts = _normalize_timestamp(ts)
-            day = ts.date() if isinstance(ts, datetime) else event.timestamp.date()
+            day = (ts.date() if isinstance(ts, datetime) else event.timestamp.date()).isoformat()
             tenant_id = self._resolve_event_tenant_id(event) if self._shared_mode else None
             key = (tenant_id, day, event.category.value)
 
@@ -2772,7 +2772,7 @@ class UnifiedAuditService:
                 try:
                     async with db.execute(
                         "SELECT COUNT(*) FROM audit_daily_stats WHERE date < ?",
-                        (cutoff.date(),),
+                        (cutoff.date().isoformat(),),
                     ) as cur:
                         row = await cur.fetchone()
                         old_stats_count = int(row[0]) if row else 0
@@ -2788,7 +2788,7 @@ class UnifiedAuditService:
                 )
                 await db.execute(
                     "DELETE FROM audit_daily_stats WHERE date < ?",
-                    (cutoff.date(),)
+                    (cutoff.date().isoformat(),)
                 )
                 await db.commit()
 

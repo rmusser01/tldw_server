@@ -238,11 +238,11 @@ def test_list_registered_schedules_reads_existing_store_across_tenants(monkeypat
     """Existing shared stores must expose schedules for every owner and tenant."""
     svc = workflows_scheduler_mod._WFRecurringScheduler()
     acp_schedule = WorkflowSchedule(
-        id="legacy-acp-1",
+        id="acp-1",
         tenant_id="default",
         user_id="7",
         workflow_id=None,
-        name="legacy acp schedule",
+        name="acp schedule",
         cron="0 9 * * *",
         timezone="UTC",
         inputs_json="{}",
@@ -254,7 +254,7 @@ def test_list_registered_schedules_reads_existing_store_across_tenants(monkeypat
         misfire_grace_sec=0,
         coalesce=True,
         jitter_sec=0,
-        acp_config_json='{"prompt": "legacy"}',
+        acp_config_json='{"prompt": "hello"}',
         last_run_at=None,
         next_run_at=None,
         last_status=None,
@@ -542,7 +542,10 @@ def test_add_acp_job_applies_explicit_concurrency_metadata(monkeypatch):
     assert captured_jobs[1]["max_instances"] == 1
     assert captured_jobs[1]["coalesce"] is True
     assert captured_jobs[1]["misfire_grace_time"] == 0
-    assert history_updates == [{"next_run_at": next_run.isoformat()}] * 2
+    assert history_updates == [
+        {"next_run_at": next_run.isoformat(), "expected": queue_schedule},
+        {"next_run_at": next_run.isoformat(), "expected": skip_schedule},
+    ]
 
 def test_create_with_message_list_prompt(scheduler):
     """ACP prompts can be a list of message dicts, not just a string."""
@@ -662,7 +665,7 @@ async def test_run_acp_schedule_records_skipped_disabled(monkeypatch):
 
     await svc._run_acp_schedule("acp-disabled", 1)
 
-    assert history_updates == [{"last_status": "skipped_disabled"}]
+    assert history_updates == [{"last_status": "skipped_disabled", "expected": disabled_schedule}]
 
 
 @pytest.mark.asyncio
@@ -714,7 +717,7 @@ async def test_run_acp_schedule_records_error_on_submit_failure(monkeypatch):
     await svc._run_acp_schedule("acp-submit-fails", 1)
 
     assert history_updates[0]["last_status"] == "pending"
-    assert history_updates[-1] == {"last_status": "error"}
+    assert history_updates[-1] == {"last_status": "error", "expected": enabled_schedule}
 
 
 @pytest.mark.asyncio
