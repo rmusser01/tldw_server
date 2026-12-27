@@ -44,6 +44,7 @@ _OWNER_TABLES = (
     "companion_knowledge_cards",
     "companion_goals",
 )
+OWNER_TABLES = _OWNER_TABLES
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS personalization_legacy_imports (
@@ -575,13 +576,13 @@ class PersonalizationDB:
         """Release checkpointed WAL history without waiting on active readers."""
 
         try:
-            mode = connection.execute("PRAGMA journal_mode").fetchone()
+            mode = connection.execute("PRAGMA main.journal_mode").fetchone()
             if mode is None or str(mode[0]).lower() != "wal":
                 return True
             prior_timeout = connection.execute("PRAGMA busy_timeout").fetchone()
             connection.execute("PRAGMA busy_timeout = 0")
             try:
-                checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                checkpoint = connection.execute("PRAGMA main.wal_checkpoint(TRUNCATE)").fetchone()
             finally:
                 timeout = 5000 if prior_timeout is None else int(prior_timeout[0])
                 connection.execute(f"PRAGMA busy_timeout = {timeout}")
@@ -685,6 +686,8 @@ class PersonalizationDB:
                 return
         source = DatabasePaths.resolve_user_base_directory(storage_id) / DatabasePaths.PERSONALIZATION_DB_NAME
         source = require_trusted_database_parent_exists(source, label="legacy personalization database")
+        if source.resolve() == Path(self.db_path).resolve():
+            return
         with self.transaction(immediate=True) as conn:
             claimed = conn.execute(
                 "INSERT INTO personalization_legacy_imports (user_id, storage_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
@@ -694,7 +697,10 @@ class PersonalizationDB:
                 return
             # Keep this receipt across purges and re-enablement. Otherwise a later
             # open would resurrect deleted rows from the read-only source.
-            profile = conn.execute("SELECT purged_at FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+            profile = conn.execute(
+                "SELECT purged_at, updated_at FROM profiles WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
             # A concurrent purge can commit after the read-only check above.
             if (profile and profile["purged_at"]) or conn.execute(
                 "SELECT 1 FROM personalization_legacy_imports WHERE user_id = ? AND storage_id = '*'",
@@ -702,21 +708,49 @@ class PersonalizationDB:
             ).fetchone():
                 return
             conn.execute("ATTACH DATABASE ? AS historical", (source.as_uri() + "?mode=ro",))
-            if not conn.execute("SELECT 1 FROM historical.profiles WHERE user_id = ?", (user_id,)).fetchone():
+            hist_profile_cols = {row["name"] for row in conn.execute("PRAGMA historical.table_info(profiles)")}
+            if not hist_profile_cols or "user_id" not in hist_profile_cols:
                 return
+            hist_profile = conn.execute(
+                "SELECT * FROM historical.profiles WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            if hist_profile is None:
+                return
+            hist_purged_at = hist_profile["purged_at"] if "purged_at" in hist_profile_cols else None
+            hist_updated_at = hist_profile["updated_at"] if "updated_at" in hist_profile_cols else None
+            if hist_purged_at and profile is not None:
+                main_updated_at = profile["updated_at"]
+                if not main_updated_at or str(hist_purged_at) >= str(main_updated_at):
+                    for owner_table in _OWNER_TABLES:
+                        delete_sql = f"DELETE FROM main.{owner_table} WHERE user_id = ?"  # nosec B608 -- fixed _OWNER_TABLES tuple
+                        conn.execute(delete_sql, (user_id,))
+                    effective_updated = hist_updated_at or hist_purged_at
+                    conn.execute(
+                        "UPDATE main.profiles SET enabled = 0, purged_at = ?, updated_at = ? WHERE user_id = ?",
+                        (hist_purged_at, effective_updated, user_id),
+                    )
+                    conn.execute(
+                        "INSERT INTO personalization_legacy_imports (user_id, storage_id) VALUES (?, '*') "
+                        "ON CONFLICT DO NOTHING",
+                        (user_id,),
+                    )
+                    return
             # Carry the owner's receipts forward too. A legacy store may
             # already have absorbed another file before this store existed.
             for table in ("profiles", "personalization_legacy_imports", *_OWNER_TABLES):
                 # Old files may lack entire tables or newer columns, and column
                 # order differs between fresh schemas and ALTER TABLE upgrades.
                 old = {row["name"] for row in conn.execute(f"PRAGMA historical.table_info({table})")}
-                if not old:
+                if not old or "user_id" not in old:
                     continue
                 columns = ", ".join(
                     name
                     for row in conn.execute(f"PRAGMA main.table_info({table})")
                     if (name := row["name"]) in old and name.isidentifier()
                 )
+                if not columns:
+                    continue
                 # Identifiers come from the fixed table list and local schema.
                 statement = (
                     "INSERT INTO main.{table} ({columns}) SELECT {columns} FROM historical.{table} "
@@ -726,12 +760,19 @@ class PersonalizationDB:
 
             # A read-only source may predate import receipts. Preserve the purge
             # of the winning profile before a later opt-in clears purged_at.
-            conn.execute(
-                "INSERT INTO personalization_legacy_imports (user_id, storage_id) "
-                "SELECT user_id, '*' FROM profiles WHERE user_id = ? AND purged_at IS NOT NULL "
-                "ON CONFLICT DO NOTHING",
-                (user_id,),
-            )
+            if hist_purged_at:
+                conn.execute(
+                    "INSERT INTO personalization_legacy_imports (user_id, storage_id) VALUES (?, '*') "
+                    "ON CONFLICT DO NOTHING",
+                    (user_id,),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO personalization_legacy_imports (user_id, storage_id) "
+                    "SELECT user_id, '*' FROM profiles WHERE user_id = ? AND purged_at IS NOT NULL "
+                    "ON CONFLICT DO NOTHING",
+                    (user_id,),
+                )
 
     # Profiles
     def list_profile_user_ids(self) -> list[str]:

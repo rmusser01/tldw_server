@@ -5,10 +5,12 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import get_companion_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
+    get_companion_collections_db_for_user,
+    get_personalization_db_for_user,
+)
 from tldw_Server_API.app.api.v1.endpoints import companion as companion_ep
-from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import get_personalization_db_for_user
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB

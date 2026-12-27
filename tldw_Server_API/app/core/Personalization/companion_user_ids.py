@@ -8,7 +8,7 @@ import sqlite3
 from pathlib import Path
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
+from tldw_Server_API.app.core.DB_Management.Personalization_DB import OWNER_TABLES, PersonalizationDB
 
 _COMPANION_STORAGE_ID_NAMESPACE = b"tldw-companion-storage-user-id"
 
@@ -85,22 +85,82 @@ def _personalization_db_exists(storage_user_id: str) -> bool:
     return _personalization_db_path(storage_user_id).is_file()
 
 
-def _personalization_db_has_profile(storage_user_id: str, logical_user_id: str) -> bool:
+def _inspect_legacy_profile(storage_user_id: str, logical_user_id: str) -> tuple[bool, bool] | None:
+    """Return ``(is_purged, is_worker_stub)`` for a legacy owner profile, or ``None`` if absent."""
     db_path = _personalization_db_path(storage_user_id)
     if not db_path.is_file():
-        return False
+        return None
     try:
         conn = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
         try:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(profiles)")}
+            if not cols or "user_id" not in cols:
+                return None
             row = conn.execute(
-                "SELECT 1 FROM profiles WHERE user_id = ? LIMIT 1",
+                "SELECT * FROM profiles WHERE user_id = ? LIMIT 1",
                 (logical_user_id,),
             ).fetchone()
-            return row is not None
+            if row is None:
+                return None
+            enabled = bool(row["enabled"]) if "enabled" in cols else False
+            purged_at = row["purged_at"] if "purged_at" in cols else None
+            tables = {
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+            }
+            has_purge_receipt = False
+            has_any_receipt = False
+            if "personalization_legacy_imports" in tables:
+                has_purge_receipt = (
+                    conn.execute(
+                        "SELECT 1 FROM personalization_legacy_imports WHERE user_id = ? AND storage_id = '*' LIMIT 1",
+                        (logical_user_id,),
+                    ).fetchone()
+                    is not None
+                )
+                has_any_receipt = has_purge_receipt or (
+                    conn.execute(
+                        "SELECT 1 FROM personalization_legacy_imports WHERE user_id = ? LIMIT 1",
+                        (logical_user_id,),
+                    ).fetchone()
+                    is not None
+                )
+            is_purged = bool(purged_at) or has_purge_receipt
+            has_owner_rows = has_any_receipt
+            if not is_purged and not enabled and not has_owner_rows:
+                for table in OWNER_TABLES:
+                    if table not in tables:
+                        continue
+                    query = f"SELECT 1 FROM {table} WHERE user_id = ? LIMIT 1"  # nosec B608 -- fixed OWNER_TABLES tuple
+                    if conn.execute(query, (logical_user_id,)).fetchone() is not None:
+                        has_owner_rows = True
+                        break
+            is_worker_stub = (not enabled) and (not is_purged) and (not has_owner_rows)
+            return (is_purged, is_worker_stub)
         finally:
             conn.close()
     except sqlite3.Error:
-        return False
+        return None
+
+
+def _ordered_present_legacy_candidates(logical_user_id: str, candidates: list[str]) -> list[str]:
+    """Order present legacy stores so purges run first and active stores beat empty worker stubs."""
+    ranked: list[tuple[int, int, str]] = []
+    for index, candidate in enumerate(candidates):
+        info = _inspect_legacy_profile(candidate, logical_user_id)
+        if info is None:
+            continue
+        is_purged, is_worker_stub = info
+        if is_purged:
+            tier = 0
+        elif not is_worker_stub:
+            tier = 1
+        else:
+            tier = 2
+        ranked.append((tier, index, candidate))
+    ranked.sort()
+    return [candidate for _, _, candidate in ranked]
 
 
 def resolve_existing_companion_storage_user_id(user_id: str | int) -> str:
@@ -115,9 +175,9 @@ def resolve_existing_companion_storage_user_id(user_id: str | int) -> str:
     preferred = candidates[0]
     if _personalization_db_exists(preferred):
         return preferred
-    for candidate in candidates[1:]:
-        if _personalization_db_has_profile(candidate, raw):
-            return candidate
+    ordered_legacy = _ordered_present_legacy_candidates(raw, candidates[1:])
+    if ordered_legacy:
+        return ordered_legacy[0]
     return preferred
 
 
@@ -126,9 +186,11 @@ def open_companion_database(user_id: str | int) -> PersonalizationDB:
     owner = _normalized_raw_user_id(user_id)
     storage_id = resolve_existing_companion_storage_user_id(owner)
     database = PersonalizationDB.for_user(storage_id)
-    for candidate in resolve_legacy_companion_storage_user_ids(owner):
-        if candidate != storage_id and _personalization_db_has_profile(candidate, owner):
-            database.recover_legacy_owner(owner, candidate)
+    legacy_candidates = [
+        candidate for candidate in resolve_legacy_companion_storage_user_ids(owner) if candidate != storage_id
+    ]
+    for candidate in _ordered_present_legacy_candidates(owner, legacy_candidates):
+        database.recover_legacy_owner(owner, candidate)
     return database
 
 

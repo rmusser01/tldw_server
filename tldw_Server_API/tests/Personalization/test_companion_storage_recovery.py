@@ -258,3 +258,73 @@ def test_imported_pre_upgrade_purge_survives_opt_in_and_late_recovery(
     reopened = get_personalization_db_for_user(USER)
     assert reopened.get_memory(fresh, OWNER) is not None  # nosec B101  # pytest assertion
     assert reopened.memory_counts(OWNER) == 1  # nosec B101  # pytest assertion
+
+
+@pytest.mark.parametrize(("purged_id", "stale_id"), [(HMAC32, SHA32), (SHA32, HMAC32)])
+@pytest.mark.parametrize("preferred_exists", [False, True])
+def test_online_split_legacy_purge_never_resurrects_pre_purge_data(
+    purged_id: str, stale_id: str, preferred_exists: bool
+) -> None:
+    """Simultaneous online legacy stores must honor a purge in either legacy location."""
+    stale = PersonalizationDB.for_user(stale_id)
+    stale.update_profile(OWNER, enabled=1)
+    stale.add_semantic_memory(SemanticMemory(user_id=OWNER, content="before purge"))
+
+    purged = PersonalizationDB.for_user(purged_id)
+    purged.update_profile(OWNER, enabled=1)
+    purged.purge_user(OWNER)
+    with purged.transaction() as conn:
+        conn.execute("DROP TABLE personalization_legacy_imports")
+        conn.execute("DROP TABLE personalization_schema_migrations")
+
+    if preferred_exists:
+        PersonalizationDB.for_user(resolve_companion_storage_user_id(OWNER))
+
+    recovered = get_personalization_db_for_user(USER)
+    profile = recovered.get_or_create_profile(OWNER)
+    assert profile["purged_at"]  # nosec B101 -- pytest assertion
+    assert profile["enabled"] == 0  # nosec B101 -- pytest assertion
+    assert recovered.memory_counts(OWNER) == 0  # nosec B101 -- pytest assertion
+
+    recovered.update_profile(OWNER, enabled=1)
+    reopened = get_personalization_db_for_user(USER)
+    assert reopened.memory_counts(OWNER) == 0  # nosec B101 -- pytest assertion
+
+
+def test_post_purge_reoptin_on_sha32_never_resurrects_online_hmac32_into_preferred() -> None:
+    """A SHA32 purge receipt survives re-opt-in and blocks stale HMAC32 rows when preferred opens."""
+    stale = PersonalizationDB.for_user(HMAC32)
+    stale.update_profile(OWNER, enabled=1)
+    stale.add_semantic_memory(SemanticMemory(user_id=OWNER, content="before purge"))
+
+    sha = PersonalizationDB.for_user(SHA32)
+    sha.update_profile(OWNER, enabled=1)
+    sha.purge_user(OWNER)
+    sha.update_profile(OWNER, enabled=1)
+    fresh_id = sha.add_semantic_memory(SemanticMemory(user_id=OWNER, content="after opt-in"))
+
+    PersonalizationDB.for_user(resolve_companion_storage_user_id(OWNER))
+    recovered = get_personalization_db_for_user(USER)
+    assert recovered.get_or_create_profile(OWNER)["enabled"] == 1  # nosec B101 -- pytest assertion
+    assert recovered.get_memory(fresh_id, OWNER) is not None  # nosec B101 -- pytest assertion
+    assert recovered.memory_counts(OWNER) == 1  # nosec B101 -- pytest assertion
+
+
+@pytest.mark.parametrize("preferred_exists", [False, True])
+def test_worker_stub_in_hmac32_does_not_overwrite_api_opt_in_in_sha32(preferred_exists: bool) -> None:
+    """An empty default enabled=0 stub created by background workers must not clobber API opt-in."""
+    hmac_db = PersonalizationDB.for_user(HMAC32)
+    hmac_db.get_or_create_profile(OWNER)
+
+    sha_db = PersonalizationDB.for_user(SHA32)
+    sha_db.update_profile(OWNER, enabled=1, response_style="concise")
+    sha_db.add_semantic_memory(SemanticMemory(user_id=OWNER, content="api preference memory"))
+
+    if preferred_exists:
+        PersonalizationDB.for_user(resolve_companion_storage_user_id(OWNER))
+
+    recovered = get_personalization_db_for_user(USER)
+    profile = recovered.get_or_create_profile(OWNER)
+    assert profile["enabled"] == 1  # nosec B101 -- pytest assertion
+    assert profile["response_style"] == "concise"  # nosec B101 -- pytest assertion
+    assert recovered.memory_counts(OWNER) == 1  # nosec B101 -- pytest assertion
