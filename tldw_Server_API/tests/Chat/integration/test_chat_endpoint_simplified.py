@@ -45,8 +45,10 @@ from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
 from tldw_Server_API.app.core.Chat import (
     chat_service,
     chat_target_resolution,
-    completion_stream_response as stream_response,
     streaming_utils,
+)
+from tldw_Server_API.app.core.Chat import (
+    completion_stream_response as stream_response,
 )
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAPIError,
@@ -1278,6 +1280,114 @@ def test_chat_completion_explicit_model_precedes_provider_configuration(
 
     assert response.status_code == status.HTTP_200_OK, response.text
     assert captured["model"] == "explicit-model"
+
+
+@pytest.mark.parametrize(
+    ("model", "mode", "content"),
+    [
+        ("gpt-4o-mini", "json_schema", '{"answer":"ok"}'),
+        ("gpt-4o-mini", "json_schema", '{"answer":123}'),
+        ("gpt-3.5-turbo", "json_object", '{"answer":"ok"}'),
+        ("gpt-3.5-turbo", "json_object", '{"answer":123}'),
+        ("gpt-4o-unknown", "json_object", '{"answer":"ok"}'),
+    ],
+)
+def test_configured_model_negotiates_schema_at_adapter_transport(
+    authenticated_client: TestClient,
+    setup_dependencies: None,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    mode: str,
+    content: str,
+) -> None:
+    """An omitted request model uses the resolved default for dispatch and validation."""
+    requested = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "answer",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {"answer": {"type": "string"}},
+                "required": ["answer"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    sent: list[dict[str, Any]] = []
+
+    def responder(*, payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        sent.append(payload)
+        return {
+            "id": "chatcmpl-structured",
+            "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+        }
+
+    _install_real_openai_adapter_transport(monkeypatch, responder)
+    # Forward to the real gateway instead of the endpoint's canned TEST_MODE response.
+    with (
+        patch.object(_gateway, "perform_chat_api_call", wraps=_gateway.perform_chat_api_call),
+        patch.object(chat_endpoint, "ProviderCredentialRuntime", _credential_runtime_double()),
+        patch.object(chat_endpoint, "_get_default_model_for_provider_name", return_value=model),
+    ):
+        response = authenticated_client.post(
+            "/api/v1/chat/completions",
+            json={
+                "api_provider": "openai",
+                "messages": [{"role": "user", "content": "Return JSON"}],
+                "response_format": requested,
+                "save_to_db": False,
+            },
+        )
+
+    expected_format = requested if mode == "json_schema" else {"type": "json_object"}
+    assert [(body["model"], body["response_format"]) for body in sent] == [(model, expected_format)], response.text
+    if content == '{"answer":123}':
+        assert response.status_code == 400
+        assert response.json()["detail"]["code"] == "structured_output_schema_error"
+    else:
+        assert response.status_code == 200, response.text
+        metadata = response.json()["tldw_structured"]
+        assert metadata["mode_used"] == mode
+        assert metadata["fallback_used"] is (mode == "json_object")
+        assert metadata["validated_payload"] == {"answer": "ok"}
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-4-5", "claude-sonnet-4-6", None])
+@pytest.mark.parametrize(
+    "response_format",
+    [
+        {"type": "json_schema", "json_schema": {"name": "answer", "schema": {"type": "object"}}},
+        {"type": "json_object"},
+    ],
+)
+def test_unsupported_structured_mode_is_rejected_before_dispatch(
+    authenticated_client: TestClient,
+    setup_dependencies: None,
+    model: str | None,
+    response_format: dict[str, Any],
+) -> None:
+    """A provider/model without JSON mode yields the documented client error."""
+    payload: dict[str, Any] = {
+        "api_provider": "anthropic",
+        "messages": [{"role": "user", "content": "Return JSON"}],
+        "response_format": response_format,
+        "save_to_db": False,
+    }
+    if model is not None:
+        payload["model"] = model
+    with (
+        patch.object(_gateway, "perform_chat_api_call") as upstream,
+        patch.object(chat_endpoint, "ProviderCredentialRuntime", _credential_runtime_double()),
+    ):
+        response = authenticated_client.post(
+            "/api/v1/chat/completions",
+            json=payload,
+        )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["code"] == "structured_output_capability_error"
+    upstream.assert_not_called()
 
 
 def test_chat_completion_downgrades_structured_response_format_before_provider_call(

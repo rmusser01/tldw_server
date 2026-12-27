@@ -6,19 +6,27 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from loguru import logger
 from pydantic import BaseModel, Field
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_request_user, RequirePermission, TokenScopeGuard, User
 
+import tldw_Server_API.app.core.Scheduler as _Scheduler
+import tldw_Server_API.app.services.workflows_scheduler as _workflows_scheduler
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequirePermission,
+    TokenScopeGuard,
+    User,
+    get_auth_principal,
+    get_request_user,
+)
 from tldw_Server_API.app.core.AuthNZ.permissions import WORKFLOWS_ADMIN
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Scheduler import SchedulerError
 from tldw_Server_API.app.services.workflows_scheduler import (
     build_schedule_payload,
     ensure_schedule_queue_worker,
-    get_workflows_scheduler,
     resolve_schedule_submission_target,
 )
-import tldw_Server_API.app.core.Scheduler as _Scheduler
-import tldw_Server_API.app.services.workflows_scheduler as _workflows_scheduler
+from tldw_Server_API.app.services.workflows_scheduler import (
+    get_workflows_scheduler as get_workflows_scheduler,
+)
 
 router = APIRouter(prefix="/api/v1/scheduler/workflows", tags=["scheduler", "workflows"])
 

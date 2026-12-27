@@ -10,11 +10,11 @@ import hashlib
 import json
 import mimetypes
 import re
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator
 from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path as FileSystemPath
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeVar
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
@@ -73,6 +73,7 @@ from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import (
     StageAudioRequest,
     WavInfo,
 )
+from tldw_Server_API.app.core.Audio_Studio import artifact_storage
 from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
 from tldw_Server_API.app.core.Audio_Studio.artifact_storage import (
     AudioStudioArtifactPathError,
@@ -86,6 +87,7 @@ from tldw_Server_API.app.core.Audio_Studio.jobs import (
     JOB_TYPE_GENERATE,
     JOB_TYPE_READY_EXPORT,
     JOB_TYPE_RENDER,
+    AudioStudioJobAccepted,
     enqueue_audio_studio_export_job,
     enqueue_audio_studio_generation_job,
     enqueue_audio_studio_render_job,
@@ -151,7 +153,7 @@ from tldw_Server_API.app.core.Utils.jobs_operation_contracts import (
     IdempotentOperationPayloadRejectedError,
     IdempotentOperationUnavailableError,
 )
-from tldw_Server_API.app.services.storage_quota_service import get_storage_service
+from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService, get_storage_service
 
 router = APIRouter(prefix="/audio-studio", tags=["audio-studio"])
 _AUDIO_STUDIO_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
@@ -447,16 +449,28 @@ async def _scope_audio_studio_jobs(current_user: User = Depends(get_request_user
 
 
 _OWNED_JOB_DEPENDENCIES = [Depends(_scope_audio_studio_jobs)]
+_JobProvider = Callable[[], JobManager]
+_QuotaProvider = Callable[[], Awaitable[StorageQuotaService]]
+_JobResult = TypeVar("_JobResult")
+
+
+async def _run_ready_job(
+    jobs: _JobProvider, operation: Callable[[JobManager], _JobResult]
+) -> _JobResult:
+    """Resolve Jobs in the worker thread that executes the ready-export operation."""
+    result: _JobResult = await run_in_threadpool(lambda: operation(jobs()))
+    return result
 
 
 def _load_audio_studio_job_or_404(
+    jobs: _JobProvider,
     *,
     job_id: str,
     project: AudioStudioProjectRow,
     current_user: User,
     job_type: str | None = None,
 ) -> dict[str, Any]:
-    job = get_job_manager().get_job_by_uuid(job_id)
+    job = jobs().get_job_by_uuid(job_id)
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audio_studio_job_not_found")
     payload = _job_payload(job)
@@ -619,14 +633,6 @@ def _is_sha256_hex(value: str | None) -> bool:
     return bool(value and len(value) == 64 and all(char in _HASH_HEX_CHARS for char in value))
 
 
-def _sha256_file(path: FileSystemPath) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file_obj:
-        for chunk in iter(lambda: file_obj.read(64 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _file_hash_cache_identity(path: FileSystemPath) -> _MediaTicketHashCacheIdentity:
     stat_result = path.stat()
     return (
@@ -665,7 +671,7 @@ def _validate_artifact_content_hash(
     if cache_key is not None and _MEDIA_TICKET_HASH_VERIFICATION_CACHE.get(cache_key) == identity:
         return
 
-    if _sha256_file(media_path) != expected_hash:
+    if artifact_storage._hash_file(media_path) != expected_hash:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="audio_studio_artifact_hash_mismatch",
@@ -1201,9 +1207,17 @@ async def reserve_audio_studio_section_stage(
 ) -> SectionAudioStage:
     """Reserve the owner's bytes before the browser uploads them."""
     _require_section_editor()
+    return await _reserve_stage(get_storage_service, collections_db, project_id, section_id, stage_request)
+
+
+async def _reserve_stage(
+    quota: _QuotaProvider, collections_db: CollectionsDatabase, project_id: str, section_id: str,
+    stage_request: StageAudioRequest,
+) -> SectionAudioStage:
+    """Resolve the quota owner after checking the target section."""
     try:
         scope = _load_section_scope(collections_db, project_id, section_id)
-        stage = await reserve_section_stage(scope, stage_request, await get_storage_service())
+        stage = await reserve_section_stage(scope, stage_request, await quota())
         return _section_stage_response(stage)
     except _SECTION_AUDIO_ERRORS as exc:
         raise _section_audio_http_error(exc) from exc
@@ -1292,9 +1306,17 @@ async def upload_audio_studio_section_stage(
     _require_section_editor()
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() not in SECTION_AUDIO_WAV_MIMES:
         raise HTTPException(status_code=415, detail="section_audio_wav_required")
+    return await _upload_stage(get_storage_service, collections_db, project_id, section_id, stage_id, request)
+
+
+async def _upload_stage(
+    quota: _QuotaProvider, collections_db: CollectionsDatabase, project_id: str, section_id: str,
+    stage_id: str, request: Request,
+) -> SectionAudioStage:
+    """Write the upload with the quota service for this request."""
     try:
         scope = _load_section_scope(collections_db, project_id, section_id)
-        stage = await write_section_stage(scope, stage_id, request.stream(), await get_storage_service())
+        stage = await write_section_stage(scope, stage_id, request.stream(), await quota())
         return _section_stage_response(stage)
     except _SECTION_AUDIO_ERRORS as exc:
         raise _section_audio_http_error(exc) from exc
@@ -1491,6 +1513,14 @@ async def create_audio_studio_generation(
     """Create an idempotent Audio Studio generation job."""
 
     project = _load_project_or_404(collections_db, project_id)
+    return _generate_audio(get_job_manager, collections_db, current_user, project, request)
+
+
+def _generate_audio(
+    jobs: _JobProvider, collections_db: CollectionsDatabase, current_user: User, project: AudioStudioProjectRow,
+    request: AudioStudioGenerationCreate,
+) -> AudioStudioGenerationJobResponse:
+    """Check the request and source text before admitting the generation job."""
     provider = request.provider
     if not isinstance(provider, str):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="provider must be a string")
@@ -1503,7 +1533,7 @@ async def create_audio_studio_generation(
     prompt = request.options.get("prompt") if isinstance(request.options.get("prompt"), str) else None
     try:
         accepted = enqueue_audio_studio_generation_job(
-            jm=get_job_manager(),
+            jm=jobs(),
             collections_db=collections_db,
             user_id=str(current_user.id),
             project_id=project.project_id,
@@ -1550,7 +1580,7 @@ async def get_audio_studio_generation(
         row = collections_db.get_audio_studio_generation_job(project_row_id=project.id, job_id=job_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audio_studio_generation_job_not_found") from exc
-    actual = _load_audio_studio_job_or_404(job_id=job_id, project=project, current_user=current_user, job_type=JOB_TYPE_GENERATE)
+    actual = _load_audio_studio_job_or_404(get_job_manager, job_id=job_id, project=project, current_user=current_user, job_type=JOB_TYPE_GENERATE)
     state = _audio_studio_job_state(actual, project.project_id)
     return _generation_job_response(row, project_id=project.project_id).model_copy(update={"status": state.status, "result": state.result})
 
@@ -1633,7 +1663,15 @@ async def list_audio_studio_jobs(
     project = _load_project_or_404(collections_db, project_id)
     if before_id is not None and created_before is None:
         raise HTTPException(status_code=422, detail="created_before_required_with_before_id")
-    rows = get_job_manager().list_jobs(domain=AUDIO_STUDIO_DOMAIN, owner_user_id=str(current_user.id),
+    return _list_project_jobs(get_job_manager, project, current_user, limit, before_id, created_before)
+
+
+def _list_project_jobs(
+    manager: _JobProvider, project: AudioStudioProjectRow, current_user: User,
+    limit: int, before_id: int | None, created_before: datetime | None,
+) -> AudioStudioJobListResponse:
+    """Filter the owner-scoped page to jobs belonging to the requested project."""
+    rows = manager().list_jobs(domain=AUDIO_STUDIO_DOMAIN, owner_user_id=str(current_user.id),
         batch_group=f"audio-studio:{project.project_id}", limit=limit, before_id=before_id, created_before=created_before)
     jobs = [_audio_studio_job_state(job, project.project_id) for job in rows
             if _job_payload(job).get("project_id") == project.project_id
@@ -1656,15 +1694,22 @@ async def cancel_audio_studio_job(
 ) -> AudioStudioJobStateResponse:
     """Cancel owned queued work only while its queued status is locked."""
     project = _load_project_or_404(collections_db, project_id)
-    job = _load_audio_studio_job_or_404(job_id=job_id, project=project, current_user=current_user)
+    return _cancel_project_job(get_job_manager, project, current_user, job_id)
+
+
+def _cancel_project_job(
+    jobs: _JobProvider, project: AudioStudioProjectRow, current_user: User, job_id: str,
+) -> AudioStudioJobStateResponse:
+    """Verify the owner before cancellation and when reading back the resulting state."""
+    job = _load_audio_studio_job_or_404(jobs, job_id=job_id, project=project, current_user=current_user)
     if job.get("status") not in {"queued", "pending", "scheduled", "cancelled"}:
         raise HTTPException(status_code=409, detail="audio_studio_job_already_started_or_terminal")
     if job.get("status") != "cancelled":
-        cancelled = get_job_manager().cancel_job(int(job["id"]), reason="requested_by_owner", expected_uuid=job_id,
+        cancelled = jobs().cancel_job(int(job["id"]), reason="requested_by_owner", expected_uuid=job_id,
             expected_domain=AUDIO_STUDIO_DOMAIN, expected_job_type=str(job["job_type"]), queued_only=True)
         if not cancelled:
             raise HTTPException(status_code=409, detail="audio_studio_job_already_started_or_terminal")
-    current = _load_audio_studio_job_or_404(job_id=job_id, project=project, current_user=current_user)
+    current = _load_audio_studio_job_or_404(jobs, job_id=job_id, project=project, current_user=current_user)
     return _audio_studio_job_state(current, project.project_id)
 
 
@@ -1702,7 +1747,9 @@ async def create_audio_studio_ready_export(
     """Queue only the ordered inputs in the confirmed review."""
     project = _load_project_or_404(collections_db, project_id, include_archived=True)
     try:
-        job = await run_in_threadpool(lambda: enqueue_ready_export(get_job_manager(), collections_db, project, request))
+        job = await _run_ready_job(
+            get_job_manager, lambda manager: enqueue_ready_export(manager, collections_db, project, request)
+        )
     except IdempotentOperationConflict as exc:
         if exc.reason is IdempotentOperationConflictReason.KEY_REUSED:
             raise HTTPException(status_code=409, detail="ready_export_idempotency_conflict") from exc
@@ -1736,12 +1783,32 @@ async def get_audio_studio_ready_export_job(
     """Read this project's exact Ready Job even after either archive move."""
     project = _load_project_or_404(collections_db, project_id, include_archived=True)
     try:
-        job = await run_in_threadpool(lambda: get_ready_export_job(get_job_manager(), project, job_id))
+        job = await _run_ready_job(get_job_manager, lambda manager: get_ready_export_job(manager, project, job_id))
     except ValueError:
         job = None
     if job is None:
         raise HTTPException(status_code=404, detail="audio_studio_job_not_found")
     return _ready_export_job_state(collections_db, project, job)
+
+
+def _enqueue_manifest_job(
+    jobs: _JobProvider, collections_db: CollectionsDatabase, current_user: User,
+    project: AudioStudioProjectRow, request: AudioStudioRenderCreate | AudioStudioExportCreate,
+    options: dict[str, Any],
+) -> AudioStudioJobAccepted:
+    """Submit the validated manifest and its target revision as one idempotent job."""
+    enqueue = enqueue_audio_studio_render_job if isinstance(request, AudioStudioRenderCreate) else enqueue_audio_studio_export_job
+    return enqueue(
+        jm=jobs(),
+        collections_db=collections_db,
+        user_id=str(current_user.id),
+        project_id=project.project_id,
+        target_resource_kind=request.target_resource_kind.value,
+        target_resource_id=request.target_resource_id,
+        target_revision_id=request.target_revision_id,
+        idempotency_key=request.idempotency_key,
+        options=options,
+    )
 
 
 @router.post(
@@ -1780,16 +1847,8 @@ async def create_audio_studio_render(
             "artifact_refs": request.options.get("artifact_refs") or request.settings.get("artifact_refs") or [],
             "manifest": plan.manifest,
         }
-        accepted = enqueue_audio_studio_render_job(
-            jm=get_job_manager(),
-            collections_db=collections_db,
-            user_id=str(current_user.id),
-            project_id=project.project_id,
-            target_resource_kind=request.target_resource_kind.value,
-            target_resource_id=request.target_resource_id,
-            target_revision_id=request.target_revision_id,
-            idempotency_key=request.idempotency_key,
-            options=job_options,
+        accepted = _enqueue_manifest_job(
+            get_job_manager, collections_db, current_user, project, request, job_options,
         )
         return _render_job_response(
             accepted_or_job=accepted,
@@ -1824,13 +1883,14 @@ async def get_audio_studio_render(
 
     project = _load_project_or_404(collections_db, project_id)
     job = _load_audio_studio_job_or_404(
-        job_id=job_id,
+        get_job_manager, job_id=job_id,
         project=project,
         current_user=current_user,
         job_type=JOB_TYPE_RENDER,
     )
     payload = _job_payload(job)
     options = _provider_options(payload)
+    manifest = options.get("manifest")
     return _render_job_response(
         accepted_or_job=job,
         project_id=project.project_id,
@@ -1839,7 +1899,7 @@ async def get_audio_studio_render(
         target_resource_kind=str(payload.get("target_resource_kind") or "render"),
         target_resource_id=str(payload.get("target_resource_id") or ""),
         target_revision_id=str(payload.get("target_revision_id") or ""),
-        manifest=options.get("manifest") if isinstance(options.get("manifest"), dict) else {},
+        manifest=manifest if isinstance(manifest, dict) else {},
     )
 
 
@@ -1877,16 +1937,8 @@ async def create_audio_studio_export(
             "artifact_refs": request.options.get("artifact_refs") or request.settings.get("artifact_refs") or [],
             "manifest": manifest,
         }
-        accepted = enqueue_audio_studio_export_job(
-            jm=get_job_manager(),
-            collections_db=collections_db,
-            user_id=str(current_user.id),
-            project_id=project.project_id,
-            target_resource_kind=request.target_resource_kind.value,
-            target_resource_id=request.target_resource_id,
-            target_revision_id=request.target_revision_id,
-            idempotency_key=request.idempotency_key,
-            options=job_options,
+        accepted = _enqueue_manifest_job(
+            get_job_manager, collections_db, current_user, project, request, job_options,
         )
         return _export_job_response(
             accepted_or_job=accepted,
@@ -1922,13 +1974,14 @@ async def get_audio_studio_export(
 
     project = _load_project_or_404(collections_db, project_id)
     job = _load_audio_studio_job_or_404(
-        job_id=job_id,
+        get_job_manager, job_id=job_id,
         project=project,
         current_user=current_user,
         job_type=JOB_TYPE_EXPORT,
     )
     payload = _job_payload(job)
     options = _provider_options(payload)
+    manifest = options.get("manifest")
     return _export_job_response(
         accepted_or_job=job,
         project_id=project.project_id,
@@ -1938,7 +1991,7 @@ async def get_audio_studio_export(
         target_resource_id=str(payload.get("target_resource_id") or ""),
         target_revision_id=str(payload.get("target_revision_id") or ""),
         source_render_id=options.get("source_render_id") if isinstance(options.get("source_render_id"), str) else None,
-        manifest=options.get("manifest") if isinstance(options.get("manifest"), dict) else {},
+        manifest=manifest if isinstance(manifest, dict) else {},
     )
 
 

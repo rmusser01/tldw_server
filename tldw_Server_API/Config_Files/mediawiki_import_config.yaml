@@ -8,7 +8,7 @@ database:
 # Chunking options
 chunking:
   default_method: 'sentences'
-  default_size: 1000
+  default_size: 1000  # Maximum characters per section chunk, overridden by chunk_max_size
   default_overlap: 100
   adaptive: true
   language: 'en'

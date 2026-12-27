@@ -187,7 +187,7 @@ class StorageError(UserRegistrationException):
 
 class QuotaExceededError(StorageError):
     """Storage quota exceeded"""
-    def __init__(self, used_mb: float, quota_mb: int):
+    def __init__(self, used_mb: float, quota_mb: int | float):
         self.used_mb = used_mb
         self.quota_mb = quota_mb
         super().__init__(
