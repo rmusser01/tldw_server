@@ -10,6 +10,7 @@ import stat
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +19,8 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.DB_Management.sandbox_artifact_usage import DRIVER_ERRORS
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.testing import is_truthy
 
 from .models import RunPhase, RunSpec, RunStatus, RuntimeType, Session, SessionSpec, TrustLevel
@@ -44,6 +47,7 @@ _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS = (
     UnicodeDecodeError,
     json.JSONDecodeError,
 )
+_ARTIFACT_ERRORS: tuple[type[Exception], ...] = (*_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS, *DRIVER_ERRORS)
 _ARTIFACT_OPENAT_SUPPORTED = os.open in os.supports_dir_fd and os.mkdir in os.supports_dir_fd
 
 _OWNER_ONLY_DIR_MODE = stat.S_IRWXU
@@ -125,7 +129,7 @@ class SandboxOrchestrator:
         self._artifact_gc_lock = threading.RLock()
         self._artifact_gc_last_run_monotonic = 0.0
         self._session_roots: dict[str, str] = {}
-        self._artifacts: dict[str, dict[str, bytes]] = {}
+        self._artifacts: dict[str, tuple[int, dict[str, int]]] = {}
 
     # -----------------
     # Idempotency Core
@@ -977,17 +981,81 @@ class SandboxOrchestrator:
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
             return 30
 
+    def _artifact_lock(self, owner: str) -> FileLock:
+        """Serialize publication, cleanup and repair across workers sharing the volume."""
+        digest = hashlib.sha256(owner.encode("utf-8")).hexdigest()
+        return FileLock(self._artifact_root() / f".artifact-{digest}.lock")
+
     @staticmethod
-    def _artifact_dir_stats(art_dir: Path) -> tuple[int, int]:
-        files = 0
-        total_bytes = 0
-        for root, _dirs, names in os.walk(art_dir):
-            for fn in names:
-                files += 1
-                full = Path(root) / fn
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    total_bytes += int(full.stat().st_size)
-        return files, total_bytes
+    def _artifact_sizes(art_dir: Path) -> dict[str, int]:
+        """Read regular file sizes. Propagate incomplete walks instead of undercounting."""
+        sizes: dict[str, int] = {}
+        pending = [art_dir]
+        while pending:
+            directory = pending.pop()
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    path = Path(entry.path)
+                    info = path.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(path)
+                    elif stat.S_ISREG(info.st_mode):
+                        sizes[path.relative_to(art_dir).as_posix()] = info.st_size
+        return sizes
+
+    @staticmethod
+    def _artifact_subdirectory_exists(directory: Path) -> bool:
+        """A missing lookup proves absence only when the parent agrees."""
+        try:
+            info = directory.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            with os.scandir(directory.parent) as entries:
+                if any(entry.name == directory.name for entry in entries):
+                    raise
+            return False
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Invalid artifact directory")
+        return True
+
+    def _owner_artifact_bytes(self, owner: str, *, owner_listed: bool) -> int | None:
+        """Scan just one locked owner. A missing runs tree represents an empty owner."""
+        runs = self._artifact_root() / owner / "runs"
+        if self._artifact_path_has_symlink_ancestor(runs):
+            raise ValueError("Invalid artifact directory")
+        # Confirm a database-only owner is still absent under the lock. Reuse
+        # the root listing so many empty owners do not cause quadratic scans.
+        if not owner_listed:
+            try:
+                runs.parent.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                self._artifact_root().stat()
+                return None
+        if not self._artifact_subdirectory_exists(runs):
+            return None
+        total = 0
+        for run_dir in runs.iterdir():
+            if not stat.S_ISDIR(run_dir.stat(follow_symlinks=False).st_mode):
+                continue
+            directory = run_dir / "artifacts"
+            if self._artifact_subdirectory_exists(directory):
+                total += sum(self._artifact_sizes(directory).values())
+        return total
+
+    def _pending_artifact(self, owner: str) -> Path:
+        """Return the owner-locked staging slot, also used to mark unfinished cleanup."""
+        return self._artifact_root() / owner / "runs" / ".artifact-pending"
+
+    def _repair_owner(self, owner: str, *, owner_listed: bool = True) -> tuple[bool, int]:
+        """Resolve a stale reservation from a complete snapshot while holding the lock."""
+        disk_bytes = self._owner_artifact_bytes(owner, owner_listed=owner_listed)
+        stored_bytes = self._store.get_user_artifact_bytes(owner)
+        delta = (disk_bytes or 0) - stored_bytes
+        if delta:
+            self._store.increment_user_artifact_bytes(owner, delta)
+        # An incomplete worker may have already charged this unpublished file.
+        # Leave the marker intact until both the scan and the adjustment succeed.
+        self._pending_artifact(owner).unlink(missing_ok=True)
+        return disk_bytes is not None, delta
 
     def _remove_run_artifacts(
         self,
@@ -996,26 +1064,35 @@ class SandboxOrchestrator:
         owner: str,
         decrement_usage: bool = True,
     ) -> dict[str, int]:
-        art_dir = self._artifact_dir(owner or "unknown", run_id)
-        if not art_dir.exists():
-            with self._lock:
-                self._artifacts.pop(run_id, None)
-            return {"removed_runs": 0, "removed_files": 0, "removed_bytes": 0}
-        removed_files, removed_bytes = self._artifact_dir_stats(art_dir)
-        with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-            shutil.rmtree(art_dir, ignore_errors=True)
-        if art_dir.exists():
-            return {"removed_runs": 0, "removed_files": 0, "removed_bytes": 0}
-        with self._lock:
-            self._artifacts.pop(run_id, None)
-        if decrement_usage and removed_bytes > 0:
-            with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                self._store.increment_user_artifact_bytes(owner or "unknown", -int(removed_bytes))
-        return {
-            "removed_runs": 1,
-            "removed_files": int(removed_files),
-            "removed_bytes": int(removed_bytes),
-        }
+        """Serialize removal with publication so two janitors cannot both debit a run."""
+        owner = owner or "unknown"
+        art_dir = self._artifact_dir(owner, run_id)
+        empty = {"removed_runs": 0, "removed_files": 0, "removed_bytes": 0}
+        try:
+            with self._artifact_lock(owner):
+                if self._artifact_path_has_symlink_ancestor(art_dir):
+                    return empty
+                pending = self._pending_artifact(owner)
+                if pending.exists():
+                    self._repair_owner(owner)
+                if not art_dir.exists():
+                    return empty
+                sizes = self._artifact_sizes(art_dir)
+                removed_bytes = sum(sizes.values())
+                if decrement_usage and removed_bytes:
+                    # A partial delete or lost debit reply needs the same
+                    # locked rescan as an interrupted publication.
+                    pending.touch(mode=0o600, exist_ok=False)
+                shutil.rmtree(art_dir)
+                with self._lock:
+                    self._artifacts.pop(run_id, None)
+                if decrement_usage and removed_bytes:
+                    self._store.increment_user_artifact_bytes(owner, -removed_bytes)
+                    pending.unlink()
+                return {"removed_runs": 1, "removed_files": len(sizes), "removed_bytes": removed_bytes}
+        except _ARTIFACT_ERRORS as exc:
+            logger.warning("Sandbox artifact cleanup incomplete ({})", type(exc).__name__)
+            return empty
 
     def _maybe_prune_expired_artifacts(self) -> None:
         with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
@@ -1121,50 +1198,33 @@ class SandboxOrchestrator:
         return summary
 
     def reconcile_artifact_usage(self) -> dict[str, int]:
+        """Repair only fully observed balances, keeping the owner locked through adjustment."""
         start_monotonic = time.monotonic()
-        disk_by_user: dict[str, int] = {}
+        listed_owners: set[str] = set()
         root = self._artifact_root()
-        if root.exists():
-            for user_dir in root.iterdir():
-                try:
-                    if not user_dir.is_dir():
-                        continue
-                    runs_root = user_dir / "runs"
-                    if not runs_root.exists() or not runs_root.is_dir():
-                        continue
-                    user_total = 0
-                    for run_dir in runs_root.iterdir():
-                        if not run_dir.is_dir():
-                            continue
-                        art_dir = run_dir / "artifacts"
-                        if not art_dir.exists() or not art_dir.is_dir():
-                            continue
-                        for walk_root, _dirs, files in os.walk(art_dir):
-                            for fn in files:
-                                full = Path(walk_root) / fn
-                                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                                    user_total += int(full.stat().st_size)
-                    disk_by_user[str(user_dir.name)] = int(user_total)
-                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                    continue
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        listed_owners.add(entry.name)
+        except OSError as exc:
+            # A missing or disconnected shared volume is not proof of zero usage.
+            logger.warning("Sandbox artifact root unavailable ({})", type(exc).__name__)
+            return {"scanned_users": 0, "corrected_users": 0, "corrected_bytes": 0, "disk_users": 0}
 
-        usage_users: set[str] = set(disk_by_user.keys())
+        usage_users = listed_owners.copy()
         offset = 0
         page_size = 500
         while True:
             try:
                 rows = self._store.list_usage(limit=page_size, offset=offset, sort_desc=False)
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                rows = []
-            if not rows:
+            except _ARTIFACT_ERRORS as exc:
+                logger.warning("Sandbox usage enumeration incomplete ({})", type(exc).__name__)
                 break
             for row in rows:
-                try:
-                    uid = str(row.get("user_id") or "").strip()
-                    if uid:
-                        usage_users.add(uid)
-                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                    continue
+                uid = str(row.get("user_id") or "").strip()
+                if uid:
+                    usage_users.add(uid)
             if len(rows) < page_size:
                 break
             offset += page_size
@@ -1172,25 +1232,26 @@ class SandboxOrchestrator:
         corrected_users = 0
         corrected_bytes = 0
         scanned_users = 0
+        disk_users = 0
         for uid in sorted(usage_users):
-            scanned_users += 1
-            disk_bytes = int(disk_by_user.get(uid, 0))
+            if uid in {".", ".."} or "/" in uid or "\\" in uid:
+                continue
             try:
-                stored_bytes = int(self._store.get_user_artifact_bytes(uid))
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                stored_bytes = 0
-            delta = int(disk_bytes - stored_bytes)
-            if delta != 0:
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    self._store.increment_user_artifact_bytes(uid, delta)
-                corrected_users += 1
-                corrected_bytes += abs(delta)
+                with self._artifact_lock(uid):
+                    on_disk, delta = self._repair_owner(uid, owner_listed=uid in listed_owners)
+                    disk_users += int(on_disk)
+                    scanned_users += 1
+                    if delta:
+                        corrected_users += 1
+                        corrected_bytes += abs(delta)
+            except _ARTIFACT_ERRORS as exc:
+                logger.warning("Sandbox artifact repair skipped an owner ({})", type(exc).__name__)
 
         summary = {
             "scanned_users": int(scanned_users),
             "corrected_users": int(corrected_users),
             "corrected_bytes": int(corrected_bytes),
-            "disk_users": int(len(disk_by_user)),
+            "disk_users": disk_users,
         }
         try:
             from tldw_Server_API.app.core.Metrics import increment_counter as _inc
@@ -1289,184 +1350,157 @@ class SandboxOrchestrator:
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
             return None
 
-    def _open_artifact_file_for_write(self, art_dir: Path, rel: str) -> int | None:
-        parts = list(Path(rel).parts)
-        if not parts or any(part in ("", ".", "..") for part in parts):
-            return None
-        if self._artifact_path_has_symlink_ancestor(art_dir):
-            return None
-        if not _ARTIFACT_OPENAT_SUPPORTED:
-            return self._open_artifact_file_for_write_by_path(art_dir, rel)
-
-        nofollow = getattr(os, "O_NOFOLLOW", 0)
-        directory = getattr(os, "O_DIRECTORY", 0)
-        dir_flags = os.O_RDONLY | directory | nofollow
-        current_fd: int | None = None
-        try:
-            if art_dir.is_symlink():
-                return None
-            art_dir.mkdir(mode=_OWNER_ONLY_DIR_MODE, parents=True, exist_ok=True)
-            current_fd = os.open(str(art_dir), dir_flags)
-            if not stat.S_ISDIR(os.fstat(current_fd).st_mode):
-                return None
-            for part in parts[:-1]:
-                try:
-                    os.mkdir(part, _OWNER_ONLY_DIR_MODE, dir_fd=current_fd)
-                except FileExistsError:
-                    pass
-                next_fd = os.open(part, dir_flags, dir_fd=current_fd)
-                if not stat.S_ISDIR(os.fstat(next_fd).st_mode):
-                    os.close(next_fd)
-                    return None
-                os.close(current_fd)
-                current_fd = next_fd
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow
-            return os.open(parts[-1], flags, 0o600, dir_fd=current_fd)
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            return None
-        finally:
-            if current_fd is not None:
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    os.close(current_fd)
-
-    def _open_artifact_file_for_write_by_path(self, art_dir: Path, rel: str) -> int | None:
+    @contextlib.contextmanager
+    def _artifact_destination(self, art_dir: Path, rel: str) -> Iterator[tuple[Path, int | None, int]]:
+        """Pin the parent while measuring and replacing a regular artifact."""
         full = self._prepare_artifact_write_path(art_dir, rel)
         if full is None:
-            return None
+            raise ValueError("Invalid artifact path")
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        parent_fd = None
         try:
-            expected_parent = full.parent.resolve(strict=True)
-            resolved_root = art_dir.resolve(strict=True)
-            if expected_parent != resolved_root and resolved_root not in expected_parent.parents:
-                return None
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            return None
+            if _ARTIFACT_OPENAT_SUPPORTED:
+                flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
+                parent_fd = os.open(art_dir, flags)
+                for part in Path(rel).parts[:-1]:
+                    child = os.open(part, flags, dir_fd=parent_fd)
+                    os.close(parent_fd)
+                    parent_fd = child
+            destination = Path(full.name) if parent_fd is not None else full
+            try:
+                previous = os.open(
+                    str(destination),
+                    os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0),
+                    dir_fd=parent_fd,
+                )
+            except FileNotFoundError:
+                old_size = 0
+            else:
+                try:
+                    info = os.fstat(previous)
+                    if not stat.S_ISREG(info.st_mode):
+                        raise ValueError("Expected regular artifact")
+                    old_size = info.st_size
+                finally:
+                    os.close(previous)
+            if self._artifact_path_has_symlink_ancestor(full):
+                raise ValueError("Changed artifact path")
+            yield destination, parent_fd, old_size
+        finally:
+            if parent_fd is not None:
+                os.close(parent_fd)
 
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        fd: int | None = None
-        try:
-            fd = os.open(str(full), flags, 0o600)
-            current_parent = full.parent.resolve(strict=True)
-            if current_parent != expected_parent:
-                os.close(fd)
-                fd = None
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    full.unlink()
+    def _publish_artifact(
+        self, owner: str, directory: Path, rel: str, data: bytes, remaining: int, user_cap: int
+    ) -> int | None:
+        """Stage outside the downloadable tree. Charge only the change before atomic rename."""
+        with self._artifact_destination(directory, rel) as (destination, parent_fd, previous):
+            delta = len(data) - previous
+            # A reduced ceiling may leave a run over quota. Replays and
+            # shrinking replacements do not require additional capacity.
+            if delta > max(0, remaining):
                 return None
-            return fd
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            if fd is not None:
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    os.close(fd)
-            return None
+            staged = self._pending_artifact(owner)
+            fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            charging = False
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    if stream.write(data) != len(data):
+                        raise OSError("Short artifact write")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if delta:
+                    charging = True
+                    if not self._store.try_reserve_user_artifact_bytes(owner, delta, user_cap):
+                        staged.unlink()
+                        return None
+                if parent_fd is None and self._artifact_path_has_symlink_ancestor(destination):
+                    raise ValueError("Changed artifact path")
+                os.replace(staged, destination, dst_dir_fd=parent_fd)
+                return delta
+            except _ARTIFACT_ERRORS:
+                if charging:
+                    # The database can commit even when its reply is lost.
+                    # A blind inverse adjustment would then also be ambiguous.
+                    self._repair_owner(owner)
+                else:
+                    staged.unlink(missing_ok=True)
+                raise
 
     def store_artifacts(self, run_id: str, items: dict[str, bytes]) -> None:
-        # Enforce caps and persist to filesystem under run's artifacts directory
-        owner = None
+        """Publish each file under the same owner lock used for repair and pruning."""
         try:
-            owner = self._store.get_run_owner(run_id)
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            owner = None
-        owner = owner or "unknown"
-        # Caps (bytes)
-        try:
-            cap_run = int(getattr(app_settings, "SANDBOX_MAX_ARTIFACT_BYTES_PER_RUN_MB", 32)) * 1024 * 1024
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            cap_run = 32 * 1024 * 1024
-        try:
-            cap_user = int(getattr(app_settings, "SANDBOX_MAX_ARTIFACT_BYTES_PER_USER_MB", 128)) * 1024 * 1024
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            cap_user = 128 * 1024 * 1024
-
-        selected: dict[str, bytes] = {}
-        total_run = 0
-        # Deterministic order
-        for path in sorted(items.keys()):
-            data = items[path]
-            sz = len(data)
-            if total_run + sz > cap_run:
-                break
-            try:
-                admitted = bool(self._store.try_reserve_user_artifact_bytes(owner, sz, cap_user))
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                admitted = False
-            if not admitted:
-                break
-            selected[path] = data
-            total_run += sz
-
-        # Persist selected to FS and memory map for backward compatibility
-        art_dir = self._artifact_dir(owner, run_id)
-        with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-            art_dir.mkdir(parents=True, exist_ok=True)
-        persisted: dict[str, bytes] = {}
-        for path, data in selected.items():
-            rel = self._safe_rel(path)
-            try:
-                fd = self._open_artifact_file_for_write(art_dir, rel)
-                if fd is None:
-                    raise ValueError("artifact_path_rejected")
-                with os.fdopen(fd, "wb") as f:
-                    f.write(data)
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Failed to persist artifact {rel}: {e}")
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    self._store.increment_user_artifact_bytes(owner, -len(data))
-                continue
-            persisted[rel] = data
-
-        with self._lock:
-            self._artifacts[run_id] = persisted
+            owner = self._store.get_run_owner(run_id) or "unknown"
+            cap_run = (
+                self._effective_int_limit(
+                    "SANDBOX_MAX_ARTIFACT_BYTES_PER_RUN_MB", "SANDBOX_MAX_ARTIFACT_BYTES_PER_RUN_MB", 32
+                )
+                * 1024
+                * 1024
+            )
+            cap_user = (
+                self._effective_int_limit(
+                    "SANDBOX_MAX_ARTIFACT_BYTES_PER_USER_MB", "SANDBOX_MAX_ARTIFACT_BYTES_PER_USER_MB", 128
+                )
+                * 1024
+                * 1024
+            )
+            directory = self._artifact_dir(owner, run_id)
+            with self._artifact_lock(owner):
+                if self._artifact_path_has_symlink_ancestor(directory):
+                    raise ValueError("Invalid artifact tree")
+                directory.mkdir(mode=_OWNER_ONLY_DIR_MODE, parents=True, exist_ok=True)
+                if self._pending_artifact(owner).exists():
+                    self._repair_owner(owner)
+                previous_mtime_ns = directory.stat().st_mtime_ns
+                sizes = self._artifact_sizes(directory)
+                remaining = cap_run - sum(sizes.values())
+                for path in sorted(items):
+                    rel = self._safe_rel(path)
+                    data = items[path]
+                    try:
+                        delta = self._publish_artifact(owner, directory, rel, data, remaining, cap_user)
+                    except _ARTIFACT_ERRORS as exc:
+                        logger.warning("Sandbox artifact publication failed ({})", type(exc).__name__)
+                        if self._pending_artifact(owner).exists():
+                            break
+                        continue
+                    if delta is None:
+                        break
+                    sizes[rel] = len(data)
+                    remaining -= delta
+                # Nested renames only touch their immediate parent. Touch the run
+                # directory with a strictly advancing timestamp so other processes
+                # discard older cached sizes even within the same clock tick.
+                next_ns = max(time.time_ns(), previous_mtime_ns + 1)
+                os.utime(directory, ns=(next_ns, next_ns))
+                updated_mtime_ns = directory.stat().st_mtime_ns
+                with self._lock:
+                    if updated_mtime_ns != previous_mtime_ns:
+                        self._artifacts[run_id] = (updated_mtime_ns, sizes)
+                    else:
+                        self._artifacts.pop(run_id, None)
+        except _ARTIFACT_ERRORS as exc:
+            logger.warning("Sandbox artifact storage unavailable ({})", type(exc).__name__)
 
     def list_artifacts(self, run_id: str) -> dict[str, int]:
         self._maybe_prune_expired_artifacts()
-        with self._lock:
-            mapping = self._artifacts.get(run_id)
-            if mapping is not None:
-                return {k: len(v) for k, v in mapping.items()}
-        # Try filesystem, fallback to memory
-        owner = None
         try:
-            owner = self._store.get_run_owner(run_id)
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            owner = None
-        art_dir = self._artifact_dir((owner or "unknown"), run_id)
-        result: dict[str, int] = {}
-        if art_dir.exists() and not self._artifact_path_has_symlink_ancestor(art_dir):
-            try:
-                resolved_root = art_dir.resolve()
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                return result
-            for root, dirs, files in os.walk(art_dir):
-                root_path = Path(root)
-                safe_dirs: list[str] = []
-                for dirname in dirs:
-                    dir_path = root_path / dirname
-                    try:
-                        if dir_path.is_symlink():
-                            continue
-                        resolved_dir = dir_path.resolve()
-                        if resolved_dir == resolved_root or resolved_root in resolved_dir.parents:
-                            safe_dirs.append(dirname)
-                    except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                        continue
-                dirs[:] = safe_dirs
-                for fn in files:
-                    full = Path(root) / fn
-                    rel = str(full.relative_to(art_dir)).replace(os.sep, "/")
-                    try:
-                        safe_file = self._resolve_artifact_file(art_dir, rel)
-                        if safe_file is None:
-                            continue
-                        result[rel] = safe_file.stat().st_size
-                    except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                        result[rel] = 0
-            if result:
-                return result
-        with self._lock:
-            mapping = self._artifacts.get(run_id) or {}
-            return {k: len(v) for k, v in mapping.items()}
+            owner = self._store.get_run_owner(run_id) or "unknown"
+            directory = self._artifact_dir(owner, run_id)
+            if self._artifact_path_has_symlink_ancestor(directory):
+                return {}
+            version = directory.stat().st_mtime_ns
+            with self._lock:
+                cached = self._artifacts.get(run_id)
+                if cached is not None and cached[0] == version:
+                    return cached[1].copy()
+            return self._artifact_sizes(directory)
+        except FileNotFoundError:
+            return {}
+        except _ARTIFACT_ERRORS as exc:
+            logger.warning("Sandbox artifact listing unavailable ({})", type(exc).__name__)
+            return {}
 
     def get_artifact(self, run_id: str, path: str) -> bytes | None:
         self._maybe_prune_expired_artifacts()
@@ -1485,9 +1519,7 @@ class SandboxOrchestrator:
                         return f.read()
             except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
                 pass
-        with self._lock:
-            mapping = self._artifacts.get(run_id) or {}
-            return mapping.get(path)
+        return None
 
     def get_artifact_path(self, run_id: str, path: str) -> Path | None:
         self._maybe_prune_expired_artifacts()
