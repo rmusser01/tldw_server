@@ -5,7 +5,7 @@
 **Backfilled from:** not backfilled
 **Decision owner:** Workspace and Sync maintainers (pending review)
 **Related task:** TASK-12020.50.2
-**Related spec/plan:** [Keyword publication coordination](../superpowers/plans/2026-09-27-keyword-publication-coordination.md)
+**Related spec/plan:** `Docs/superpowers/plans/2026-09-27-keyword-publication-coordination.md`
 
 ## Decision
 
