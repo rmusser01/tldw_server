@@ -476,7 +476,7 @@ async def test_scoped_media_accepts_serialized_dict_base_documents(monkeypatch: 
     await pv.PostGenerationVerifier().verify_and_maybe_fix(
         query="question",
         answer="answer",
-        base_documents=[serialized_doc],  # type: ignore[list-item]
+        base_documents=[serialized_doc],  # type: ignore[list-item]  # contract test passes serialized dict fixture
         media_db_path="media.db",
     )
     assert seen == [kept]
