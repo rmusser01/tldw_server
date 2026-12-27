@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -10,6 +9,8 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Path, Query
 from loguru import logger
 
+import tldw_Server_API.app.core.Personalization as _Personalization
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import get_watchlists_db_for_user
 from tldw_Server_API.app.api.v1.schemas.collections_feeds_schemas import (
     CollectionsFeed,
@@ -19,14 +20,12 @@ from tldw_Server_API.app.api.v1.schemas.collections_feeds_schemas import (
 )
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, SourceRow, WatchlistJobChangedError, WatchlistsDatabase
 from tldw_Server_API.app.core.exceptions import APIValidationError, WatchlistSourceConflictError
 from tldw_Server_API.app.core.Personalization import (
     record_watchlist_source_deleted,
 )
-import tldw_Server_API.app.core.Personalization as _Personalization
 from tldw_Server_API.app.core.Watchlists.feed_validation import feed_validation_error
 
 FEED_ORIGIN = "feed"
@@ -337,57 +336,69 @@ async def create_feed_subscription(
     if detected_type == "rss":
         if reason := await feed_validation_error(str(payload.url), getattr(current_user, "tenant_id", None) or "default"):
             raise APIValidationError(reason)
-    try:
-        source = db.create_source(
-            name=name,
-            url=str(payload.url),
-            source_type=detected_type,
-            active=payload.active,
-            settings_json=json.dumps(settings),
-            tags=tags,
-            group_ids=None,
+    output_prefs = {"collections_origin": FEED_ORIGIN}
+    if payload.schedule_expr is None:
+        output_prefs = _ensure_collections_schedule(
+            output_prefs,
+            mode="hourly_then_daily",
+            daily_expr=_DEFAULT_DAILY_CRON,
+            promote_after_hours=24,
         )
+
+    failure_log = "collections_feeds_create_source_failed"
+    try:
+        watchlist_id = db.ensure_default_watchlist().id
+        with db.transaction() as conn:
+            source = db.create_collection_feed_source(
+                name=name,
+                url=str(payload.url),
+                source_type=detected_type,
+                active=payload.active,
+                tags=tags,
+                watchlist_id=watchlist_id,
+                connection=conn,
+            )
+            if not source.was_created:
+                existing = _parse_settings(source.settings_json)
+                job_id = _extract_job_id(existing)
+                if not _is_feed_source(existing) or not job_id:
+                    raise WatchlistSourceConflictError("This URL already belongs to another saved source.")
+                try:
+                    job = db.get_job(job_id, connection=conn)
+                except KeyError as exc:
+                    raise WatchlistSourceConflictError("The linked polling job is missing.") from exc
+                if not job.belongs_to_collections_feed(source):
+                    raise WatchlistSourceConflictError("The polling job does not belong to this feed.")
+                return _to_feed_response(source, job_row=job, settings=existing)
+
+            failure_log = "collections_feeds_create_job_failed"
+            job = db.create_job(
+                name=f"Feed: {name}",
+                description=f"Collections feed subscription for {source.url}",
+                scope_json=json.dumps({"sources": [int(source.id)]}),
+                schedule_expr=schedule_expr,
+                schedule_timezone=schedule_timezone,
+                active=payload.active,
+                max_concurrency=None,
+                per_host_delay_ms=None,
+                retry_policy_json=json.dumps({}),
+                output_prefs_json=json.dumps(output_prefs),
+                watchlist_id=watchlist_id,
+                collections_feed=source,
+                connection=conn,
+            )
+            failure_log = "collections_feeds_binding_failed"
+            settings["collections_feed_job_id"] = int(job.id)
+            source = db.update_source(source.id, {"settings_json": json.dumps(settings)}, connection=conn)
+            settings = _parse_settings(source.settings_json)
+            if not _is_feed_source(settings) or _extract_job_id(settings) != job.id:
+                raise RuntimeError("feed_binding_not_persisted")
     except WatchlistSourceConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except _COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.error("collections_feeds_create_source_failed")
+    except (*_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS, DatabaseError) as exc:
+        logger.error(failure_log)
         raise HTTPException(status_code=400, detail="feed_create_failed") from exc
 
-    try:
-        output_prefs = {"collections_origin": FEED_ORIGIN}
-        if payload.schedule_expr is None:
-            output_prefs = _ensure_collections_schedule(
-                output_prefs,
-                mode="hourly_then_daily",
-                daily_expr=_DEFAULT_DAILY_CRON,
-                promote_after_hours=24,
-            )
-        job = db.create_job(
-            name=f"Feed: {name}",
-            description=f"Collections feed subscription for {source.url}",
-            scope_json=json.dumps({"sources": [int(source.id)]}),
-            schedule_expr=schedule_expr,
-            schedule_timezone=schedule_timezone,
-            active=payload.active,
-            max_concurrency=None,
-            per_host_delay_ms=None,
-            retry_policy_json=json.dumps({}),
-            output_prefs_json=json.dumps(output_prefs),
-            job_filters_json=None,
-            collections_feed=source,
-        )
-    except _COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.error("collections_feeds_create_job_failed")
-        with contextlib.suppress(_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS):
-            db.delete_source(int(source.id))
-        raise HTTPException(status_code=400, detail="feed_create_failed") from exc
-
-    settings["collections_feed_job_id"] = int(job.id)
-    try:
-        db.update_source(int(source.id), {"settings_json": json.dumps(settings)})
-        source = db.get_source(int(source.id))
-    except _COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS:
-        pass
     next_run = _compute_next_run(job.schedule_expr, job.schedule_timezone)
     if next_run:
         db.set_job_history(job_id=int(job.id), next_run_at=next_run)
@@ -429,28 +440,15 @@ async def list_feed_subscriptions(
     db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
 ) -> CollectionsFeedsListResponse:
     offset = max(0, (page - 1) * size)
-    limit = max(size, 100)
-    collected: list[tuple[Any, dict[str, Any]]] = []
-    total_sources = 0
-    fetch_offset = 0
-    while True:
-        rows, total = db.list_sources(q=q, tag_names=None, limit=limit, offset=fetch_offset)
-        total_sources = total
-        if not rows:
-            break
-        for row in rows:
-            settings = _parse_settings(row.settings_json)
-            if not _is_feed_source(settings):
-                continue
-            collected.append((row, settings))
-        fetch_offset += limit
-        if fetch_offset >= total_sources:
-            break
-    total = len(collected)
-    paged = collected[offset: offset + size]
-    items: list[CollectionsFeed] = []
-    for row, settings in paged:
-        job = _load_job(db, row, settings)
+    rows, total = db.list_collection_feeds(q=q, limit=size, offset=offset)
+    page_rows = [(row, _parse_settings(row.settings_json)) for row in rows]
+    job_ids = [_extract_job_id(settings) for _, settings in page_rows]
+    jobs = db.get_jobs_by_ids(job_id for job_id in job_ids if job_id) if any(job_ids) else {}
+    items = []
+    for (row, settings), job_id in zip(page_rows, job_ids, strict=True):
+        job = jobs.get(job_id) if job_id else None
+        if job is not None and not job.belongs_to_collections_feed(row):
+            job = None
         items.append(_to_feed_response(row, job_row=job, settings=settings))
     return CollectionsFeedsListResponse(
         items=items,

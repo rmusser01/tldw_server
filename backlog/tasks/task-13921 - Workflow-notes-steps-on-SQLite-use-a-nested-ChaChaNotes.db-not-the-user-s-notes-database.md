@@ -24,6 +24,7 @@ run_notes_adapter (Workflows/adapters/knowledge/crud.py:177-181) passes Database
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+2026-12-17: re-filed by the backend audit as TASK-15721.3042 and .3043 (on #5167's branch and #3730's, not yet on dev); open PR #5167 ('Use persisted workflow ownership and the canonical Notes database') points the notes adapter at the API's per-user database and records the migration decision (nested SQLite stores left intact; Docs/Operations/Workflow_Notes_Recovery.md describes a verified copy). Close this task when #5167 merges.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

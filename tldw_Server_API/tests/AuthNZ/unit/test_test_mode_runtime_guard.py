@@ -112,14 +112,14 @@ def test_app_startup_fails_fast_when_lazy_evaluations_warmup_fails(
     _clear_test_flags(monkeypatch)
 
     from tldw_Server_API.app import main as main_mod
-    from tldw_Server_API.app.core.Evaluations import connection_pool as eval_pool
+    from tldw_Server_API.app.services import startup_evaluations_warmup
 
     monkeypatch.setattr(main_mod, "route_enabled", lambda key, **_kwargs: key == "evaluations")
 
     def _boom():
         raise RuntimeError("forced warmup failure")
 
-    monkeypatch.setattr(eval_pool, "get_connection_manager", _boom)
+    monkeypatch.setattr(startup_evaluations_warmup, "_warm_evaluations_webhook_manager", _boom)
 
     with pytest.raises(RuntimeError, match="forced warmup failure|lazy subsystem warmup failed"):
         with TestClient(main_mod.app):

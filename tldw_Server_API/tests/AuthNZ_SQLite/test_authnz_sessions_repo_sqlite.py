@@ -199,6 +199,13 @@ async def test_authnz_sessions_repo_validation_and_refresh_sqlite(tmp_path, monk
     missing = await repo.fetch_session_for_validation_by_id(session_id + 1)
     assert missing is None
 
+    primary = "normalized-" + by_hash["token_hash"]
+    assert await repo.normalize_session_token_hash(
+        session_id=session_id,
+        expected_token_hash=by_hash["token_hash"],
+        new_token_hash=primary,
+    )
+
     # Refresh helpers: find by refresh hash candidates and update tokens
     found = await repo.find_active_session_by_refresh_hash_candidates(
         ["does-not-exist", "hash-refresh"]
@@ -206,7 +213,7 @@ async def test_authnz_sessions_repo_validation_and_refresh_sqlite(tmp_path, monk
     assert found is not None
     assert found["id"] == session_id
     assert found["user_id"] == int(user_id)
-    assert found["token_hash"] == "hash-access"
+    assert found["token_hash"] == primary
     assert found["refresh_token_hash"] == "hash-refresh"
 
     new_expires = now + timedelta(hours=2)
@@ -224,6 +231,14 @@ async def test_authnz_sessions_repo_validation_and_refresh_sqlite(tmp_path, monk
         encrypted_refresh_token="enc-refresh-new",
     )
     assert updated is True
+
+    # A validator that saw the pre-refresh row cannot overwrite the winner.
+    normalized = await repo.normalize_session_token_hash(
+        session_id=session_id,
+        expected_token_hash=found["token_hash"],
+        new_token_hash=by_hash["token_hash"],
+    )
+    assert normalized is False
 
     row = await pool.fetchone(
         """
@@ -416,9 +431,20 @@ async def test_session_activity_and_token_hash_updates_persist_on_sqlite(tmp_pat
 
     await pool.execute("UPDATE sessions SET last_activity = '2000-01-01 00:00:00' WHERE id = ?", session_id)
     await repo.update_last_activity(session_id)
-    await repo.normalize_session_token_hash(session_id=session_id, new_token_hash="hash-access-normalized")
+    original = "hash-access"
+    normalized = f"normalized-{original}"
+    assert await repo.normalize_session_token_hash(
+        session_id=session_id,
+        expected_token_hash=original,
+        new_token_hash=normalized,
+    )
+    assert not await repo.normalize_session_token_hash(
+        session_id=session_id,
+        expected_token_hash=original,
+        new_token_hash=original,
+    )
     row = await pool.fetchone("SELECT last_activity, token_hash FROM sessions WHERE id = ?", session_id)
 
     touched = datetime.fromisoformat(str(row["last_activity"])).replace(tzinfo=timezone.utc)
     assert touched > datetime.now(timezone.utc) - timedelta(minutes=5)
-    assert row["token_hash"] == "hash-access-normalized"
+    assert row["token_hash"] == normalized

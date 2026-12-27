@@ -1,53 +1,23 @@
 import json
+
 import pytest
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
 from tldw_Server_API.app.main import app
 
 
-class _FakeAsyncRedis:
-    def __init__(self):
-        self.streams = {}
-        self.kv = {}
-        self.hash = {}
+class _FakeAsyncRedis(InMemoryAsyncRedis):
+    """Exercise the application adapter with deterministic preloaded stream IDs."""
 
-    async def xrevrange(self, name, max, min, count=None):
-        items = self.streams.get(name, [])
-        res = list(reversed(items))
-        if count is not None:
-            res = res[:count]
-        return res
+    def __init__(self) -> None:
+        super().__init__()
+        self.streams = self._core._streams
+        self.closed = False
 
-    async def xrange(self, name, min, max, count=None):
-        items = self.streams.get(name, [])
-        filtered = [item for item in items if item[0] == min]
-        if count is not None:
-            filtered = filtered[:count]
-        return filtered
-
-    async def xadd(self, name, fields):
-        arr = self.streams.setdefault(name, [])
-        eid = f"{len(arr)+1}-0"
-        arr.append((eid, dict(fields)))
-        return eid
-
-    async def xdel(self, name, *ids):
-        arr = self.streams.get(name, [])
-        keep = [(i, f) for (i, f) in arr if i not in ids]
-        self.streams[name] = keep
-        return len(arr) - len(keep)
-
-    async def hgetall(self, key):
-        return self.hash.get(key, {}).copy()
-
-    async def hset(self, key, mapping=None, **kwargs):
-        m = dict(mapping or {})
-        h = self.hash.setdefault(key, {})
-        h.update(m)
-        return True
-
-    async def close(self):
-        return True
+    async def close(self) -> None:
+        self.closed = True
+        await super().close()
 
 
 @pytest.mark.unit

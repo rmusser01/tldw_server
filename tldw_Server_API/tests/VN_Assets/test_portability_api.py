@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.endpoints import storage_user_files, vn_assets
+from tldw_Server_API.app.api.v1.endpoints import storage_trash, storage_user_files, vn_assets
 from tldw_Server_API.app.api.v1.endpoints.vn_assets import (
     _job_manager,
     router as vn_assets_router,
@@ -26,8 +26,10 @@ from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
     VNAssetPackCreate,
     VNPackExportRequest,
 )
+from tldw_Server_API.app.api.v1.utils import storage_mutations
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_PACK_EXPORT_JOB_TYPE,
@@ -1054,7 +1056,7 @@ def test_cleanup_interrupted_import_preserves_original_pack_and_removes_expired_
         return storage
 
     monkeypatch.setattr(vn_assets, "get_storage_service", get_storage)
-    monkeypatch.setattr(vn_assets.DatabasePaths, "get_user_outputs_dir", staticmethod(lambda _: outputs))
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", staticmethod(lambda _: outputs))
     endpoint = f"/api/v1/vn/vn-assets/portability/imports/{import_id}/cleanup"
     current_user_id["value"] = 43
     assert client.post(endpoint).status_code == 404
@@ -1130,15 +1132,15 @@ async def test_generic_storage_delete_waits_for_import_publication(
         async def get_file_by_id(self, _file_id: int) -> dict[str, Any]:
             return record
 
-        async def unregister_generated_file(self, file_id: int, *, hard_delete: bool) -> bool:
-            deleted.append(file_id)
-            return True
+        async def purge_generated_files(self, records: list[dict[str, Any]], *, trash_only: bool) -> int:
+            deleted.extend(row["id"] for row in records)
+            return len(records)
 
     async def get_db(user_id: int) -> CharactersRAGDB:
         assert user_id == 42
         return repo.db
 
-    monkeypatch.setattr(storage_user_files, "get_chacha_db_for_user_id", get_db)
+    monkeypatch.setattr(storage_mutations, "get_chacha_db_for_user_id", get_db)
     user = User(id=42, username="owner")
     storage = Storage()
     with pytest.raises(HTTPException, match="vn_import_file_still_staged") as single:
@@ -1147,6 +1149,11 @@ async def test_generic_storage_delete_waits_for_import_publication(
     with pytest.raises(HTTPException, match="vn_import_file_still_staged") as bulk:
         await storage_user_files.bulk_delete_files(BulkDeleteRequest(file_ids=[51]), user=user, service=storage)
     assert bulk.value.status_code == 409
+    record["is_deleted"] = True
+    with pytest.raises(HTTPException, match="vn_import_file_still_staged") as trash:
+        await storage_trash.permanently_delete_file(51, user=user, service=storage)
+    assert trash.value.status_code == 409
+    record["is_deleted"] = False
     assert not deleted
 
     repo.update_import_journal(
@@ -1201,7 +1208,7 @@ def test_generic_storage_bulk_move_rejects_staged_vn_import_files(
     async def get_svc() -> Storage:
         return storage_svc
 
-    monkeypatch.setattr(storage_user_files, "get_chacha_db_for_user_id", get_db)
+    monkeypatch.setattr(storage_mutations, "get_chacha_db_for_user_id", get_db)
     monkeypatch.setattr(storage_endpoints, "_get_service", get_svc)
 
     app = FastAPI()
@@ -1384,3 +1391,19 @@ def _write_preview_archive(archive_path: Path) -> Path:
         for path, content in sorted(payloads.items()):
             archive.writestr(path, content)
     return archive_path
+
+
+def test_cast_export_is_rejected_before_enqueue(
+    client: TestClient, fake_jobs: FakeJobManager, chacha_db: CharactersRAGDB, character_id: int,
+) -> None:
+    """The one-character archive cannot preserve cast ownership."""
+    guest = chacha_db.add_character_card({"name": "Guest", "description": "Second actor"})
+    url = "/api/v1/vn/vn-assets/packs"
+    pack = client.post(url, json={
+        "primary_character_id": character_id, "title": "Pair", "cast": {"lead": character_id, "guest": guest},
+    })
+    assert pack.status_code == 201
+    response = client.post(f"{url}/{pack.json()['id']}/export", json={"idempotency_key": "pair-export"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "vn_cast_requires_v2_archive"
+    assert fake_jobs.created == []

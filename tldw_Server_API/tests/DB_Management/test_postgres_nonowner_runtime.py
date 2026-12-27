@@ -119,6 +119,26 @@ def migrated_runtime(pg_restricted_backend, pg_database_config, monkeypatch, req
                 admin.get_pool().close_all()
 
 
+@pytest.fixture
+def preview_backend(migrated_runtime, monkeypatch, request):
+    """Give the preview worker and its caller the same isolated two-slot pool."""
+    from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
+    from tldw_Server_API.app.core.DB_Management import content_backend
+
+    config = configparser.ConfigParser()
+    config.read_dict({"Database": {"pg_pool_size": "2"}})
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+    monkeypatch.setenv("TLDW_CONTENT_PG_DSN", migrated_runtime.backend.config.postgres_connection_string())
+    monkeypatch.setattr(content_backend, "_cached_backend", None)
+    monkeypatch.setattr(content_backend, "_cached_backend_signature", None)
+    monkeypatch.setattr(chacha_module, "load_comprehensive_config", lambda: config)
+    backend = content_backend.get_content_backend(config)
+    assert backend is not None
+    pool = backend.get_pool()
+    request.addfinalizer(pool.close_all)
+    return config, pool
+
+
 def test_migrated_media_supports_nonowner_runtime_reads_search_and_writes(migrated_runtime):
     """Routine Media construction must not replay owner-only schema changes."""
     f = migrated_runtime
@@ -258,15 +278,13 @@ def test_migrated_chat_runtime_requires_order_writer_grants_and_respects_documen
 @pytest.mark.postgres
 @pytest.mark.parametrize("pin_source", ["ordinary-read", "prepared"])
 async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login(
-    migrated_runtime, monkeypatch, request, pin_source,
+    migrated_runtime, preview_backend, monkeypatch, pin_source,
 ):
     from threading import Event
 
     from anyio import CancelScope
     from psycopg_pool import PoolTimeout
 
-    from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
-    from tldw_Server_API.app.core.DB_Management import content_backend
     from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
         chacha_operation,
         current_connection_state,
@@ -276,17 +294,7 @@ async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login
     from tldw_Server_API.app.core.Workspaces import tool_policy_preview
 
     runtime = migrated_runtime
-    config = configparser.ConfigParser()
-    config.read_dict({"Database": {"pg_pool_size": "2"}})
-    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
-    monkeypatch.setenv("TLDW_CONTENT_PG_DSN", runtime.backend.config.postgres_connection_string())
-    monkeypatch.setattr(content_backend, "_cached_backend", None)
-    monkeypatch.setattr(content_backend, "_cached_backend_signature", None)
-    monkeypatch.setattr(chacha_module, "load_comprehensive_config", lambda: config)
-    backend = content_backend.get_content_backend(config)
-    assert backend is not None
-    pool = backend.get_pool()
-    request.addfinalizer(pool.close_all)
+    config, pool = preview_backend
     assert pool.config.pool_size == 2
     db = CharactersRAGDB(":memory:", client_id="101", config=config)
 
