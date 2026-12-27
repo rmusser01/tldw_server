@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Agent_Client_Protocol.triggers import ACPTriggerManager
@@ -103,6 +103,17 @@ class TriggerDeleteResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _owner_user_id(user: User) -> int:
+    """Normalize the authenticated principal ID to an integer owner key."""
+    raw_id = user.id
+    if isinstance(raw_id, bool):
+        raise HTTPException(status_code=403, detail="Invalid user identifier")
+    try:
+        return int(raw_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=403, detail="Invalid user identifier") from exc
+
+
 def _get_trigger_manager(request: Request | None = None) -> ACPTriggerManager:
     """Keep encryption request-scoped and reuse the app's thread-local SQLite wrapper."""
     from tldw_Server_API.app.core.Agent_Client_Protocol.triggers import (
@@ -120,15 +131,22 @@ def _get_trigger_manager(request: Request | None = None) -> ACPTriggerManager:
     store = admin_acp_sessions_service._store
     if store is not None:
         db = store.get_db()
+        if request is not None:
+            state = request.app.state
+            with _trigger_db_lock:
+                if hasattr(state, "acp_trigger_db"):
+                    delattr(state, "acp_trigger_db")
     elif request is None:
         db = ACPSessionsDB()
     else:
         # Trigger-only apps need no admin cleanup task or health monitor.
         # Lock wrapper creation only. Each worker opens its own connection.
+        target_path = ACPSessionsDB.resolve_db_path()
         state = request.app.state
         with _trigger_db_lock:
-            if not hasattr(state, "acp_trigger_db"):
-                state.acp_trigger_db = ACPSessionsDB()
+            cached = getattr(state, "acp_trigger_db", None)
+            if cached is None or getattr(cached, "db_path", None) != target_path:
+                state.acp_trigger_db = ACPSessionsDB(target_path)
             db = state.acp_trigger_db
     return ACPTriggerManager(db=db, secret_manager=secret_mgr)
 
@@ -201,12 +219,13 @@ def create_trigger(
             detail=f"Invalid source_type '{body.source_type}'; must be github, slack, or generic",
         )
 
+    owner_user_id = _owner_user_id(user)
     mgr = _get_trigger_manager(request)
     trigger_id = mgr.create_trigger(
         name=body.name,
         source_type=body.source_type,
         secret=body.secret,
-        owner_user_id=int(user.id),
+        owner_user_id=owner_user_id,
         agent_config=body.agent_config,
         prompt_template=body.prompt_template,
         enabled=body.enabled,
@@ -226,8 +245,9 @@ def list_triggers(
     user: User = Depends(get_request_user),
 ) -> list[dict[str, Any]]:
     """List triggers for the current user."""
+    owner_user_id = _owner_user_id(user)
     mgr = _get_trigger_manager(request)
-    return mgr.list_triggers(int(user.id))
+    return mgr.list_triggers(owner_user_id)
 
 
 @router.get("/{trigger_id}", response_model=TriggerResponse)
@@ -237,11 +257,12 @@ def get_trigger(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """Get trigger details."""
+    owner_user_id = _owner_user_id(user)
     mgr = _get_trigger_manager(request)
     trigger = mgr.get_trigger(trigger_id)
     if trigger is None:
         raise HTTPException(status_code=404, detail="Trigger not found")
-    if trigger.get("owner_user_id") != user.id:
+    if trigger.get("owner_user_id") != owner_user_id:
         raise HTTPException(status_code=403, detail="Not your trigger")
     # Strip secret from response
     trigger.pop("secret_encrypted", None)
@@ -256,11 +277,12 @@ def update_trigger(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """Update a trigger."""
+    owner_user_id = _owner_user_id(user)
     mgr = _get_trigger_manager(request)
     existing = mgr.get_trigger(trigger_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="Trigger not found")
-    if existing.get("owner_user_id") != user.id:
+    if existing.get("owner_user_id") != owner_user_id:
         raise HTTPException(status_code=403, detail="Not your trigger")
 
     if body.source_type is not None and body.source_type not in ("github", "slack", "generic"):
@@ -300,11 +322,12 @@ def delete_trigger(
     user: User = Depends(get_request_user),
 ) -> TriggerDeleteResponse:
     """Delete a trigger."""
+    owner_user_id = _owner_user_id(user)
     mgr = _get_trigger_manager(request)
     existing = mgr.get_trigger(trigger_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="Trigger not found")
-    if existing.get("owner_user_id") != user.id:
+    if existing.get("owner_user_id") != owner_user_id:
         raise HTTPException(status_code=403, detail="Not your trigger")
 
     mgr.delete_trigger(trigger_id)

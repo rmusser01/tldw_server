@@ -15,7 +15,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.triggers import TriggerSecre
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.services import admin_acp_sessions_service as sessions
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 ROOT = "/acp/triggers"
 
 
@@ -104,3 +104,44 @@ async def test_slow_concurrent_cold_read_and_write_yield_to_loop(app: FastAPI, m
     assert [r.status_code for r in results] == [200, 201]
     assert threading.get_ident() not in workers
     assert stores[0] is stores[1]
+
+
+async def test_string_user_id_and_db_path_rotation_and_store_reuse(
+    app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """String user IDs, DB path changes, webhook lookup, and admin store reuse all stay consistent."""
+    value = secrets.token_hex()
+    app.dependency_overrides[acp_triggers.get_request_user] = lambda: SimpleNamespace(id="27")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post(ROOT, json={"name": "string-owner", "secret": value})
+        assert created.status_code == 201
+        trigger_id = created.json()["id"]
+        resource = f"{ROOT}/{trigger_id}"
+        assert (await client.get(resource)).status_code == 200
+        assert (await client.put(resource, json={"enabled": False})).status_code == 200
+        # Inbound webhook uses the same app-scoped DB wrapper.
+        first_db = app.state.acp_trigger_db
+        disabled_hook = await client.post(f"{ROOT}/webhook/{trigger_id}", content=b"{}")
+        assert disabled_hook.status_code == 400
+        assert app.state.acp_trigger_db is first_db
+        assert (await client.delete(resource)).status_code == 200
+
+        # Non-numeric user IDs are rejected cleanly instead of raising 500.
+        app.dependency_overrides[acp_triggers.get_request_user] = lambda: SimpleNamespace(id="not-a-number")
+        assert (await client.get(ROOT)).status_code == 403
+
+        # Changing ACP_SESSIONS_DB_PATH refreshes the cached wrapper on the same app.
+        app.dependency_overrides[acp_triggers.get_request_user] = lambda: SimpleNamespace(id=27)
+        second_path = str(tmp_path / "triggers_second.db")
+        monkeypatch.setenv("ACP_SESSIONS_DB_PATH", second_path)
+        assert (await client.get(ROOT)).status_code == 200
+        assert app.state.acp_trigger_db is not first_db
+        assert app.state.acp_trigger_db.db_path == str(Path(second_path).resolve())
+
+        # When an admin session store exists, triggers reuse its DB and drop the standalone cache.
+        shared_db = ACPSessionsDB(str(tmp_path / "admin_shared.db"))
+        monkeypatch.setattr(sessions, "_store", SimpleNamespace(get_db=lambda: shared_db))
+        from_store = await client.post(ROOT, json={"name": "store-backed", "secret": value})
+        assert from_store.status_code == 201
+        assert not hasattr(app.state, "acp_trigger_db")
+        assert shared_db.get_webhook_trigger(from_store.json()["id"]) is not None
