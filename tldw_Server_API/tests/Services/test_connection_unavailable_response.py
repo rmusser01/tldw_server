@@ -96,11 +96,14 @@ def test_losing_the_connection_between_lookup_and_update_answers_503(client, mon
 
 @pytest.mark.unit
 @pytest.mark.parametrize("url", [WORKFLOWS, ACP])
-def test_a_saved_schedule_is_reported_as_created_when_it_cannot_be_read_back(client, monkeypatch, tmp_path, url):
-    """A 503 here would invite a retry, and each retry saves another schedule."""
+@pytest.mark.parametrize("error", [ConnectionUnavailableError, DatabaseError])
+def test_a_saved_schedule_is_reported_as_created_when_it_cannot_be_read_back(
+    client, monkeypatch, tmp_path, url, error
+):
+    """An error here would invite a retry that saves another schedule; a connection lost mid-query is a DatabaseError."""
 
     def fail(*_args, **_kwargs):
-        raise ConnectionUnavailableError(DRIVER_TEXT)
+        raise error(DRIVER_TEXT)
 
     monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", f"sqlite:///{tmp_path / 'schedules.db'}")
     svc = workflows_scheduler._WFRecurringScheduler()

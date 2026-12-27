@@ -196,10 +196,10 @@ async def create_acp_schedule(
     try:
         s = svc.get(sid)
     except ConnectionUnavailableError:
-        # The schedule is saved: a 503 would invite a retry that saves another.
+        s = None
+    if s is None:  # also after another failed read
+        # The schedule is saved: an error would invite a retry that saves another.
         return {**body.model_dump(), "id": sid, "acp_config": acp_config}
-    if s is None:
-        raise HTTPException(status_code=500, detail="Failed to create schedule")
     return _schedule_to_response(s)
 
 

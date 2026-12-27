@@ -1026,7 +1026,7 @@ class _WFRecurringScheduler:
         self._note_schedule_change(sid)
         try:
             s = db.get_schedule(sid)
-        except ConnectionUnavailableError:
+        except BackendDatabaseError:
             # The schedule is saved: failing here would invite a retry that saves another. A rescan registers it.
             logger.warning("Workflows scheduler: could not read back a new schedule; a rescan will register it")
             return sid
