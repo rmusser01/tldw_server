@@ -445,7 +445,7 @@ def _stream_without_pipeline(monkeypatch):
     """Stop the stream's generation at its executor, so a request past the quota check ends at once."""
     import tldw_Server_API.app.core.RAG.rag_service.streaming_executor as streaming_executor
 
-    async def _no_events(*args, **kwargs):  # noqa: ARG001
+    async def _no_events(*args, **kwargs):
         return
         yield
 

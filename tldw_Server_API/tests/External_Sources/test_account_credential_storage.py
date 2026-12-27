@@ -64,19 +64,34 @@ async def test_migration_clears_plaintext_and_preserves_offline_access(account_d
     aid = await _create(account_db, refresh_token=refresh, workspace_id="office", scope="read")
     assert (await svc.get_account_tokens(account_db, OWNER, aid))["refresh_token"] == refresh
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", _new_key())
-    renewed = {"access_token": token_urlsafe(20), "workspace_name": "Library"}
+    renewed = {"access_token": token_urlsafe(20), "workspace_name": "Library", "scope": None}
     if rotate:
         renewed["refresh_token"] = token_urlsafe(20)
+    else:
+        renewed["refresh_token"] = None
     assert await svc.update_account_tokens(account_db, OWNER, aid, renewed)
     wrapped, raw_refresh = await _stored(account_db, aid)
     assert json.loads(wrapped)["_enc"] == "aesgcm:v1"
     assert raw_refresh is None
     tokens = await svc.get_account_tokens(account_db, OWNER, aid)
-    assert tokens["refresh_token"] == renewed.get("refresh_token", refresh)
+    assert tokens["refresh_token"] == (renewed["refresh_token"] if rotate else refresh)
     assert tokens["access_token"] == renewed["access_token"]
     assert tokens["scope"] == "read"
     assert tokens["workspace_id"] == "office"
     assert tokens["workspace_name"] == "Library"
+
+
+async def test_encrypted_envelope_without_access_token_remains_readable_and_refreshable(account_db, monkeypatch):
+    monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", _new_key())
+    refresh = token_urlsafe(20)
+    account = await svc.create_account(account_db, OWNER, "notion", "Fixture", None, {"refresh_token": refresh})
+    aid = account["id"]
+    tokens = await svc.get_account_tokens(account_db, OWNER, aid)
+    assert tokens == {"access_token": "", "refresh_token": refresh}
+    new_access = token_urlsafe(20)
+    assert await svc.update_account_tokens(account_db, OWNER, aid, {"access_token": new_access})
+    refreshed = await svc.get_account_tokens(account_db, OWNER, aid)
+    assert refreshed == {"access_token": new_access, "refresh_token": refresh}
 
 
 async def test_missing_primary_cannot_downgrade_encrypted_account(account_db, monkeypatch):

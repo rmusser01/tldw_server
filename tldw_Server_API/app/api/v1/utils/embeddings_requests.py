@@ -7,7 +7,7 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
 from typing import Any
 
@@ -44,6 +44,7 @@ from tldw_Server_API.app.core.Embeddings.provider_runtime import (
     get_or_create_gauge,
     get_or_create_histogram,
 )
+from tldw_Server_API.app.core.Embeddings.redis_pipeline import load_queues
 from tldw_Server_API.app.core.Embeddings.request_types import (
     EmbeddingDomainError,
     EmbeddingInputError,
@@ -172,11 +173,11 @@ def _tenant_rps_runtime() -> int:
 
 async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, float]:
     """Return (max_queue_depth, max_queue_age_seconds) for core embeddings queues."""
-    queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
+    queues = load_queues()
     depths = []
     ages = []
     now = time.time()
-    for q in queues:
+    for q in queues.streams.values():
         try:
             d = await client.xlen(q)
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
@@ -186,6 +187,11 @@ async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, floa
             items = await client.xrange(q, "-", "+", count=1)
             if items:
                 first_id = items[0][0]
+                if isinstance(first_id, bytes):
+                    first_id = first_id.decode("ascii")
+                if first_id is None:
+                    ages.append(0.0)
+                    continue
                 ts_ms = float(first_id.split("-", 1)[0])
                 ages.append(max(0.0, now - (ts_ms / 1000.0)))
             else:
@@ -255,11 +261,7 @@ def _should_enforce_tenant_rps(request: Request) -> bool:
 
     # Principal-first: if we can see an explicit single-user principal, do not
     # enforce tenant quotas even under multi-user profiles.
-    if principal is not None and is_single_user_principal(principal):  # noqa: SIM103
-        return False
-
-    # Multi-tenant runtime: enforce quotas when a positive RPS is configured.
-    return True
+    return principal is None or not is_single_user_principal(principal)
 
 
 async def _check_backpressure_and_quotas(request: Request, user: User) -> HTTPException | None:
@@ -315,7 +317,7 @@ async def _check_backpressure_and_quotas(request: Request, user: User) -> HTTPEx
                         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                             pass
             finally:
-                with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                     if client2 is not None:
                         await _redis_factory.ensure_async_client_closed(client2)
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
@@ -337,7 +339,8 @@ async def _check_backpressure_and_quotas(request: Request, user: User) -> HTTPEx
 
 
 async def _get_redis_client() -> aioredis.Redis:
-    return await create_async_redis_client(context="embeddings_api")
+    client: aioredis.Redis = await create_async_redis_client(context="embeddings_api")
+    return client
 
 
 def _build_user_metadata(user: User | None) -> dict[str, Any] | None:
@@ -575,6 +578,7 @@ def _format_embedding_result_data(
             fmt,
             embeddings_from_adapter=embeddings_from_adapter,
         )
+        processed_value: str | list[float]
         if fmt == "base64":
             processed_value = base64.b64encode(arr.tobytes()).decode("utf-8")
         else:
@@ -782,6 +786,37 @@ def _is_multi_user_runtime() -> bool:
         return True
 
 
+def orchestrator_priority_enabled() -> bool:
+    """Resolve priority reporting for both sampling and snapshot construction."""
+    return os.getenv("EMBEDDINGS_PRIORITY_ENABLED", "false").lower() in ("1", "true", "yes")
+
+
+async def _worker_metrics(client: aioredis.Redis) -> AsyncIterator[str | bytes | None]:
+    """Bound both total keys and MGET size, even if SCAN exceeds its count hint."""
+    remaining = ORCH_SCAN_MAX_KEYS
+    batch_size = 100
+    cursor = 0
+    mget = getattr(client, "mget", None)
+    # MATCH may return empty pages across a large, unrelated keyspace.
+    for _ in range(ORCH_SCAN_MAX_KEYS):
+        cursor, keys = await client.scan(cursor, match="worker:metrics:*", count=batch_size)
+        count = min(remaining, len(keys))
+        for start in range(0, count, batch_size):
+            batch = keys[start:min(start + batch_size, count)]
+            if mget is None:
+                # The in-memory Redis adapter only implements single-key GET.
+                for key in batch:
+                    yield await client.get(key)
+            else:
+                for value in await mget(batch):
+                    yield value
+        remaining -= count
+        if cursor == 0 or remaining == 0:
+            return
+    if cursor:
+        logger.warning("Orchestrator worker scan reached its page limit, reporting partial stage counters")
+
+
 async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | None = None) -> dict[str, Any]:
     """Compute a single orchestrator snapshot.
 
@@ -792,21 +827,20 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
         now_ts = _now()
 
     # Build the same structure as get_dlq_stats and add queue ages and stage flags
-    queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
+    queues = load_queues()
     depths: dict[str, int] = {}
     dlq_depths: dict[str, int] = {}
     ages: dict[str, float] = {}
     # Optional per-priority depths when priority routing is enabled
-    priority_enabled = str(os.getenv("EMBEDDINGS_PRIORITY_ENABLED", "false")).lower() in ("1", "true", "yes")
+    priority_enabled = orchestrator_priority_enabled()
     priority_depths: dict[str, dict[str, int]] = {"chunking": {}, "embedding": {}, "storage": {}, "content": {}}
-    for q in queues:
+    for stage, q in queues.streams.items():
         try:
             depths[q] = await client.xlen(q)
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             depths[q] = 0
         # Expose per-priority sub-queue depths (high/normal/low)
         if priority_enabled:
-            stage = q.split(":", 1)[1]
             for pr in ("high", "normal", "low"):
                 sub = f"{q}:{pr}"
                 try:
@@ -826,12 +860,12 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
                 ages[q] = 0.0
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             ages[q] = 0.0
-        dq = f"{q}:dlq"
+        dq = queues.dlq_stream(stage)
         try:
             dlq_depths[dq] = await client.xlen(dq)
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             dlq_depths[dq] = 0
-        with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+        with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
             embedding_queue_age_current_seconds.labels(queue_name=q).set(float(ages.get(q, 0.0)))
 
     # stage counters (aggregate from worker snapshots)
@@ -841,31 +875,18 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
         "storage": {"processed": 0, "failed": 0},
         "content": {"processed": 0, "failed": 0},
     }
-    try:
-        cursor = 0
-        processed = 0
-        while True:
-            cursor, keys = await client.scan(cursor, match="worker:metrics:*", count=100)
-            for k in keys:
-                if processed >= ORCH_SCAN_MAX_KEYS:
-                    cursor = 0
-                    break
-                data = await client.get(k)
-                processed += 1
-                if not data:
-                    continue
-                try:
-                    m = json.loads(data)
-                    st = str(m.get("worker_type", "")).lower()
-                    if st in stages:
-                        stages[st]["processed"] += int(m.get("jobs_processed", 0) or 0)
-                        stages[st]["failed"] += int(m.get("jobs_failed", 0) or 0)
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    continue
-            if cursor == 0:
-                break
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
+    with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+        async for data in _worker_metrics(client):
+            if not data:
+                continue
+            try:
+                m = json.loads(data)
+                st = str(m.get("worker_type", "")).lower()
+                if st in stages:
+                    stages[st]["processed"] += int(m.get("jobs_processed", 0) or 0)
+                    stages[st]["failed"] += int(m.get("jobs_failed", 0) or 0)
+            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+                continue
 
     # stage flags
     flags: dict[str, dict[str, bool]] = {}

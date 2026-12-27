@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timezone
 
 import pytest
 
@@ -15,6 +16,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.org_invites_repo import AuthnzOrgInvi
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.services.org_invite_service import reset_invite_service
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login
+from tldw_Server_API.tests.helpers import invite_redemption
 
 pytestmark = pytest.mark.asyncio
 
@@ -36,8 +38,8 @@ async def test_invite_redeem_adds_the_member_once(two_user_client) -> None:
         owner_user_id=ctx.alice_id,
         context=TrustedMembershipWriteContext(trusted_reason=TrustedMembershipReason.BOOTSTRAP),
     )
-    # max_uses=2 keeps the second call out of the "exhausted" answer.
-    invite = await AuthnzOrgInvitesRepo(pool).create_invite(org_id=org["id"], created_by=ctx.alice_id, max_uses=2)
+    invite = await AuthnzOrgInvitesRepo(pool).create_invite(org_id=org["id"], created_by=ctx.alice_id, max_uses=1)
+    assert datetime.fromisoformat(invite["expires_at"]).tzinfo == timezone.utc
     headers = bearer(login(ctx.client, "bob", ctx.password))
 
     async def stored() -> tuple:
@@ -113,3 +115,9 @@ async def test_restricted_invitation_and_stable_org_pages(two_user_client) -> No
         assert reloaded[field] == invitation[field]
     denied_headers = bearer(login(ctx.client, "bob", ctx.password))
     assert ctx.client.get(f"{base}/invites", headers=denied_headers).status_code == 403
+
+
+class TestSQLiteInvites(invite_redemption.TestInviteRedemptionContract):
+    @pytest.fixture
+    async def invite_pool(self, two_user_client):
+        return await get_db_pool()

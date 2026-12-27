@@ -59,6 +59,35 @@ def _item_text(item: ScrapedItemRow) -> str:
     return "\n".join(str(part) for part in parts if part)
 
 
+def _match_boundary_regex(
+    expr: str,
+    text: str,
+    *,
+    rule_id: int,
+    strict: bool,
+) -> tuple[int, int, str] | None:
+    try:
+        match = regex_engine.search(
+            expr,
+            text,
+            flags=regex_engine.IGNORECASE,
+            timeout=CONTENT_ALERT_REGEX_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        if strict:
+            raise ValueError("content_alert_regex_timeout") from None
+        logger.warning("Content alert regex timed out for rule {}", rule_id)
+        return None
+    except regex_engine.error:
+        if strict:
+            raise ValueError("invalid_content_alert_regex") from None
+        logger.warning("Content alert regex failed for rule {}", rule_id)
+        return None
+    if not match:
+        return None
+    return match.start(), match.end(), match.group(0)
+
+
 def _match_rule(rule: WatchlistContentAlertRuleRow, text: str, *, strict: bool = False) -> tuple[int, int, str] | None:
     if not text:
         return None
@@ -66,30 +95,18 @@ def _match_rule(rule: WatchlistContentAlertRuleRow, text: str, *, strict: bool =
     if not pattern:
         return None
     if rule.rule_kind == "regex" or rule.match_mode == "regex":
-        try:
-            match = regex_engine.search(
-                pattern,
-                text,
-                flags=regex_engine.IGNORECASE,
-                timeout=CONTENT_ALERT_REGEX_TIMEOUT_SECONDS,
-            )
-        except TimeoutError:
-            if strict:
-                raise ValueError("content_alert_regex_timeout") from None
-            logger.warning("Content alert regex timed out for rule {}", rule.id)
-            return None
-        except regex_engine.error:
-            if strict:
-                raise ValueError("invalid_content_alert_regex") from None
-            logger.warning("Content alert regex failed for rule {}", rule.id)
-            return None
-        if not match:
-            return None
-        return match.start(), match.end(), match.group(0)
+        return _match_boundary_regex(pattern, text, rule_id=rule.id, strict=strict)
+    if rule.rule_kind == "cve":
+        expr = rf"(?<![A-Za-z0-9_-]){regex_engine.escape(pattern)}(?![A-Za-z0-9_-])"
+        return _match_boundary_regex(expr, text, rule_id=rule.id, strict=strict)
+    if rule.rule_kind == "ioc":
+        expr = rf"(?<![A-Za-z0-9._-]){regex_engine.escape(pattern)}(?![A-Za-z0-9._-])"
+        return _match_boundary_regex(expr, text, rule_id=rule.id, strict=strict)
     if rule.match_mode == "exact":
-        if text == pattern:
+        if text.strip().lower() == pattern.lower():
             return 0, len(text), text
-        return None
+        expr = rf"(?<![A-Za-z0-9_]){regex_engine.escape(pattern)}(?![A-Za-z0-9_])"
+        return _match_boundary_regex(expr, text, rule_id=rule.id, strict=strict)
     lowered_text = text.lower()
     lowered_pattern = pattern.lower()
     start = lowered_text.find(lowered_pattern)
@@ -232,10 +249,6 @@ def _notification_payload(alert: WatchlistContentAlertRow, rule: WatchlistConten
         "source_id": int(alert.source_id),
         "severity": alert.severity,
         "rule_kind": rule.rule_kind,
-        "pattern": rule.pattern,
-        "title": alert.title,
-        "snippet": alert.snippet,
-        "matched_text": alert.matched_text,
         "route_tags": {"watchlist_id": int(alert.watchlist_id), "item_id": int(alert.item_id)},
     }
 
@@ -249,7 +262,15 @@ def evaluate_content_alert_rules_for_item(
 ) -> list[WatchlistContentAlertRow]:
     """Evaluate enabled content alert rules for a recorded Watchlist item."""
     try:
+        # Item IDs are local to a store. Never match text supplied by a different store.
+        item = db.get_item(int(item.id))
+        job = db.get_job(int(item.job_id))
+        if db.get_run(int(item.run_id)).job_id != job.id:
+            return []
         source = db.get_source(int(item.source_id))
+        # A manual refresh fans out to the source's current memberships.
+        if job.watchlist_id != watchlist_id and watchlist_id not in db.list_source_watchlist_ids(source.id):
+            return []
         rules, _ = db.list_content_alert_rules(int(watchlist_id), enabled=True, limit=1000, offset=0)
     except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug("watchlist content alert setup skipped: {}", type(exc).__name__)

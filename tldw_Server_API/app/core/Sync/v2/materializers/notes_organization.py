@@ -171,16 +171,16 @@ class NotesOrganizationMaterializer:
             cid = intent["conversation_id"]
             version = intent["expected_version"]
             with store.conflict_resolution_savepoint(), self.note_db.transaction():
-                row = self.note_db.get_conversation_by_id(cid)
+                row = self.note_db.conversation_store.get_conversation_by_id(cid)
                 if not row or str(row.get("client_id")) != str(self.note_db.client_id):
                     raise ConflictError("Conversation missing or owner changed")
                 if row["version"] == version:
-                    if not self.note_db.update_conversation(cid, intent["fields"], version):
+                    if not self.note_db.conversation_store.update_conversation(cid, intent["fields"], version):
                         raise ConflictError("Conversation version changed")
                 else:
                     # A later scalar edit may already have followed a committed keyword
                     # update. Only acknowledge the complete committed set at a newer version.
-                    active = self.note_db.get_keywords_for_conversation(cid)
+                    active = self.note_db.keyword_store.get_keywords_for_conversation(cid)
                     linked_ids = sorted(str(item["sync_id"]) for item in active)
                     actual_fields = {
                         name: str(row[name]) if isinstance(row[name], datetime) else row[name]
@@ -257,6 +257,8 @@ class NotesOrganizationMaterializer:
                 error_code=_ERROR_CODE,
                 message="Stored Sync envelope is missing a server cursor",
             )
+        if envelope.object_id is None:
+            return MaterializationResult(status="failed", error_code=_ERROR_CODE, message="Missing organization object ID")
         if guarded_mutation is not None:
             guarded_mutation.require_identity(envelope.domain, envelope.object_id)
             if envelope.operation != "upsert":

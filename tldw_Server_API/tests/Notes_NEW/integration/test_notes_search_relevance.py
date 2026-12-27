@@ -34,7 +34,7 @@ _FILLER = "Notes about flour, water and salt. " * 12
 
 
 class _AllowRateLimiter:
-    async def check_user_rate_limit(self, *_args, **_kwargs):  # noqa: ANN002, ANN003
+    async def check_user_rate_limit(self, *_args, **_kwargs):
         return True, {}
 
 

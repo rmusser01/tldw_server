@@ -156,7 +156,7 @@ def resolve_rag_llm_settings(
         resolved_rag_provider.source == "env"
         and resolved_rag_model.source != "env"
         and canonical_provider_name(file_default_provider)
-        != canonical_provider_name(rag_default_llm_provider)
+        != canonical_provider_name(rag_default_llm_provider or "")
     ):
         # Preserve model/provider provenance before environment merging loses it.
         # Generation resolves the selected provider's own configured model.
@@ -171,3 +171,7 @@ def resolve_rag_llm_settings(
             effective_default_provider,
         ),
     }
+
+
+def claims_monitoring_system_user_id_env() -> str | None:
+    return resolve(("CLAIMS_MONITORING_SYSTEM_USER_ID",), blank_env=True).value

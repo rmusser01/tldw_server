@@ -4,10 +4,14 @@ import base64
 import hashlib
 import time
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict
 from tldw_Server_API.app.core.DB_Management.chacha.chat_files import read_files, save_files
-from tldw_Server_API.app.core.Sync.v2.chat_files import validate_image
-from tldw_Server_API.app.core.Sync_Contracts.chat_files import MAX_TOTAL_BYTES, descriptors, validate_descriptor
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import BookmarkConflict
+from tldw_Server_API.app.core.Sync_Contracts.chat_files import (
+    MAX_TOTAL_BYTES,
+    descriptors,
+    validate_descriptor,
+    validate_image,
+)
 from tldw_Server_API.app.core.Sync_Contracts.research_chat import CHUNK_BYTES, attachment_scope, fingerprint
 
 _STAGING_SECONDS = 24 * 60 * 60
@@ -113,14 +117,14 @@ def install(db, conn, mid, files):
     save_files(conn, mid, files)
 
 
-def download(conn, message, position, index):
+def download(conn, message, position, index) -> bytes:
     """Read a verified slot of the observed, current, live message only."""
     descriptors = message.get("attachments", ())
     if type(position) is not int or not 0 <= position < len(descriptors):
         raise BookmarkConflict
     descriptor = descriptors[position]
     length = chunk_size(descriptor["size_bytes"], index)
-    data = read_files(conn, message["id"])[position]["data"]
+    data: bytes = read_files(conn, message["id"])[position]["data"]
     if len(data) != descriptor["size_bytes"] or hashlib.sha256(data).hexdigest() != descriptor["sha256"]:
         raise BookmarkConflict
     start = index * CHUNK_BYTES

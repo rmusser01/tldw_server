@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import os
 import threading
 import time
@@ -85,15 +86,12 @@ async def _run_moderation_offload(call: Callable[[], T], *, scope: ExecutionScop
             raise ModerationExecutionError("capacity_exhausted")
         _active += 1
     loop = asyncio.get_running_loop()
-    future = loop.create_future()
+    future: asyncio.Future[T] = loop.create_future()
     context = contextvars.copy_context()
 
-    def deliver(value: T | None, error: BaseException | None) -> None:
+    def deliver(complete: Callable[[], None]) -> None:
         if not future.done():
-            if error is not None:
-                future.set_exception(error)
-            else:
-                future.set_result(value)
+            complete()
 
     def invoke() -> T:
         token = _IN_MODERATION_OFFLOAD.set(True)
@@ -104,7 +102,7 @@ async def _run_moderation_offload(call: Callable[[], T], *, scope: ExecutionScop
 
     def run() -> None:
         global _active
-        value, error = None, None
+        complete: Callable[[], None]
         try:
             if scope.cancelled.is_set():
                 raise asyncio.CancelledError
@@ -112,7 +110,9 @@ async def _run_moderation_offload(call: Callable[[], T], *, scope: ExecutionScop
                 raise ModerationExecutionError("deadline_exceeded")
             value = context.run(invoke)
         except BaseException as caught:  # noqa: BLE001 - transport preserves cancellation too.
-            error = caught
+            complete = functools.partial(future.set_exception, caught)
+        else:
+            complete = functools.partial(future.set_result, value)
         finally:
             # A failed execution can have returned with quarantined pipe/PID
             # ownership. Its orchestration slot cannot be recycled yet.
@@ -121,7 +121,7 @@ async def _run_moderation_offload(call: Callable[[], T], *, scope: ExecutionScop
             with _lock:
                 _active -= 1
             try:
-                loop.call_soon_threadsafe(deliver, value, error)
+                loop.call_soon_threadsafe(deliver, complete)
             except RuntimeError:
                 # The event loop is gone, but resource ownership was completed.
                 pass

@@ -12,7 +12,7 @@ import time
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from loguru import logger
@@ -131,7 +131,33 @@ def resolve_context_user_id(context: dict[str, Any]) -> str | None:
 def resolve_context_user_int(context: dict[str, Any]) -> int | None:
     """Workflow context user as an int, or None when absent or non-numeric."""
     try:
-        return int(resolve_context_user_id(context))
+        user_id = resolve_context_user_id(context)
+        return int(user_id) if user_id is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+class WorkflowCacheOwner(NamedTuple):
+    """The run account and whether its directory once held the shared cache."""
+
+    user_id: str
+    legacy_store: bool
+
+
+def resolve_workflow_cache_owner(context: dict[str, Any]) -> WorkflowCacheOwner | None:
+    """Use only the engine-supplied run identity. Workflow inputs are caller data."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    raw = context.get("user_id")
+    if raw is not None and (isinstance(raw, bool) or not isinstance(raw, (str, int))):
+        return None
+    try:
+        owner = resolve_user_id_value(raw, allow_none=True, as_int=True)
+        if owner is None or int(owner) < 1:
+            return None
+        # The retired process-wide manager always opened the configured fixed ID,
+        # even for multi-user workflows. Never infer ownership of its old rows.
+        return WorkflowCacheOwner(str(owner), owner == DatabasePaths.get_single_user_id())
     except (TypeError, ValueError):
         return None
 
