@@ -24,6 +24,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import uuid4
 
@@ -740,6 +741,7 @@ class _WFRecurringScheduler:
                     stored_next = datetime.fromisoformat(stored_next)
             if next_run is not None and next_run != stored_next:
                 db.set_history(schedule.id, next_run_at=next_run.isoformat())
+                schedule.next_run_at = next_run.isoformat()
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to set next_run_at for {schedule.id}: {e}")
 
@@ -1029,57 +1031,63 @@ class _WFRecurringScheduler:
                 self._add_job(s, int(user_id))
         return sid
 
-    def update(self, schedule_id: str, update: dict[str, Any], *, user_id: int | None = None) -> bool:
+    def _schedule_for_mutation(self, schedule_id: str, user_id: int | None) -> WorkflowSchedule | None:
+        """Keep owner-scoped store errors visible to internal writers."""
         if user_id is None:
-            s = self.get(schedule_id)
-            if not s:
-                return False
-            db = self._get_db(int(s.user_id))
-        else:
-            db = self._get_db(user_id)
-            s = db.get_schedule(schedule_id)
-            if s is None or str(s.user_id) != str(user_id):
-                return False
-        cron = update.get("cron", s.cron)
-        stored_zone = s.timezone or None  # Older rows can store an empty default.
+            return self.get(schedule_id)
+        schedule = self._get_db(user_id).get_schedule(schedule_id)
+        if schedule is None or str(schedule.user_id) != str(user_id):
+            return None
+        return schedule
+
+    def update(self, schedule_id: str, update: dict[str, Any], *, user_id: int | None = None) -> bool:
+        schedule = self._schedule_for_mutation(schedule_id, user_id)
+        return schedule is not None and self.update_existing(schedule, update) is not None
+
+    def update_existing(self, schedule: WorkflowSchedule, update: dict[str, Any]) -> WorkflowSchedule | None:
+        """Apply a patch to an already authorized row and return the saved timer state."""
+        schedule_id = schedule.id
+        db = self._get_db(int(schedule.user_id))
+        cron = update.get("cron", schedule.cron)
+        stored_zone = schedule.timezone or None  # Older rows can store an empty default.
         timezone = update.get("timezone", stored_zone)
         if "cron" in update or "timezone" in update or update.get("enabled") is True:
             schedule_cron_trigger(cron, timezone)
-        if (cron, timezone) != (s.cron, stored_zone) or (update and not update.get("enabled", s.enabled)):
+        if (cron, timezone) != (schedule.cron, stored_zone) or (update and not update.get("enabled", schedule.enabled)):
             # The active timer publishes its next occurrence after the new definition is saved.
             update = {**update, "next_run_at": None, "dispatch_cursor": None}
-        ok = db.update_schedule(schedule_id, update)
-        if ok:
-            self._note_schedule_change(schedule_id)
-        s = db.get_schedule(schedule_id)
-        if s:
-            if s.enabled:
-                if s.acp_config_json:
-                    self._add_acp_job(s, int(s.user_id))
-                else:
-                    self._add_job(s, int(s.user_id))
+        if not db.update_schedule(schedule_id, update):
+            return None
+        self._note_schedule_change(schedule_id)
+        saved = db.get_schedule(schedule_id)
+        if saved is None or saved.user_id != schedule.user_id:
+            return None
+        if saved.enabled:
+            if saved.acp_config_json:
+                self._add_acp_job(saved, int(saved.user_id))
             else:
-                try:
-                    if self._aps:
-                        self._aps.remove_job(schedule_id)
-                except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Workflows scheduler: failed to remove job {schedule_id}: {e}")
-        return ok
+                self._add_job(saved, int(saved.user_id))
+        else:
+            try:
+                if self._aps:
+                    self._aps.remove_job(schedule_id)
+            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Workflows scheduler: failed to remove job {schedule_id}: {e}")
+        return saved
 
     def delete(
         self, schedule_id: str, *, user_id: int | None = None, managed_watchlist_job_id: int | None = None,
     ) -> bool:
-        if user_id is None:
-            s = self.get(schedule_id)
-            if not s:
-                return False
-            db = self._get_db(int(s.user_id))
-        else:
-            db = self._get_db(user_id)
-            s = db.get_schedule(schedule_id)
-            if s is None or str(s.user_id) != str(user_id):
-                return False
-        deleted = db.delete_schedule(schedule_id, user_id=str(s.user_id), managed_watchlist_job_id=managed_watchlist_job_id)
+        schedule = self._schedule_for_mutation(schedule_id, user_id)
+        return schedule is not None and self.delete_existing(schedule, managed_watchlist_job_id=managed_watchlist_job_id)
+
+    def delete_existing(self, schedule: WorkflowSchedule, *, managed_watchlist_job_id: int | None = None) -> bool:
+        """Remove the timer only after deleting the matching schedule from its owner's store."""
+        schedule_id = schedule.id
+        db = self._get_db(int(schedule.user_id))
+        deleted = db.delete_schedule(
+            schedule_id, user_id=str(schedule.user_id), managed_watchlist_job_id=managed_watchlist_job_id
+        )
         try:
             if deleted and self._aps:
                 self._aps.remove_job(schedule_id)
@@ -1089,7 +1097,18 @@ class _WFRecurringScheduler:
             self._note_schedule_change(schedule_id)
         return deleted
 
-    def get(self, schedule_id: str) -> WorkflowSchedule | None:
+    def get(self, schedule_id: str, *, user_id: int | None = None) -> WorkflowSchedule | None:
+        """Select an owner's store or locate an unscoped admin/internal request.
+
+        A shared store can return a foreign row. Callers still authorize its owner.
+        """
+        if user_id is not None:
+            try:
+                return self._get_db(user_id).get_schedule(schedule_id)
+            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
+                logger.bind(error_type=type(exc).__name__).debug("Workflow schedule lookup failed")
+                return None
+
         # Check default DB first
         try:
             found = self._db.get_schedule(schedule_id)
@@ -1099,7 +1118,8 @@ class _WFRecurringScheduler:
             logger.debug(
                 f"Workflows scheduler: default DB lookup failed for schedule {schedule_id}: {e}"
             )
-        # Scan per-user DBs
+        # Scan existing stores only. Multiple owners can share a single SQLite handle.
+        seen = {id(self._db)}
         try:
             base = DatabasePaths.get_user_db_base_dir()
             for p in base.iterdir():
@@ -1110,7 +1130,14 @@ class _WFRecurringScheduler:
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
                     continue
                 try:
+                    if uid not in self._db_cache:
+                        path = WorkflowsSchedulerDB.resolve_config(uid).sqlite_path
+                        if path and not Path(path).is_file():
+                            continue
                     db = self._get_db(uid)
+                    if id(db) in seen:
+                        continue
+                    seen.add(id(db))
                     s = db.get_schedule(schedule_id)
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                     logger.debug(
