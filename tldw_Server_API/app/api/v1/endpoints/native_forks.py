@@ -31,11 +31,11 @@ from tldw_Server_API.app.core.Chat.native_fork_schemas import (
     NativeScopeV1,
 )
 from tldw_Server_API.app.core.Chat.persistence_service import native_history_owner_key
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.chacha.native_fork_store import (
     NativeAttempt,
     NativeForkStoreError,
 )
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 router = APIRouter(prefix="/chat/native-forks", tags=["chat-native-forks"])
 

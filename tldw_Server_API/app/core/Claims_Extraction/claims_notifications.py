@@ -88,7 +88,7 @@ def record_review_assignment_notifications(
     uuids = list(dict.fromkeys(str(item["uuid"]) for item in assignments if item.get("uuid")))
     if not uuids:
         return []
-    row_by_uuid = {}
+    row_by_uuid: dict[str, dict[str, Any]] = {}
     for start in range(0, len(uuids), 500):
         rows = db.get_claims_by_uuid(uuids[start:start + 500])
         row_by_uuid.update((str(row["uuid"]), row) for row in rows if row.get("uuid"))
@@ -115,7 +115,8 @@ def record_review_assignment_notifications(
         ))
     if not notifications:
         return []
-    return db.insert_claim_assignment_notifications(user_id=str(owner_user_id), assignments=notifications)
+    notification_ids: list[int] = db.insert_claim_assignment_notifications(user_id=str(owner_user_id), assignments=notifications)
+    return notification_ids
 
 
 def record_watchlist_cluster_notifications(

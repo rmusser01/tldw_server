@@ -204,6 +204,13 @@ class TransactionPassthroughError(Exception):
     """Sanitized domain failure that may cross a rolled-back DB transaction."""
 
 
+class FederatedIdentityConflict(ValueError, TransactionPassthroughError):
+    """The provider subject already belongs to another local account."""
+
+    def __init__(self) -> None:
+        super().__init__("Federated subject is already linked to a different local user")
+
+
 class APIKeyRotationRejected(ValueError, TransactionPassthroughError):
     """Source-key validation failed without distinguishing absence from ownership."""
 
@@ -1638,6 +1645,14 @@ class IngestionSourceSchemaError(RuntimeError):
 
 class ReferenceImportError(RuntimeError):
     """Raised when a reference-manager item cannot be persisted correctly."""
+
+
+class DailyJobQuotaExceeded(ValueError):
+    """The owner's daily admission limit for this Jobs domain has been reached."""
+
+
+class DailyJobQuotaCheckError(RuntimeError):
+    """Daily admission usage could not be read in the Jobs transaction."""
 
 
 class ConnectorServiceError(RuntimeError):

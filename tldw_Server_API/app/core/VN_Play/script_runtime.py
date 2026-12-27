@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from tldw_Server_API.app.core.VN_Play.constants import ERROR_INVALID_CHOICE_ID
 from tldw_Server_API.app.core.VN_Play.errors import VNPlayConflictError, VNPlayTurnError
+
+VISUAL_ASSETS = {"set_background": "background", "show_sprite": "sprite", "show_cg": "cg"}
+AUDIO_ASSETS = {"play_bgm", "play_sfx", "voice_cue"}
+SCRIPT_CUE_OPS = {*VISUAL_ASSETS, *AUDIO_ASSETS, "clear_visuals", "hide_sprite", "stop_bgm"}
 
 MAX_SCRIPT_EXECUTION_STEPS = 500
 SCRIPT_GENERATION_SOURCE_LITERAL = "script_literal"
@@ -44,6 +48,7 @@ def _execute_script_program(
     choice_id: str | None,
     seed: str | None,
     max_steps: int = MAX_SCRIPT_EXECUTION_STEPS,
+    on_label_enter: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run a deterministic script segment until the next visible boundary."""
     if not isinstance(program, Mapping):
@@ -68,6 +73,7 @@ def _execute_script_program(
 
     label = str(current_position.get("label") or program.get("entry_label") or "start")
     index = int(current_position.get("index") or 0)
+    cues: list[dict[str, Any]] = []
     narrative_lines: list[str] = []
     dialogue: list[dict[str, Any]] = []
     visible_choices: list[dict[str, Any]] = []
@@ -79,6 +85,8 @@ def _execute_script_program(
         ops = labels.get(label)
         if not isinstance(ops, list):
             raise VNPlayTurnError("script_label_missing")
+        if index == 0 and on_label_enter is not None:
+            on_label_enter(label)
         if index >= len(ops):
             ended = True
             break
@@ -90,7 +98,13 @@ def _execute_script_program(
             continue
 
         op = str(opcode.get("op") or "")
-        if op == "narrate":
+        if op in SCRIPT_CUE_OPS:
+            cue: dict[str, Any] = {"op": op, "dialogue_index": len(dialogue)}
+            for key in ("slot_key", "media_ref"):
+                if isinstance(opcode.get(key), str):
+                    cue[key] = opcode[key]
+            cues.append(cue)
+        elif op == "narrate":
             text = str(opcode.get("text") or "")
             if text:
                 narrative_lines.append(text)
@@ -135,6 +149,7 @@ def _execute_script_program(
                         selected_choice=selected_choice,
                         random_results=random_results,
                         generation_results=generation_results,
+                        cues=cues,
                     ),
                     "pending_generation": result,
                 }
@@ -159,6 +174,7 @@ def _execute_script_program(
                 selected_choice=selected_choice,
                 random_results=random_results,
                 generation_results=generation_results,
+                cues=cues,
             )
         elif op == "jump":
             label = str(opcode.get("target") or "")
@@ -182,6 +198,7 @@ def _execute_script_program(
                 selected_choice=selected_choice,
                 random_results=random_results,
                 generation_results=generation_results,
+                cues=cues,
             )
         elif op == "end":
             ended = True
@@ -205,6 +222,7 @@ def _execute_script_program(
         selected_choice=selected_choice,
         random_results=random_results,
         generation_results=generation_results,
+        cues=cues,
     )
 
 
@@ -239,6 +257,7 @@ def _script_execution_payload(
     selected_choice: Mapping[str, Any] | None,
     random_results: Sequence[Mapping[str, Any]],
     generation_results: Sequence[Mapping[str, Any]],
+    cues: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     payload = {
         "position": dict(position),
@@ -249,6 +268,8 @@ def _script_execution_payload(
         "random_results": [dict(result) for result in random_results],
         "generation_results": [dict(result) for result in generation_results],
     }
+    if cues:
+        payload["cues"] = [dict(cue) for cue in cues]
     if selected_choice is not None:
         payload["selected_choice"] = dict(selected_choice)
     return payload

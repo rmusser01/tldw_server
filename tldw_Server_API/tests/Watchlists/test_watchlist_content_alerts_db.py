@@ -293,3 +293,31 @@ def test_postgres_schema_text_includes_content_alert_contract(monkeypatch: pytes
     assert "id BIGSERIAL PRIMARY KEY" in backend.ddl
     assert "watchlist_id BIGINT NOT NULL" in backend.ddl
     assert "CREATE UNIQUE INDEX IF NOT EXISTS ux_content_alerts_dedupe_key" in backend.ddl
+
+
+@pytest.mark.parametrize("foreign", ["job_id", "run_id", "source_id"])
+def test_alert_write_rejects_foreign_provenance(tmp_path, foreign):
+    """The item's owner and complete provenance must agree on shared storage."""
+    db = _make_db(tmp_path)
+    other = WatchlistsDatabase(user_id=456, backend=db.backend)
+    watchlist, source, job, run, item = _seed_item(db)
+    _, other_source, other_job, other_run, _ = _seed_item(other, label="other")
+    rule = db.create_content_alert_rule(
+        watchlist_id=watchlist.id, name="Scoped", rule_kind="keyword", pattern="match", severity="critical"
+    )
+    refs = {"job_id": job.id, "run_id": run.id, "source_id": source.id}
+    refs[foreign] = {"job_id": other_job.id, "run_id": other_run.id, "source_id": other_source.id}[foreign]
+    with pytest.raises(KeyError):
+        db.create_content_alert(
+            watchlist_id=watchlist.id,
+            rule_id=rule.id,
+            item_id=item.id,
+            severity="critical",
+            title=None,
+            snippet=None,
+            matched_text=None,
+            evidence=None,
+            dedupe_key="mixed",
+            **refs,
+        )
+    assert db.get_content_alert_by_dedupe_key("mixed") is None

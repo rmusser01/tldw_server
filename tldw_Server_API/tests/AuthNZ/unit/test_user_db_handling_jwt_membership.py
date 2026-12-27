@@ -13,6 +13,7 @@ from starlette.requests import ClientDisconnect, Request
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.core.AuthNZ import User_DB_Handling as user_handling
+from tldw_Server_API.app.core.exceptions import MembershipReadError
 
 
 def _build_request(client_ip: str = "127.0.0.1") -> Request:
@@ -90,7 +91,7 @@ def _install_valid_jwt_dependencies(
         "tldw_Server_API.app.core.AuthNZ.repos.users_repo.AuthnzUsersRepo.from_pool",
         _from_pool,
     )
-    monkeypatch.setattr(user_handling, "list_memberships_for_user", _list_memberships)
+    monkeypatch.setattr(user_handling, "list_active_scope_memberships_for_user", _list_memberships)
     monkeypatch.setattr(user_handling, "apply_scoped_permissions", _apply_scoped_permissions)
     monkeypatch.setattr(user_handling, "get_session_manager", _get_session_manager)
     monkeypatch.setattr(
@@ -185,7 +186,7 @@ async def test_verify_jwt_rejects_stale_token_org_team_claims(monkeypatch):
         "tldw_Server_API.app.core.AuthNZ.repos.users_repo.AuthnzUsersRepo.from_pool",
         _fake_from_pool,
     )
-    monkeypatch.setattr(user_handling, "list_memberships_for_user", _fake_list_memberships)
+    monkeypatch.setattr(user_handling, "list_active_scope_memberships_for_user", _fake_list_memberships)
     monkeypatch.setattr(user_handling, "get_session_manager", _fake_get_session_manager)
     monkeypatch.setattr(
         user_handling,
@@ -204,7 +205,8 @@ async def test_verify_jwt_rejects_stale_token_org_team_claims(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_verify_jwt_denies_when_membership_lookup_fails(monkeypatch):
+@pytest.mark.parametrize("error", [RuntimeError("membership backend down"), MembershipReadError()])
+async def test_verify_jwt_denies_when_membership_lookup_fails(monkeypatch, error):
     payload = {"sub": "1"}
 
     class _StubJWT:
@@ -231,7 +233,7 @@ async def test_verify_jwt_denies_when_membership_lookup_fails(monkeypatch):
         return _StubUsersRepo()
 
     async def _failing_memberships(_user_id: int):
-        raise RuntimeError("membership backend down")
+        raise error
 
     async def _unexpected_apply_scoped_permissions(**_kwargs):
         raise AssertionError("apply_scoped_permissions should not run after membership failure")
@@ -248,7 +250,7 @@ async def test_verify_jwt_denies_when_membership_lookup_fails(monkeypatch):
         "tldw_Server_API.app.core.AuthNZ.repos.users_repo.AuthnzUsersRepo.from_pool",
         _fake_from_pool,
     )
-    monkeypatch.setattr(user_handling, "list_memberships_for_user", _failing_memberships)
+    monkeypatch.setattr(user_handling, "list_active_scope_memberships_for_user", _failing_memberships)
     monkeypatch.setattr(user_handling, "apply_scoped_permissions", _unexpected_apply_scoped_permissions)
     monkeypatch.setattr(user_handling, "get_session_manager", _fake_get_session_manager)
     monkeypatch.setattr(user_handling, "_enrich_user_with_rbac", lambda *_args, **_kwargs: (["user"], [], False))
@@ -396,7 +398,7 @@ async def test_preview_ingress_preserves_canonical_membership_and_revocation(
         "tldw_Server_API.app.core.AuthNZ.repos.users_repo.AuthnzUsersRepo.from_pool",
         _fake_from_pool,
     )
-    monkeypatch.setattr(user_handling, "list_memberships_for_user", _fake_list_memberships)
+    monkeypatch.setattr(user_handling, "list_active_scope_memberships_for_user", _fake_list_memberships)
     monkeypatch.setattr(user_handling, "apply_scoped_permissions", _fake_apply_scoped_permissions)
     monkeypatch.setattr(user_handling, "get_session_manager", _fake_get_session_manager)
     monkeypatch.setattr(user_handling, "_enrich_user_with_rbac", lambda *_args, **_kwargs: (["user"], [], False))

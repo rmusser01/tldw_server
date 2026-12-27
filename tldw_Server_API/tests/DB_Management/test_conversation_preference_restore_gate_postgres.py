@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from tldw_Server_API.app.core import recovery_fence
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.DB_Backups import create_postgres_backup, restore_postgres_backup
+from tldw_Server_API.app.core.Utils import recovery_fence
 
 pytestmark = [pytest.mark.integration, pytest.mark.postgres]
 _REFUSED = "conversation_preference_restore_requires_offline_handoff"

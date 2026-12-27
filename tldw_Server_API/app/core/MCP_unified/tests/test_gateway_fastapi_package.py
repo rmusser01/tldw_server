@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from mcp_unified.gateway.credential_grants import (
 )
 from mcp_unified.gateway.external_runtime import GatewayExternalRuntimeError
 from mcp_unified.storage.models import ExternalServerDefinition
+from pydantic import BaseModel
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 GATEWAY_PACKAGE_ROOT = REPO_ROOT / "apps" / "mcp-unified" / "src"
@@ -6224,14 +6226,21 @@ def test_gateway_stdio_maps_invalid_json_to_parse_error() -> None:
     assert "Parse error" in body["error"]["message"]
 
 
+@pytest.mark.filterwarnings("error::DeprecationWarning")
 def test_gateway_response_to_json_fallback_is_json_serializable() -> None:
+    class _Nested(BaseModel):
+        amount: Decimal
+
     class _PydanticV1LikeResponse:
         def dict(self) -> dict[str, Any]:
-            return {"created_at": datetime(2026, 5, 30, 16, 0, tzinfo=timezone.utc)}
+            return {
+                "created_at": datetime(2026, 5, 30, 16, 0, tzinfo=timezone.utc),
+                "nested": _Nested(amount=Decimal("2.5")),
+            }
 
     body = gateway_fastapi._response_to_json(_PydanticV1LikeResponse())  # noqa: SLF001
 
-    assert body == {"created_at": "2026-05-30T16:00:00+00:00"}
+    assert body == {"created_at": "2026-05-30T16:00:00+00:00", "nested": {"amount": 2.5}}
 
 
 def test_gateway_request_rejects_missing_jsonrpc_member() -> None:
@@ -6585,3 +6594,94 @@ def test_gateway_profile_runtime_skips_inapplicable_ttl_path_grants(
     assert allowed.json().get("error") is None
     path_scopes = _delegated_path_scopes(backend)
     assert [scope for scope in path_scopes if scope.get("source") == "ttl_grant"] == []
+
+
+@pytest.mark.asyncio
+async def test_sqlite_default_preset_restart_preserves_edits(tmp_path: Path) -> None:
+    """Opening the same config again must keep the administrator's version."""
+    from mcp_unified.gateway.config import (
+        GatewayProfileBootstrapConfig,
+        GatewayProfileStoreConfig,
+        bootstrap_profile_gateway_from_config,
+    )
+
+    preset_id = "project-researcher"
+    config = GatewayProfileBootstrapConfig(
+        store=GatewayProfileStoreConfig(kind="sqlite", sqlite_path=tmp_path / "gateway.db"),
+        default_preset_id=preset_id,
+    )
+    first = await bootstrap_profile_gateway_from_config(_MultiToolGatewayRuntime(), config)
+    try:
+        assert first.seeded_profile_ids == (preset_id,)
+        await first.profile_manager.patch_profile(preset_id, {"name": "My project"})
+        edited = await first.profile_store.get_profile(preset_id)
+        assert edited.name == "My project"
+    finally:
+        await first.profile_store.aclose()
+
+    second = await bootstrap_profile_gateway_from_config(_MultiToolGatewayRuntime(), config)
+    try:
+        assert second.default_profile_id == first.default_profile_id == preset_id
+        assert second.seeded_profile_ids == ()
+        assert await second.profile_store.list_profiles() == [edited]
+    finally:
+        await second.profile_store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_default_preset_boots_seed_once(tmp_path: Path) -> None:
+    """Independent connections must agree about which startup created the profile."""
+    from mcp_unified.gateway.bootstrap import bootstrap_profile_gateway
+    from mcp_unified.storage.sqlite import SQLiteMCPStore
+
+    preset_id = "project-researcher"
+    stores = [SQLiteMCPStore(tmp_path / "gateway.db") for _ in range(2)]
+    try:
+        results = await asyncio.gather(
+            *(
+                bootstrap_profile_gateway(_MultiToolGatewayRuntime(), profile_store=store, default_preset_id=preset_id)
+                for store in stores
+            )
+        )
+        assert sorted(result.seeded_profile_ids for result in results) == [(), (preset_id,)]
+        assert [p.id for p in await stores[0].list_profiles()] == [preset_id]
+    finally:
+        for store in stores:
+            await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_default_preset_rejects_unrelated_duplicate_without_overwriting_it() -> None:
+    """Matching the storage key alone does not establish a shared origin."""
+    from mcp_unified.gateway.bootstrap import bootstrap_profile_gateway
+    from mcp_unified.profiles.presets import duplicate_builtin_preset
+    from mcp_unified.profiles.store import InMemoryProfileStore
+
+    preset_id = "project-researcher"
+    store = InMemoryProfileStore()
+    unrelated = duplicate_builtin_preset(preset_id, profile_id=preset_id)
+    unrelated.provenance["source"] = "import"
+    await store.create_profile(unrelated)
+    with pytest.raises(ValueError, match="profile id 'project-researcher' already exists"):
+        await bootstrap_profile_gateway(_MultiToolGatewayRuntime(), profile_store=store, default_preset_id=preset_id)
+    assert await store.get_profile(preset_id) == unrelated
+
+
+@pytest.mark.asyncio
+async def test_explicit_profile_collision_does_not_replace_saved_preset() -> None:
+    """A conflicting startup document must fail before writing its profile."""
+    from mcp_unified.gateway.bootstrap import bootstrap_profile_gateway
+    from mcp_unified.profiles.store import InMemoryProfileStore
+
+    store = InMemoryProfileStore()
+    preset_id = "project-researcher"
+    await bootstrap_profile_gateway(_MultiToolGatewayRuntime(), profile_store=store, default_preset_id=preset_id)
+    saved = await store.get_profile(preset_id)
+    with pytest.raises(ValueError, match="already exists"):
+        await bootstrap_profile_gateway(
+            _MultiToolGatewayRuntime(),
+            profile_store=store,
+            profiles=[_profile_with_allowed_tools(preset_id, ["echo.search"])],
+            default_preset_id=preset_id,
+        )
+    assert await store.get_profile(preset_id) == saved

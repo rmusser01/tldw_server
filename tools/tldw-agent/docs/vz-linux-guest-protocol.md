@@ -9,6 +9,21 @@ This document defines the first guest protocol used between the Swift
 - JSON request/response messages
 - one request per response
 
+The guest has five seconds per connection to dial, receive the handshake or
+reconnect acknowledgment, and receive the ready response. The deadline ends
+at readiness. The guest keeps the same buffered reader so the host may send
+the first request with the ready response. Canceling the guest client closes
+its socket to interrupt a blocked read or write.
+
+After a clean EOF on a ready stream, the guest waits 250 ms and reconnects.
+An interrupted greeting, refused connection, reset or broken pipe allows
+three retries with exponential backoff starting at 250 ms and capped at two
+seconds. Clean EOF on a ready stream resets that retry budget. Before the
+first successful readiness exchange the guest repeats the handshake. After
+that it sends a reconnect request with the same VM ID and connection token.
+It never replays a command. An expired setup deadline, malformed reply,
+explicit rejection or mismatched protocol, ID or workspace ends the client.
+
 ## Versioning
 
 - guest protocol version starts at `1`

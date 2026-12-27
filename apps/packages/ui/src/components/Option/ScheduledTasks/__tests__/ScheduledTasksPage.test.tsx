@@ -1974,7 +1974,9 @@ describe("ScheduledTasksPage", () => {
         })
       )
     })
-    expect(await screen.findByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true")
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true")
+    )
     const drawer = await screen.findByRole("dialog", { name: /Daily review/i })
     expect(within(drawer).getByText("Reminder")).toBeInTheDocument()
     expect(mocks.listScheduledTasks).toHaveBeenCalledTimes(2)
