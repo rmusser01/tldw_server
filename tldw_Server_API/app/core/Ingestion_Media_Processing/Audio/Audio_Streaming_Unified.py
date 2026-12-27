@@ -2774,6 +2774,7 @@ async def handle_unified_websocket(
     on_stream_config_resolved: Optional[Callable[[dict[str, Any], UnifiedStreamingConfig], Awaitable[None]]] = None,
     on_transcript_result: Optional[Callable[[dict[str, Any], str], Awaitable[None]]] = None,
     on_full_transcript: Optional[Callable[[str, bool], Awaitable[None]]] = None,
+    on_resumed_audio_seconds: Optional[Callable[[float, int], Awaitable[None]]] = None,
 ):
     """
     Handle a WebSocket connection to perform unified real-time transcription across Parakeet, Canary, Whisper, and Qwen3-ASR models.
@@ -2784,6 +2785,7 @@ async def handle_unified_websocket(
         websocket: The WebSocket connection object used to receive client messages and send JSON frames.
         config (Optional[UnifiedStreamingConfig]): Optional initial streaming configuration; updated if a client config message is received.
         on_audio_seconds (Optional[Callable[[float, int], Awaitable[None]]]): Optional callback invoked before processing each audio chunk with two arguments: computed audio duration in seconds and the sample rate in Hz.
+        on_resumed_audio_seconds: Optional override for audio drained after a pause, when live-only accounting differs.
         on_heartbeat (Optional[Callable[[], Awaitable[None]]]): Optional callback invoked on each received audio message to refresh external TTLs (e.g., Redis-based heartbeats).
         on_stream_config_resolved (Optional[Callable[[dict[str, Any], UnifiedStreamingConfig], Awaitable[None]]]): Optional callback invoked after config handling resolves, with raw config payload and resolved config object.
         on_transcript_result (Optional[Callable[[dict[str, Any], str], Awaitable[None]]]): Invoked with the outgoing payload and the full snapshot, including commits unless on_full_transcript is supplied.
@@ -3447,7 +3449,10 @@ async def handle_unified_websocket(
                         queued_audio = list(paused_audio_chunks)
                         paused_audio_chunks.clear()
                         control_session.release_paused_audio()
-                        for buffered_audio, _buffered_seconds in queued_audio:
+                        on_drain = on_resumed_audio_seconds or on_audio_seconds
+                        for buffered_audio, buffered_seconds in queued_audio:
+                            if on_drain is not None:
+                                await on_drain(buffered_seconds, protocol_config.sample_rate)
                             if not await _process_audio_chunk(buffered_audio):
                                 return
 

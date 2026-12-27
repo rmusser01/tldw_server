@@ -199,11 +199,11 @@ class ResourceDailyLedger:
         self,
         entry: LedgerEntry,
         *,
-        daily_cap: int,
+        daily_cap: int | None,
         day_utc: str | None = None,
     ) -> DailyCapConsumeResult:
         """
-        Idempotently insert ``entry`` only when the daily cap has headroom.
+        Insert once when the daily cap has headroom, or unconditionally for None.
 
         The check and insert are serialized per (day, scope, value, category):
         Postgres uses an advisory transaction lock, while SQLite uses the
@@ -212,7 +212,7 @@ class ResourceDailyLedger:
         if not self._initialized:
             await self.initialize()
 
-        cap = int(daily_cap)
+        cap = int(daily_cap) if daily_cap is not None else None
         units = max(0, int(entry.units))
         day = str(day_utc or self._to_day_utc(entry.occurred_at))
         is_pg = await self._using_postgres_backend()
@@ -243,7 +243,7 @@ class ResourceDailyLedger:
                 used = int(await conn.fetchval(total_q, *params) or 0)
                 if existing is not None:
                     return DailyCapConsumeResult(allowed=True, used=used, inserted=False)
-                if max(0, cap - used) < units:
+                if cap is not None and max(0, cap - used) < units:
                     return DailyCapConsumeResult(allowed=False, used=used, inserted=False)
                 entry_id = await conn.fetchval(
                     insert_q,
@@ -277,7 +277,7 @@ class ResourceDailyLedger:
             used = int(await self._fetchval_from_conn(conn, total_q, *params, is_pg=False) or 0)
             if existing is not None:
                 return DailyCapConsumeResult(allowed=True, used=used, inserted=False)
-            if max(0, cap - used) < units:
+            if cap is not None and max(0, cap - used) < units:
                 return DailyCapConsumeResult(allowed=False, used=used, inserted=False)
             result = await conn.execute(
                 insert_q,
@@ -387,20 +387,26 @@ class ResourceDailyLedger:
         Add a ledger entry (idempotent on (day_utc, scope, value, category, op_id)).
         Returns True if inserted; False if already present.
         """
+        return await self.add_with_id(entry) is not None
+
+    async def add_with_id(self, entry: LedgerEntry) -> int | None:
+        """Return the inserted row ID, or None for a replay, without reading usage."""
         if not self._initialized:
             await self.initialize()
 
         day = self._to_day_utc(entry.occurred_at)
         is_pg = await self._using_postgres_backend()
+        pool = cast(DatabasePool, self.db_pool)
         try:
             if is_pg:
                 q = (
                     "INSERT INTO resource_daily_ledger (day_utc, entity_scope, entity_value, category, units, op_id, occurred_at, created_at) "
-                    "VALUES ($1, $2, $3, $4, $5, $6, $7, NOW()) ON CONFLICT (day_utc, entity_scope, entity_value, category, op_id) DO NOTHING"
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, NOW()) "
+                    "ON CONFLICT (day_utc, entity_scope, entity_value, category, op_id) DO NOTHING RETURNING id"
                 )
                 # asyncpg expects a Python date for DATE columns
                 day_param: date = date.fromisoformat(day)
-                res = await self.db_pool.execute(
+                entry_id = await pool.fetchval(
                     q,
                     day_param,
                     entry.entity_scope,
@@ -410,15 +416,14 @@ class ResourceDailyLedger:
                     entry.op_id,
                     entry.occurred_at,
                 )
-                # asyncpg returns 'INSERT 0 1' on insert; 'INSERT 0 0' on conflict/no-op
-                return str(res).endswith(" 1")
+                return int(entry_id) if entry_id is not None else None
             else:
                 q = (
                     "INSERT INTO resource_daily_ledger (day_utc, entity_scope, entity_value, category, units, op_id, occurred_at, created_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now')) "
                     "ON CONFLICT (day_utc, entity_scope, entity_value, category, op_id) DO NOTHING"
                 )
-                result = await self.db_pool.execute(
+                result = await pool.execute(
                     q,
                     day,
                     entry.entity_scope,
@@ -428,7 +433,7 @@ class ResourceDailyLedger:
                     entry.op_id,
                     entry.occurred_at.isoformat(),
                 )
-                return self._affected_rows(result) == 1
+                return int(result.lastrowid) if self._affected_rows(result) == 1 else None
         except Exception as e:
             logger.error("ResourceDailyLedger.add failed ({})", type(e).__name__)
             raise

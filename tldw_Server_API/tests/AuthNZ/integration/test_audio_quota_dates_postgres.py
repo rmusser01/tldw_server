@@ -378,3 +378,26 @@ async def test_postgres_warm_audio_tier_and_job_use_no_ddl(audio_postgres, monke
         await audio_quota.increment_jobs_started(7)
         assert await audio_quota.get_user_tier(7) == tier
     assert ddl == []
+
+
+@pytest.mark.asyncio
+async def test_minute_reservation_races_stream_on_postgres(audio_postgres, monkeypatch):
+    """Independent transactions cannot spend the same final 90 seconds."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Usage import audio_quota as quota
+
+    monkeypatch.setattr(quota, "get_limits_for_user", AsyncMock(return_value={"daily_minutes": 2}))
+    await quota.add_daily_minutes(7, 0.5)
+    http, stream = await asyncio.gather(
+        quota.reserve_daily_minutes(7, 1.5, operation_id="request"),
+        quota.StreamMinuteMeter(7).consume(90),
+    )
+    assert http[0] != stream[0]  # nosec B101
+    ledger = await quota._require_daily_ledger()
+    assert await ledger.total_for_day("user", "7", "minutes", "2026-09-10") == 120  # nosec B101
+    allowed, pending = await quota.reserve_daily_minutes(8, 2, operation_id="failed")
+    assert allowed and pending is not None  # nosec B101
+    await pending.release()
+    assert await ledger.total_for_day("user", "8", "minutes", "2026-09-10") == 0  # nosec B101
