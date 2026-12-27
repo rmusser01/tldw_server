@@ -2819,7 +2819,7 @@ class ChatbookService:
                     },
                 }
 
-            content = await run_export_step(
+            await run_export_step(
                 self.db, self._stage_selected_content, content_selections or {}, work_dir, manifest
             )
 
