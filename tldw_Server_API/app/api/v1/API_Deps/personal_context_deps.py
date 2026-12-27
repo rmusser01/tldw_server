@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import Depends
+from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
@@ -93,7 +94,26 @@ def personal_context_service_for_user(
             after_server_cursor=None,
         )
 
+    def resume_signed_purge() -> bool:
+        """Let the owner's typed confirmation finish a signed purge no device still blocks."""
+
+        from tldw_Server_API.app.core.exceptions import ProfileUnsupportedOperationError
+        from tldw_Server_API.app.core.Sync.v2.factory import sync_v2_service_for_user
+        from tldw_Server_API.app.core.Sync.v2.store import SyncStoreError
+
+        try:
+            return sync_v2_service_for_user(str(user_id)).resume_signed_personal_context_purge(
+                user_id=str(user_id)
+            )
+        except SyncStoreError as exc:
+            # Tell a busy store (retry) apart from a device that still owes its ACK.
+            if str(exc) == "personal_context_purge_retention_pending":
+                raise ProfileUnsupportedOperationError(str(exc)) from exc
+            logger.bind(reason=str(exc)).warning("Signed Personal Context purge could not resume")
+            raise ProfileUnsupportedOperationError("profile_purge_pending") from exc
+
     service.set_after_commit_purge_cleanup(purge_cleanup_after_commit)
+    service.set_signed_purge_resume(resume_signed_purge)
     service.set_after_commit_relay(relay_after_commit)
     return service
 
