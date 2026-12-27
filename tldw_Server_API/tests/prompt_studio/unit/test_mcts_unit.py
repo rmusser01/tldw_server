@@ -295,7 +295,7 @@ async def test_feedback_knobs_change_refinement_behavior(monkeypatch, temp_ps_db
     async def _run_once(*, feedback_enabled: bool, feedback_max_retries: int):
         mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
         monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
-        monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
+        monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]  # monkeypatch method stub in unit test
         refinement.reset_mock()
         result = await mcts.optimize(
             initial_prompt_id=prompt_id,

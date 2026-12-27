@@ -99,7 +99,7 @@ class CaseScores:
             value = 0.0
         if value is None:
             self.fail(case_id, "invalid_score")
-            return
+            return 0.0
         try:
             score = float(value)
         except (TypeError, ValueError, OverflowError):
