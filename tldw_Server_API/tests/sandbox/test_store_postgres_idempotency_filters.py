@@ -46,16 +46,14 @@ def test_postgres_idempotency_filters_with_iso_and_z(monkeypatch):
             dt = dt.astimezone(timezone.utc)
         return dt.isoformat().replace("+00:00", "Z")
 
-    from_iso = _z(datetime.fromtimestamp(base, tz=timezone.utc) - timedelta(seconds=10))
-    to_iso = _z(datetime.fromtimestamp(base, tz=timezone.utc) + timedelta(seconds=10))
-
-    # Window should include only the first (k1)
-    items = st.list_idempotency(endpoint="pgtest/sessions", created_at_from=from_iso, created_at_to=to_iso, limit=10, offset=0)
-    keys = [it.get("key") for it in items]
-    assert "pgtest-k1" in keys and "pgtest-k2" not in keys
-
-    # Count with window matching second
-    from_iso2 = _z(datetime.fromtimestamp(base, tz=timezone.utc) + timedelta(seconds=10))
-    to_iso2 = _z(datetime.fromtimestamp(base, tz=timezone.utc) + timedelta(seconds=120))
-    cnt = st.count_idempotency(endpoint="pgtest/sessions", created_at_from=from_iso2, created_at_to=to_iso2)
-    assert isinstance(cnt, int) and cnt >= 1
+    reference = datetime.fromtimestamp(base, tz=timezone.utc)
+    for offset, expected in ((-60, ["pgtest-k1"]), (0, []), (60, ["pgtest-k2"])):
+        center = reference + timedelta(seconds=offset)
+        filters = {
+            "endpoint": "pgtest/sessions",
+            "created_at_from": _z(center - timedelta(seconds=10)),
+            "created_at_to": _z(center + timedelta(seconds=10)),
+        }
+        items = st.list_idempotency(**filters, limit=10, offset=0)
+        assert [item["key"] for item in items] == expected
+        assert st.count_idempotency(**filters) == len(expected)
