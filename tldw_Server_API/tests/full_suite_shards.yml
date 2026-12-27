@@ -226,6 +226,7 @@ shards:
   admin-byok-validation:
     paths:
       - tldw_Server_API/tests/Admin/test_admin_byok_validation_*.py
+      - tldw_Server_API/tests/Admin/test_admin_run_ownership.py
       - tldw_Server_API/tests/Admin/test_byok_*.py
   admin-backup-api:
     paths:

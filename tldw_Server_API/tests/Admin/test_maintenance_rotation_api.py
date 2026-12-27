@@ -328,7 +328,8 @@ async def test_maintenance_rotation_list_applies_domain_visibility_before_pagina
         scope_summary="domain=visible-domain, queue=default, fields=payload, limit=100",
         key_source="env:jobs_crypto_rotate",
     )
-    await repo.mark_complete(str(visible["id"]), affected_count=7)
+    await repo.mark_running(str(visible["id"]), job_id="visible", attempt_key="one")
+    await repo.mark_complete(str(visible["id"]), job_id="visible", attempt_key="one", affected_count=7)
 
     hidden = await repo.create_run(
         mode="dry_run",
@@ -343,7 +344,8 @@ async def test_maintenance_rotation_list_applies_domain_visibility_before_pagina
         scope_summary="domain=hidden-domain, queue=default, fields=payload, limit=100",
         key_source="env:jobs_crypto_rotate",
     )
-    await repo.mark_complete(str(hidden["id"]), affected_count=3)
+    await repo.mark_running(str(hidden["id"]), job_id="hidden", attempt_key="one")
+    await repo.mark_complete(str(hidden["id"]), job_id="hidden", attempt_key="one", affected_count=3)
 
     app.dependency_overrides[get_auth_principal] = lambda: principal
 
