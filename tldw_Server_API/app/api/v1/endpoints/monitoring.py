@@ -47,7 +47,11 @@ from tldw_Server_API.app.core.AuthNZ.repos.admin_monitoring_repo import (
     AuthnzAdminMonitoringRepo,
 )
 from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicAlert, TopicMonitoringDB
-from tldw_Server_API.app.core.Monitoring.notification_service import get_notification_service
+from tldw_Server_API.app.core.Monitoring.notification_service import (
+    get_notification_service,
+    notification_file_opener,
+    sanitize_notification_payload,
+)
 from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
     get_topic_monitoring_service,
     resolve_monitoring_alerts_db_path,
@@ -493,6 +497,16 @@ async def dismiss_alert(
     return await _build_alert_mutation_response(alert_id=alert_id, db=db, repo=repo)
 
 
+_WEBHOOK_MASK = "<redacted>"
+
+
+def _public_notification_settings(settings: dict[str, object]) -> NotificationSettings:
+    """Report webhook presence without disclosing a credential-bearing destination."""
+    if settings.get("webhook_url"):
+        settings = {**settings, "webhook_url": _WEBHOOK_MASK}
+    return NotificationSettings(**settings)
+
+
 @router.get(
     "/monitoring/notifications/settings",
     response_model=NotificationSettings,
@@ -503,7 +517,7 @@ async def get_notifications_settings() -> NotificationSettings:
     """Return the current in-memory notification settings."""
 
     svc = get_notification_service()
-    return NotificationSettings(**svc.get_settings())
+    return _public_notification_settings(svc.get_settings())
 
 
 @router.put(
@@ -523,6 +537,10 @@ async def update_notifications_settings(
 
     svc = get_notification_service()
     data = payload.model_dump(exclude_unset=True)
+    # The admin client sends the full settings form back on unrelated edits.
+    # An explicit empty string still clears the configured destination.
+    if data.get("webhook_url") == _WEBHOOK_MASK:
+        del data["webhook_url"]
     if "file" in data:
         file_val = data.get("file")
         if file_val is None or not str(file_val).strip():
@@ -536,7 +554,7 @@ async def update_notifications_settings(
                 detail="Notification file path is outside allowed directories",
             )
     updated = svc.update_settings(**data)
-    return NotificationSettings(**updated)
+    return _public_notification_settings(updated)
 
 
 @router.post(
@@ -592,7 +610,7 @@ def _tail_jsonl_file(path: str, limit: int) -> list[str]:
     lines: list[bytes] = []
     buffer = b""
 
-    with open(path, "rb") as f:
+    with open(path, "rb", opener=notification_file_opener) as f:
         f.seek(0, os.SEEK_END)
         file_size = f.tell()
         remaining = file_size
@@ -652,19 +670,14 @@ async def get_recent_notifications(
             if not ln:
                 continue
             try:
-                items.append(json.loads(ln))
-            except (TypeError, json.JSONDecodeError) as e:
-                logger.debug(
-                    "monitoring: failed to parse recent notification JSONL line: {}",
-                    e,
-                )
-                items.append({"raw": ln})
-    except Exception as e:  # Generic 500 handler
-        logger.error(
-            "monitoring: failed to read recent notifications from {}: {}",
-            path,
-            e,
-        )
+                event = json.loads(ln)
+            except json.JSONDecodeError:
+                logger.debug("Skipped malformed monitoring event")
+                continue
+            if isinstance(event, dict):
+                items.append(sanitize_notification_payload(event))
+    except Exception as e:
+        logger.error("Could not read monitoring events ({})", type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to read recent notifications",
