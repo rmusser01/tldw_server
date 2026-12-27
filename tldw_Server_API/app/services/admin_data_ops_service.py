@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
-from cachetools import LRUCache  # type: ignore[import-untyped]  # CI has no cachetools stubs.
+from cachetools import LRUCache
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.storage_mode import resolve_audit_storage_mode
