@@ -91,7 +91,7 @@ class PolicyLoader:
         for cb in self._on_change:
             try:
                 cb(snap)
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001 -- isolate subscriber callback failures from policy reload
                 logger.warning("Policy on_change callback error: {}", e)
         return snap
 

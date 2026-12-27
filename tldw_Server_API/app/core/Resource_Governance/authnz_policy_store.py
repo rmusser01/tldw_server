@@ -14,7 +14,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDa
 try:
     import asyncpg
 except ImportError:  # pragma: no cover - optional Postgres driver
-    asyncpg = None  # type: ignore[assignment]
+    asyncpg = None
 
 _PG_STORE_EXCEPTIONS: tuple[type[BaseException], ...] = (
     (asyncpg.PostgresError, asyncpg.InterfaceError) if asyncpg is not None else ()

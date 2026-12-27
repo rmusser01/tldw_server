@@ -100,7 +100,7 @@ async def get_resource_governor_policy(
                     logger.warning("RG policy loader DB init failed; falling back to file store")
                     try:
                         loader = await publish_policy(app, "file")
-                    except Exception:  # noqa: BLE001
+                    except Exception:  # noqa: BLE001 -- fallback file-store init must not crash status endpoint
                         logger.exception("Resource governor policy loader init failed")
                     finally:
                         app.state.rg_policy_retry_store = "db"
