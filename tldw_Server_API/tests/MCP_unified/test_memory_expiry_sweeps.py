@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import cProfile
+import pstats
 from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -15,19 +18,28 @@ from mcp_unified.filesystem_locks import memory as locks
 from mcp_unified.policy_grants import InMemoryPolicyGrantStore, PolicyGrant
 from mcp_unified.policy_grants import memory as grants
 
+pytestmark = pytest.mark.unit
 
-class _CountRotations(OrderedDict):
-    """Count both remove/reinsert and in-place rotations without timing the store."""
+_ROTATION_METHODS = frozenset({
+    "<method 'move_to_end' of 'collections.OrderedDict' objects>",
+    "<method 'pop' of 'dict' objects>",
+    "<method 'pop' of 'collections.OrderedDict' objects>",
+})
 
-    rotations = 0
 
-    def pop(self, key, *args):
-        self.rotations += 1
-        return super().pop(key, *args)
-
-    def move_to_end(self, key, last=True):
-        self.rotations += 1
-        return super().move_to_end(key, last=last)
+def _count_rotations(fn: Callable[[], None]) -> int:
+    """Count OrderedDict rotations and removals on the unmodified store."""
+    prof = cProfile.Profile()
+    prof.enable()
+    try:
+        fn()
+    finally:
+        prof.disable()
+    return sum(
+        nc
+        for (_, _, name), (_, nc, _, _, _) in pstats.Stats(prof).stats.items()
+        if name in _ROTATION_METHODS
+    )
 
 
 def _grant(store: InMemoryPolicyGrantStore, index: int, ttl: int = 3600) -> PolicyGrant:
@@ -48,25 +60,29 @@ def _lease(manager: InMemoryFilesystemLockManager, index: int, ttl: int = 3600) 
 def test_lock_validation_rotates_only_one_batch_per_interval(size: int) -> None:
     manager = InMemoryFilesystemLockManager()
     leases = [_lease(manager, index) for index in range(size)]
-    manager._leases = observed = _CountRotations(manager._leases)
-    for _ in range(64):
-        assert manager.validate(workspace_key="ws", path="0", lease_id=leases[0].lease_id) == leases[0]
-    assert observed.rotations == 512
+
+    def run_validations() -> None:
+        for _ in range(64):
+            assert manager.validate(workspace_key="ws", path="0", lease_id=leases[0].lease_id) == leases[0]
+
+    assert _count_rotations(run_validations) == 512
 
 
 @pytest.mark.parametrize("size", [512, 513])
 def test_grant_lookup_rotates_only_one_batch_per_interval(size: int) -> None:
     store = InMemoryPolicyGrantStore()
     entries = [_grant(store, index) for index in range(size)]
-    store._grants = observed = _CountRotations(store._grants)
-    for _ in range(64):
-        assert (
-            store.find_active_grant(
-                profile_id="profile-0", grant_type="approval", subject_type="tool", value="web.fetch"
+
+    def run_lookups() -> None:
+        for _ in range(64):
+            assert (
+                store.find_active_grant(
+                    profile_id="profile-0", grant_type="approval", subject_type="tool", value="web.fetch"
+                )
+                == entries[0]
             )
-            == entries[0]
-        )
-    assert observed.rotations == 512
+
+    assert _count_rotations(run_lookups) == 512
 
 
 def test_expiry_between_sweeps_and_reclamation_under_concurrent_reads(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,13 +94,15 @@ def test_expiry_between_sweeps_and_reclamation_under_concurrent_reads(monkeypatc
     store = InMemoryPolicyGrantStore(sweep_interval=8, max_sweep_entries=1)
     active = _lease(manager, 0, 1)
     live = _grant(store, 0)
-    for index in range(1, 5):
+    expired_lease = _lease(manager, 1, 1)
+    _grant(store, 1, 1)
+    for index in range(2, 5):
         _lease(manager, index, 1)
         _grant(store, index, 1)
     renewed, _ = manager.acquire(workspace_key="ws", path="0", owner="owner", ttl_seconds=60, lease_id=active.lease_id)
     now += 1
     with pytest.raises(locks.FilesystemLockMissing):
-        manager.validate(workspace_key="ws", path="1", lease_id="expired")
+        manager.validate(workspace_key="ws", path="1", lease_id=expired_lease.lease_id)
     assert store.list_active_grants() == [live]
     assert len(manager._leases) == 4
     assert len(store._grants) == 5
