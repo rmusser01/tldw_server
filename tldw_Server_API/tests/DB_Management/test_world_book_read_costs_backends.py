@@ -15,6 +15,7 @@ from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.Character_Chat.world_book_manager import WorldBookEntry, WorldBookService
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha import world_book_reads
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.Utils import tokenizer
 from tldw_Server_API.tests.DB_Management.test_world_book_initialization_backends import world_book_db as world_book_db
@@ -59,10 +60,14 @@ def ddl(world_book_db, monkeypatch):
 def api(world_book_db):
     """Mount production routes with the test user's database."""
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(characters_endpoint.router, prefix="/api/v1/characters")
     app.dependency_overrides[get_chacha_db_for_user] = lambda: world_book_db
-    with TestClient(app) as client:
-        yield client
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        world_book_db.close_all_connections()
 
 
 def test_concurrent_first_use_creates_one_complete_schema(world_book_db: CharactersRAGDB, ddl: list[str]) -> None:
@@ -81,6 +86,9 @@ def test_concurrent_first_use_creates_one_complete_schema(world_book_db: Charact
         assert [call.result(timeout=30) for call in calls] == [[], []]
     assert sum(statement.startswith("create table") for statement in ddl) == 3
     assert sum(statement.startswith("create index") for statement in ddl) == 6
+    assert sum(statement.startswith("create unique index") for statement in ddl) == (
+        1 if world_book_db.backend_type == BackendType.POSTGRESQL else 0
+    )
 
 
 def test_failed_bootstrap_is_retried_after_caller_rollback(world_book_db: CharactersRAGDB, ddl: list[str]) -> None:
@@ -157,7 +165,7 @@ def test_statistics_use_one_bounded_cursor(world_book_db, api, monkeypatch):
     monkeypatch.setattr(
         config,
         "settings",
-        {**config.settings, "TOKEN_ESTIMATOR_MODE": "char_approx", "TOKEN_CHAR_APPROX_DIVISOR": "invalid"},
+        {**config.settings, "TOKEN_ESTIMATOR_MODE": "char_approx", "TOKEN_CHAR_APPROX_DIVISOR": "invalid"},  # nosec B105 - tokenizer estimator settings, not secrets
     )
     stats = api.get(f"{ROOT}/{book}/statistics").json()
     assert stats["total_content_length"] == 257 * len(content)

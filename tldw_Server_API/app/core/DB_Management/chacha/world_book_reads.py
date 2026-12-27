@@ -1,12 +1,26 @@
 """Catalog probes and bounded statistics reads for ChaCha world books."""
 
+import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha.quiz_evidence_read import evidence_cursor
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+
+try:
+    import psycopg
+
+    _PSYCOPG_DRIVER_EXCEPTIONS: tuple[type[BaseException], ...] = (psycopg.Error,)
+except ImportError:
+    _PSYCOPG_DRIVER_EXCEPTIONS = ()
+
+_STATISTICS_READ_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    sqlite3.Error,
+    DatabaseError,
+    *_PSYCOPG_DRIVER_EXCEPTIONS,
+)
 
 
 def sqlite_schema_ready(conn: Any) -> bool:
@@ -73,5 +87,10 @@ def statistics_cursor(db: CharactersRAGDB, book_id: int) -> Iterator[Any]:
         query += " AND wb.client_id = ?"
         params = (book_id, str(db.client_id))
     # The regular ChaCha PostgreSQL cursor materializes all rows before the first fetchmany.
-    with evidence_cursor(db, query, params) as cursor:
-        yield cursor
+    try:
+        with evidence_cursor(db, query, params) as cursor:
+            yield cursor
+    except CharactersRAGDBError:
+        raise
+    except _STATISTICS_READ_EXCEPTIONS:
+        raise CharactersRAGDBError("Failed to read world book statistics") from None

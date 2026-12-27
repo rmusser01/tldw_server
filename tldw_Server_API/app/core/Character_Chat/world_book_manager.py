@@ -2669,20 +2669,26 @@ class WorldBookService:
         """Count entries in one pass, preserving the token estimate of space-joined content."""
         total = enabled = regex = case_sensitive = keywords = priority = length = tokens = 0
         divisor = character_token_divisor()
-        with world_book_reads.statistics_cursor(self.db, world_book_id) as cursor:
-            while rows := cursor.fetchmany(64):
-                for row in rows:
-                    total += 1
-                    enabled += _coerce_metadata_bool(row["enabled"], default=True)
-                    regex += _coerce_metadata_bool(row["regex_match"])
-                    case_sensitive += _coerce_metadata_bool(row["case_sensitive"])
-                    keywords += len(safe_parse_json_list(row["keywords"], "keywords"))
-                    priority += int(row["priority"])
-                    content = row["content"]
-                    length += len(content)
-                    if divisor is None:
-                        # A space separator prevents tokens from spanning entries.
-                        tokens += len(content.split())
+        try:
+            with world_book_reads.statistics_cursor(self.db, world_book_id) as cursor:
+                while rows := cursor.fetchmany(64):
+                    for row in rows:
+                        total += 1
+                        enabled += _coerce_metadata_bool(row["enabled"], default=True)
+                        regex += _coerce_metadata_bool(row["regex_match"])
+                        case_sensitive += _coerce_metadata_bool(row["case_sensitive"])
+                        keywords += len(safe_parse_json_list(row["keywords"], "keywords"))
+                        priority += int(row["priority"] or 0)
+                        content = row["content"]
+                        length += len(content)
+                        if divisor is None:
+                            # A space separator prevents tokens from spanning entries.
+                            tokens += len(content.split())
+        except CharactersRAGDBError:
+            raise
+        except _WORLD_BOOK_NONCRITICAL_EXCEPTIONS as e:
+            logger.error(f"Error getting entry statistics: {e}")
+            raise CharactersRAGDBError(f"Error getting entry statistics: {e}") from e
         if divisor is not None and total:
             # Include every separator, including those next to empty content, then round once.
             tokens = ceil((length + total - 1) / divisor)
