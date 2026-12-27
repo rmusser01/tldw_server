@@ -117,19 +117,21 @@ describe("TldwApiClient captured request scope", () => {
   })
   it.each(["base", "domain"])("pins document annotations and progress in the %s implementation", async implementation => {
     const client = new TldwApiClientBase()
-    const methods = implementation === "base" ? TldwApiClientBase.prototype : mediaMethods
+    const annotations = implementation === "base" ? TldwApiClientBase.prototype : mediaMethods
+    // Reading progress has one implementation, the domain mixin; its base copy was removed.
+    const progress = mediaMethods
     const signal = new AbortController().signal
     const options = {requestScope, signal}
     const annotation = {location:"1", text:"Selene", chapter_title:"Rowan", percentage:20}
     mocks.bgRequest.mockResolvedValue({})
-    await methods.listAnnotations.call(client, 12, options)
-    await methods.createAnnotation.call(client, 12, annotation, options)
-    await methods.updateAnnotation.call(client, 12, "ann_123", {note:"Exact note"}, options)
-    await methods.deleteAnnotation.call(client, 12, "ann_123", options)
-    await methods.syncAnnotations.call(client, 12, [annotation], ["client-intent"], options)
-    await methods.getReadingProgress.call(client, 12, options)
-    await methods.updateReadingProgress.call(client, 12, {current_page:2,total_pages:4}, options)
-    await methods.deleteReadingProgress.call(client, 12, options)
+    await annotations.listAnnotations.call(client, 12, options)
+    await annotations.createAnnotation.call(client, 12, annotation, options)
+    await annotations.updateAnnotation.call(client, 12, "ann_123", {note:"Exact note"}, options)
+    await annotations.deleteAnnotation.call(client, 12, "ann_123", options)
+    await annotations.syncAnnotations.call(client, 12, [annotation], ["client-intent"], options)
+    await progress.getReadingProgress.call(client, 12, options)
+    await progress.updateReadingProgress.call(client, 12, {current_page:2,total_pages:4}, options)
+    await progress.deleteReadingProgress.call(client, 12, options)
     expect(mocks.bgRequest.mock.calls.map(args => [args[0].method,args[0].path])).toEqual([
       ["GET","/api/v1/media/12/annotations"],["POST","/api/v1/media/12/annotations"],
       ["PUT","/api/v1/media/12/annotations/ann_123"],["DELETE","/api/v1/media/12/annotations/ann_123"],
@@ -824,9 +826,10 @@ it.each([[true], [false]])("preserves native greeting seed query and captured sc
   }))
 })
 
-it.each(["base", "domain"])("pins both Data Table content and metadata writes in %s", async implementation => {
+it("pins both Data Table content and metadata writes", async () => {
   const client = new TldwApiClientBase();
-  const methods = implementation === "base" ? TldwApiClientBase.prototype : mediaMethods;
+  // The domain mixin is the only implementation; its base copies were removed.
+  const methods = mediaMethods;
   const options = { requestScope, signal: new AbortController().signal };
   const tableId = "83569797-3613-42e0-b2a2-498794fc1cd0";
   mocks.bgRequest.mockReset();
