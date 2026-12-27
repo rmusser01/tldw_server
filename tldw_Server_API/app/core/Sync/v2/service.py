@@ -9456,10 +9456,12 @@ class SyncV2Service:
 
     def _retention_blob_page(self, dataset: SyncDataset, limit: int) -> list[SyncBlobObject]:
         from tldw_Server_API.app.core.DB_Management import notes_purge_blob_custody as purge_blobs
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import sync_owner_rls_scope
 
         if limit <= 0:
             return []
-        blobs = purge_blobs.retention_blobs(self, self.store, dataset, limit)
+        with sync_owner_rls_scope(dataset.owner_user_id):
+            blobs = purge_blobs.retention_blobs(self, self.store, dataset, limit)
         for status in ("deleting", "available"):
             remaining = limit - len(blobs)
             if remaining <= 0:
@@ -9661,32 +9663,34 @@ class SyncV2Service:
             )
         )
         from tldw_Server_API.app.core.DB_Management import notes_purge_blob_custody as purge_blobs
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import sync_owner_rls_scope
 
-        retired = purge_blobs.receipt(active_store.db, active_store._connection, dataset.dataset_id, blob.blob_id)
-        if retired:
-            blockers.extend(
-                purge_blobs.gc_blockers(
-                    self,
-                    active_store,
-                    dataset,
-                    blob,
-                    retired,
-                    restore_window_blocked,
-                    minimum_tombstone_age_seconds,
+        with sync_owner_rls_scope(dataset.owner_user_id):
+            retired = purge_blobs.receipt(active_store.db, active_store._connection, dataset.dataset_id, blob.blob_id)
+            if retired:
+                blockers.extend(
+                    purge_blobs.gc_blockers(
+                        self,
+                        active_store,
+                        dataset,
+                        blob,
+                        retired,
+                        restore_window_blocked,
+                        minimum_tombstone_age_seconds,
+                    )
                 )
-            )
-            return SyncRetentionCandidate(
-                candidate_type="blob_gc",
-                dataset_id=dataset.dataset_id,
-                domain="attachment.ref",
-                object_id=blob.attachment_id,
-                blob_id=blob.blob_id,
-                attachment_id=blob.attachment_id,
-                payload_hash=blob.payload_hash,
-                size_bytes=blob.size_bytes,
-                blockers=list(dict.fromkeys(blockers)),
-                reason="sealed native Note attachment disposal",
-            )
+                return SyncRetentionCandidate(
+                    candidate_type="blob_gc",
+                    dataset_id=dataset.dataset_id,
+                    domain="attachment.ref",
+                    object_id=blob.attachment_id,
+                    blob_id=blob.blob_id,
+                    attachment_id=blob.attachment_id,
+                    payload_hash=blob.payload_hash,
+                    size_bytes=blob.size_bytes,
+                    blockers=list(dict.fromkeys(blockers)),
+                    reason="sealed native Note attachment disposal",
+                )
         if blob.status == "deleting":
             return SyncRetentionCandidate(
                 candidate_type="blob_gc",
