@@ -37,3 +37,20 @@ def test_never_used_provider_is_still_eligible_for_fallback():
     manager = ProviderManager(["ollama", "openai"], primary_provider="ollama")
 
     assert manager.get_available_provider(exclude=["ollama"]) == "openai"
+
+
+@pytest.mark.unit
+def test_recovery_fallback_prefers_health_before_latency():
+    from tldw_Server_API.app.core.Chat.provider_manager import ProviderStatus
+
+    manager = ProviderManager(["primary", "degraded", "slow", "fast", "down"])
+    for name, latency in (("degraded", 0.1), ("slow", 2), ("fast", 1), ("down", 0.01)):
+        manager.record_success(name, latency)
+    manager.health_status["degraded"].status = ProviderStatus.DEGRADED
+    manager.health_status["down"].status = ProviderStatus.UNHEALTHY
+
+    assert manager.get_available_provider() == "primary"
+    assert manager.get_available_provider(exclude=["primary"]) == "fast"
+    manager.circuit_breakers["primary"]._cb.force_open()
+    assert manager.get_available_provider(exclude=["fast"]) == "slow"
+    assert manager.get_available_provider(exclude=["fast", "slow"]) == "degraded"

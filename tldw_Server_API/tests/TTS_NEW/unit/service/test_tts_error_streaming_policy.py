@@ -1557,3 +1557,113 @@ async def test_unavailable_fallback_detaches_active_caller_context():
     assert raised.__cause__ is None
     assert raised.__context__ is None
     assert sentinel not in "".join(traceback.format_exception(raised))
+
+
+@pytest.mark.asyncio
+async def test_recovery_limits_streaming_tts_through_eof_and_cancellation():
+    release = asyncio.Event()
+    entered = [asyncio.Event() for _ in range(4)]
+    attempts = []
+
+    class ProbeAdapter(AuthFailingStreamAdapter):
+        async def generate(self, request: TTSRequest) -> TTSResponse:
+            index = int(request.text)
+            attempts.append(index)
+
+            async def stream():
+                entered[index].set()
+                if index < 3:
+                    await release.wait()
+                yield b"audio"
+
+            return TTSResponse(audio_stream=stream(), format=request.format)
+
+    service = _service_for_adapter(ProbeAdapter(), max_concurrent_generations=4)
+    service._stream_errors_as_audio = False
+    service.circuit_manager = CircuitBreakerManager({"circuit_success_threshold": 3})
+    breaker = await service.circuit_manager.get_breaker("openai")
+    breaker._cb.force_half_open()
+
+    async def consume(index: int) -> bytes:
+        request = OpenAISpeechRequest(input=str(index), model="tts-1", voice="v1", response_format="mp3", stream=True)
+        return b"".join([chunk async for chunk in service.generate_speech(request, fallback=False)])
+
+    tasks = [asyncio.create_task(consume(index)) for index in range(3)]
+    try:
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered[:3])), 3)
+        with pytest.raises(TTSProviderError):
+            await asyncio.wait_for(consume(3), 3)
+        assert sorted(attempts) == [0, 1, 2]
+        assert breaker._cb.half_open_calls == 3
+        tasks[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[0]
+        assert breaker._cb.half_open_calls == 2
+        assert await consume(3) == b"audio"
+        assert breaker._cb.half_open_calls == 2
+        release.set()
+        assert await asyncio.gather(*tasks[1:]) == [b"audio", b"audio"]
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert breaker._cb.half_open_calls == 0
+    assert breaker._cb.is_closed
+    assert breaker.get_status()["stats"]["total_requests"] == 3
+
+
+@pytest.mark.asyncio
+async def test_recovery_tts_fallback_holds_probe_until_audio_consumed():
+    primary = SentinelFailureAdapter(TTSNetworkError("unavailable", provider="openai"))
+    fallback = FallbackSuccessAdapter("elevenlabs")
+    service = _service_for_adapter(primary)
+    service.circuit_manager = CircuitBreakerManager()
+    service._get_fallback_adapter = AsyncMock(return_value=fallback)
+    breaker = await service.circuit_manager.get_breaker(service._resolve_provider_key(fallback))
+    breaker._cb.force_half_open()
+    request = OpenAISpeechRequest(input="Hello", model="tts-1", voice="v1", response_format="mp3", stream=True)
+    stream = service.generate_speech(request, fallback=True)
+    try:
+        assert await stream.__anext__() == b"fallback-audio"
+        assert breaker._cb.half_open_calls == 1
+        with pytest.raises(StopAsyncIteration):
+            await stream.__anext__()
+    finally:
+        await stream.aclose()
+    assert breaker._cb.half_open_calls == 0
+    assert breaker.get_status()["stats"]["success_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_recovery_empty_stream_cannot_heal_provider_on_fallback():
+    primary = EmptyResponseAdapter("openai")
+    service = _service_for_adapter(primary)
+    service.circuit_manager = CircuitBreakerManager()
+    service._get_fallback_adapter = AsyncMock(return_value=FallbackSuccessAdapter())
+    breaker = await service.circuit_manager.get_breaker(service._resolve_provider_key(primary))
+    breaker._cb.force_half_open()
+    request = OpenAISpeechRequest(input="Hello", model="tts-1", voice="v1", response_format="mp3", stream=True)
+    chunks = [chunk async for chunk in service.generate_speech(request, fallback=True)]
+    assert chunks == [b"fallback-audio"]
+    assert breaker._cb.is_open
+    assert breaker._cb.half_open_calls == 0
+    assert breaker.get_status()["stats"]["failure_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_recovery_late_speech_eof_cannot_admit_a_fourth_probe():
+    """Finishing a previous attempt cannot reopen capacity in a saturated recovery."""
+    from contextlib import AsyncExitStack
+
+    from tldw_Server_API.app.core.TTS.circuit_breaker import CircuitBreaker
+
+    breaker = CircuitBreaker("late", half_open_max_calls=3, success_threshold=2)
+    breaker._cb.force_half_open()
+    async with AsyncExitStack() as current:
+        async with breaker.stream_attempt(), breaker.stream_attempt():
+            await breaker.record_manual_failure(RuntimeError("another probe failed"))
+            breaker._cb.force_half_open()
+            for _ in range(3):
+                await current.enter_async_context(breaker.stream_attempt())
+        assert not breaker._cb.can_attempt()
+        assert breaker._cb.half_open_calls == 3
+    assert breaker._cb.can_attempt()
