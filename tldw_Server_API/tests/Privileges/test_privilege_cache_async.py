@@ -7,7 +7,7 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemorySyncRedis
-from tldw_Server_API.app.core.PrivilegeMaps.cache import DistributedPrivilegeCache
+from tldw_Server_API.app.core.PrivilegeMaps.cache import DistributedPrivilegeCache, reset_privilege_cache
 from tldw_Server_API.app.core.PrivilegeMaps.service import PrivilegeMapService
 
 
@@ -46,7 +46,7 @@ class _Summary(PrivilegeMapService):
     async def _fetch_users(self):
         return []
 
-    async def _fetch_team_memberships(self):
+    async def _fetch_team_memberships(self, **_kwargs):
         return []
 
     async def _record_trend_snapshot(self, **kwargs):
@@ -60,7 +60,11 @@ async def summary(monkeypatch):
     service = _Summary(route_registry={"test": []})
     service._summary_cache = DistributedPrivilegeCache()
     service._summary_cache._redis = _RedisProbe()
-    return service
+    try:
+        yield service
+    finally:
+        service._summary_cache.close()
+        reset_privilege_cache()
 
 
 async def _load(service, scope):
@@ -91,10 +95,27 @@ async def test_summaries_allow_loop_progress_on_poll_miss_write_and_sliding_hit(
 async def test_redis_outage_uses_local_cache_and_recovers_on_next_poll(summary):
     cache = summary._summary_cache
     redis = cache._redis
+    events: list[tuple[str, str]] = []
+    orig_hit = cache._record_hit
+    orig_miss = cache._record_miss
+
+    def track_hit(*, layer: str) -> None:
+        events.append(("hit", layer))
+        orig_hit(layer=layer)
+
+    def track_miss(*, layer: str) -> None:
+        events.append(("miss", layer))
+        orig_miss(layer=layer)
+
+    cache._record_hit = track_hit
+    cache._record_miss = track_miss
     redis.offline = True
     first = await _load(summary, "org")
     assert await _load(summary, "org") == first
     assert [name for name, _ in redis.commands].count("setex") == 1
+    assert ("miss", "local") in events
+    assert ("miss", "backend") in events
+    assert ("hit", "local") in events
     redis.offline = False
     redis.set(cache._generation_key(), "12")
     cache._last_generation_sync = 0
@@ -103,6 +124,7 @@ async def test_redis_outage_uses_local_cache_and_recovers_on_next_poll(summary):
     cache._local.clear()
     await _load(summary, "org")
     assert redis.commands[-1] == ("expire", True)
+    assert ("hit", "backend") in events
 
 
 @pytest.mark.asyncio
@@ -132,3 +154,67 @@ async def test_slow_generation_poll_coalesces_concurrent_reads(summary, monkeypa
     monkeypatch.setattr(redis, "get", slow_get)
     await asyncio.gather(*(_load(summary, "org") for _ in range(4)))
     assert [name for name, _ in redis.commands].count("generation") == 1
+
+
+@pytest.mark.asyncio
+async def test_memory_only_summary_and_invalidation(monkeypatch):
+    monkeypatch.setenv("PRIVILEGE_CACHE_BACKEND", "memory")
+    service = _Summary(route_registry={"test": []})
+    service._summary_cache = DistributedPrivilegeCache()
+    try:
+        assert service._summary_cache._redis is None
+        first = await _load(service, "org")
+        assert await _load(service, "org") == first
+        service.invalidate_cache()
+        assert service._summary_cache.generation == 1
+        second = await _load(service, "org")
+        assert second["generated_at"] >= first["generated_at"]
+    finally:
+        service._summary_cache.close()
+        reset_privilege_cache()
+
+
+@pytest.mark.asyncio
+async def test_mid_poll_invalidation_stays_monotonic_and_syncs_once_per_read(summary, monkeypatch):
+    cache = summary._summary_cache
+    redis = cache._redis
+    sync_calls = 0
+    orig_sync = cache._sync_generation
+
+    def count_sync(force: bool = False) -> None:
+        nonlocal sync_calls
+        sync_calls += 1
+        orig_sync(force=force)
+
+    monkeypatch.setattr(cache, "_sync_generation", count_sync)
+    await _load(summary, "org")
+    assert sync_calls == 1
+
+    # Case 1: remote poll returns 7 while a peer pubsub/invalidate bumped local to 6 -> advance to 7.
+    cache._generation = 5
+    cache._last_generation_sync = 0.0
+    redis.set(cache._generation_key(), "7")
+    orig_get = redis.get
+
+    def bump_to_6_mid_poll(key):
+        if key == cache._generation_key():
+            cache._generation = 6
+        return orig_get(key)
+
+    monkeypatch.setattr(redis, "get", bump_to_6_mid_poll)
+    cache._poll_generation(force=True)
+    assert cache._generation == 7
+
+    # Case 2: remote poll returns 6 while a concurrent invalidation already reached 8 -> never roll back.
+    cache._generation = 5
+    cache._last_generation_sync = 0.0
+    redis.set(cache._generation_key(), "6")
+
+    def bump_to_8_mid_poll(key):
+        if key == cache._generation_key():
+            cache._generation = 8
+        return orig_get(key)
+
+    monkeypatch.setattr(redis, "get", bump_to_8_mid_poll)
+    cache._poll_generation(force=True)
+    assert cache._generation == 8

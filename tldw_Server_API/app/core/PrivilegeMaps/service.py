@@ -177,8 +177,7 @@ class PrivilegeMapService:
 
     def _read_summary(self, cache_key: str) -> tuple[str, dict[str, Any] | None]:
         """Append the live generation to the scoped key and read it in the same worker."""
-        key = f"{cache_key}::{self._summary_cache.generation}"
-        return key, self._summary_cache.get(key)
+        return self._summary_cache.get_for_scope(cache_key)
 
     async def get_org_summary(
         self,

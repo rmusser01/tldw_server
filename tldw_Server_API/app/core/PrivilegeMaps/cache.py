@@ -54,6 +54,7 @@ class DistributedPrivilegeCache:
         self._backend_name = (os.getenv("PRIVILEGE_CACHE_BACKEND", "memory") or "memory").strip().lower()
         self._redis = None
         self._poll_lock = threading.Lock()
+        self._state_lock = threading.Lock()
         self._sliding_ttl = _truthy(os.getenv("PRIVILEGE_CACHE_SLIDING_TTL", "1"))
         self._generation: int = 0
         self._last_generation_sync: float = 0.0
@@ -80,7 +81,19 @@ class DistributedPrivilegeCache:
 
     def get(self, key: str) -> Any | None:
         self._sync_generation()
-        value = self._local.get(key)
+        return self._get_unsynced(key)
+
+    def get_for_scope(self, base_key: str) -> tuple[str, Any | None]:
+        """Sync generation once and return ``(scoped_key, cached_value)`` for that generation."""
+        self._sync_generation()
+        with self._state_lock:
+            generation = self._generation
+        key = f"{base_key}::{generation}"
+        return key, self._get_unsynced(key)
+
+    def _get_unsynced(self, key: str) -> Any | None:
+        with self._state_lock:
+            value = self._local.get(key)
         if value is not None:
             self._record_hit(layer="local")
             return value
@@ -117,17 +130,19 @@ class DistributedPrivilegeCache:
             self._record_miss(layer="backend")
             return None
         if self._sliding_ttl and ttl and ttl > 0:
-            with contextlib.suppress(_PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS):
                 self._redis.expire(redis_key, ttl)
         if isinstance(decoded, dict) and decoded.get("__cached_ts"):
             decoded.pop("__cached_ts", None)
-        self._local.set(key, decoded, ttl_sec=ttl)
+        with self._state_lock:
+            self._local.set(key, decoded, ttl_sec=ttl)
         self._record_hit(layer="backend")
         self._update_entry_gauge()
         return decoded
 
     def set(self, key: str, value: Any, ttl_sec: int | None = None) -> None:
-        self._local.set(key, value, ttl_sec=ttl_sec)
+        with self._state_lock:
+            self._local.set(key, value, ttl_sec=ttl_sec)
         self._update_entry_gauge()
         if self._redis is None:
             return
@@ -147,21 +162,29 @@ class DistributedPrivilegeCache:
 
     def invalidate(self) -> None:
         """Clear local cache and broadcast invalidation to peer workers."""
-        self._local.clear()
+        with self._state_lock:
+            self._local.clear()
+            if self._redis is None:
+                self._generation += 1
         self._update_entry_gauge()
         if self._redis is None:
-            self._generation += 1
             self._set_generation_gauge()
             self._record_invalidation()
             return
         try:
-            new_generation = self._redis.incr(self._generation_key())
-            self._generation = int(new_generation)
+            new_generation = int(self._redis.incr(self._generation_key()))
+            with self._state_lock:
+                self._local.clear()
+                if new_generation > self._generation:
+                    self._generation = new_generation
+                current_generation = self._generation
         except _PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Privilege cache generation increment failed: {}", exc)
+            with self._state_lock:
+                current_generation = self._generation
         try:
             channel = self._invalidate_channel()
-            self._redis.publish(channel, str(self._generation))
+            self._redis.publish(channel, str(current_generation))
         except _PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS:
             # Publish is best-effort; fallback generation polling covers rest.
             pass
@@ -172,7 +195,7 @@ class DistributedPrivilegeCache:
         """Stop background workers."""
         self._stop_event.set()
         if self._pubsub is not None:
-            with contextlib.suppress(_PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS):
                 self._pubsub.close()
         if self._pubsub_thread and self._pubsub_thread.is_alive():
             self._pubsub_thread.join(timeout=0.5)
@@ -182,7 +205,8 @@ class DistributedPrivilegeCache:
     @property
     def generation(self) -> int:
         self._sync_generation()
-        return self._generation
+        with self._state_lock:
+            return self._generation
 
     # ------------------------------------------------------------------ #
     # Internal helpers
@@ -222,19 +246,28 @@ class DistributedPrivilegeCache:
             self._poll_generation(force)
 
     def _poll_generation(self, force: bool) -> None:
-        """Refresh the generation unless an invalidation arrived during the read."""
+        """Refresh the generation monotonically without rolling back concurrent invalidations."""
         if self._redis is None:
             return
         now = time.time()
         if not force and (now - self._last_generation_sync) < self._generation_poll_interval:
             return
-        observed = self._generation
+        with self._state_lock:
+            observed = self._generation
         try:
             raw = self._redis.get(self._generation_key())
             remote_generation = int(raw) if raw is not None else 0
-            if self._generation == observed and remote_generation != observed:
-                self._generation = remote_generation
-                self._local.clear()
+            cleared = False
+            with self._state_lock:
+                should_apply = (
+                    remote_generation > self._generation
+                    or (raw is None and self._generation == observed and observed != 0)
+                )
+                if should_apply:
+                    self._generation = remote_generation
+                    self._local.clear()
+                    cleared = True
+            if cleared:
                 self._update_entry_gauge()
         except _PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Privilege cache generation sync failed: {}", exc)
@@ -270,10 +303,14 @@ class DistributedPrivilegeCache:
                         new_generation = int(data)
                     except _PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS:
                         new_generation = None
-                    self._local.clear()
+                    updated_gen = False
+                    with self._state_lock:
+                        self._local.clear()
+                        if new_generation is not None and new_generation > self._generation:
+                            self._generation = new_generation
+                            updated_gen = True
                     self._update_entry_gauge()
-                    if new_generation is not None:
-                        self._generation = new_generation
+                    if updated_gen:
                         self._set_generation_gauge()
             except _PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS as exc:  # pragma: no cover - defensive logging
                 logger.debug("Privilege cache pubsub listener exited: {}", exc)
@@ -351,8 +388,9 @@ class DistributedPrivilegeCache:
             return
         size = 0
         try:
-            store = getattr(self._local, "_store", {})
-            size = len(store)
+            with self._state_lock:
+                store = getattr(self._local, "_store", {})
+                size = len(store)
         except _PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS:
             size = 0
         try:
@@ -378,6 +416,6 @@ def invalidate_privilege_cache() -> None:
 def reset_privilege_cache() -> None:
     global _GLOBAL_CACHE
     if _GLOBAL_CACHE is not None:
-        with contextlib.suppress(_PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS):
             _GLOBAL_CACHE.close()
     _GLOBAL_CACHE = None
