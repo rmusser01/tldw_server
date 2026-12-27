@@ -1113,6 +1113,7 @@ def _ingestion_receipt_table_ready_postgres(ctx, conn: Any, *, repair: bool) -> 
         else:
             return True
     elif not _postgres_has_receipt_owner_authority(ctx.backend, conn):
+        postgres_schema._refuse_hidden_tables_postgres(ctx, conn, ["ingestion_sink_receipts"])
         raise SchemaError(
             "Ingestion sink receipts table is missing; initialize ChaCha as its schema owner."
         )
@@ -1171,6 +1172,7 @@ def _postgres_schema_is_current(
         verifiers allow ordinary DML while retaining locks against RLS changes.
         """
     if not ctx.backend.table_exists('db_schema_version', connection=conn):
+        postgres_schema._refuse_hidden_tables_postgres(ctx, conn, ["db_schema_version"])
         return False
     current_version = postgres_schema._get_schema_version_postgres(ctx, conn)
     if current_version > ctx.postgres_schema_version:
