@@ -159,6 +159,8 @@ async def admin_kanban_fts_maintenance(
     try:
         await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
         await asyncio.to_thread(_run_kanban_fts_maintenance, user_id, action)
+    except HTTPException:
+        raise
     except InputError as exc:
         raise map_db_error_to_http(exc, default_detail="Kanban FTS maintenance failed") from exc
     except KanbanDBError as exc:
