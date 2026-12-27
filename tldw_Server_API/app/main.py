@@ -2058,7 +2058,10 @@ from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402,
     global_unhandled_exception_handler as _global_handler,
     tts_public_http_exception_handler as _tts_public_http_handler,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
+from tldw_Server_API.app.api.v1.utils.http_errors import (  # noqa: E402
+    _DATABASE_ERROR_TYPES as _STORE_ERROR_TYPES,
+    no_connection_was_available as _no_connection_was_available,
+)
 from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException
 
 
@@ -2144,14 +2147,22 @@ async def _admin_refusal_exception_handler(request: Request, exc: ChatConfigurat
     return _apply_runtime_cors_headers(request, response)
 
 
-@app.exception_handler(ConnectionUnavailableError)
-async def _connection_unavailable_exception_handler(request: Request, exc: ConnectionUnavailableError):
-    # A WebSocket has no method and, once accepted, no HTTP response, so its error propagates. A standalone Slides
-    # route keeps the catch-all handler, as above.
-    if request.scope["type"] != "http" or is_standalone_sensitive_route(request.method, request.url.path):
+async def _connection_unavailable_exception_handler(request: Request, exc: Exception):
+    # Stores wrap a failed checkout in their own error, so every store error comes here; one with another cause goes
+    # on to the catch-all handler, as before. So does an error on a WebSocket, which has no method and, once accepted,
+    # no HTTP response, and on a standalone Slides route, as above.
+    if (
+        request.scope["type"] != "http"
+        or is_standalone_sensitive_route(request.method, request.url.path)
+        or not _no_connection_was_available(exc)
+    ):
         raise exc
     response = await _connection_unavailable_handler(request, exc)
     return _apply_runtime_cors_headers(request, response)
+
+
+for _store_error_type in _STORE_ERROR_TYPES:
+    app.add_exception_handler(_store_error_type, _connection_unavailable_exception_handler)
 
 
 @app.exception_handler(TTSPublicHTTPException)

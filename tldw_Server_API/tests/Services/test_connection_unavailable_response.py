@@ -9,11 +9,17 @@ from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app import main as app_main
-from tldw_Server_API.app.api.v1.endpoints import acp_schedules, collections_feeds, scheduler_workflows
+from tldw_Server_API.app.api.v1.endpoints import (
+    acp_schedules,
+    chat_dictionaries,
+    collections_feeds,
+    scheduler_workflows,
+)
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
-from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError, DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConnectionUnavailableError, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import MediaConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
@@ -43,6 +49,7 @@ def app():
     app.include_router(scheduler_workflows.router)
     app.include_router(acp_schedules.router, prefix="/api/v1")
     app.include_router(collections_feeds.router, prefix="/api/v1")
+    app.include_router(chat_dictionaries.router, prefix="/api/v1/chat")
     app.dependency_overrides[acp_schedules.get_request_user] = lambda: User(id=1, username="owner", is_active=True)
     app.dependency_overrides[scheduler_workflows.get_auth_principal] = lambda: AuthPrincipal(
         kind="user", user_id=1, roles=["admin"], is_admin=True
@@ -132,6 +139,31 @@ def test_a_dependency_that_cannot_open_its_database_answers_503(client, monkeypa
     response = client.get("/api/v1/collections/feeds")
 
     assert (response.status_code, response.json()) == (503, {"detail": "database_unavailable"})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("cause", "status", "body"),
+    [
+        (ConnectionUnavailableError(DRIVER_TEXT), 503, {"detail": "database_unavailable"}),
+        (DatabaseError(DRIVER_TEXT), 500, None),
+    ],
+)
+def test_a_store_error_no_endpoint_handles_answers_503_only_without_a_connection(app, client, cause, status, body):
+    """The dictionary service opens its tables before the endpoint's own error handling starts."""
+
+    def fail(*_args, **_kwargs):
+        raise CharactersRAGDBError(DRIVER_TEXT) from cause
+
+    db = SimpleNamespace(backend_type=BackendType.POSTGRESQL, transaction=fail)
+    app.dependency_overrides[chat_dictionaries.get_chacha_db_for_user] = lambda: db
+
+    response = client.post("/api/v1/chat/dictionaries", json={"name": "Terms"})
+
+    assert response.status_code == status, response.text
+    assert DRIVER_TEXT not in response.text
+    if body is not None:
+        assert response.json() == body
 
 
 @pytest.mark.unit

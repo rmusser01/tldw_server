@@ -26,7 +26,6 @@ from loguru import logger
 from starlette.requests import ClientDisconnect
 
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.core.DB_Management.backends.base import ConnectionUnavailableError
 from tldw_Server_API.app.core.exceptions import ChatConfigurationError
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_REFUSAL_STATUS, PROVIDER_STREAM_ERROR_MESSAGES
 
@@ -128,7 +127,7 @@ async def admin_refusal_exception_handler(request: Request, exc: ChatConfigurati
 
 async def connection_unavailable_exception_handler(
     request: Request,
-    exc: ConnectionUnavailableError,
+    exc: Exception,
 ) -> Response:
     """Answer 503 ``database_unavailable`` when a request found no PostgreSQL connection (TASK-17985)."""
     logger.warning(
