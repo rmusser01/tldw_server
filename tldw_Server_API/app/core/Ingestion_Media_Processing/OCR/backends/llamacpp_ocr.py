@@ -20,11 +20,16 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support imp
     get_managed_process_record,
     is_profile_available,
     load_ocr_runtime_profiles,
+    managed_process_generation,
     managed_process_running,
-    register_managed_process,
     render_argv_template,
-    terminate_process,
+    start_managed_process,
     wait_for_managed_http_ready,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders import (
+    extract_message_content as _extract_message_content,
+    extract_text_from_json as _extract_text_from_json,
+    parse_cli_json as _parse_cli_json,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import (
     OCRResult,
@@ -162,76 +167,6 @@ def _structured_preset_requested(prompt_preset: str | None) -> bool:
     return preset in {"spotting", "json"}
 
 
-def _extract_message_content(payload: dict[str, Any]) -> str:
-    choices = payload.get("choices")
-    if not isinstance(choices, list) or not choices:
-        return ""
-
-    first_choice = choices[0]
-    if not isinstance(first_choice, dict):
-        return str(first_choice or "")
-
-    message = first_choice.get("message", {})
-    if not isinstance(message, dict):
-        return str(message or "")
-
-    content = message.get("content", "")
-    if isinstance(content, list):
-        pieces: list[str] = []
-        for item in content:
-            if isinstance(item, dict) and item.get("type") == "text":
-                pieces.append(str(item.get("text", "")))
-            elif isinstance(item, str):
-                pieces.append(item)
-        return "\n".join(piece for piece in pieces if piece)
-    if isinstance(content, str):
-        return content
-    return str(content or "")
-
-
-def _extract_text_from_json(payload: Any) -> str:
-    if isinstance(payload, dict):
-        for key in ("text", "markdown", "content", "output"):
-            value = payload.get(key)
-            if isinstance(value, str) and value:
-                return value
-        blocks = payload.get("blocks")
-        if isinstance(blocks, list):
-            block_text = [
-                str(block.get("text", "")).strip()
-                for block in blocks
-                if isinstance(block, dict) and str(block.get("text", "")).strip()
-            ]
-            if block_text:
-                return "\n".join(block_text)
-    if isinstance(payload, list):
-        items = [str(item).strip() for item in payload if str(item).strip()]
-        return "\n".join(items)
-    if isinstance(payload, str):
-        return payload
-    return ""
-
-
-def _parse_cli_json(stdout: str) -> Any | None:
-    text = stdout.strip()
-    if not text:
-        return None
-    try:
-        return json.loads(text)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        pass
-
-    for line in reversed(text.splitlines()):
-        candidate = line.strip()
-        if not candidate:
-            continue
-        try:
-            return json.loads(candidate)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            continue
-    return None
-
-
 def _ocr_via_remote(image_bytes: bytes, prompt: str) -> str:
     profile = _resolve_profiles().remote
     host = getattr(profile, "host", None) or os.getenv("LLAMACPP_OCR_HOST")
@@ -316,6 +251,7 @@ def _managed_start_configured() -> bool:
 
 
 def _ensure_managed_runtime() -> tuple[str, int]:
+    generation = managed_process_generation()
     with _MANAGED_LIFECYCLE_LOCK:
         timeout_total = _startup_timeout_seconds()
         record = get_managed_process_record(LlamaCppOCRBackend.name)
@@ -341,26 +277,14 @@ def _ensure_managed_runtime() -> tuple[str, int]:
             host=host,
             port=port,
         )
-        process = subprocess.Popen(  # nosec B603
+        return start_managed_process(
+            LlamaCppOCRBackend.name,
             command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
+            host=host,
+            port=port,
+            generation=generation,
+            ready=lambda: _wait_for_managed_http_ready(host, port, timeout_total),
         )
-
-        if _wait_for_managed_http_ready(host, port, timeout_total):
-            register_managed_process(
-                LlamaCppOCRBackend.name,
-                process,
-                host=host,
-                port=port,
-                argv=command,
-            )
-            return host, port
-
-        terminate_process(process)
-        raise RuntimeError(f"managed OCR runtime did not become ready at {host}:{port}")
 
 
 def _ocr_via_managed(image_bytes: bytes, prompt: str) -> str:

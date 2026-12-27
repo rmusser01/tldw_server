@@ -118,10 +118,9 @@ async def _load_activity_details(
     user_id: str,
     event_ids: list[str],
 ) -> list[dict[str, object]]:
-    loaded = await asyncio.gather(
-        *(asyncio.to_thread(db.get_companion_activity_event, user_id, event_id) for event_id in event_ids)
-    )
-    return [item for item in loaded if item is not None]
+    if not event_ids:
+        return []
+    return await asyncio.to_thread(db.get_companion_activity_events_by_ids, user_id, event_ids)
 
 
 async def _load_knowledge_details(
@@ -130,10 +129,9 @@ async def _load_knowledge_details(
     user_id: str,
     card_ids: list[str],
 ) -> list[dict[str, object]]:
-    loaded = await asyncio.gather(
-        *(asyncio.to_thread(db.get_companion_knowledge_card, user_id, card_id) for card_id in card_ids)
-    )
-    return [item for item in loaded if item is not None]
+    if not card_ids:
+        return []
+    return await asyncio.to_thread(db.get_companion_knowledge_cards_by_ids, user_id, card_ids)
 
 
 async def _load_goal_details(
@@ -142,10 +140,9 @@ async def _load_goal_details(
     user_id: str,
     goal_ids: list[str],
 ) -> list[dict[str, object]]:
-    loaded = await asyncio.gather(
-        *(asyncio.to_thread(db.get_companion_goal, goal_id, user_id) for goal_id in goal_ids)
-    )
-    return [item for item in loaded if item is not None]
+    if not goal_ids:
+        return []
+    return await asyncio.to_thread(db.get_companion_goals_by_ids, user_id, goal_ids)
 
 
 @router.post(
@@ -450,12 +447,10 @@ async def get_companion_conversation_prompts(
         include_candidates=True,
         db=db,
     )
-    activity_rows, _total = await asyncio.to_thread(db.list_companion_activity_events, log.user_id, 50, 0)
+    reflections = await asyncio.to_thread(db.list_companion_reflections, log.user_id, limit=50)
     delivered_reflections: list[dict[str, object]] = []
     suppressed_reflections: list[dict[str, object]] = []
-    for row in activity_rows:
-        if str(row.get("source_type") or "").strip() != "companion_reflection":
-            continue
+    for row in reflections:
         metadata = dict(row.get("metadata") or {})
         decision = str(metadata.get("delivery_decision") or "").strip().lower()
         payload = _reflection_prompt_payload(row)

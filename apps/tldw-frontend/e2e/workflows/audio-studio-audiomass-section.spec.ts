@@ -102,10 +102,8 @@ async function openStudio(
 
 async function changeCredential(page: Page) {
   await page.evaluate(() => {
-    const key = 'tldwConfig';
-    const oldValue = localStorage.getItem(key);
-    const newValue = JSON.stringify({ ...JSON.parse(oldValue ?? '{}'), apiKey: 'other-pilot-session' });
-    localStorage.setItem(key, newValue);
+    localStorage.removeItem('tldwConfig');
+    localStorage.removeItem('apiKey');
     // The cookie-backed WebUI signals credential changes independently of manual key storage.
     window.dispatchEvent(new Event('tldw:auth-credentials-changed'));
   });

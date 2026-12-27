@@ -30,7 +30,7 @@ _requires_secure_descriptors = pytest.mark.skipif(
 def _source_type() -> type[Any]:
     try:
         module = importlib.import_module(
-            "tldw_Server_API.app.core.Notes.legacy_attachment_source"
+            "tldw_Server_API.app.core.DB_Management.legacy_attachment_source"
         )
     except ModuleNotFoundError:
         pytest.fail("legacy attachment source seam is missing")
@@ -56,6 +56,16 @@ def note_db(tmp_path: Path):
         yield db
     finally:
         db.close_connection()
+
+
+@pytest.mark.unit
+def test_source_rejects_a_different_database_owner(tmp_path: Path, note_db: CharactersRAGDB) -> None:
+    from tldw_Server_API.app.core.exceptions import LegacyAttachmentSourceError
+
+    with pytest.raises(LegacyAttachmentSourceError) as raised:
+        _source_type()(note_db, owner_user_id="owner-2", user_root=tmp_path / "owner-2")
+
+    assert raised.value.error_code == "notes_attachment_source_owner_mismatch"
 
 
 @pytest.mark.unit
@@ -167,6 +177,7 @@ def test_legacy_route_helper_rejects_attachment_root_symlink_escape(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
     user_root = tmp_path / "owner"
     outside = tmp_path / "outside"
@@ -180,7 +191,7 @@ def test_legacy_route_helper_rejects_attachment_root_symlink_escape(
     except (NotImplementedError, OSError):
         pytest.skip("filesystem symlinks are unavailable")
     monkeypatch.setattr(
-        notes_endpoint.DatabasePaths,
+        DatabasePaths,
         "get_user_base_directory",
         lambda _user_id: user_root,
     )
@@ -264,7 +275,7 @@ def _trap_source_io(
 ) -> tuple[Any, list[str]]:
     """Replace only the reader's OS reference; keep shared stdlib calls native."""
     module = importlib.import_module(
-        "tldw_Server_API.app.core.Notes.legacy_attachment_source"
+        "tldw_Server_API.app.core.DB_Management.legacy_attachment_source"
     )
     values = dict(vars(os))
     for name in missing_flags:

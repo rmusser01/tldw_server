@@ -11,7 +11,6 @@ from pydantic import BaseModel
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 from tldw_Server_API.app.api.v1.schemas.vn_script_schemas import (
     VNScriptAuthoringCatalogResponse,
     VNScriptAuthoringGraphResponse,
@@ -43,6 +42,7 @@ from tldw_Server_API.app.api.v1.schemas.vn_script_schemas import (
     VNScriptVersionPolicyEvaluateResponse,
     VNScriptVersionResponse,
 )
+from tldw_Server_API.app.api.v1.utils.vn_pagination import bound_vn_pagination, vn_pagination_payload
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import AuthnzGeneratedFilesRepo
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -53,6 +53,7 @@ from tldw_Server_API.app.core.VN_Platform.errors import (
     ERROR_NOT_FOUND,
     vn_error_detail,
 )
+from tldw_Server_API.app.core.VN_Scripts.audio import resolve_accessible_audio_refs as _resolve_accessible_audio_refs
 from tldw_Server_API.app.core.VN_Scripts.authoring_errors import VNScriptAuthoringError
 from tldw_Server_API.app.core.VN_Scripts.service import VNScriptService
 from tldw_Server_API.app.core.VN_Scripts.templates import get_template, instantiate_template
@@ -200,11 +201,11 @@ def list_scripts(
     service: VNScriptService = Depends(_service),
 ) -> VNScriptListResponse:
     """List owned VN scripts."""
-    bounded_limit, bounded_offset = _bounded_pagination(limit, offset)
+    bounded_limit, bounded_offset = bound_vn_pagination(limit, offset)
     rows, total = service.list_scripts(limit=bounded_limit, offset=bounded_offset, include_drafts=False)
     return VNScriptListResponse(
         items=[VNScriptResponse.model_validate(row) for row in rows],
-        **_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
+        **vn_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
     )
 
 
@@ -605,6 +606,7 @@ async def publish_script(
         row = await run_in_threadpool(
             service.publish_script,
             script_id,
+            load_file_records=lambda ids: files_repo.get_files_by_ids(ids),
             draft_revision=request.draft_revision,
             label=request.label,
             idempotency_key=request.idempotency_key,
@@ -631,13 +633,13 @@ def list_versions(
 ) -> VNScriptVersionListResponse:
     """List published script versions."""
     try:
-        bounded_limit, bounded_offset = _bounded_pagination(limit, offset)
+        bounded_limit, bounded_offset = bound_vn_pagination(limit, offset)
         rows, total = service.list_versions(script_id, limit=bounded_limit, offset=bounded_offset)
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
     return VNScriptVersionListResponse(
         items=[VNScriptVersionResponse.model_validate(row) for row in rows],
-        **_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
+        **vn_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
     )
 
 
@@ -733,29 +735,6 @@ def evaluate_version_policy(
         raise _handle_value_error(exc) from exc
 
 
-def _bounded_pagination(limit: int, offset: int) -> tuple[int, int]:
-    return max(1, min(int(limit), 100)), max(0, int(offset))
-
-
-def _pagination_payload(*, limit: int, offset: int, total: int) -> dict[str, Any]:
-    next_offset = offset + limit
-    has_more = next_offset < total
-    return {
-        "limit": limit,
-        "offset": offset,
-        "total": total,
-        "has_more": has_more,
-        "next_offset": next_offset if has_more else None,
-        "pagination": OffsetPaginationMeta(
-            limit=limit,
-            offset=offset,
-            total=total,
-            has_more=has_more,
-            next_offset=next_offset if has_more else None,
-        ),
-    }
-
-
 async def _resolve_request_profiles(
     *,
     policy_profile_id: str,
@@ -815,56 +794,6 @@ async def _resolve_script_profiles(
         },
         profile_store=profile_store,
     )
-
-
-async def _resolve_accessible_audio_refs(
-    program: Mapping[str, Any],
-    *,
-    files_repo: AuthnzGeneratedFilesRepo,
-    owner_user_id: int,
-) -> dict[str, dict[str, Any]]:
-    raw_refs = program.get("media_refs")
-    if not isinstance(raw_refs, Mapping):
-        return {}
-
-    media_ref_ids: dict[str, int] = {}
-    for media_ref, metadata in raw_refs.items():
-        if not isinstance(media_ref, str) or not isinstance(metadata, Mapping):
-            continue
-        generated_file_id = metadata.get("generated_file_id")
-        if isinstance(generated_file_id, int) and not isinstance(generated_file_id, bool):
-            media_ref_ids[media_ref] = generated_file_id
-
-    if not media_ref_ids:
-        return {}
-
-    records = await files_repo.get_files_by_ids(list(set(media_ref_ids.values())))
-    records_by_id = {
-        int(record["id"]): record
-        for record in records
-        if record.get("id") is not None
-    }
-    resolved: dict[str, dict[str, Any]] = {}
-    for media_ref, generated_file_id in media_ref_ids.items():
-        record = records_by_id.get(generated_file_id)
-        if not _is_accessible_audio_record(record, owner_user_id=owner_user_id):
-            continue
-        resolved[media_ref] = {
-            "generated_file_id": generated_file_id,
-            "mime_type": str(record.get("mime_type") or ""),
-            "owner_user_id": owner_user_id,
-        }
-    return resolved
-
-
-def _is_accessible_audio_record(record: Mapping[str, Any] | None, *, owner_user_id: int) -> bool:
-    if not isinstance(record, Mapping):
-        return False
-    if int(record.get("user_id") or -1) != int(owner_user_id):
-        return False
-    if bool(record.get("is_deleted")):
-        return False
-    return str(record.get("mime_type") or "").startswith("audio/")
 
 
 def _handle_authoring_error(exc: VNScriptAuthoringError) -> HTTPException:

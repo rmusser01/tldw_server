@@ -125,7 +125,7 @@ curl -sS http://127.0.0.1:8080 > /dev/null && echo "webui-ok"
 
 Open http://127.0.0.1:8080 to open the WebUI and complete first-time setup there. The setup completion gate is the first successful chat response from your selected hosted API key or local OpenAI-compatible provider. Immediately after that, add your first source so chat can use your own material.
 
-If you prefer terminal verification, the CLI verify command still runs a provider-independent first-value ingest/search check. It posts a small Markdown document to `/api/v1/media/add`, then searches for `tldw-onboarding-verification-unique` through `/api/v1/media/search`.
+If you prefer terminal verification, the CLI verify command still runs a provider-independent first-value ingest/search check. It posts a small Markdown document to `/api/v1/media/add`, then searches for a fresh marker through `/api/v1/media/search`. Verification waits up to five seconds for the new document to appear and checks its content.
 
 ```bash
 make verify-local-single

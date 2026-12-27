@@ -14,8 +14,8 @@ from loguru import logger
 
 try:
     import fcntl
-except ImportError:  # Windows protects an open source handle from deletion.
-    fcntl = None  # type: ignore[assignment]
+except ImportError:
+    fcntl = None  # type: ignore[assignment]  # Windows protects an open source handle without fcntl.
 
 _pending_cleanup: dict[tuple[asyncio.AbstractEventLoop, Path, bool], asyncio.Task[None]] = {}
 

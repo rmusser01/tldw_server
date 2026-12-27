@@ -372,3 +372,49 @@ async def test_rotate_api_key_rejects_revoked_source_key(sqlite_authnz_pool):
 
     with pytest.raises(ValueError, match="not found or unauthorized"):
         await mgr.rotate_api_key(key_id=key_id, user_id=user_id)
+
+
+@pytest.mark.asyncio
+async def test_api_key_lifecycle_derives_off_loop_and_preserves_usage(sqlite_authnz_pool, monkeypatch):
+    """Real issuance, verification, rotation and virtual issuance must all leave the loop."""
+    import hashlib
+    import threading
+
+    from tldw_Server_API.app.core.AuthNZ.api_key_crypto import API_KEY_KDF_ITERATIONS, parse_api_key
+    from tldw_Server_API.app.core.AuthNZ.key_resolution import resolve_api_key_by_hash
+
+    pool = sqlite_authnz_pool
+    user_id = await _create_auth_user(pool, prefix="worker")
+    manager = APIKeyManager(pool)
+    await manager.initialize()
+    monkeypatch.setattr(manager.settings, "API_KEY_AUDIT_LOG_USAGE", True)
+    loop_thread = threading.get_ident()
+    real = hashlib.pbkdf2_hmac
+    calls = []
+
+    def observed(algorithm, value, salt, iterations, **kwargs):
+        calls.append((threading.get_ident(), algorithm, iterations))
+        return real(algorithm, value, salt, iterations, **kwargs)
+
+    monkeypatch.setattr(hashlib, "pbkdf2_hmac", observed)
+    created = await manager.create_api_key(user_id=user_id, name="first")
+    key = created["key"]
+    assert parse_api_key(key) and "key_hash" not in created
+    assert await manager.validate_api_key(key + "-wrong") is None
+    assert await resolve_api_key_by_hash(key) == {"id": created["id"], "user_id": user_id}
+    verified = await manager.validate_api_key(key)
+    assert verified["id"] == created["id"] and "key_hash" not in verified
+    assert await pool.fetchval("SELECT usage_count FROM api_keys WHERE id = ?", created["id"]) == 1
+    assert await pool.fetchval(
+        "SELECT COUNT(*) FROM api_key_audit_log WHERE api_key_id = ? AND action = 'used'", created["id"]
+    ) == 1
+
+    rotated = await manager.rotate_api_key(created["id"], user_id)
+    assert rotated["rotated_from"] == created["id"]
+    assert await manager.validate_api_key(key) is None
+    assert await manager.validate_api_key(rotated["key"], record_usage=False)
+    virtual = await manager.create_virtual_key(user_id=user_id, name="virtual")
+    assert parse_api_key(virtual["key"]) and "key_hash" not in virtual
+    assert len(calls) == 7
+    assert all(thread != loop_thread for thread, _, _ in calls)
+    assert {(algorithm, rounds) for _, algorithm, rounds in calls} == {("sha256", API_KEY_KDF_ITERATIONS)}
