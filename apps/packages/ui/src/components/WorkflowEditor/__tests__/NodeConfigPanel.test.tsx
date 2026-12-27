@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest"
 import { render, screen, fireEvent, cleanup } from "@testing-library/react"
 import NodeConfigPanel from "../NodeConfigPanel"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
-import { buildStepRegistry } from "../step-registry"
+import { buildStepRegistry } from "@/services/workflow-editor/step-registry"
 import type { WorkflowStepSchema } from "@/types/workflow-editor"
 import { useWorkflowDynamicOptions } from "../dynamic-options"
 
@@ -84,6 +84,30 @@ afterEach(() => {
 })
 
 describe("NodeConfigPanel selectors", () => {
+  it("labels Human Approval's approver as optional and says who it defaults to", () => {
+    setupStore("wait_for_human", {
+      type: "object",
+      properties: { instructions: { type: "string" }, assigned_to_user_id: { type: "string" } }
+    })
+    vi.mocked(useWorkflowDynamicOptions).mockReturnValue({ optionsByKey: {}, loadingByKey: {} })
+
+    render(<NodeConfigPanel />)
+    expect(screen.getByText("Instructions for the reviewer")).toBeInTheDocument()
+    const approver = screen.getByText("Approver (user ID, optional)")
+    expect(approver).toBeInTheDocument()
+    expect(approver.parentElement?.querySelector(".text-danger")).toBeNull()
+    expect(screen.getByPlaceholderText("Leave empty to assign the person who starts the run.")).toBeInTheDocument()
+  })
+
+  it("Human Approval without a server schema shows one instructions field", () => {
+    setupStore("wait_for_human", {})
+    vi.mocked(useWorkflowDynamicOptions).mockReturnValue({ optionsByKey: {}, loadingByKey: {} })
+
+    render(<NodeConfigPanel />)
+    expect(screen.getByText("Instructions for the reviewer")).toBeInTheDocument()
+    expect(screen.queryByText("Approval Prompt")).not.toBeInTheDocument()
+  })
+
   it("shows loading state for dynamic select options", async () => {
     const schema: WorkflowStepSchema = {
       type: "object",

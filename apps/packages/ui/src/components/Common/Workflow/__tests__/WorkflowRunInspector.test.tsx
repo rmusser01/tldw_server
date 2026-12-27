@@ -85,7 +85,7 @@ describe("WorkflowRunInspector", () => {
       screen.getByText("runtime_error").closest('[data-ds-component="Badge"]')
     ).toBeInTheDocument()
     expect(
-      screen.getByText("Retryable").closest('[data-ds-component="Badge"]')
+      screen.getByText("Retry needs review").closest('[data-ds-component="Badge"]')
     ).toBeInTheDocument()
     expect(
       screen.getAllByText("failed")[0]?.closest('[data-ds-component="Badge"]')

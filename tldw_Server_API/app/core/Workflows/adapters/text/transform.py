@@ -228,8 +228,12 @@ async def run_template_render_adapter(config: dict[str, Any], context: dict[str,
         return {"error": "missing_template", "text": ""}
 
     variables = config.get("variables") or {}
-    # Merge context inputs
-    render_context = {**context.get("inputs", {}), **variables}
+    # The run's data, as the engine's pre-render sees it; bare input names first so
+    # `{{ value }}` from the inputs keeps working. Never the engine's callables or the
+    # run's secrets: an inline template met secrets in the engine's pre-render, and the
+    # text this second pass renders may hold an earlier step's output or other outside text.
+    data = {key: value for key, value in context.items() if key != "secrets" and not callable(value)}
+    render_context = {**(data.get("inputs") or {}), **data, **variables}
     render_context["prev"] = context.get("prev") or context.get("last") or {}
 
     try:

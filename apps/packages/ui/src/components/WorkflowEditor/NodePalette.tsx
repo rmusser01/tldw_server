@@ -11,7 +11,7 @@ import { Search, GripVertical } from "lucide-react"
 import type { WorkflowStepType } from "@/types/workflow-editor"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
 import { Alert } from "@/components/ui/primitives"
-import { getCategorizedSteps, type StepTypeMetadata } from "./step-registry"
+import { getCategorizedSteps, type StepTypeMetadata } from "@/services/workflow-editor/step-registry"
 import { STEP_ICON_COMPONENTS, DEFAULT_STEP_ICON } from "./step-icons"
 
 // Icon mapping for the palette
@@ -167,6 +167,7 @@ const PaletteItem = ({
       title={step.description}
       placement="right"
       mouseEnterDelay={0.5}
+      trigger={["hover", "focus"]}
     >
       <div
         draggable

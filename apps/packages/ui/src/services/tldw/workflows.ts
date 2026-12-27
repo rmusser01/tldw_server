@@ -97,7 +97,7 @@ const scoped = (options?: WorkflowRequestOptions) => options ? { ...requestScope
 const summarySchema = z.object({ id: z.number().int().positive(), name: z.string().min(1), version: z.number().int().positive(), is_active: z.boolean(), description: z.string().nullable().optional(), tags: z.array(z.string()).optional() })
 const stepSchema = z.object({ id: z.string().min(1), type: z.string().min(1), name: z.string().nullable().optional(), config: z.record(z.string(), z.unknown()).optional(), retry: z.number().nullable().optional(), timeout_seconds: z.number().nullable().optional(), on_success: z.string().nullable().optional(), on_failure: z.string().nullable().optional(), on_timeout: z.string().nullable().optional() })
 const definitionSchema = z.object({ name: z.string().min(1), version: z.number().int().positive().optional(), description: z.string().nullable().optional(), steps: z.array(stepSchema).min(1), metadata: z.record(z.string(), z.unknown()).optional() }).passthrough()
-const runSchema = z.object({ run_id: z.string().min(1), workflow_id: z.number().int().positive().nullable().optional(), user_id: z.string().nullable().optional(), status: z.enum(["queued", "running", "paused", "waiting_human", "waiting_approval", "succeeded", "failed", "cancelled"]), inputs: z.record(z.string(), z.unknown()), outputs: z.record(z.string(), z.unknown()).nullable().optional(), error: z.string().nullable().optional(), status_reason: z.string().nullable().optional(), definition_version: z.number().int().positive().nullable().optional() })
+const runSchema = z.object({ run_id: z.string().min(1), workflow_id: z.number().int().positive().nullable().optional(), user_id: z.string().nullable().optional(), status: z.enum(["queued", "running", "paused", "waiting_human", "waiting_approval", "succeeded", "failed", "cancelled"]), inputs: z.record(z.string(), z.unknown()), outputs: z.record(z.string(), z.unknown()).nullable().optional(), error: z.string().nullable().optional(), status_reason: z.string().nullable().optional(), definition_version: z.number().int().positive().nullable().optional(), created_at: z.string().nullable().optional(), started_at: z.string().nullable().optional(), ended_at: z.string().nullable().optional() })
 
 export const listWorkflowDefinitions = async (options: WorkflowRequestOptions): Promise<SavedWorkflowSummary[]> =>
   z.array(summarySchema).parse(await bgRequest({ path: "/api/v1/workflows", method: "GET", ...scoped(options) }))
@@ -133,7 +133,7 @@ export const getWorkflowRun = async (runId: string, options: WorkflowRequestOpti
 }
 
 export const getWorkflowRunSteps = async (runId: string, options: WorkflowRequestOptions): Promise<WorkflowRunStepSummary[]> => {
-  const result = z.object({ run_id: z.string(), steps: z.array(z.object({ step_id: z.string().min(1), status: runSchema.shape.status, started_at: z.string().nullable().optional(), ended_at: z.string().nullable().optional(), error: z.string().nullable().optional() }).passthrough()) }).parse(await bgRequest({ path: `/api/v1/workflows/runs/${encodeURIComponent(runId)}/steps`, method: "GET", ...scoped(options) }))
+  const result = z.object({ run_id: z.string(), steps: z.array(z.object({ step_id: z.string().min(1), status: runSchema.shape.status, started_at: z.string().nullable().optional(), ended_at: z.string().nullable().optional(), error: z.string().nullable().optional(), outputs: z.unknown().optional(), outputs_truncated: z.boolean().optional() }).passthrough()) }).parse(await bgRequest({ path: `/api/v1/workflows/runs/${encodeURIComponent(runId)}/steps`, method: "GET", ...scoped(options) }))
   if (result.run_id !== runId) throw new Error("Workflow steps belong to a different run.")
   return result.steps
 }
@@ -142,6 +142,9 @@ export const controlWorkflowRun = async (runId: string, action: "pause" | "resum
   const result = z.object({ ok: z.literal(true), result: z.enum(["applied", "already_applied", "invalid_state", "conflict"]) }).parse(await bgRequest({ path: `/api/v1/workflows/runs/${encodeURIComponent(runId)}/${action}`, method: "POST", ...scoped(options) }))
   if (result.result !== "applied" && result.result !== "already_applied") throw new Error(`Workflow ${action} was refused: ${result.result}.`)
 }
+
+export const retryWorkflowRun = async (runId: string, options: WorkflowRequestOptions): Promise<"applied" | "already_applied" | "invalid_state" | "not_found"> =>
+  z.object({ ok: z.literal(true), result: z.enum(["applied", "already_applied", "invalid_state", "not_found"]) }).parse(await bgRequest({ path: `/api/v1/workflows/runs/${encodeURIComponent(runId)}/retry`, method: "POST", ...scoped(options) })).result
 
 export const reviewWorkflowStep = async (runId: string, stepId: string, action: "approve" | "reject", options: WorkflowRequestOptions): Promise<void> => {
   const result = z.object({ ok: z.literal(true) }).passthrough().parse(await bgRequest({ path: `/api/v1/workflows/runs/${encodeURIComponent(runId)}/steps/${encodeURIComponent(stepId)}/${action}`, method: "POST", body: {}, ...scoped(options) }))

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { act, cleanup, render, screen, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { ExecutionPanel } from "../ExecutionPanel"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
 
@@ -24,6 +24,7 @@ afterEach(() => {
     error: null,
     startedAt: null,
     completedAt: null,
+    pendingRunSubmission: null,
     runInvestigation: null,
     runInvestigationLoading: false,
     runInvestigationError: null,
@@ -83,5 +84,30 @@ describe("ExecutionPanel design-system alerts", () => {
     expect(
       within(alertEl).getByRole("button", { name: "Retry diagnostics" })
     ).toBeInTheDocument()
+  })
+
+  it("labels the start button, shows the run id once, and names the button in the empty state", () => {
+    useWorkflowEditorStore.setState({ runId: "run-xyz-1" })
+    render(<ExecutionPanel />)
+    expect(screen.getByRole("button", { name: "Start run" })).toBeInTheDocument()
+    expect(screen.getAllByText(/run-xyz-1/)).toHaveLength(1)
+    expect(screen.getByText("Select Start run to run the workflow.")).toBeInTheDocument()
+  })
+
+  it.each([
+    ["Cancel", false],
+    ["Reset", true]
+  ])("%s in the dialog (clears: %s) the pending submission, without window.confirm", async (button, clears) => {
+    const confirm = vi.spyOn(window, "confirm")
+    const pending = { key: "k", idempotencyKey: "i", inputs: {} }
+    useWorkflowEditorStore.setState({ status: "idle", pendingRunSubmission: pending })
+    render(<ExecutionPanel />)
+    fireEvent.click(screen.getByRole("button", { name: "Reset pending submission" }))
+    expect(await screen.findByText("A new run may repeat work already accepted by the server.")).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole("button", { name: button }))
+    await act(async () => {})
+    if (clears) await waitFor(() => expect(useWorkflowEditorStore.getState().pendingRunSubmission).toBeNull())
+    else expect(useWorkflowEditorStore.getState().pendingRunSubmission).toEqual(pending)
+    expect(confirm).not.toHaveBeenCalled()
   })
 })

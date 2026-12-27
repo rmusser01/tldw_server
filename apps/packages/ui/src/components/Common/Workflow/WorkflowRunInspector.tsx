@@ -20,6 +20,18 @@ const formatAttemptSubtitle = (attempt: WorkflowStepAttempt) => {
   return details.join(" • ")
 }
 
+const RETRY_CHIPS = {
+  safe: { label: "Safe to retry", variant: "success" },
+  conditional: { label: "Retry needs review", variant: "warning" }
+} as const
+
+/** The server's retry recommendation wins; without one the plain retryable flag is shown. */
+const retryChipFor = (failure: WorkflowRunInvestigation["primary_failure"]) => {
+  if (failure?.retry_recommendation) return RETRY_CHIPS[failure.retry_recommendation as keyof typeof RETRY_CHIPS] ?? { label: "Not safe to retry", variant: "secondary" as const }
+  if (failure?.retryable == null) return null
+  return failure.retryable ? { label: "Retryable", variant: "success" as const } : { label: "Non-retryable", variant: "secondary" as const }
+}
+
 const getAttemptStatusVariant = (
   status: WorkflowStepAttempt["status"]
 ): "danger" | "success" | "warning" | "secondary" => {
@@ -44,6 +56,7 @@ export const WorkflowRunInspector = ({
   }
 
   const failure = investigation.primary_failure
+  const retryChip = retryChipFor(failure)
   const attemptItems = investigation.attempts ?? []
   const recommendedActions = investigation.recommended_actions ?? []
   const evidenceJson = JSON.stringify(investigation.evidence ?? {}, null, 2)
@@ -75,13 +88,7 @@ export const WorkflowRunInspector = ({
                     {failure?.blame_scope && (
                       <Badge variant="secondary">{failure.blame_scope}</Badge>
                     )}
-                    {failure?.retryable !== undefined && (
-                      <Badge
-                        variant={failure.retryable ? "success" : "secondary"}
-                      >
-                        {failure.retryable ? "Retryable" : "Non-retryable"}
-                      </Badge>
-                    )}
+                    {retryChip && <Badge variant={retryChip.variant}>{retryChip.label}</Badge>}
                   </div>
                   {failure?.error_summary && (
                     <p className="mt-3 text-sm text-text-muted">

@@ -26,4 +26,4 @@ export {
   getCategorizedSteps,
   buildStepRegistry,
   humanizeStepType
-} from "./step-registry"
+} from "@/services/workflow-editor/step-registry"

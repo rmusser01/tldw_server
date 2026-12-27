@@ -1,5 +1,5 @@
 import type { WorkflowStepSchema } from "@/types/workflow-editor"
-import type { ConfigFieldSchema } from "./step-registry"
+import type { ConfigFieldSchema, StepTypeMetadata } from "./step-registry"
 import { humanizeStepType } from "./step-registry"
 
 const resolveSchemaType = (schema?: WorkflowStepSchema): string | undefined => {
@@ -222,4 +222,62 @@ export const schemaToConfigFields = (
       options: schemaToOptions(fieldSchema)
     }
   })
+}
+
+/**
+ * The config fields a step shows: the server schema's fields with the registry's
+ * labels and widgets laid over them, else the registry's own fields.
+ */
+export const resolveStepConfigFields = (
+  metadata: StepTypeMetadata | undefined,
+  serverSchema: WorkflowStepSchema | undefined
+): ConfigFieldSchema[] => {
+  if (!metadata) return []
+  const serverFields = schemaToConfigFields(serverSchema)
+  if (schemaHasProperties(serverSchema)) {
+    const overrides = new Map(metadata.configSchema.map((field) => [field.key, field]))
+    return serverFields.map((field) => {
+      const override = overrides.get(field.key)
+      if (!override) return field
+      return {
+        ...field,
+        ...override,
+        description: override.description ?? field.description,
+        required: field.required ?? override.required,
+        default: field.default ?? override.default,
+        options: override.options ?? field.options
+      }
+    })
+  }
+  if (metadata.configSchema.length > 0) return metadata.configSchema
+  return serverFields
+}
+
+export const isConfigFieldVisible = (
+  field: ConfigFieldSchema,
+  config: Record<string, unknown>
+): boolean => !field.showWhen || config[field.showWhen.field] === field.showWhen.value
+
+export const isEmptyConfigValue = (value: unknown): boolean =>
+  value === undefined ||
+  value === null ||
+  (typeof value === "string" && value.trim() === "") ||
+  (Array.isArray(value) && value.length === 0)
+
+/**
+ * Fill each absent server-required key that has a schema default; same object if none.
+ * Only absent keys: a saved "" is the user's value, and rewriting it would unsave the canvas.
+ */
+export const withRequiredDefaults = (
+  config: Record<string, unknown>,
+  schema: WorkflowStepSchema | undefined
+): Record<string, unknown> => {
+  let next = config
+  for (const key of schema?.required ?? []) {
+    const fallback = schema?.properties?.[key]?.default
+    if (fallback === undefined || config[key] !== undefined) continue
+    if (next === config) next = { ...config }
+    next[key] = structuredClone(fallback)
+  }
+  return next
 }

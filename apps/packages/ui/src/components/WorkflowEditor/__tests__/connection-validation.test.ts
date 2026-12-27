@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest"
 import type { WorkflowNode } from "@/types/workflow-editor"
-import type { StepRegistry } from "../step-registry"
-import { validateWorkflowConnection } from "../connection-validation"
+import type { StepRegistry } from "@/services/workflow-editor/step-registry"
+import { refusedDragReason, validateWorkflowConnection } from "../connection-validation"
 
 const makeNode = (id: string, stepType: string): WorkflowNode => ({
   id,
@@ -73,6 +73,19 @@ const customRegistry: StepRegistry = {
 }
 
 describe("validateWorkflowConnection", () => {
+  it("refuses wiring from a Rejected output, which the saved workflow cannot route", () => {
+    const nodes = [makeNode("n1", "wait_for_human"), makeNode("n2", "dst_any")]
+    const result = validateWorkflowConnection(
+      { source: "n1", target: "n2", sourceHandle: "rejected", targetHandle: "in" },
+      nodes,
+      customRegistry
+    )
+    expect(result).toEqual({
+      valid: false,
+      reason: "A rejection stops the run. Connect the next step from Approved."
+    })
+  })
+
   it("rejects self-connections", () => {
     const nodes = [makeNode("n1", "src_string")]
     const result = validateWorkflowConnection(
@@ -126,5 +139,56 @@ describe("validateWorkflowConnection", () => {
     )
     expect(result.valid).toBe(true)
   })
-})
 
+  describe("refusedDragReason", () => {
+    const nodes = [makeNode("n1", "src_string"), makeNode("n2", "dst_audio")]
+    const handle = (type: "source" | "target", id: string) => ({ id, type })
+
+    it("explains a drag between two outputs", () => {
+      expect(
+        refusedDragReason(
+          { fromNode: nodes[0], fromHandle: handle("source", "out"), toNode: nodes[1], toHandle: handle("source", "x") },
+          nodes,
+          customRegistry
+        )
+      ).toBe("Connect an output to an input.")
+    })
+
+    it("orients a drag that starts on an input", () => {
+      const reg = {
+        ...customRegistry,
+        src_audio: {
+          ...customRegistry.src_string,
+          type: "src_audio",
+          label: "Audio Source",
+          outputs: [{ id: "out", label: "Audio Out", dataType: "audio" as const }]
+        },
+        dst_string: {
+          ...customRegistry.dst_audio,
+          type: "dst_string",
+          label: "String Target",
+          inputs: [{ id: "in", label: "String In", dataType: "string" as const, required: true }]
+        }
+      }
+      const stringTarget = makeNode("t", "dst_string")
+      const audioSource = makeNode("a", "src_audio")
+      expect(
+        refusedDragReason(
+          { fromNode: stringTarget, fromHandle: handle("target", "in"), toNode: audioSource, toHandle: handle("source", "out") },
+          [stringTarget, audioSource],
+          reg
+        )
+      ).toBe('Port type mismatch: "Audio Out" outputs audio, but "String In" expects string.')
+    })
+
+    it("returns null when there is no target", () => {
+      expect(
+        refusedDragReason(
+          { fromNode: nodes[0], fromHandle: handle("source", "out"), toNode: null, toHandle: null },
+          nodes,
+          customRegistry
+        )
+      ).toBeNull()
+    })
+  })
+})
