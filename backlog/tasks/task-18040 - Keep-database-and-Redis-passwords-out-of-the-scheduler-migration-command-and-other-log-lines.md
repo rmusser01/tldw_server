@@ -50,6 +50,11 @@ Verification before the merge: new tests 113 passed; before the fixes 60 of the 
 Verification after the merge: 115 redaction tests and dev's 14 connection diagnostics tests pass; 38 of the checks added for the second review failed first. Real migrate up/down with five made-up passwords: ten runs, no leaking line. Jobs on PostgreSQL 194 passed. Static lint suite 117 passed; ruff and mypy ratchets and bandit: nothing new. Scheduler, Infrastructure, Resource Governance, AuthNZ and startup suites: 20 failures; 18 fail the same way on dev, one passes on both once tldw_profile_core is on the path, which that run lacked, and one expected the old sandbox wording and is updated.
 
 Verification after the last reviews and the live check: 212 redaction and startup check tests pass; the new ones failed first. Real server with five DATABASE_URLs and the real migrate command with five passwords: no password or key in any file they wrote (three files before the last fixes). Jobs on PostgreSQL 194 passed. The remaining test failures also occur on dev. Static lint suite 117 passed; ruff and mypy ratchets and bandit report nothing new. Opus found nothing in the last round.
+
+Merged dev twice on 2026-12-27, first after PR 6035 landed (23e8606b746), then d9ac7b135ec. Only CHANGELOG.md conflicted; both sides are kept. PR 6035 stops the server's log sinks from showing variable values in tracebacks. Opus reviewed both merges. Fixed after those reviews:
+- AuthNZ initialize now says which setting stops the account setup.
+- Multi-user mode compared only the start of the scheme, so postgresq:// and sqlite3:// were accepted, and one letter before "://" was taken for a Windows drive. All are refused now.
+- The refusal no longer says that a file named after a sqlite3:// or postgresq:// URL holds the accounts. The pool used the path after sqlite3://, and did not open postgresq://. The changelog says so.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

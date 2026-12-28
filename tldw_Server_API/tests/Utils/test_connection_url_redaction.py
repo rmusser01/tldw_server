@@ -267,7 +267,8 @@ def test_settings_refuse_a_mangled_database_url(url, mode):
     assert_traceback_hidden(error, "DATABASE_URL is malformed")
 
 
-@pytest.mark.parametrize("scheme", ["postgresq", "postgressql", "sqlite3", "files", "mysql"])
+# "p" looks like a Windows drive.
+@pytest.mark.parametrize("scheme", ["postgresq", "postgressql", "sqlite3", "files", "mysql", "p"])
 def test_multi_user_settings_refuse_an_unknown_scheme(scheme):
     with pytest.raises(ValueError) as error:
         Settings(AUTH_MODE="multi_user", DATABASE_URL=f"{scheme}://app:FAKEone@db.example/app")
@@ -280,12 +281,20 @@ def test_multi_user_settings_accept_every_supported_scheme(scheme):
     assert Settings(AUTH_MODE="multi_user", DATABASE_URL=url).DATABASE_URL
 
 
+@pytest.mark.parametrize("path", ["C:/data/users.db", "C:\\data\\users.db", "data/me@home/users.db", ":memory:"])
+def test_multi_user_settings_accept_a_plain_path(path):
+    assert Settings(AUTH_MODE="multi_user", DATABASE_URL=path).DATABASE_URL == path
+
+
 @pytest.mark.parametrize(
     ("mode", "url", "kept_accounts"),
     [
         ("single_user", MANGLED_URLS[0], True),
         ("multi_user", MANGLED_URLS[0], True),
         ("multi_user", "mysql://app:FAKEone@db.example/app", True),
+        # The pool only compared the start of these, so the accounts were never in a file named after the URL.
+        ("multi_user", "sqlite3:///app:FAKEone/users.db", False),
+        ("multi_user", "postgresq://app:FAKEone@db.example/app", False),
         # Single-user mode already kept the accounts in Databases/users.db here.
         ("single_user", "app:FAKEone@db.example/app", False),
     ],

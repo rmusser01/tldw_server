@@ -1308,17 +1308,19 @@ class Settings(BaseSettings):
                 "DATABASE_URL is malformed: remove any quotes around it and use the form "
                 "postgresql://user:password@host:5432/database"
             )
-        # A single letter is a Windows drive.
+        # A single letter without "//" is a Windows drive.
         elif (
             auth_mode == "multi_user"
-            and len(scheme) > 1
+            and (len(scheme) > 1 or (scheme and "://" in v))
             and scheme.split("+", 1)[0] not in {"postgres", "postgresql", "sqlite", "file"}
         ):
-            problem = "DATABASE_URL must be a PostgreSQL or SQLite URL"
+            problem = "DATABASE_URL must be a PostgreSQL or SQLite URL, starting with postgresql:// or sqlite:///"
         if problem:
             # Before this check, the accounts went into that file. With any scheme, single-user mode used users.db.
             # os.path.isfile returns False for a name that is too long; Path.is_file raises with the name.
-            if os.path.isfile(v) and (auth_mode == "multi_user" or not scheme):
+            # The pool only compares the start of the scheme, so with "sqlite3" it used the path after it.
+            accounts_in_file = not scheme.startswith(("postgres", "sqlite", "file"))
+            if os.path.isfile(v) and accounts_in_file and (auth_mode == "multi_user" or not scheme):
                 problem += (
                     ". An earlier start with this value created a SQLite file named after it, below the directory the "
                     "server starts in. That file holds the existing accounts, API keys and sessions. "
