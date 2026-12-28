@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from loguru import logger
 from starlette import status
 
+import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import get_usage_event_logger
 from tldw_Server_API.app.core.Audio.streaming_service import (
@@ -23,7 +24,6 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_COD
 from tldw_Server_API.app.core.Metrics.metrics_manager import (
     get_metrics_registry,
 )
-import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
 
 from . import (
     audio_health,
@@ -116,6 +116,8 @@ from tldw_Server_API.app.core.exceptions import TTSPublicHTTPException
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
     ResolvedByokCredentials,
+)
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     resolve_byok_credentials as _default_resolve_byok_credentials,
 )
 
@@ -250,10 +252,20 @@ def SileroTurnDetector(*args, **kwargs):
 # Re-export quota helpers for tests/monkeypatching
 from tldw_Server_API.app.core.Usage.audio_quota import (
     add_daily_minutes as add_daily_minutes,
+)
+from tldw_Server_API.app.core.Usage.audio_quota import (
     bytes_to_seconds as bytes_to_seconds,
+)
+from tldw_Server_API.app.core.Usage.audio_quota import (
     can_start_stream as can_start_stream,
+)
+from tldw_Server_API.app.core.Usage.audio_quota import (
     check_daily_minutes_allow as check_daily_minutes_allow,
+)
+from tldw_Server_API.app.core.Usage.audio_quota import (
     consume_daily_minutes as consume_daily_minutes,
+)
+from tldw_Server_API.app.core.Usage.audio_quota import (
     finish_stream as finish_stream,
 )
 
@@ -261,9 +273,17 @@ from tldw_Server_API.app.core.Usage.audio_quota import (
 try:
     from tldw_Server_API.app.core.Usage.audio_quota import (
         get_daily_minutes_used as get_daily_minutes_used,
+    )
+    from tldw_Server_API.app.core.Usage.audio_quota import (
         get_job_heartbeat_interval_seconds as get_job_heartbeat_interval_seconds,
+    )
+    from tldw_Server_API.app.core.Usage.audio_quota import (
         get_user_tier as get_user_tier,
+    )
+    from tldw_Server_API.app.core.Usage.audio_quota import (
         heartbeat_jobs as heartbeat_jobs,
+    )
+    from tldw_Server_API.app.core.Usage.audio_quota import (
         heartbeat_stream as heartbeat_stream,
     )
 except ImportError:
@@ -273,8 +293,14 @@ except ImportError:
 try:
     from tldw_Server_API.app.core.Usage.audio_quota import (
         can_start_job as can_start_job,
+    )
+    from tldw_Server_API.app.core.Usage.audio_quota import (
         finish_job as finish_job,
+    )
+    from tldw_Server_API.app.core.Usage.audio_quota import (
         get_limits_for_user as get_limits_for_user,
+    )
+    from tldw_Server_API.app.core.Usage.audio_quota import (
         increment_jobs_started as increment_jobs_started,
     )
 except ImportError:

@@ -339,7 +339,7 @@ class RAGEvaluator:
         if metrics is None:
             metrics = ["relevance", "faithfulness", "answer_similarity", "context_relevance"]
 
-        results = {
+        results: dict[str, Any] = {
             "metrics": {},
             "suggestions": []
         }
@@ -1074,7 +1074,7 @@ class RAGEvaluator:
             if alias in weights:
                 weights.setdefault(canonical, weights.pop(alias))
 
-        total_weight = 0
+        total_weight = 0.0
         weighted_sum = 0
 
         for metric_name, metric_data in metrics.items():

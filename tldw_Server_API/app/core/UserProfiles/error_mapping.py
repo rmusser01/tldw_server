@@ -70,7 +70,7 @@ _VERSION_MISMATCH_MAPPING = ProfileErrorMapping(
     detail="profile_version_mismatch",
 )
 _INVALID_MAPPING = ProfileErrorMapping(
-    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
     error_code="profile_update_invalid",
     detail="One or more updates failed validation",
 )

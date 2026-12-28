@@ -9,7 +9,6 @@ from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints import admin
-from tldw_Server_API.app.api.v1.endpoints.admin import admin_api_keys
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.membership_writer import TrustedMembershipReason, TrustedMembershipWriteContext
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
@@ -216,8 +215,8 @@ async def test_single_key_usage_requires_active_shared_membership_before_reading
 
     # Historical counters alone cannot establish a registered key or an authorized owner.
     ops.record_api_key_usage("detached", prompt_tokens=1000)
-    reader = Mock(wraps=admin_api_keys.svc_get_api_key_usage)
-    monkeypatch.setattr(admin_api_keys, "svc_get_api_key_usage", reader)
+    reader = Mock(wraps=ops.get_api_key_usage)
+    monkeypatch.setattr(ops, "get_api_key_usage", reader)
     for identifier in (keys[3], EMBEDDED_IDS[3], "detached", "999999999999999999999", "unknown"):
         denied = await client.get(SINGLE_KEY.format(identifier))
         assert denied.status_code == 404 and denied.json() == {"detail": "API key not found"}
@@ -231,8 +230,8 @@ async def test_single_key_usage_rejects_an_ambiguous_legacy_identifier(directory
     pool = await get_db_pool()
     await pool.execute("UPDATE api_keys SET key_id = ? WHERE id = ?", keys[0], int(keys[3]))
     principal.roles, principal.permissions = ["user"], ["*"]
-    reader = Mock(wraps=admin_api_keys.svc_get_api_key_usage)
-    monkeypatch.setattr(admin_api_keys, "svc_get_api_key_usage", reader)
+    reader = Mock(wraps=ops.get_api_key_usage)
+    monkeypatch.setattr(ops, "get_api_key_usage", reader)
     ambiguous = await client.get(SINGLE_KEY.format(keys[0]))
     assert ambiguous.status_code == 404 and ambiguous.json() == {"detail": "API key not found"}
     reader.assert_not_called()

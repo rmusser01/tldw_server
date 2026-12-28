@@ -90,6 +90,27 @@ def test_session_delete_cascades_dispatch_and_event_rows(meetings_db):
     assert int(dispatch_rows["count"]) == 0
 
 
+@pytest.mark.parametrize("kind", ["event", "dispatch"])
+def test_session_children_require_same_user(tmp_path, kind):
+    """A shared file must not allow attaching rows to another user's session."""
+    path = tmp_path / "shared.db"
+    owner = MeetingsDatabase(db_path=path, client_id="owner", user_id="1")
+    other = MeetingsDatabase(db_path=path, client_id="other", user_id="2")
+    try:
+        session_id = owner.create_session(title="Private", meeting_type="sync")
+        with pytest.raises(KeyError, match="meeting session not found"):
+            if kind == "event":
+                other.append_event(session_id=session_id, event_type="session.created")
+            else:
+                other.record_integration_dispatch(
+                    session_id=session_id, integration_type="webhook", status="queued"
+                )
+        assert other.list_events(session_id=session_id) == []
+    finally:
+        owner.close_connection()
+        other.close_connection()
+
+
 def _check_migrated_dispatch_on_reopen(path):
     """Open the migrated file in a fresh Python process with an empty schema cache."""
     db = MeetingsDatabase(path, client_id="reopen", user_id=1)

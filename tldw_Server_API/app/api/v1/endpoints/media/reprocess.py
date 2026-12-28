@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, status
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, rbac_rate_limit, RequirePermission, User
 
+import tldw_Server_API.app.api.v1.utils.rag_cache as _rag_cache
+import tldw_Server_API.app.core.Chunking as _Chunking
+import tldw_Server_API.app.core.DB_Management.DB_Manager as _DB_Manager
+import tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options as _chunking_options
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.core.DB_Management.media_vector_publication import media_status_current, reserve_media_generation
-from tldw_Server_API.app.core.Embeddings import media_embeddings as _media_embeddings
-from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.api.v1.schemas.media_request_models import ReprocessMediaRequest
 from tldw_Server_API.app.api.v1.schemas.media_response_models import ReprocessMediaResponse
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
@@ -19,19 +20,20 @@ from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_UPDATE
 from tldw_Server_API.app.core.Chunking.chunker import Chunker
 from tldw_Server_API.app.core.Chunking.templates import TemplateClassifier
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     DatabaseError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
+    media_status_current,
+    reserve_media_generation,
+)
+from tldw_Server_API.app.core.Embeddings import media_embeddings as _media_embeddings
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     prepare_chunking_options_dict,
 )
-import tldw_Server_API.app.api.v1.utils.rag_cache as _rag_cache
-import tldw_Server_API.app.core.Chunking as _Chunking
-import tldw_Server_API.app.core.DB_Management.DB_Manager as _DB_Manager
-import tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options as _chunking_options
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase

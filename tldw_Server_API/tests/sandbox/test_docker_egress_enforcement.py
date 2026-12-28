@@ -39,7 +39,7 @@ def test_docker_runner_uses_network_none_when_allowlist_enforced_non_granular(
     class _Called(Exception):
         pass
 
-    def fake_check_output(cmd, text=False, timeout=None, *, stderr=None):  # type: ignore[no-redef]
+    def fake_check_output(cmd, text=False, timeout=None, *, stderr=None):
         nonlocal recorded_cmds
         recorded_cmds.append(list(cmd))
         # Simulate failure after capture so we don't need the rest of the flow

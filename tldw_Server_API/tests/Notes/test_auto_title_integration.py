@@ -163,9 +163,9 @@ def test_title_prompt_resolution_runs_off_loop_and_closes_worker_connection(
     prompts_db = _save_title_override(client_user_only)
     _enable_llm(monkeypatch, titles=["Nonblocking title"])
 
-    from tldw_Server_API.app.api.v1.endpoints import notes as notes_module
+    from tldw_Server_API.app.core.Prompt_Management import service_prompts
 
-    real_resolve = notes_module.resolve_service_prompt
+    real_resolve = service_prompts.resolve_service_prompt
     real_close = prompts_db.close_connection
     resolution_threads: list[int] = []
     closed_threads: list[int] = []
@@ -180,7 +180,7 @@ def test_title_prompt_resolution_runs_off_loop_and_closes_worker_connection(
         closed_threads.append(threading.get_ident())
         real_close()
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Prompt_Management.service_prompts.resolve_service_prompt", resolve_off_event_loop)
+    monkeypatch.setattr(service_prompts, "resolve_service_prompt", resolve_off_event_loop)
     monkeypatch.setattr(prompts_db, "close_connection", record_close)
 
     response = client_user_only.post(

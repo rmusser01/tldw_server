@@ -27,14 +27,14 @@ async def check_admin_session_revocation(
     audit = AsyncMock()
     blacklist = Mock(revoke_token=AsyncMock())
 
-    async def memberships(user_id: int) -> list[dict]:
-        return [{"org_id": 12, "role": "admin" if user_id == actor else "member"}]
+    async def scope_roles(user_id: int, **_kwargs: object) -> tuple[dict[int, str], dict[int, str]]:
+        return ({12: "admin" if user_id == actor else "member"}, {})
 
     monkeypatch.setattr(manager, "_clear_session_cache", clear)
     monkeypatch.setattr(session_manager, "get_token_blacklist", lambda: blacklist)
     monkeypatch.setattr(service, "_emit_admin_account_audit_event", audit)
     monkeypatch.setattr(service, "verify_privileged_action", AsyncMock(return_value="support request"))
-    monkeypatch.setattr(service.admin_scope_service, "list_org_memberships_for_user", memberships)
+    monkeypatch.setattr(service.admin_scope_service, "active_admin_scope_roles", scope_roles)
     principal = AuthPrincipal(kind="user", user_id=actor, roles=["user"])
     assert not service.admin_scope_service.is_platform_admin(principal)
     repo = AuthnzSessionsRepo(pool)
