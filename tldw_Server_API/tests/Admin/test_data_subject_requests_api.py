@@ -622,6 +622,32 @@ async def test_execute_rechecks_admin_scope_and_prevents_replay(monkeypatch, tmp
 
 
 @pytest.mark.asyncio
+async def test_erasure_recorded_before_sync_history_must_be_recorded_again(monkeypatch, tmp_path, fresh_services):
+    from tldw_Server_API.app.services import admin_data_subject_requests_service as service
+
+    _setup_env(tmp_path)
+    await _reset_auth_state()
+    subject = await _seed_user(username="earlier", email="earlier@example.test")
+    _seed_subject_store_data(
+        tmp_path=tmp_path, user_id=subject, media_count=0, note_count=1, message_count=0, audit_count=0,
+    )
+    url = "/api/v1/admin/data-subject-requests"
+    selection = {
+        "client_request_id": "before-upgrade", "requester_identifier": "earlier@example.test",
+        "request_type": "erasure", "categories": ["notes"],
+    }
+    with TestClient(app, headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}) as client:
+        with monkeypatch.context() as earlier:
+            earlier.setattr(service, "_normalize_requested_categories", lambda **_: ["notes"])
+            recorded = client.post(url, json=selection)
+        assert recorded.json()["item"]["selected_categories"] == ["notes"]
+        refused = client.post(f"{url}/{recorded.json()['item']['id']}/execute")
+        assert refused.status_code == 409
+        assert "Record a new request" in refused.json()["detail"]
+        assert await service._count_notes(subject) == 1
+
+
+@pytest.mark.asyncio
 async def test_media_only_preview_and_intake_reject_non_equivalent_replay(monkeypatch, tmp_path, fresh_services):
     from tldw_Server_API.app.services import admin_data_subject_requests_service as service
 

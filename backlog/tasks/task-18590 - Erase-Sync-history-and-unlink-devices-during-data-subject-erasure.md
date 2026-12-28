@@ -1,5 +1,5 @@
 ---
-id: TASK-18551
+id: TASK-18590
 title: Erase Sync history and unlink devices during data-subject erasure
 status: In Progress
 labels:
@@ -28,6 +28,7 @@ Data-subject erasure removes notes, chats and media but leaves their Sync v2 cop
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: yes. ADR path: Docs/ADR/373-data-subject-erasure-of-sync-history.md. Reason: sets a durable rule for privacy, persistence and device access. Plan: Docs/superpowers/plans/2026-12-28-dsr-sync-history-erasure.md
+Renumbered from TASK-18551, which PR 6097 already uses. Covers what TASK-18531 in PR 6095 (erase synced copies of chats) asks for.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

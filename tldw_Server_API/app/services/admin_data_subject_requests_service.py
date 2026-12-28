@@ -41,7 +41,8 @@ _CATEGORY_DEFS: tuple[dict[str, str], ...] = (
 # A linked device can restore these, so erasing any of them also erases Sync first (ADR-373).
 _SYNCED_CATEGORY_KEYS = {"media_records", "chat_messages", "notes"}
 _NOTE_FILES_REQUIRE_NOTES = (
-    "This user has note files stored only in Sync. Include Notes to erase them. Nothing was erased."
+    "This user has note files stored only in Sync, possibly including recently deleted ones. "
+    "Include Notes to erase them. This attempt erased nothing."
 )
 _SUPPORTED_CATEGORY_KEYS = {entry["key"] for entry in _CATEGORY_DEFS}
 _UNSUPPORTED_CATEGORY_KEYS: set[str] = set()
@@ -719,11 +720,16 @@ async def _erase_audit_events(user_id: int) -> int:
     )
 
 
-async def _erase_sync_history(user_id: int) -> int:
+async def _erase_sync_history(user_id: int, *, erase_note_files: bool = False) -> int:
     """Unlink every device and delete the user's Sync history."""
     from tldw_Server_API.app.core.Sync.v2.subject_erasure import erase_subject_sync_history
 
-    return await asyncio.to_thread(erase_subject_sync_history, user_id)
+    return await asyncio.to_thread(erase_subject_sync_history, user_id, erase_note_files=erase_note_files)
+
+
+def lacks_sync_erasure(categories: list[str]) -> bool:
+    """Whether an erasure recorded before Sync history existed would leave synced copies behind."""
+    return "sync_history" not in categories and not _SYNCED_CATEGORY_KEYS.isdisjoint(categories)
 
 
 _ERASURE_HANDLERS: dict[str, Any] = {
@@ -774,18 +780,22 @@ async def execute_dsr_erasure(
 
             async def run_category(category: str) -> None:
                 try:
-                    count = await _ERASURE_HANDLERS[category](user_id)
+                    # Checked again under the store's lock, because a file can arrive after the first check.
+                    options = {"erase_note_files": "notes" in categories} if category == "sync_history" else {}
+                    count = await _ERASURE_HANDLERS[category](user_id, **options)
                 except Exception:
                     logger.error("DSR erasure failed for category '{}' user {}", category, user_id)
                     errors[category] = "Erasure handler failed"
                     results[category] = {"deleted_count": 0, "status": "error", "error": errors[category]}
                 else:
-                    completed[category] = count
-                    results[category] = {"deleted_count": count, "status": "ok"}
+                    completed.setdefault(category, count)
+                    results[category] = {"deleted_count": completed[category], "status": "ok"}
                     await checkpoint("executing", completed)
 
             for category in categories:
-                if category in completed:
+                # A device linked since an earlier attempt could restore what is still to be deleted.
+                repeat_sync = category == "sync_history" and completed.keys() != set(categories)
+                if category in completed and not repeat_sync:
                     results[category] = {"deleted_count": completed[category], "status": "ok"}
                 else:
                     # A synchronous delete can outlive the HTTP caller. Hold the

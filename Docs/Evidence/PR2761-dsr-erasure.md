@@ -128,7 +128,7 @@ The separate Sync evidence proves eligible physical blob garbage collection and
 recoverability, but does not add whole-account or canonical registry hard purge.
 Backups, deleted SQLite pages/WAL, shared PostgreSQL storage,
 jobs, caches, and complete account erasure still require separate evidence.
-Sync history is covered since TASK-18551 (ADR-373): it is erased first and also
+Sync history is covered since TASK-18590 (ADR-373): it is erased first and also
 removes the note attachment records mentioned above, so notes erasure can finish.
 The test that captures orchestration logs uses an inert mocked status repository;
 its database erasure handler and failing SQLite trigger are real.

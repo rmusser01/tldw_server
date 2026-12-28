@@ -659,8 +659,12 @@ const DsrTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGuardError }
   const handleExecute = async (requestId: number) => {
     setExecuting(requestId)
     try {
-      await tldwClient.executeDsr(requestId)
-      message.success(t("settings:adminDataOps.dsrExecuted", "DSR executed"))
+      const result = await tldwClient.executeDsr(requestId)
+      if (result?.status === "completed") {
+        message.success(t("settings:adminDataOps.dsrExecuted", "DSR executed"))
+      } else {
+        message.error(t("settings:adminDataOps.dsrIncomplete", "The erasure did not finish. Execute it again to continue."))
+      }
       void loadDsrs()
     } catch (err: any) {
       message.error(sanitizeAdminErrorMessage(err, t("settings:adminDataOps.dsrExecuteFailed", "Failed to execute DSR")))

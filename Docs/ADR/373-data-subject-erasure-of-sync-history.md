@@ -4,7 +4,7 @@
 **Date:** 2026-12-28
 **Backfilled from:** not backfilled
 **Decision owner:** rmusser01 (approved the design and the note-file rule on 2026-12-28)
-**Related task:** TASK-18551
+**Related task:** TASK-18590
 **Related spec/plan:** `Docs/superpowers/plans/2026-12-28-dsr-sync-history-erasure.md`
 
 ## Decision
@@ -21,7 +21,8 @@ are keyed by dataset, not by user.
 
 1. **Selection.** An erasure that selects notes, chats or media also selects `sync_history`. It can be selected alone.
 2. **Order.** `sync_history` runs first. If it fails, no content category runs, because a linked device could restore
-   what those categories delete. The request is marked failed and can be run again.
+   what those categories delete. The request is marked failed and can be run again. Every run with a category still
+   to finish repeats `sync_history`, because a device may have been linked since the earlier attempt.
 3. **What goes.** Every row of a table with a `dataset_id` in the user's datasets, found from the live schema so that a
    new Sync table is covered without a code change, plus conflict, key, authorization and Personal Context link rows,
    attachment files, staged uploads, the separate chat continuity store with its files, and the user's `sync_outbox` rows.
@@ -35,10 +36,12 @@ are keyed by dataset, not by user.
    advanced, so late requests fail. The user must link again, which creates an empty dataset. Whatever that device still
    holds is then uploaded, so the admin screens say to clear devices first.
 6. **Note files.** With note attachment sync enabled, Sync holds the only copy of a note's files (ADR-038). An erasure
-   that would delete them without selecting Notes is refused before anything is deleted.
+   that would delete them without selecting Notes is refused before anything is deleted, and checked again under the
+   store's lock. Files from older clients count too. So does a recently deleted file until retention releases it.
 7. **Shared files.** Uploads outside `attachment.ref` use a content-addressed path that identical files of different
    users share. Such a file is deleted only when no other user's Sync store points to it. The check takes each store's
-   write lock after moving the file aside, so an upload in progress either finishes first or writes its own copy.
+   write lock after moving the file aside, so an upload in progress either finishes first or writes its own copy. If a
+   store cannot be read, the category fails, but only for a user who has such a file.
 8. **Workspaces.** Datasets for workspaces the user owns are erased with the rest. Other accounts cannot write to them,
    because each account has its own store.
 
@@ -56,7 +59,8 @@ are keyed by dataset, not by user.
 
 - Erasing only media unlinks all devices.
 - A user with note files held only in Sync cannot have a chats-only or media-only erasure.
-- Requests recorded before this change do not include the category. Record a new request with Sync history and Notes.
+- Requests recorded before this change that would leave Sync copies behind are refused at execution with a message to
+  record a new request.
 - In multi-user mode with a shared Sync store configured, Sync refuses to open the store, so the category fails until
   the configuration is corrected.
 - Not covered: backups, copies on the user's devices, a device linked again while an erasure is running, and the
@@ -64,5 +68,6 @@ are keyed by dataset, not by user.
 
 ## Follow-up
 
+`relocate_legacy_blob`, which has no caller yet, leaves its source file unrecorded. A caller must arrange its removal.
 Files that the older upload path stores beside the Notes database, which the Notes category does not delete. Personal rows
 in the Jobs database (active jobs, archive, events and receipts), and the Jobs tables added by PR 5993.

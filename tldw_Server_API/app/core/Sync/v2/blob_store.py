@@ -310,7 +310,11 @@ class LocalSyncBlobStore:
         payload_hash: str,
         expected_size: int,
     ) -> str:
-        """Verify/copy/reverify a global key without ever unlinking the source."""
+        """Verify/copy/reverify a global key without ever unlinking the source.
+
+        Nothing records the source afterwards, so data-subject erasure cannot find
+        it. A caller must arrange its removal (ADR-373).
+        """
 
         canonical_legacy_key = self.legacy_storage_key(payload_hash)
         if legacy_storage_key != canonical_legacy_key:
@@ -545,6 +549,9 @@ class LocalSyncBlobStore:
         interruption left aside.
         """
 
+        if not storage_keys:
+            # Never depend on other users' stores without a file that could be shared.
+            return
         aside = {
             key: self.resolve_storage_key(f"_erasing/{hashlib.sha256(key.encode()).hexdigest()}") for key in storage_keys
         }

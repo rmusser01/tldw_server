@@ -48,6 +48,10 @@ _BY_USER = (
 _OTHER_STORE_LOCK_SECONDS = 10
 
 
+class NoteFilesNotCovered(RuntimeError):
+    """The erasure would destroy the only copy of files on notes it keeps."""
+
+
 class SubjectFiles(Protocol):
     """The attachment storage operations an erasure needs."""
 
@@ -63,14 +67,22 @@ def count_sync_history(db: SyncDatabase, owner: str) -> int:
     return int(db.execute(f"SELECT COUNT(*) AS n FROM sync_envelopes WHERE {_OWNED}", (owner,)).rows[0]["n"])  # nosec B608
 
 
-def has_note_files(db: SyncDatabase, owner: str) -> bool:
-    """Whether Sync holds the only copy of files attached to the subject's notes (ADR-038)."""
-    return bool(
-        db.execute(
+def has_note_files(db: SyncDatabase, owner: str, connection: Any = None) -> bool:
+    """Whether Sync holds the only copy of files attached to the subject's notes (ADR-038).
+
+    Current clients bind files to revisions. Older ones store them inline or through
+    an upload session without a binding.
+    """
+    of_notes = "domain IN ('notes.note','attachment.ref')"
+    return any(
+        db.execute(f"{sql} LIMIT 1", (owner,), connection=connection).rows
+        for sql in (
             "SELECT 1 FROM sync_attachment_revision_bindings b JOIN sync_blob_objects o ON o.blob_id=b.resolved_blob_id "
-            f"WHERE b.retention_released_at IS NULL AND o.status<>'deleted' AND b.{_OWNED} LIMIT 1",  # nosec B608
-            (owner,),
-        ).rows
+            f"WHERE b.retention_released_at IS NULL AND o.status<>'deleted' AND b.{_OWNED}",  # nosec B608
+            f"SELECT 1 FROM sync_attachments WHERE {of_notes} AND {_OWNED}",  # nosec B608
+            "SELECT 1 FROM sync_blob_upload_sessions b JOIN sync_blob_objects o ON o.blob_id=b.blob_id "
+            f"WHERE b.{of_notes} AND o.status<>'deleted' AND b.{_OWNED}",  # nosec B608
+        )
     )
 
 
@@ -97,10 +109,17 @@ def _used_in(execute: Callable[[str, tuple[Any, ...]], list[Any]], keys: set[str
     return {key for key in keys if execute(sql, (key, *params))}
 
 
-def _used_by_other_stores(paths: list[Path], keys: set[str]) -> set[str]:
+def _used_by_other_stores(paths: list[Path], stores: list[SyncDatabase], keys: set[str]) -> set[str]:
     """Find files another store points to. Taking its write lock waits for an upload already in progress."""
     used: set[str] = set()
+    for db in stores:
+        with db.backend.transaction() as conn:
+            if db.backend_type == BackendType.POSTGRESQL:
+                db.execute("LOCK TABLE sync_blob_objects IN SHARE MODE", connection=conn)
+            used |= _used_in(lambda sql, params: db.execute(sql, params, connection=conn).rows, keys, "", ())  # noqa: B023
     for path in paths:
+        if keys <= used:
+            break
         uri = f"{path.resolve().as_uri()}?mode=rw"
         with closing(sqlite3.connect(uri, uri=True, timeout=_OTHER_STORE_LOCK_SECONDS, isolation_level=None)) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -110,10 +129,19 @@ def _used_by_other_stores(paths: list[Path], keys: set[str]) -> set[str]:
     return used
 
 
-def erase_sync_store(db: SyncDatabase, owner: str, files: SubjectFiles, other_stores: list[Path]) -> int:
+def erase_sync_store(
+    db: SyncDatabase,
+    owner: str,
+    files: SubjectFiles,
+    other_paths: list[Path],
+    other_stores: list[SyncDatabase],
+    *,
+    erase_note_files: bool,
+) -> int:
     """Unlink the subject's devices and delete their datasets, rows and files in one transaction.
 
     An interruption rolls the rows back, so the next run finds the files again.
+    ``other_paths`` and ``other_stores`` may point to files this store shares.
     """
     postgres = db.backend_type == BackendType.POSTGRESQL
     # Row-level security may hide the ledger enrollment from an unscoped session.
@@ -124,11 +152,13 @@ def erase_sync_store(db: SyncDatabase, owner: str, files: SubjectFiles, other_st
                 return db.execute(sql, params, connection=conn).rows
 
             if postgres:
-                # Every Sync write reads its dataset first. This waits for the writes in
-                # progress and makes later ones find the dataset gone.
-                rows("LOCK TABLE sync_datasets IN ACCESS EXCLUSIVE MODE")
+                # A write reads its dataset first, or for an upload chunk its session. This
+                # waits for writes in progress and makes later ones find those rows gone.
+                rows("LOCK TABLE sync_datasets, sync_blob_upload_sessions IN ACCESS EXCLUSIVE MODE")
             else:
                 rows("PRAGMA secure_delete=ON")
+            if not erase_note_files and has_note_files(db, owner, conn):
+                raise NoteFilesNotCovered
             erased = rows(f"SELECT COUNT(*) AS n FROM sync_envelopes WHERE {_OWNED}", (owner,))[0]["n"]  # nosec B608
             namespaces = rows(
                 f"SELECT storage_namespace_id AS id FROM sync_dataset_storage_namespaces WHERE {_OWNED}", (owner,)  # nosec B608
@@ -145,7 +175,7 @@ def erase_sync_store(db: SyncDatabase, owner: str, files: SubjectFiles, other_st
             }
             files.delete_shared_blobs(
                 shared,
-                lambda keys: _used_in(rows, keys, f" AND NOT {_OWNED}", (owner,)) | _used_by_other_stores(other_stores, keys),
+                lambda keys: _used_in(rows, keys, f" AND NOT {_OWNED}", (owner,)) | _used_by_other_stores(other_paths, other_stores, keys),
             )
 
             db.execute(

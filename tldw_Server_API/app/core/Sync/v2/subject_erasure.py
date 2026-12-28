@@ -63,17 +63,20 @@ def subject_has_note_files_only_in_sync(user_id: int) -> bool:
     return any(has_note_files(db, owner) for db in _stores(owner))
 
 
-def erase_subject_sync_history(user_id: int) -> int:
+def erase_subject_sync_history(user_id: int, *, erase_note_files: bool) -> int:
     """Erase the subject's Sync history. Every step can run again after an interruption."""
     owner = str(user_id)
     files = _sync_v2_blob_store_for_user(owner)
     user_files = set(DatabasePaths.resolve_user_db_base_dir().glob(f"*/{SYNC_DB_FILENAME}"))
     erased = 0
     # Devices go first, so nothing can upload while the other steps run.
-    for db in _stores(owner):
+    stores = _stores(owner)
+    for db in stores:
         current = db.backend.config.sqlite_path
         others = [path for path in user_files if not current or path.resolve() != Path(current).resolve()]
-        erased += erase_sync_store(db, owner, files, others)
+        # The subject's own older file is already among these paths.
+        configured = [store for store in stores[:1] if store is not db]
+        erased += erase_sync_store(db, owner, files, others, configured, erase_note_files=erase_note_files)
     path = _chat_continuity_path(owner)
     if path.is_file():
         # Erasure never materializes chats, so the service needs no chat database.

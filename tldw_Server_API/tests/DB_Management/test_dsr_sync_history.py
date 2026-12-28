@@ -2,7 +2,11 @@
 
 import json
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -18,7 +22,13 @@ from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2.blob_store import LocalSyncBlobStore
 from tldw_Server_API.app.core.Sync.v2.chat_h4_continuity import ChatSyncH4Service, SyncH4Error
 from tldw_Server_API.app.core.Sync.v2.factory import _sync_v2_blob_store_for_user
-from tldw_Server_API.app.core.Sync.v2.models import SyncDatasetCreate, SyncDeviceUpsert, SyncEnvelopeCreate
+from tldw_Server_API.app.core.Sync.v2.models import (
+    SyncBlobChunkCreate,
+    SyncBlobUploadSessionCreate,
+    SyncDatasetCreate,
+    SyncDeviceUpsert,
+    SyncEnvelopeCreate,
+)
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
 from tldw_Server_API.app.services import admin_data_subject_requests_service as service
 from tldw_Server_API.tests.Sync import test_sync_v2_retention as retention
@@ -176,13 +186,18 @@ def _attach(notes, owner, attachment_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 
     )
 
 
-def _add_blob(db, owner, storage_key, dataset_id="home"):
+def _erase(db, owner, files, paths=(), stores=(), erase_note_files=True):
+    return erase_sync_store(db, owner, files, list(paths), list(stores), erase_note_files=erase_note_files)
+
+
+def _add_blob(db, owner, storage_key, dataset_id="home", connection=None):
     db.execute(
         "INSERT INTO sync_blob_objects (blob_id,dataset_id,owner_user_id,attachment_id,payload_hash,content_type,"
         "size_bytes,encryption_policy,storage_backend,storage_key,status,created_at,updated_at) "
         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (f"blob-{owner}", dataset_id, owner, "a1", "sha256:x", "text/plain", 1, "server_trusted_v1", "local_fs",
          storage_key, "available", "now", "now"),
+        connection=connection,
     )
 
 
@@ -205,7 +220,7 @@ async def test_every_table_is_emptied_for_the_subject_only(sync, tmp_path):
         path.parent.mkdir(parents=True)
         path.write_text(MARKER)
 
-    assert erase_sync_store(sync, "7", files, []) == 1
+    assert _erase(sync, "7", files) == 1
 
     left = {table for table, rows in _rows_of(sync, "7").items() if rows}
     assert left == subject_sync._KEPT | {"sync_datasets", "sync_devices", "sync_notes_purge_replicas"}
@@ -213,14 +228,14 @@ async def test_every_table_is_emptied_for_the_subject_only(sync, tmp_path):
     assert _rows_of(sync, "8") == before
     assert not files.resolve_storage_key(f"blobs/v2/{'7' * 32}").exists()
     assert files.resolve_storage_key(f"blobs/v2/{'8' * 32}/file").exists()
-    assert erase_sync_store(sync, "7", files, []) == 0
+    assert _erase(sync, "7", files) == 0
 
 
 async def test_unlinked_device_is_refused_and_linking_again_starts_empty(sync, tmp_path):
     _link(sync, "7")
     first = _push(sync, "note-1")
 
-    erase_sync_store(sync, "7", LocalSyncBlobStore(tmp_path / "blobs"), [])
+    _erase(sync, "7", LocalSyncBlobStore(tmp_path / "blobs"))
 
     with pytest.raises(Exception, match="not found|not registered|revoked|enrolled"):
         _push(sync, "note-2")
@@ -246,7 +261,7 @@ async def test_deletion_ledger_dataset_returns_to_the_reserved_state(sync, tmp_p
         (home,),
     )
 
-    erase_sync_store(sync, "7", LocalSyncBlobStore(tmp_path / "blobs"), [])
+    _erase(sync, "7", LocalSyncBlobStore(tmp_path / "blobs"))
 
     dataset = sync.get_dataset(home)
     assert dataset.domains == []
@@ -270,13 +285,13 @@ async def test_interrupted_erasure_keeps_its_rows_and_can_run_again(sync, tmp_pa
 
     monkeypatch.setattr(subject_sync, "_dataset_tables", lambda *_: 1 / 0)
     with pytest.raises(ZeroDivisionError):
-        erase_sync_store(sync, "7", files, [])
+        _erase(sync, "7", files)
     assert not stored.exists() and not legacy.exists()
     assert subject_sync.count_sync_history(sync, "7") == 1
     assert sync.get_dataset("home") is not None
 
     monkeypatch.undo()
-    assert erase_sync_store(sync, "7", files, []) == 1
+    assert _erase(sync, "7", files) == 1
     assert sync.get_dataset("home") is None
     assert sync.execute("SELECT COUNT(*) AS n FROM sync_blob_objects").rows[0]["n"] == 0
 
@@ -319,6 +334,100 @@ async def test_file_shared_with_another_users_store_is_kept(user_dbs):
     assert not path.exists()
 
 
+async def test_file_is_kept_when_another_user_is_still_saving_a_reference(user_dbs):
+    key = "blobs/sha256/aa/shared.blob"
+    mine, other = SyncDatabase(user_id="7"), SyncDatabase(user_id="8")
+    for db, owner in ((mine, "7"), (other, "8")):
+        _link(db, owner)
+    _add_blob(mine, "7", key)
+    files = _sync_v2_blob_store_for_user("7")
+    path = files.resolve_storage_key(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(MARKER)
+    with ThreadPoolExecutor(1) as pool:
+        with other.backend.transaction() as conn:
+            _add_blob(other, "8", key, connection=conn)
+            erasing = pool.submit(_erase, mine, "7", files, [DatabasePaths.get_user_base_directory(8) / "Sync_v2.db"])
+            with pytest.raises(TimeoutError):
+                erasing.result(timeout=0.5)
+        erasing.result(timeout=30)
+    assert path.read_text() == MARKER
+
+
+async def test_damaged_store_of_another_user_blocks_only_shared_files(user_dbs):
+    db = SyncDatabase(user_id="7")
+    _link(db, "7")
+    _push(db, "note-1")
+    damaged = user_dbs / "8" / "Sync_v2.db"
+    damaged.parent.mkdir()
+    damaged.write_text("damaged " * 200)
+    assert await service._erase_sync_history(7) == 1
+
+    _link(db, "7", "again", "phone")
+    key = "blobs/sha256/aa/shared.blob"
+    _add_blob(db, "7", key, "again")
+    path = _sync_v2_blob_store_for_user("7").resolve_storage_key(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(MARKER)
+    with pytest.raises(sqlite3.DatabaseError):
+        await service._erase_sync_history(7)
+    assert path.read_text() == MARKER
+
+
+async def test_older_store_keeps_a_file_the_configured_store_needs(user_dbs, monkeypatch):
+    key = "blobs/sha256/aa/shared.blob"
+    old = SyncDatabase(user_id="7")
+    _link(old, "7")
+    _add_blob(old, "7", key)
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("SYNC_V2_SQLITE_PATH", str(user_dbs / "shared.db"))
+    configured = SyncDatabase(sqlite_path=user_dbs / "shared.db")
+    _link(configured, "8")
+    _add_blob(configured, "8", key)
+    path = _sync_v2_blob_store_for_user("7").resolve_storage_key(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(MARKER)
+    await service._erase_sync_history(7)
+    assert old.execute("SELECT COUNT(*) AS n FROM sync_blob_objects").rows[0]["n"] == 0
+    assert path.read_text() == MARKER
+
+
+async def test_upload_in_progress_leaves_no_chunk_behind(sync, tmp_path):
+    _link(sync, "7")
+    files = LocalSyncBlobStore(tmp_path / "blobs")
+    sync.create_blob_upload_session(
+        SyncBlobUploadSessionCreate(
+            upload_id="upload-1", dataset_id="home", owner_user_id="7", device_id="laptop", attachment_id="a1",
+            domain="notes.note", object_id="note-1", content_type="text/plain", size_bytes=len(MARKER),
+            payload_hash="sha256:" + "a" * 64, chunk_size=len(MARKER), chunk_count=1, reserved_quota_bytes=len(MARKER),
+        )
+    )
+    chunk = files.resolve_storage_key("_uploads/upload-1/0.part")
+    writing, release = threading.Event(), threading.Event()
+
+    def publish(_new_record):
+        writing.set()
+        assert release.wait(30)
+        chunk.parent.mkdir(parents=True, exist_ok=True)
+        chunk.write_text(MARKER)
+
+    record = SyncBlobChunkCreate(
+        upload_id="upload-1", dataset_id="home", chunk_index=0, offset_bytes=0, size_bytes=len(MARKER),
+        chunk_hash="sha256:" + "b" * 64, storage_key="_uploads/upload-1/0.part",
+    )
+    with ThreadPoolExecutor(2) as pool:
+        uploading = pool.submit(sync.record_blob_chunk, record, publish=publish)
+        assert writing.wait(30)
+        erasing = pool.submit(_erase, sync, "7", files)
+        with pytest.raises(TimeoutError):
+            erasing.result(timeout=0.5)
+        release.set()
+        uploading.result(timeout=30)
+        erasing.result(timeout=30)
+    assert not chunk.exists()
+    assert sync.execute("SELECT COUNT(*) AS n FROM sync_blob_upload_sessions").rows[0]["n"] == 0
+
+
 async def test_handler_clears_the_store_chat_continuity_and_unsent_queue(user_dbs):
     notes = CharactersRAGDB(str(DatabasePaths.get_chacha_db_path(7)), client_id="7")
     with closing(sqlite3.connect(DatabasePaths.get_chacha_db_path(7))) as conn, conn:
@@ -347,7 +456,7 @@ async def test_handler_clears_the_store_chat_continuity_and_unsent_queue(user_db
         )
 
     assert await service._count_sync_history(7) == 2
-    assert await service._ERASURE_HANDLERS["sync_history"](7) == 2
+    assert await service._erase_sync_history(7, erase_note_files=True) == 2
     assert await service._count_sync_history(7) == 0
     assert await service._ERASURE_HANDLERS["sync_history"](7) == 0
 
@@ -428,7 +537,7 @@ class _Requests:
         return dict(self.completed)
 
 
-async def test_note_files_held_only_in_sync_require_notes(user_dbs):
+async def test_note_files_held_only_in_sync_require_notes(user_dbs, monkeypatch):
     db = SyncDatabase(user_id="7")
     _fill_every_table(db, "7")
     requests = _Requests()
@@ -440,6 +549,18 @@ async def test_note_files_held_only_in_sync_require_notes(user_dbs):
         assert refused.value.status_code == 409
         assert "Include Notes" in refused.value.detail
     assert requests.status is None
+
+    users = MagicMock(get_user_by_id=AsyncMock(return_value={"id": 7, "username": "subject"}))
+    monkeypatch.setattr(service, "_resolve_requester_user", AsyncMock(return_value={"id": 7, "username": "subject"}))
+    with pytest.raises(HTTPException) as refused:
+        await service.preview_data_subject_request(
+            requester_identifier="7", request_type="erasure", categories=["chat_messages"], users_repo=users
+        )
+    assert (refused.value.status_code, refused.value.detail) == (409, service._NOTE_FILES_REQUIRE_NOTES)
+
+    # A file that arrives after those checks is caught under the store's lock.
+    with pytest.raises(subject_sync.NoteFilesNotCovered):
+        await service._erase_sync_history(7)
     assert subject_sync.count_sync_history(db, "7") == 1
     await service._require_note_files_covered(7, ["sync_history", "notes"])
     await service._require_note_files_covered(7, ["audit_events"])
@@ -460,11 +581,63 @@ async def test_only_uploaded_note_files_count_as_held_in_sync(tmp_path):
     assert subject_sync.has_note_files(db, "user-2") is False
 
 
+@pytest.mark.parametrize("through_session", [False, True])
+async def test_note_files_from_older_clients_count_as_held_in_sync(tmp_path, through_session):
+    """Older clients store files without a revision binding."""
+    note_sync = retention._v2_retention_service(tmp_path)
+    note_sync.clock = lambda: datetime.now(timezone.utc).isoformat()  # The store rejects uploads that expired by real time.
+    db = note_sync.store.db
+    note_sync.enroll_dataset(user_id="user-1", dataset_id="notes", domains=["notes.note"])
+    payload = MARKER.encode()
+    target = {"user_id": "user-1", "dataset_id": "notes", "domain": "notes.note", "attachment_id": "a1"}
+    digest = retention._sha256(payload)
+    if through_session:
+        session = note_sync.create_blob_upload_session(
+            **target, entity_id="note-1", device_id="device-v2", content_type="text/plain", size_bytes=len(payload),
+            payload_hash=digest, chunk_size=len(payload), chunk_count=1,
+        )
+        assert subject_sync.has_note_files(db, "user-1") is False
+        note_sync.upload_blob_chunk(
+            user_id="user-1", dataset_id="notes", upload_id=session.upload_id, chunk_index=0, offset_bytes=0,
+            chunk_payload=payload, chunk_hash=digest,
+        )
+        note_sync.complete_blob_upload(user_id="user-1", dataset_id="notes", upload_id=session.upload_id)
+    else:
+        note_sync.store_attachment(
+            **target, entity_id="note-1", content_type="text/plain", size_bytes=len(payload),
+            payload_ciphertext=MARKER, payload_hash=digest,
+        )
+    assert subject_sync.has_note_files(db, "user-1") is True
+
+
+async def test_device_linked_between_attempts_is_erased_before_completion(user_dbs, monkeypatch):
+    db = SyncDatabase(user_id="7")
+    _link(db, "7")
+    _push(db, "note-1")
+    _push(db, "note-2")
+    erase_notes = AsyncMock(side_effect=[RuntimeError("temporary"), 5])
+    monkeypatch.setitem(service._ERASURE_HANDLERS, "notes", erase_notes)
+    requests = _Requests()
+    request = {"request_id": 1, "user_id": 7, "selected_categories": ["sync_history", "notes"], "dsr_repo": requests}
+    assert (await service.execute_dsr_erasure(**request))["status"] == "failed"
+    _link(db, "7", "again", "phone")
+    _push(db, "note-3", "again", "phone")
+
+    result = await service.execute_dsr_erasure(**request)
+
+    assert result["status"] == "completed"
+    assert requests.completed == {"sync_history": 2, "notes": 5}
+    assert result["categories"]["sync_history"]["deleted_count"] == 2
+    assert subject_sync.count_sync_history(db, "7") == 0
+    assert {row["status"] for row in db.execute("SELECT status FROM sync_devices").rows} == {"revoked"}
+
+
 async def test_content_is_kept_until_sync_erasure_succeeds(user_dbs, monkeypatch):
     calls = []
     fail = True
 
-    async def erase_sync(user_id):
+    async def erase_sync(user_id, *, erase_note_files):
+        assert erase_note_files is True
         calls.append("sync")
         if fail:
             raise RuntimeError("temporary")
