@@ -174,6 +174,7 @@ async def test_authnz_debug_200_for_super_admin_or_owner(path: str, roles: list[
 @pytest.mark.asyncio
 async def test_debug_key_targets_use_owned_records_and_measured_budgets(tmp_path, monkeypatch):
     from datetime import datetime, timezone
+    from tldw_Server_API.app.core.AuthNZ import database, virtual_keys
     from tldw_Server_API.app.core.AuthNZ.repos import usage_repo
     from httpx import ASGITransport, AsyncClient
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -197,8 +198,8 @@ async def test_debug_key_targets_use_owned_records_and_measured_budgets(tmp_path
     async def get_pool():
         return pool
 
-    monkeypatch.setattr(debug_mod, "get_db_pool", get_pool, raising=False)
-    monkeypatch.setattr(debug_mod._virtual_keys, "get_db_pool", get_pool)
+    monkeypatch.setattr(database, "get_db_pool", get_pool)
+    monkeypatch.setattr(virtual_keys, "get_db_pool", get_pool)
     try:
         user = await ensure_test_user(pool, 'debug-subject', 'debug-subject@example.test')
         for key, name, tokens in [(801, 'fixture alpha', 7), (802, 'fixture beta', 19)]:
@@ -221,3 +222,65 @@ async def test_debug_key_targets_use_owned_records_and_measured_budgets(tmp_path
                 assert (await client.get('/api/v1/authnz/debug/users/9999/keys/801/budget')).status_code == 404
     finally:
         await pool.close()
+
+
+@pytest.mark.parametrize(
+    ("key_id", "limits", "reasons"),
+    [
+        (None, None, []),
+        (7, None, []),
+        (7, {"is_virtual": False, "llm_budget_day_tokens": 1}, []),
+        (7, {"is_virtual": True, "llm_budget_day_tokens": 11, "llm_budget_month_usd": 2.1}, []),
+        (
+            7,
+            {
+                "is_virtual": True,
+                "llm_budget_day_tokens": 10,
+                "llm_budget_day_usd": 1.0,
+                "llm_budget_month_tokens": 20,
+                "llm_budget_month_usd": 2.0,
+            },
+            [
+                "day_tokens_exceeded:10/10",
+                "day_usd_exceeded:1.0/1.0",
+                "month_tokens_exceeded:20/20",
+                "month_usd_exceeded:2.0/2.0",
+            ],
+        ),
+    ],
+)
+def test_budget_summary_uses_the_displayed_usage_once(monkeypatch, key_id, limits, reasons):
+    """A subsequent read crosses the limit and must not influence the current response."""
+    from unittest.mock import AsyncMock
+
+    app = _build_app_with_overrides(_make_principal(is_admin=True, roles=["owner"]))
+    monkeypatch.setattr(debug_mod, "_resolve_api_key_id", AsyncMock(return_value={"api_key_id": key_id}))
+    day = {"tokens": 10, "usd": 1.0}
+    month = {"tokens": 20, "usd": 2.0}
+    newer = {"tokens": 50, "usd": 5.0}
+    reads = {
+        "get_key_limits": AsyncMock(return_value=limits),
+        "summarize_usage_for_key_day": AsyncMock(side_effect=[day, newer]),
+        "summarize_usage_for_key_month": AsyncMock(side_effect=[month, newer]),
+    }
+    for name, read in reads.items():
+        monkeypatch.setattr(debug_mod._virtual_keys, name, read)
+    with TestClient(app) as client:
+        response = client.get("/api/v1/authnz/debug/budget-summary")
+    assert response.status_code == 200  # nosec B101
+    if key_id is None:
+        assert response.json() == {"status": "ok", "api_key_id": None, "message": "no api key resolved"}  # nosec B101
+        for read in reads.values():
+            read.assert_not_awaited()
+        return
+    assert response.json() == {  # nosec B101
+        "status": "ok",
+        "api_key_id": key_id,
+        "limits": limits,
+        "day": day,
+        "month": month,
+        "over_budget": bool(reasons),
+        "reasons": reasons,
+    }
+    for read in reads.values():
+        read.assert_awaited_once_with(key_id)

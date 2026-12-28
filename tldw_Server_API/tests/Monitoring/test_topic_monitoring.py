@@ -1,24 +1,23 @@
-import os
-import json
 import asyncio
+import json
 from pathlib import Path
+
 import pytest
 from loguru import logger
 
-from tldw_Server_API.app.core.Character_Chat.constants import MAX_REGEX_LENGTH
-from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
-    TopicMonitoringService,
-    get_topic_monitoring_service,
-    _reset_topic_monitoring_service,
-)
 from tldw_Server_API.app.api.v1.schemas.monitoring_schemas import Watchlist, WatchlistRule
+from tldw_Server_API.app.core.Character_Chat.constants import MAX_REGEX_LENGTH
 from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import (
-    TopicMonitoringDB,
     TopicAlert,
+    TopicMonitoringDB,
     WatchlistRecord,
     WatchlistRuleRecord,
 )
-
+from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
+    TopicMonitoringService,
+    _reset_topic_monitoring_service,
+    get_topic_monitoring_service,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -541,11 +540,11 @@ def test_topic_monitoring_dedupe_prunes_stale_streams(tmp_path, monkeypatch):
     svc.reload()
 
     monkeypatch.setattr(tms.time, "monotonic", lambda: 0.0)
-    svc._dedupe_should_skip(stream_id="s1", rule_id="r1", text="alpha")
+    svc._dedupe_should_skip(stream_id="s1", rule_id="r1", simhash=svc._simhash("alpha"))
     assert "s1" in svc._dedupe_state
 
     monkeypatch.setattr(tms.time, "monotonic", lambda: 2.0)
-    svc._dedupe_should_skip(stream_id="s2", rule_id="r1", text="beta")
+    svc._dedupe_should_skip(stream_id="s2", rule_id="r1", simhash=svc._simhash("beta"))
     assert "s1" not in svc._dedupe_state
 
 
@@ -742,26 +741,259 @@ def test_valid_reload_and_explicit_empty_apply_only_authorized_prunes(monitor_ap
         assert rows["keep"]["rules"][0]["pattern"] == "changed"
 
 
-@pytest.mark.asyncio
-async def test_topic_monitoring_background_fallback_log_omits_raw_exception(monkeypatch):
+@pytest.mark.parametrize("matches", [1, 5, 20])
+def test_stream_hash_once_across_watchlists(tmp_path, monkeypatch, matches):
+    """A fingerprint belongs to one evaluation. Matching and dedupe remain watchlist-specific."""
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.Monitoring import topic_monitoring_service as module
+
+    path = tmp_path / "watchlists.json"
+    definitions = [_definition(f"list-{i}", word="signal") for i in range(matches)]
+    path.write_text(json.dumps({"watchlists": definitions}))
+    monkeypatch.setenv("MONITORING_ALERTS_DB", str(tmp_path / "monitor.db"))
+    monkeypatch.setenv("TOPIC_MONITOR_DEDUP_SECONDS", "300")
+    monkeypatch.setattr(
+        module, "load_and_log_configs", lambda: {"monitoring": {"enabled": True, "watchlists_file": str(path)}}
+    )
+    monkeypatch.setattr(module, "get_notification_service", Mock())
+    service = TopicMonitoringService()
+    fingerprint = Mock(return_value=0)
+    monkeypatch.setattr(service, "_simhash", fingerprint)
+    chunk = {"user_id": "u1", "source": "chat.output", "source_id": "stream", "chunk_id": "c1", "chunk_seq": 1}
+    assert service.evaluate_and_alert(text="unrelated", **chunk) == 0
+    fingerprint.assert_not_called()
+    assert service.evaluate_and_alert(text="signal", **chunk) == matches
+    fingerprint.assert_called_once_with("signal")
+    assert service.evaluate_and_alert(text="signal", **{**chunk, "chunk_seq": 2, "chunk_id": "c2"}) == 0
+    assert fingerprint.call_count == 2
+    rows = service._db.list_alerts(user_id="u1")
+    assert {row["watchlist_id"] for row in rows} == {wl["id"] for wl in definitions}
+    assert all(row["chunk_id"] == "c1" and row["chunk_seq"] == 1 for row in rows)
+    assert all(json.loads(row["metadata"])["dedupe_hash"] == "0000000000000000" for row in rows)
+    service.evaluate_and_alert(user_id="u1", text="signal", source="chat.input")
+    assert fingerprint.call_count == 2
+
+
+@pytest.fixture
+def scheduled_service(monkeypatch):
+    """Use a private queue name while exercising the production shutdown registry."""
+    from tldw_Server_API.app.core.Monitoring import topic_monitoring_service as module
+    from tldw_Server_API.app.core.Utils.executor_registry import shutdown_executor_sync
+
     svc = TopicMonitoringService.__new__(TopicMonitoringService)
     monkeypatch.setattr(svc, "_monitoring_active", lambda: True)
     monkeypatch.setattr(svc, "_applicable_watchlists", lambda *args, **kwargs: [("wl", object())])
+    monkeypatch.setattr(module, "_EVALUATOR_NAME", "topic_evaluation_test")
+    monkeypatch.setattr(module, "_evaluations", module._EvaluationQueue(max_pending=4, max_chars=40))
+    yield svc
+    shutdown_executor_sync(module._EVALUATOR_NAME)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("size", "admitted"), [(5, 4), (15, 2)])
+async def test_topic_background_burst_is_bounded_and_ordered(scheduled_service, monkeypatch, size, admitted):
+    import threading
+    import weakref
+
+    from tldw_Server_API.app.core.Monitoring import topic_monitoring_service as module
+    from tldw_Server_API.app.core.Utils.executor_registry import shutdown_executor, snapshot_registered_executors
+
+    class Text(str):
+        pass
+
+    started, release, go = threading.Event(), threading.Event(), threading.Event()
+    seen, refs, workers = [], [], set()
+
+    def evaluate(**kwargs):
+        workers.add(threading.current_thread())
+        seen.append((kwargs["source_id"], kwargs["chunk_id"], kwargs["chunk_seq"]))
+        started.set()
+        release.wait(10)
+
+    def offer(stream, seq):
+        payload = Text("x" * size)
+        refs.append(weakref.ref(payload))
+        scheduled_service.schedule_evaluate_and_alert(
+            user_id="u", text=payload, source="chat.output", source_id=stream, chunk_id=f"{stream}-{seq}", chunk_seq=seq
+        )
+
+    def sync_producer():
+        go.wait(10)
+        for seq in range(10):
+            offer("sync", seq)
+
+    monkeypatch.setattr(scheduled_service, "evaluate_and_alert", evaluate)
+    try:
+        offer("async", 0)
+        assert await asyncio.to_thread(started.wait, 5)
+        producer = asyncio.create_task(asyncio.to_thread(sync_producer))
+        await asyncio.sleep(0)
+        go.set()
+        for seq in range(1, 11):
+            offer("async", seq)
+            await asyncio.sleep(0)
+        await producer
+        assert seen == [("async", "async-0", 0)]
+        assert sum(ref() is not None for ref in refs) == admitted
+        counts = module._evaluations.stats()
+        assert counts.accepted == counts.pending == admitted
+        assert counts.pending_chars == size * admitted
+        assert counts.dropped == 21 - admitted
+    finally:
+        release.set()
+        await shutdown_executor(module._EVALUATOR_NAME, cancel_futures=False)
+    assert module._EVALUATOR_NAME not in dict(snapshot_registered_executors())
+    assert len(workers) == 1 and not next(iter(workers)).is_alive()
+    assert len(seen) == admitted
+    for stream in ("sync", "async"):
+        sequences = [seq for source, chunk, seq in seen if source == stream]
+        assert sequences == list(range(len(sequences)))
+    assert all(chunk == f"{source}-{seq}" for source, chunk, seq in seen)
+    assert all(ref() is None for ref in refs)
+    counts = module._evaluations.stats()
+    assert counts.pending == counts.pending_chars == 0
+    assert counts.completed == counts.accepted == admitted
+
+
+def test_topic_background_overload_limits_warning_volume(scheduled_service):
+    """Oversized payloads are rejected without creating a queue or logging their contents."""
+    from tldw_Server_API.app.core.Monitoring import topic_monitoring_service as module
+    from tldw_Server_API.app.core.Utils.executor_registry import snapshot_registered_executors
+
+    warnings = []
+    handler = logger.add(warnings.append, level="WARNING", format="{message}", filter=module.__name__)
+    try:
+        for _ in range(21):
+            scheduled_service.schedule_evaluate_and_alert(user_id="u", text="x" * 41, source="notes")
+    finally:
+        logger.remove(handler)
+    assert [line.strip() for line in warnings] == [
+        f"Topic monitoring dropped {count} background evaluations" for count in (1, 2, 4, 8, 16)
+    ]
+    assert module._evaluations.stats().dropped == 21
+    assert module._EVALUATOR_NAME not in dict(snapshot_registered_executors())
+
+
+def test_topic_background_shutdown_cancels_backlog_and_restores_capacity(scheduled_service, monkeypatch):
+    from threading import Event, current_thread
+
+    from tldw_Server_API.app.core.Monitoring import topic_monitoring_service as module
+    from tldw_Server_API.app.core.Utils.executor_registry import shutdown_executor_sync
+
+    started, release = Event(), Event()
+    seen = []
+
+    def evaluate(**kwargs):
+        seen.append((current_thread(), kwargs["text"]))
+        started.set()
+        release.wait(10)
+
+    def offer(text):
+        scheduled_service.schedule_evaluate_and_alert(user_id="u", text=text, source="notes")
+
+    monkeypatch.setattr(scheduled_service, "evaluate_and_alert", evaluate)
+    try:
+        offer("x" * 41)
+        offer("first")
+        assert started.wait(5)
+        offer("queued")
+        shutdown_executor_sync(module._EVALUATOR_NAME, wait=False, cancel_futures=True)
+        offer("while closing")
+        counts = module._evaluations.stats()
+        assert counts.cancelled == counts.pending == 1
+        assert counts.pending_chars == len("first")
+        assert counts.dropped == 2
+    finally:
+        release.set()
+    seen[0][0].join(5)
+    offer("new lifespan")
+    shutdown_executor_sync(module._EVALUATOR_NAME, cancel_futures=False)
+    assert [text for thread, text in seen] == ["first", "new lifespan"]
+    counts = module._evaluations.stats()
+    assert counts.completed == 2
+    assert counts.pending == counts.pending_chars == 0
+
+
+def test_topic_background_shutdown_rejects_racing_creation(scheduled_service, monkeypatch):
+    """Shutdown owns the queue until the registered executor has finished closing."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Thread
+
+    from tldw_Server_API.app.core.Monitoring import topic_monitoring_service as module
+    from tldw_Server_API.app.core.Utils.executor_registry import shutdown_executor_sync, snapshot_registered_executors
+
+    entered, release = Event(), Event()
+    original = ThreadPoolExecutor.shutdown
+    seen = []
+
+    def held_shutdown(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        entered.set()
+        release.wait(10)
+
+    def offer(text):
+        scheduled_service.schedule_evaluate_and_alert(user_id="u", text=text, source="notes")
+
+    monkeypatch.setattr(scheduled_service, "evaluate_and_alert", lambda **kw: seen.append(kw["text"]))
+    offer("first")
+    monkeypatch.setattr(ThreadPoolExecutor, "shutdown", held_shutdown)
+    closing = Thread(target=shutdown_executor_sync, args=(module._EVALUATOR_NAME,), kwargs={"cancel_futures": False})
+    closing.start()
+    try:
+        assert entered.wait(5)
+        offer("during shutdown")
+        assert module._EVALUATOR_NAME not in dict(snapshot_registered_executors())
+        assert module._evaluations.stats().dropped == 1
+    finally:
+        release.set()
+        closing.join(5)
+    offer("next")
+    shutdown_executor_sync(module._EVALUATOR_NAME, cancel_futures=False)
+    assert seen == ["first", "next"]
+
+
+def test_topic_background_worker_start_failure_isolated(scheduled_service, monkeypatch):
+    """An OS thread limit must not fail a request or run the rejected signal on a later submission."""
+    from threading import Thread
+
+    from tldw_Server_API.app.core.Monitoring import topic_monitoring_service as module
+    from tldw_Server_API.app.core.Utils.executor_registry import shutdown_executor_sync
+
+    seen = []
+
+    def cannot_start(_thread):
+        raise RuntimeError("thread unavailable")
+
+    monkeypatch.setattr(scheduled_service, "evaluate_and_alert", lambda **kw: seen.append(kw["text"]))
+    with monkeypatch.context() as m:
+        m.setattr(Thread, "start", cannot_start)
+        scheduled_service.schedule_evaluate_and_alert(user_id="u", text="miss", source="notes")
+    scheduled_service.schedule_evaluate_and_alert(user_id="u", text="next", source="notes")
+    shutdown_executor_sync(module._EVALUATOR_NAME, cancel_futures=False)
+    assert seen == ["next"]
+    counts = module._evaluations.stats()
+    assert counts.dropped == counts.accepted == counts.completed == 1
+
+
+@pytest.mark.asyncio
+async def test_topic_monitoring_background_fallback_log_omits_raw_exception(scheduled_service, monkeypatch):
+    from tldw_Server_API.app.core.Monitoring import topic_monitoring_service as module
+    from tldw_Server_API.app.core.Utils.executor_registry import shutdown_executor
+
+    svc = scheduled_service
 
     def fail_evaluate(*args, **kwargs):
         raise RuntimeError("raw background path /tmp/topic-background-secret token=abc123")
 
-    async def run_inline(func, /, *args, **kwargs):
-        return func(*args, **kwargs)
-
     monkeypatch.setattr(svc, "evaluate_and_alert", fail_evaluate)
-    monkeypatch.setattr(asyncio, "to_thread", run_inline)
 
     logs: list[str] = []
     handler_id = logger.add(logs.append, level="DEBUG", format="{message}")
     try:
         svc.schedule_evaluate_and_alert(user_id="u1", text="body", source="chat.input")
-        await asyncio.sleep(0)
+        await shutdown_executor(module._EVALUATOR_NAME, cancel_futures=False)
+        assert module._evaluations.stats().failed == 1
     finally:
         logger.remove(handler_id)
 

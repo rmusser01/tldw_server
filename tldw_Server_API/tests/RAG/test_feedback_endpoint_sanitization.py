@@ -94,14 +94,20 @@ def _assert_sanitized_warning_log(logger_stub: _LoggerStub, expected_message: st
         assert marker not in rendered
 
 
+def _capture_endpoint_log(monkeypatch: pytest.MonkeyPatch) -> _LoggerStub:
+    """Collect endpoint log calls in an isolated recorder for this test."""
+    captured = _LoggerStub()
+    monkeypatch.setattr(feedback_endpoint, "logger", captured)
+    return captured
+
+
 @pytest.mark.asyncio
 async def test_submit_explicit_feedback_sanitizes_duplicate_merge_failure_log(monkeypatch):
-    logger_stub = _LoggerStub()
 
     async def _reserve_duplicate(*args, **kwargs):
         raise CharactersRAGDBError("feedback merge leaked /private/feedback.db")
 
-    monkeypatch.setattr(feedback_endpoint, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(feedback_endpoint, "_reserve_idempotency_record", _reserve_duplicate)
     monkeypatch.setattr(feedback_endpoint, "UserFeedbackStore", lambda _db: _FailingUserFeedback())
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.analytics_system.UnifiedFeedbackSystem", _FeedbackSystemStub)
@@ -120,7 +126,6 @@ async def test_submit_explicit_feedback_sanitizes_duplicate_merge_failure_log(mo
 
 @pytest.mark.asyncio
 async def test_submit_explicit_feedback_sanitizes_finalize_merge_failure_log(monkeypatch):
-    logger_stub = _LoggerStub()
 
     async def _reserve_new(*args, **kwargs):
         return True, feedback_endpoint._IdempotencyRecord(
@@ -133,7 +138,7 @@ async def test_submit_explicit_feedback_sanitizes_finalize_merge_failure_log(mon
     async def _finalize_pending_merge(*args, **kwargs):
         raise CharactersRAGDBError("feedback merge leaked /private/feedback.db")
 
-    monkeypatch.setattr(feedback_endpoint, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(feedback_endpoint, "_reserve_idempotency_record", _reserve_new)
     monkeypatch.setattr(feedback_endpoint, "_finalize_idempotency_record", _finalize_pending_merge)
     monkeypatch.setattr(feedback_endpoint, "UserFeedbackStore", lambda _db: _FailingUserFeedback())
@@ -153,7 +158,6 @@ async def test_submit_explicit_feedback_sanitizes_finalize_merge_failure_log(mon
 
 @pytest.mark.asyncio
 async def test_submit_explicit_feedback_sanitizes_unexpected_submit_failure_log(monkeypatch):
-    logger_stub = _LoggerStub()
 
     async def _reserve_new(*args, **kwargs):
         return True, feedback_endpoint._IdempotencyRecord(
@@ -166,7 +170,7 @@ async def test_submit_explicit_feedback_sanitizes_unexpected_submit_failure_log(
     async def _clear_record(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(feedback_endpoint, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(feedback_endpoint, "_reserve_idempotency_record", _reserve_new)
     monkeypatch.setattr(feedback_endpoint, "_clear_idempotency_record", _clear_record)
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.analytics_system.UnifiedFeedbackSystem", _SubmitFailureFeedbackSystemStub)
@@ -185,7 +189,6 @@ async def test_submit_explicit_feedback_sanitizes_unexpected_submit_failure_log(
 
 @pytest.mark.asyncio
 async def test_submit_explicit_feedback_sanitizes_successful_submit_errors_log(monkeypatch):
-    logger_stub = _LoggerStub()
 
     async def _reserve_new(*args, **kwargs):
         return True, feedback_endpoint._IdempotencyRecord(
@@ -198,7 +201,7 @@ async def test_submit_explicit_feedback_sanitizes_successful_submit_errors_log(m
     async def _finalize_record(*args, **kwargs):
         return ["other"], "note", False
 
-    monkeypatch.setattr(feedback_endpoint, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(feedback_endpoint, "_reserve_idempotency_record", _reserve_new)
     monkeypatch.setattr(feedback_endpoint, "_finalize_idempotency_record", _finalize_record)
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.analytics_system.UnifiedFeedbackSystem", _SubmitErrorsFeedbackSystemStub)

@@ -36,7 +36,7 @@
     "reason": null
   },
   "api/v1/endpoints/admin/admin_ops.py": {
-    "calls": 9,
+    "calls": 5,
     "reason": null
   },
   "api/v1/endpoints/admin/admin_personalization.py": {
@@ -76,7 +76,7 @@
     "reason": null
   },
   "api/v1/endpoints/agent_client_protocol.py": {
-    "calls": 49,
+    "calls": 47,
     "reason": null
   },
   "api/v1/endpoints/agent_orchestration.py": {
@@ -84,7 +84,7 @@
     "reason": null
   },
   "api/v1/endpoints/audio/audio_health.py": {
-    "calls": 5,
+    "calls": 4,
     "reason": null
   },
   "api/v1/endpoints/audio/audio_presets.py": {
@@ -116,7 +116,7 @@
     "reason": null
   },
   "api/v1/endpoints/auth.py": {
-    "calls": 34,
+    "calls": 32,
     "reason": null
   },
   "api/v1/endpoints/benchmark_api.py": {
@@ -124,7 +124,7 @@
     "reason": null
   },
   "api/v1/endpoints/billing.py": {
-    "calls": 3,
+    "calls": 1,
     "reason": null
   },
   "api/v1/endpoints/character_chat_sessions.py": {
@@ -140,7 +140,7 @@
     "reason": null
   },
   "api/v1/endpoints/chat.py": {
-    "calls": 13,
+    "calls": 8,
     "reason": "TASK-13950.20: the counter now also counts first-party module-attribute getter calls and the api/v1/utils modules"
   },
   "api/v1/endpoints/claims.py": {
@@ -148,7 +148,7 @@
     "reason": "TASK-13950.20: the counter now also counts first-party module-attribute getter calls and the api/v1/utils modules"
   },
   "api/v1/endpoints/config_admin.py": {
-    "calls": 12,
+    "calls": 4,
     "reason": null
   },
   "api/v1/endpoints/config_info.py": {
@@ -164,7 +164,7 @@
     "reason": null
   },
   "api/v1/endpoints/evaluations/evaluations_auth.py": {
-    "calls": 2,
+    "calls": 1,
     "reason": null
   },
   "api/v1/endpoints/evaluations/evaluations_benchmarks.py": {
@@ -188,7 +188,7 @@
     "reason": null
   },
   "api/v1/endpoints/jobs_admin.py": {
-    "calls": 2,
+    "calls": 1,
     "reason": null
   },
   "api/v1/endpoints/llamacpp.py": {
@@ -207,21 +207,9 @@
     "calls": 10,
     "reason": null
   },
-  "api/v1/endpoints/media/document_figures.py": {
-    "calls": 1,
-    "reason": null
-  },
   "api/v1/endpoints/media/document_insights.py": {
-    "calls": 2,
-    "reason": "get_default_provider() is a call-time config read, not a service; TASK-13950.14 moved it here from an import-time DEFAULT_LLM_PROVIDER import"
-  },
-  "api/v1/endpoints/media/document_outline.py": {
     "calls": 1,
-    "reason": null
-  },
-  "api/v1/endpoints/media/document_references.py": {
-    "calls": 3,
-    "reason": null
+    "reason": "get_default_provider() is a call-time config read, not a service; TASK-13950.14 moved it here from an import-time DEFAULT_LLM_PROVIDER import"
   },
   "api/v1/endpoints/media/document_rendering.py": {
     "calls": 1,
@@ -233,10 +221,6 @@
   },
   "api/v1/endpoints/media/file.py": {
     "calls": 2,
-    "reason": null
-  },
-  "api/v1/endpoints/media/navigation.py": {
-    "calls": 1,
     "reason": null
   },
   "api/v1/endpoints/media/transcription_models.py": {
@@ -256,7 +240,7 @@
     "reason": null
   },
   "api/v1/endpoints/moderation.py": {
-    "calls": 21,
+    "calls": 20,
     "reason": null
   },
   "api/v1/endpoints/monitoring.py": {
@@ -324,7 +308,7 @@
     "reason": null
   },
   "api/v1/endpoints/sandbox.py": {
-    "calls": 8,
+    "calls": 4,
     "reason": null
   },
   "api/v1/endpoints/scheduler_workflows.py": {
@@ -332,7 +316,7 @@
     "reason": null
   },
   "api/v1/endpoints/setup.py": {
-    "calls": 35,
+    "calls": 34,
     "reason": "TASK-13950.20: the counter now also counts first-party module-attribute getter calls and the api/v1/utils modules"
   },
   "api/v1/endpoints/shared_keys_scoped.py": {
@@ -392,7 +376,7 @@
     "reason": null
   },
   "api/v1/endpoints/watchlists.py": {
-    "calls": 6,
+    "calls": 2,
     "reason": null
   },
   "api/v1/endpoints/web_scraping.py": {

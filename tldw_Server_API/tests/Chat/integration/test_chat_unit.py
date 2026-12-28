@@ -99,7 +99,7 @@ class TestChatUnit:
         }
 
         # Remove the provider from mock keys to simulate missing key
-        with patch.object(config_llm_providers, "get_api_keys", lambda: {"openai": "sk-mock-key-12345"}):
+        with patch.object(config_llm_providers, "get_api_keys", lambda **_: {"openai": "sk-mock-key-12345"}):
             response = unit_test_client.post_with_auth("/api/v1/chat/completions", json_data=request_data)
 
         assert response.status_code >= status.HTTP_400_BAD_REQUEST

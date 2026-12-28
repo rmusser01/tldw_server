@@ -7,6 +7,24 @@ Centralized rate limiting and concurrency control with policy-based configuratio
 - Architecture decision: `Docs/ADR/018-resource-governance-endpoint-policy-and-route-map.md`
 - Example policies YAML: `tldw_Server_API/Config_Files/resource_governor_policies.yaml`
 
+## Retry identity and accounting
+
+Use a fresh server-generated ID for every independently executed HTTP request. Keep
+`X-Request-ID` for tracing. Each audio job or stream owns its own concurrency slot.
+Callers can omit `op_id` when each `reserve` is a new charge.
+
+For a retry of the same logical operation, reuse the trusted `op_id`. The memory
+and Redis governors replay the first decision and handle within the record lifetime
+for the same entity and policy, even after settlement. Changing categories, units,
+service, endpoint or operation with the same ID raises `ValueError`. Commit and
+refund replay independently per handle. Redis workers coordinate concurrent
+reservations with a renewable, operation-scoped claim. During an outage the configured failure mode
+still applies, and local fallback cannot deduplicate across workers.
+
+The token ledger charges each `log_llm_usage` call independently by default.
+Pass the same server-issued `operation_id` only to retry a single ledger charge.
+The usage log still records each attempt.
+
 ## New endpoints checklist (RG-aware design)
 
 - When adding new API endpoints, first wire authentication/authorization via `get_auth_principal` together with `RequirePermission(...)` / `RequireRole(...)` (and `require_service_principal()` for service-only routes). Authorization should be claim-first; do not gate new behavior on `AUTH_MODE` or `is_single_user_mode()` / `is_multi_user_mode()` checks.
@@ -143,6 +161,12 @@ A reservation acquires all configured request and token windows and stream and j
 Headers on success/deny:
 - Deny (429): `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining=0`, `X-RateLimit-Reset` (seconds until retry).
 - Success: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` computed via peek for the `requests` category.
+
+## Email verification resends
+
+The resend handler requires both `authnz.resend_verification` (global and IP) and `authnz.resend_verification.email` (one request per minute per normalized recipient). Keep both definitions when overriding the policy store. The endpoint returns the generic response without sending mail if it cannot obtain admission, including when RG is disabled.
+
+For a multi-worker deployment, configure the shared Redis governor and supply the same private `TLDW_LOG_HASH_SECRET` on each worker. A memory governor or process-local hash fallback cannot enforce a shared recipient bucket across workers. Keep the specific resend route mapping and the fail-closed settings in the shipped policy file.
 
 ## Diagnostics
 

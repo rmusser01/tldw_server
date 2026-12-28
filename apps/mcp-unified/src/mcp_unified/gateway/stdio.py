@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -10,15 +9,14 @@ from .jsonrpc import (
     GATEWAY_RESPONSE_TYPES as _GATEWAY_RESPONSE_TYPES,
 )
 from .jsonrpc import (
+    GatewayJSONRPCResponse,
     GatewayJSONRPCResult,
     GatewayNoResponse,
+    encode_jsonrpc_response,
     handle_jsonrpc,
 )
 from .jsonrpc import (
     parse_json_payload as _parse_json_payload,
-)
-from .jsonrpc import (
-    response_to_json as _response_to_json,
 )
 from .runtime import GatewayRuntime
 
@@ -67,14 +65,10 @@ async def handle_stdio_line(
     return await server.handle_line(line)
 
 
-def _serialize_stdio_response(response: GatewayJSONRPCResult) -> str:
+def _serialize_stdio_response(response: GatewayJSONRPCResponse | list[GatewayJSONRPCResponse]) -> str:
     """Serialize one stdio JSON-RPC response line."""
 
-    if isinstance(response, list):
-        payload: Any = [_response_to_json(item) for item in response]
-    else:
-        payload = _response_to_json(response)
-    return json.dumps(payload, separators=(",", ":")) + "\n"
+    return encode_jsonrpc_response(response, ensure_ascii=True) + "\n"
 
 
 __all__ = [

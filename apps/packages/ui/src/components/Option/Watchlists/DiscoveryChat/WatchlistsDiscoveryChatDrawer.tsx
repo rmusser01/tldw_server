@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState
 } from "react"
-import { Button, Drawer, Input, Select, Tag, Tooltip } from "antd"
+import { Button, Drawer, Input, Select, Tooltip } from "antd"
 import type { TextAreaRef } from "antd/es/input/TextArea"
 import {
   AlertCircle,
@@ -15,7 +15,7 @@ import {
   Link2,
   LoaderCircle,
   Send,
-  Sparkles,
+  Compass,
   Square,
   Trash2,
   X
@@ -328,17 +328,21 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
     return urls
   }, [messages, resolvedExistingSources])
 
-  const handleOpenInChat = useCallback(() => {
+  const handleOpenInChat = useCallback(async () => {
     const payload = buildOpenInChatPayload()
     if (!payload) return
-    void setSetting(DISCUSS_WATCHLIST_PROMPT_SETTING, payload)
+    try {
+      await setSetting(DISCUSS_WATCHLIST_PROMPT_SETTING, payload)
+    } catch {
+      // Best-effort persistence; still dispatch live event and navigate to Chat.
+    }
     if (typeof window !== "undefined") {
       window.dispatchEvent(
         new CustomEvent("tldw:discuss-watchlist", { detail: payload })
       )
     }
     onClose()
-    navigateToPath("/")
+    navigateToPath("/chat")
   }, [buildOpenInChatPayload, navigateToPath, onClose])
 
   const handleOpenSettingsModel = useCallback(
@@ -411,13 +415,14 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
   const renderTargetWatchlistControl = () => {
     if (selectedWatchlistId != null && targetWatchlist) {
       return (
-        <Tag
-          color="blue"
-          className="m-0 max-w-[180px] truncate"
+        <Badge
+          variant="info"
+          size="sm"
+          className="max-w-[180px] truncate"
           data-testid="discovery-target-watchlist-badge"
         >
           {targetWatchlist.name}
-        </Tag>
+        </Badge>
       )
     }
 
@@ -442,13 +447,13 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
     }
 
     return (
-      <Tag
-        color="default"
-        className="m-0"
+      <Badge
+        variant="secondary"
+        size="sm"
         data-testid="discovery-target-watchlist-badge"
       >
         {t("watchlists:discoveryChat.defaultWatchlistBadge", "Default Watchlist")}
-      </Tag>
+      </Badge>
     )
   }
 
@@ -456,7 +461,7 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
     if (msg.role === "user") {
       return (
         <div key={msg.id} className="flex justify-end">
-          <div className="max-w-[85%] rounded-lg bg-primary px-3 py-2 text-sm text-white whitespace-pre-wrap break-words">
+          <div className="max-w-[85%] rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground whitespace-pre-wrap break-words">
             {msg.content}
           </div>
         </div>
@@ -482,30 +487,32 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
                 key={activity.id}
                 title={activity.error || activity.summary || activity.rawName}
               >
-                <Tag
-                  className="m-0 inline-flex items-center gap-1 text-xs"
-                  color={
-                    activity.status === "error"
-                      ? "error"
-                      : activity.status === "success"
-                        ? "success"
-                        : "processing"
-                  }
-                  data-testid="discovery-tool-activity"
-                  data-status={activity.status}
-                >
-                  {activity.status === "running" ? (
-                    <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden />
-                  ) : activity.status === "success" ? (
-                    <CheckCircle2 className="h-3 w-3" aria-hidden />
-                  ) : (
-                    <AlertCircle className="h-3 w-3" aria-hidden />
-                  )}
-                  <span>{getToolActivityLabel(activity)}</span>
-                  {activity.summary ? (
-                    <span className="opacity-75">· {activity.summary}</span>
-                  ) : null}
-                </Tag>
+                <span className="inline-flex">
+                  <Badge
+                    variant={
+                      activity.status === "error"
+                        ? "danger"
+                        : activity.status === "success"
+                          ? "success"
+                          : "info"
+                    }
+                    size="sm"
+                    data-testid="discovery-tool-activity"
+                    data-status={activity.status}
+                  >
+                    {activity.status === "running" ? (
+                      <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden />
+                    ) : activity.status === "success" ? (
+                      <CheckCircle2 className="h-3 w-3" aria-hidden />
+                    ) : (
+                      <AlertCircle className="h-3 w-3" aria-hidden />
+                    )}
+                    <span>{getToolActivityLabel(activity)}</span>
+                    {activity.summary ? (
+                      <span className="opacity-75">· {activity.summary}</span>
+                    ) : null}
+                  </Badge>
+                </span>
               </Tooltip>
             ))}
           </div>
@@ -588,6 +595,7 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
 
   return (
     <Drawer
+      rootClassName="watchlists-portal"
       open={open}
       onClose={onClose}
       placement="right"
@@ -614,7 +622,7 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
       title={
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="inline-flex items-center gap-1.5 font-semibold text-text">
-            <Sparkles className="h-4 w-4 text-primary" aria-hidden />
+            <Compass className="h-4 w-4 text-accent" aria-hidden />
             <span>{t("watchlists:discoveryChat.title", "Discover Feeds")}</span>
           </span>
           {renderTargetWatchlistControl()}
