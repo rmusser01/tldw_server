@@ -15,12 +15,13 @@ Chat workflows, slides, saved videos, data tables, research and scheduled questi
 - [ ] #1 Each store is erased with chats, or given its own erasure category, or has a documented reason to stay
 - [ ] #2 A test puts a marker in each store, erases, and finds it in none, with another account's data untouched
 - [ ] #3 Remainders inside the chat database are handled or accepted: extracted facts whose chat was deleted earlier, legacy_semantic memories, words that auto-tagging took from messages, old cluster topics on PostgreSQL, and files of erased forks
-- [ ] #4 Workspace erasure without chat erasure handles or accepts two remainders of persona sessions: turns of persistent personas, whose memories name no session, and sessions whose workspace chat was deleted earlier
+- [ ] #4 Workspace erasure without chat erasure handles or accepts three remainders of persona memories: turns of persistent personas, which name no session; those of sessions whose workspace chat was deleted earlier; and replies in persona-backed chats with read_write memory, which name neither session nor chat
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+2026-12-28: replies in persona-backed chats are stored by _persist_persona_chat_reply_if_enabled (Chat/completion_persona.py). Setting source_conversation_id there would let workspace erasure find them. Check two effects first: native_fork_projection.py treats memories with a source chat differently, and the foreign key rejects a chat that was not saved. These rows exist only when the memory write mode is not legacy_only.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
