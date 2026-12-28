@@ -14,8 +14,12 @@ import type {
   RunDetailResponse,
   ScrapedItem,
   ScrapedItemAlertFilterParams,
+  ScrapedItemBatchDeleteRequest,
+  ScrapedItemBatchDeleteResponse,
   ScrapedItemBatchUpdateRequest,
   ScrapedItemBatchUpdateResponse,
+  ScrapedItemDeleteResponse,
+  ScrapedItemRestoreResponse,
   ScrapedItemSortMode,
   ScrapedItemSmartCounts,
   ScrapedItemUpdate,
@@ -541,14 +545,18 @@ export const clearSourceSeen = async (
 
 export const checkWatchlistSourcesNow = async (
   sourceIds: number[],
-  options?: { watchlist_id?: number }
+  options?: { watchlist_id?: number; all_watchlist_sources?: boolean }
 ): Promise<SourcesCheckNowResponse> => {
-  const body: { source_ids: number[]; watchlist_id?: number } = { source_ids: sourceIds }
-  if (options?.watchlist_id != null) {
-    body.watchlist_id = options.watchlist_id
-  }
+  const body:
+    | { watchlist_id: number; all_watchlist_sources: true }
+    | { source_ids: number[]; watchlist_id?: number } =
+    options?.all_watchlist_sources && options?.watchlist_id != null
+      ? { watchlist_id: options.watchlist_id, all_watchlist_sources: true }
+      : options?.watchlist_id != null
+        ? { source_ids: sourceIds, watchlist_id: options.watchlist_id }
+        : { source_ids: sourceIds }
   return bgRequest<SourcesCheckNowResponse>({
-    path: "/api/v1/watchlists/sources/check-now" as any,
+    path: "/api/v1/watchlists/sources/check-now",
     method: "POST",
     timeoutMs: 600000,
     body
@@ -1101,6 +1109,35 @@ export const batchUpdateScrapedItems = async (
     path: "/api/v1/watchlists/items/batch-update" as any,
     method: "POST",
     body: payload
+  })
+}
+
+export const deleteScrapedItem = async (
+  itemId: number
+): Promise<ScrapedItemDeleteResponse> => {
+  return bgRequest<ScrapedItemDeleteResponse>({
+    path: `/api/v1/watchlists/items/${itemId}` as ClientPathRuntimeWithQuery,
+    method: "DELETE"
+  })
+}
+
+export const batchDeleteScrapedItems = async (
+  payload: ScrapedItemBatchDeleteRequest
+): Promise<ScrapedItemBatchDeleteResponse> => {
+  return bgRequest<ScrapedItemBatchDeleteResponse>({
+    path: "/api/v1/watchlists/items/batch-delete",
+    method: "POST",
+    body: payload
+  })
+}
+
+export const restoreScrapedItems = async (
+  itemIds: number[]
+): Promise<ScrapedItemRestoreResponse> => {
+  return bgRequest<ScrapedItemRestoreResponse>({
+    path: "/api/v1/watchlists/items/restore",
+    method: "POST",
+    body: { item_ids: itemIds }
   })
 }
 

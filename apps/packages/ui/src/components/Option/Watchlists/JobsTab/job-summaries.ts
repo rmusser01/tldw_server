@@ -101,6 +101,11 @@ const resolveNames = (
 }
 
 export const summarizeScopeCounts = (scope: JobScope, t: Translator): string => {
+  if (scope.all_watchlist_sources === true) {
+    return toText(
+      t("watchlists:jobs.scope.summary.allWatchlistFeeds", "All feeds in this Watchlist")
+    )
+  }
   const parts: string[] = []
   if (scope.sources?.length) {
     parts.push(
@@ -134,6 +139,14 @@ export const buildScopeTooltipLines = (
   maxVisiblePerSection = 3
 ): string[] => {
   const lines: string[] = []
+
+  if (scope.all_watchlist_sources === true) {
+    lines.push(
+      toText(
+        t("watchlists:jobs.scope.summary.allWatchlistFeeds", "All feeds in this Watchlist")
+      )
+    )
+  }
 
   const sourceNames = resolveNames(scope.sources, catalog.sources)
   const groupNames = resolveNames(scope.groups, catalog.groups)

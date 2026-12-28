@@ -4235,10 +4235,10 @@
   },
   "packages/ui/src/services/watchlists.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 78
+      "count": 77
     },
     "no-restricted-syntax": {
-      "count": 78
+      "count": 77
     }
   },
   "packages/ui/src/services/web-clipper/content-extract.ts": {

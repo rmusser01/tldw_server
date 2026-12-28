@@ -128,4 +128,30 @@ describe("job summary helpers", () => {
       )
     ).toContain("Template: briefing_markdown")
   })
+
+  it("summarizes all_watchlist_sources scope using the localized allWatchlistFeeds label", () => {
+    const calls: Array<{ key: string; fallback: string }> = []
+    const recordingT = (key: string, fallback: string): string => {
+      calls.push({ key, fallback })
+      return fallback
+    }
+
+    expect(summarizeScopeCounts({ all_watchlist_sources: true }, recordingT)).toBe(
+      "All feeds in this Watchlist"
+    )
+    expect(summarizeScopeCounts({ all_watchlist_sources: true, sources: [1, 2] }, t)).toBe(
+      "All feeds in this Watchlist"
+    )
+    expect(
+      buildScopeTooltipLines(
+        { all_watchlist_sources: true },
+        { sources: {}, groups: {} },
+        t
+      )
+    ).toEqual(["All feeds in this Watchlist"])
+    expect(calls[0]).toEqual({
+      key: "watchlists:jobs.scope.summary.allWatchlistFeeds",
+      fallback: "All feeds in this Watchlist"
+    })
+  })
 })
