@@ -32,6 +32,11 @@ function canonicalBareHttpOrigin(value) {
 }
 
 export function validateNetworkingConfig(env = process.env) {
+  // Next inlines NEXT_PUBLIC_* into client code, even in unreachable auth branches.
+  if (env.NODE_ENV === "production" && (env.NEXT_PUBLIC_X_API_KEY || env.NEXT_PUBLIC_API_BEARER)) {
+    throw new Error("Public WebUI credentials are forbidden in production builds.")
+  }
+
   const deploymentMode = String(env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE || "").trim() || "advanced"
   const internalApiOrigin = String(env.TLDW_INTERNAL_API_ORIGIN || "")
   const canonicalInternalApiOrigin = canonicalBareHttpOrigin(internalApiOrigin)

@@ -1,10 +1,13 @@
 from collections.abc import Generator, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.endpoints.vn_play import _service as vn_play_service_dependency
 from tldw_Server_API.app.api.v1.endpoints.vn_play import router as vn_play_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -14,6 +17,7 @@ from tldw_Server_API.app.core.VN_Play.constants import TURN_STATUS_PENDING
 from tldw_Server_API.app.core.VN_Play.service import (
     DeterministicVNPlayTurnAdapter,
     VNPlayConflictError,
+    VNPlayNotFoundError,
     VNPlayService,
 )
 
@@ -35,7 +39,7 @@ def service(chacha_db: CharactersRAGDB) -> VNPlayService:
 
 
 @pytest.fixture
-def client(chacha_db: CharactersRAGDB) -> Iterator[TestClient]:
+def client(chacha_db: CharactersRAGDB, service: VNPlayService) -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(vn_play_router, prefix="/api/v1")
 
@@ -45,6 +49,7 @@ def client(chacha_db: CharactersRAGDB) -> Iterator[TestClient]:
     async def override_chacha_db() -> CharactersRAGDB:
         return chacha_db
 
+    app.dependency_overrides[vn_play_service_dependency] = lambda: service
     app.dependency_overrides[get_request_user] = override_user
     app.dependency_overrides[get_chacha_db_for_user] = override_chacha_db
 
@@ -307,9 +312,7 @@ def test_save_slot_api_create_read_patch_delete_and_restore(
     assert list_response.status_code == 200
     assert [item["id"] for item in list_response.json()] == [slot["id"]]
 
-    read_response = client.get(
-        f"/api/v1/vn-play/sessions/{session_id}/save-slots/{slot['id']}"
-    )
+    read_response = client.get(f"/api/v1/vn-play/sessions/{session_id}/save-slots/{slot['id']}")
     assert read_response.status_code == 200
     assert read_response.json()["title"] == "After first"
 
@@ -337,8 +340,157 @@ def test_save_slot_api_create_read_patch_delete_and_restore(
     assert restore_response.json()["save_slot_id"] == slot["id"]
     assert restore_response.json()["scene_version"] == 3
 
-    delete_response = client.delete(
-        f"/api/v1/vn-play/sessions/{session_id}/save-slots/{slot['id']}"
-    )
+    delete_response = client.delete(f"/api/v1/vn-play/sessions/{session_id}/save-slots/{slot['id']}")
     assert delete_response.status_code == 204
     assert client.get(f"/api/v1/vn-play/sessions/{session_id}/save-slots").json() == []
+
+    path = f"/api/v1/vn-play/sessions/{session_id}/save-slots/{slot['id']}"
+    assert client.get(path).status_code == 404
+    assert client.patch(path, json={"title": "Too late"}).status_code == 404
+    assert client.delete(path).status_code == 204
+
+
+@pytest.mark.parametrize("other_write", ["delete", "metadata", "rename"])
+def test_save_slot_patch_uses_latest_committed_fields(
+    service: VNPlayService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other_write: str
+) -> None:
+    """Commit a second client's write just before the first client's transaction."""
+    session = _ready_session(service)
+    slot = service.create_save_slot(
+        session.id, slot_key="manual", title="Before", metadata={"old": True}, idempotency_key="create"
+    )
+    slot_id = slot["id"]
+    primary = service.repo.db
+    transaction = primary.transaction
+
+    def competing_write() -> None:
+        other_db = CharactersRAGDB(str(tmp_path / "ChaChaNotes.db"), client_id="other")
+        try:
+            other = VNPlayService(
+                repo=VNPlayRepository.initialized(other_db), owner_user_id=42, adapter=DeterministicVNPlayTurnAdapter()
+            )
+            if other_write == "delete":
+                other.delete_save_slot(session.id, slot_id)
+            elif other_write == "metadata":
+                other.update_save_slot(session.id, slot_id, metadata={})
+            else:
+                other.update_save_slot(session.id, slot_id, title="After")
+        finally:
+            other_db.close_connection()
+
+    def interleave(**kwargs):
+        monkeypatch.setattr(primary, "transaction", transaction)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(competing_write).result(timeout=10)
+        return transaction(**kwargs)
+
+    monkeypatch.setattr(primary, "transaction", interleave)
+    if other_write == "delete":
+        with pytest.raises(VNPlayNotFoundError, match="save_slot_not_found"):
+            service.update_save_slot(session.id, slot_id, title="After")
+        stored = service.get_save_slot(session.id, slot_id, include_deleted=True)
+        assert stored["deleted"] is True
+        assert stored["title"] == "Before"
+    else:
+        if other_write == "rename":
+            updated = service.update_save_slot(session.id, slot_id, metadata={})
+        else:
+            updated = service.update_save_slot(session.id, slot_id, title="After")
+        assert updated == service.get_save_slot(session.id, slot_id)
+        assert (updated["title"], updated["metadata"]) == ("After", {})
+
+
+def test_deleted_slot_changes_only_on_explicit_replacement(service: VNPlayService) -> None:
+    """A rejected patch and a replay leave the tombstone intact."""
+    session = _ready_session(service)
+    slot = service.create_save_slot(session.id, slot_key="manual", title="First", idempotency_key="create")
+    slot_id = slot["id"]
+    for owner, session_id in ((43, session.id), (42, session.id + 1)):
+        assert (
+            service.repo.update_save_slot(slot_id, owner_user_id=owner, session_id=session_id, title="Unrelated")
+            is None
+        )
+    service.delete_save_slot(session.id, slot_id)
+    deleted = service.get_save_slot(session.id, slot_id, include_deleted=True)
+    with pytest.raises(VNPlayNotFoundError, match="save_slot_not_found"):
+        service.update_save_slot(session.id, slot_id, metadata={"late": True})
+    replay = service.create_save_slot(session.id, slot_key="manual", title="First", idempotency_key="create")
+    assert replay == {**slot, "replayed": True}
+    assert service.get_save_slot(session.id, slot_id, include_deleted=True) == deleted
+    replacement = service.create_save_slot(session.id, slot_key="manual", title="Second", idempotency_key="replace")
+    assert replacement["id"] == slot_id
+    assert service.get_save_slot(session.id, slot_id)["title"] == "Second"
+
+
+@pytest.mark.parametrize("foreign_event", [False, True])
+def test_checkpoint_requires_owned_session_and_event(service, foreign_event):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    event = service.repo.append_event(
+        session_id=other.id, owner_user_id=42, event_type="scene_changed", event_payload={}
+    )
+    with pytest.raises(RuntimeError, match="checkpoint_source_not_found"):
+        service.repo.create_checkpoint(
+            session_id=session.id,
+            owner_user_id=42 if foreign_event else 43,
+            label="Rejected",
+            event_id=event["id"] if foreign_event else None,
+            scene_version=0,
+            scene_state_snapshot={},
+        )
+    assert service.repo.list_checkpoints(session.id) == []
+
+
+@pytest.mark.parametrize("foreign_owner", [False, True])
+def test_slot_cannot_repoint_to_another_session_or_owner(service, foreign_owner):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    original = service.create_checkpoint(session.id, label="Original")
+    foreign = service.create_checkpoint(other.id, label="Other")
+    args = {"session_id": session.id, "slot_key": "manual", "title": "Saved"}
+    slot = service.repo.upsert_save_slot(**args, owner_user_id=42, checkpoint_id=original["id"])
+    with pytest.raises(RuntimeError, match="checkpoint_not_found"):
+        service.repo.upsert_save_slot(
+            **args,
+            owner_user_id=43 if foreign_owner else 42,
+            checkpoint_id=original["id"] if foreign_owner else foreign["id"],
+        )
+    assert service.repo.get_save_slot(slot["id"]) == slot
+
+
+def test_restore_rejects_legacy_checkpoint_with_foreign_owner(service, chacha_db):
+    session = _ready_session(service)
+    slot = service.create_save_slot(
+        session.id, slot_key="manual", title="Saved", metadata={}, idempotency_key="save-original"
+    )
+    with chacha_db.transaction() as conn:
+        conn.execute("UPDATE vn_play_checkpoints SET owner_user_id = 43 WHERE session_id = ?", (session.id,))
+    with pytest.raises(VNPlayNotFoundError, match="checkpoint_not_found"):
+        service.restore_save_slot(
+            session.id, slot["id"], client_scene_version=0, idempotency_key="restore-original"
+        )
+    assert service.get_session(session.id).scene_version == 0
+
+
+def test_event_cannot_attach_to_another_owners_session(service):
+    session = _ready_session(service)
+    with pytest.raises(RuntimeError, match="event_session_not_found"):
+        service.repo.append_event(session_id=session.id, owner_user_id=43, event_type="scene_changed")
+
+
+def test_event_lookup_requires_session_and_owner(service):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    event = service.repo.append_event(session_id=session.id, owner_user_id=42, event_type="scene_changed")
+    assert service.repo.get_event(event["id"], session_id=other.id, owner_user_id=42) is None
+    assert service.repo.get_event(event["id"], session_id=session.id, owner_user_id=43) is None
+    assert service.repo.get_event(event["id"], session_id=session.id, owner_user_id=42) == event
+
+
+def test_branch_cannot_reference_another_sessions_event(service):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    event = service.repo.append_event(session_id=other.id, owner_user_id=42, event_type="scene_changed")
+    with pytest.raises(RuntimeError, match="branch_source_not_found"):
+        service.repo.create_branch(session_id=session.id, owner_user_id=42, parent_event_id=event["id"])
+    assert service.repo.list_branches(session.id, owner_user_id=42) == []

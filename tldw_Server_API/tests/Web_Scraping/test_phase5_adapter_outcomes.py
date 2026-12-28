@@ -431,11 +431,11 @@ async def test_enhanced_public_conversion_does_not_mark_partial_progress_complet
 
 
 @pytest.mark.asyncio
-async def test_duplicate_attempts_transform_before_retry_without_discovery_debit(monkeypatch, tmp_path):
+async def test_duplicate_transforms_once_without_discovery_debit(monkeypatch, tmp_path):
     from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import ContentDeduplicator, EnhancedWebScraper
     from tldw_Server_API.app.core.Web_Scraping.runtime import FetchResponse
 
-    fixture = _harness(extract_results=[{"url": URL, "content": "body", "extraction_successful": True}] * 4)
+    fixture = _harness(extract_results=[{"url": URL, "content": "body", "extraction_successful": True}])
     fixture.fetch.outcomes = [
         FetchResponse(
             url=URL,
@@ -444,7 +444,7 @@ async def test_duplicate_attempts_transform_before_retry_without_discovery_debit
             headers={},
             backend="httpx",
         )
-    ] * 4
+    ]
     monkeypatch.setattr(article, "_build_default_dependencies", lambda *_args: fixture.dependencies)
     scraper = EnhancedWebScraper(config={})
     scraper.deduplicator = ContentDeduplicator(tmp_path / "hashes.json")
@@ -472,9 +472,9 @@ async def test_duplicate_attempts_transform_before_retry_without_discovery_debit
     try:
         report = await scraper._crawl_report(URL, profile="enhanced_recursive", options={})
         assert report.articles == () and report.outcome.state == "completed"
-        assert attempts == ["converted:body"] * 4
+        assert attempts == ["converted:body"]
         assert fixture.browser.calls == []
-        assert len(fixture.fetch.requests) == 4
+        assert len(fixture.fetch.requests) == 1
     finally:
         await scraper.job_queue.stop()
 

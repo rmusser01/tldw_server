@@ -100,7 +100,7 @@ def test_prompt_studio_execute_output_block_400(execute, stub_llm_registry, mode
 
 def _sites(monkeypatch):
     """``{name: (call, surface)}`` for each module that used to call an adapter (or the orchestrator) directly."""
-    from tldw_Server_API.app.core.Flashcards import study_assistant  # noqa: F401
+    from tldw_Server_API.app.core.Flashcards import study_assistant  # noqa: F401 - Load the study assistant module before patching the gateway.
     from tldw_Server_API.app.core.Prompt_Management import Prompt_Engineering
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio import (
         evaluation_manager,

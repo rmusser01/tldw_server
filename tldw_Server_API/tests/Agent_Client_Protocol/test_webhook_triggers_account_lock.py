@@ -13,7 +13,7 @@ import pytest
 
 from tldw_Server_API.app.core.AuthNZ import account_lock
 from tldw_Server_API.app.core.Agent_Client_Protocol.triggers import ACPTriggerManager
-from tldw_Server_API.tests.Agent_Client_Protocol.test_webhook_triggers import (  # noqa: F401  (fixtures)
+from tldw_Server_API.tests.Agent_Client_Protocol.test_webhook_triggers import (  # noqa: F401 -- pytest discovers the imported fixtures in this module
     _make_generic_signature,
     db,
     mgr,

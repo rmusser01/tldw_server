@@ -47,7 +47,7 @@ def _build_app(
     app.include_router(chat_workflows_mod.router)
     principal = _make_principal(permissions=perms)
 
-    async def _fake_get_auth_principal(request: Request) -> AuthPrincipal:  # type: ignore[override]
+    async def _fake_get_auth_principal(request: Request) -> AuthPrincipal:
         request.state.auth = AuthContext(
             principal=principal,
             ip="127.0.0.1",

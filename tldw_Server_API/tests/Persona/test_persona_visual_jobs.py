@@ -538,3 +538,84 @@ async def test_generation_worker_stores_generated_asset_and_candidate(
     assert "raw user direction should not be copied" not in serialized_provenance
     assert {"get_persona_visual_pack", "generate"} <= set(offloaded_call_names)
     assert any(name == "_persist_generated_candidate" for name in offloaded_call_names)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_generated_candidate_is_committed_once_per_job(
+    persona_visual_db: CharactersRAGDB,
+    visual_storage_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interrupt: bool,
+) -> None:
+    """A failed review insert leaves no files, and a replay needs no backend."""
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.Persona.visual_jobs import PERSONA_VISUAL_GENERATE_CANDIDATE_JOB_TYPE
+    from tldw_Server_API.app.core.Persona.visual_jobs_worker import PersonaVisualGenerationWorker
+
+    db = persona_visual_db
+    persona_id, pack = _create_persona_and_pack(db)
+    scope = {"user_id": "1", "persona_id": persona_id, "pack_id": pack["id"]}
+    job = {
+        "id": 303,
+        "job_type": PERSONA_VISUAL_GENERATE_CANDIDATE_JOB_TYPE,
+        "payload": {**scope, "prompt": "thinking", "backend": "fake"},
+    }
+    content = _png_bytes()
+    registry = Mock()
+    registry.resolve_backend.return_value = "fake"
+    generate = registry.get_adapter.return_value.generate
+    generate.return_value = ImageGenResult(content=content, content_type="image/png", bytes_len=len(content))
+    worker = PersonaVisualGenerationWorker(db=db, image_registry=registry)
+    if interrupt:
+        with monkeypatch.context() as fault:
+            fault.setattr(db, "create_persona_visual_candidate", Mock(side_effect=RuntimeError("insert failed")))
+            with pytest.raises(RuntimeError, match="insert failed"):
+                await worker.handle_job_async(job)
+        assert not db.list_persona_visual_assets(**scope)
+        assert not any(p.is_file() for p in visual_storage_root.rglob("*"))
+    result = await worker.handle_job_async(job)
+    replay = await PersonaVisualGenerationWorker(db=db, image_registry=registry).handle_job_async(job)
+    assert replay == result
+    assert generate.call_count == (2 if interrupt else 1)
+    assert [row["id"] for row in db.list_persona_visual_candidates(**scope)] == [result["candidate_id"]]
+    assert [row["id"] for row in db.list_persona_visual_assets(**scope)] == [result["asset_id"]]
+
+
+@pytest.mark.asyncio
+async def test_overlapping_visual_deliveries_keep_only_one_review_and_file(
+    persona_visual_db: CharactersRAGDB,
+    visual_storage_root: Path,
+) -> None:
+    """When two generation calls are already running, publish only one result."""
+    import asyncio
+    from threading import Barrier
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.Persona.visual_jobs import PERSONA_VISUAL_GENERATE_CANDIDATE_JOB_TYPE
+    from tldw_Server_API.app.core.Persona.visual_jobs_worker import PersonaVisualGenerationWorker
+
+    persona_id, pack = _create_persona_and_pack(persona_visual_db)
+    scope = {"user_id": "1", "persona_id": persona_id, "pack_id": pack["id"]}
+    job = {
+        "id": 101,
+        "job_type": PERSONA_VISUAL_GENERATE_CANDIDATE_JOB_TYPE,
+        "payload": {**scope, "prompt": "thinking", "backend": "fake"},
+    }
+    calls = Barrier(2, timeout=10)
+
+    def generate(request: Any) -> ImageGenResult:
+        calls.wait()
+        image = _png_bytes()
+        return ImageGenResult(content=image, content_type="image/png", bytes_len=len(image))
+
+    registry = Mock()
+    registry.resolve_backend.return_value = "fake"
+    registry.get_adapter.return_value.generate.side_effect = generate
+    worker = PersonaVisualGenerationWorker(db=persona_visual_db, image_registry=registry)
+    first, other = await asyncio.gather(worker.handle_job_async(job), worker.handle_job_async(job))
+    assert first == other
+    assert len(persona_visual_db.list_persona_visual_candidates(**scope)) == 1
+    assert len(persona_visual_db.list_persona_visual_assets(**scope)) == 1
+    assert len([p for p in visual_storage_root.rglob("*") if p.is_file()]) == 1

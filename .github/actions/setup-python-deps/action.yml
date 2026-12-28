@@ -73,7 +73,7 @@ runs:
         PYTHON_VERSION: ${{ inputs.python-version }}
       run: |
         set -euo pipefail
-        digest="$(python -c 'import hashlib, os, sys
+        digest="$(python -I -c 'import hashlib, os
         h = hashlib.sha256()
         for path in os.environ["CACHE_PATHS"].splitlines():
             if os.path.isfile(path.strip()):
@@ -100,15 +100,18 @@ runs:
     - name: Setup uv
       if: inputs.use-uv == 'true'
       shell: bash
+      # Bootstrap outside the checkout, ignoring PYTHONPATH and user pip configuration.
+      working-directory: ${{ runner.temp }}
       run: |
         # PyPI wheels avoid the GitHub release-asset download outage.
-        python -m pip install --only-binary=:all: --index-url https://pypi.org/simple uv==0.13.7
+        python -I -m pip --isolated install --only-binary=:all: --index-url https://pypi.org/simple uv==0.13.7
 
     - name: Upgrade pip
       if: inputs.use-uv != 'true'
       shell: bash
+      working-directory: ${{ runner.temp }}
       run: |
-        python -m pip install --upgrade pip
+        python -I -m pip --isolated install --upgrade pip
 
     - name: Install project (uv)
       if: inputs.use-uv == 'true' && inputs.requirements-files == ''
@@ -146,7 +149,10 @@ runs:
         REQS
 
     - name: Save the pip cache
-      if: inputs.enable-pip-cache == 'true' && github.event_name == 'push' && steps.pip-cache.outputs.cache-hit != 'true'
+      if: >-
+        inputs.enable-pip-cache == 'true' && github.event_name == 'push' &&
+        (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') &&
+        steps.pip-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v5
       with:
         path: ~/.cache/pip
