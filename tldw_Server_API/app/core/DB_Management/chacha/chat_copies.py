@@ -99,7 +99,7 @@ def erase_unlinked_copies(execute: Callable[..., Any], *, pg_owner: str | None =
     if _has(execute, "native_chat_operations", postgres=postgres):
         mine, owner = ("client_id = ?", (pg_owner,)) if postgres else ("1 = 1", ())
         execute(
-            f"{_REDACT_FORKS}{mine} AND NOT EXISTS (SELECT 1 FROM conversations c "
+            f"{_REDACT_FORKS}{mine} AND NOT EXISTS (SELECT 1 FROM conversations c "  # nosec B608 - fixed SQL
             "WHERE c.id = COALESCE(child_conversation_id, source_conversation_id))",
             owner,
         )

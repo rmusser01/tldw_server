@@ -1,7 +1,7 @@
 ---
 id: TASK-18530
 title: Erase the copies of chat text that other tables keep
-status: To Do
+status: In Progress
 ---
 
 ## Description
@@ -12,14 +12,15 @@ Account erasure removes chats, messages, ratings and their sync-log copies, but 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every table that can hold a subject's chat text is listed, with a decision to erase it or a reason to keep it
-- [ ] #2 Chat and workspace erasure remove those rows for the subject only, on SQLite and PostgreSQL
-- [ ] #3 A test puts a marker in every such table, erases, and finds the marker in none of them
+- [x] #1 Every table that can hold a subject's chat text is listed, with a decision to erase it or a reason to keep it
+- [x] #2 Chat and workspace erasure remove those rows for the subject only, on SQLite and PostgreSQL
+- [x] #3 A test puts a marker in every such table, erases, and finds the marker in none of them
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Every table is listed with a decision in Docs/Design/chat-erasure-inventory.md. chacha/chat_copies.py erases the copies inside the chat database for chat and workspace erasure on both databases. test_dsr_chat_copies.py searches every table for a marker. Stores outside the chat database are TASK-18531, 18532 and 18533. ADR required: no, this extends the existing erasure categories.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
