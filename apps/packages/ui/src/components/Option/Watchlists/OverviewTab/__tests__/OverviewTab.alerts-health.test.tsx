@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   bulkCreateSourcesMock: vi.fn(),
   createWatchlistSourceMock: vi.fn(),
   updateWatchlistSourceMock: vi.fn(),
+  checkWatchlistSourcesNowMock: vi.fn(),
   createWatchlistJobMock: vi.fn(),
   deleteWatchlistJobMock: vi.fn(),
   deleteWatchlistSourceMock: vi.fn(),
@@ -78,6 +79,7 @@ vi.mock("@/services/watchlists", () => ({
   bulkCreateSources: (...args: unknown[]) => mocks.bulkCreateSourcesMock(...args),
   createWatchlistSource: (...args: unknown[]) => mocks.createWatchlistSourceMock(...args),
   updateWatchlistSource: (...args: unknown[]) => mocks.updateWatchlistSourceMock(...args),
+  checkWatchlistSourcesNow: (...args: unknown[]) => mocks.checkWatchlistSourcesNowMock(...args),
   createWatchlistJob: (...args: unknown[]) => mocks.createWatchlistJobMock(...args),
   deleteWatchlistJob: (...args: unknown[]) => mocks.deleteWatchlistJobMock(...args),
   deleteWatchlistSource: (...args: unknown[]) => mocks.deleteWatchlistSourceMock(...args),
@@ -185,6 +187,7 @@ const createOverviewPayload = (overrides?: Partial<Record<string, unknown>>) => 
 describe("OverviewTab alert and health summary", () => {
   beforeEach(() => {
     mocks.triggerWatchlistRunMock.mockReset()
+    mocks.checkWatchlistSourcesNowMock.mockReset()
     mocks.getWatchlistJobMock.mockReset().mockResolvedValue({ id: 1, name: "Monitor", output_prefs: {} })
     vi.clearAllMocks()
     mocks.fetchOverviewMock.mockReset()
@@ -404,7 +407,7 @@ describe("OverviewTab alert and health summary", () => {
     expect(latest.compareDocumentPosition(alertHealthSummary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByText(/Sunday, July 12 at 6:00 PM GMT-7/)).toBeVisible()
 
-    const trigger = within(latest).getByRole("button", { name: "Run now" })
+    const trigger = within(latest).getByRole("button", { name: "Generate briefing now" })
     fireEvent.click(trigger)
     expect(trigger).toBeDisabled()
     fireEvent.click(trigger)
@@ -428,7 +431,7 @@ describe("OverviewTab alert and health summary", () => {
     mocks.triggerWatchlistRunMock.mockRejectedValueOnce(new Error("request timeout"))
     mocks.fetchJobRuns.mockResolvedValue({ items: [{ id: 105, status: "running", job_id: 19 }] })
     render(<OverviewTab />)
-    const trigger = await screen.findByRole("button", { name: "Run now" })
+    const trigger = await screen.findByRole("button", { name: "Generate briefing now" })
     fireEvent.click(trigger)
     expect(await screen.findByText(/Run request unconfirmed/)).toBeVisible()
     await waitFor(() => expect(trigger).toBeEnabled())
@@ -465,7 +468,7 @@ describe("OverviewTab alert and health summary", () => {
     mocks.triggerWatchlistRunMock.mockResolvedValue({ id: 99 })
 
     render(<OverviewTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Run now" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Generate briefing now" }))
 
     const dialog = await screen.findByRole("dialog")
     expect(dialog).toHaveTextContent("Email: a@example.com, b@example.com")
@@ -489,7 +492,7 @@ describe("OverviewTab alert and health summary", () => {
     mocks.getWatchlistJobMock.mockRejectedValue(new Error("offline"))
 
     render(<OverviewTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Run now" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Generate briefing now" }))
 
     await waitFor(() => expect(mocks.getWatchlistJobMock).toHaveBeenCalledWith(19))
     expect(mocks.triggerWatchlistRunMock).not.toHaveBeenCalled()
@@ -527,7 +530,7 @@ describe("OverviewTab alert and health summary", () => {
       render(<OverviewTab />)
       await act(async () => { await vi.advanceTimersByTimeAsync(10) })
       expect(screen.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
-      fireEvent.click(screen.getByRole("button", { name: "Run now: Signal Check" }))
+      fireEvent.click(screen.getByRole("button", { name: "Update briefing now: Signal Check" }))
       await act(async () => { await Promise.resolve(); await Promise.resolve() })
       expect(screen.getByTestId("watchlists-overview-live-polite")).toHaveTextContent(
         "Run queued. Progress will appear in the latest briefing."
@@ -797,5 +800,149 @@ describe("OverviewTab alert and health summary", () => {
     } finally {
       consoleErrorSpy.mockRestore()
     }
+  })
+
+  it("routes Edit briefing directly to the existing monitor in empty and projection states", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      jobs: {
+        total: 1,
+        active: 1,
+        nextActiveJob: { id: 19, nextRunAt: null, timezone: "UTC" },
+        attention: 0
+      }
+    }))
+
+    const { unmount } = render(<OverviewTab />)
+    fireEvent.click(await screen.findByTestId("watchlists-overview-edit-briefing"))
+    expect(mocks.setActiveTabMock).toHaveBeenCalledWith("jobs")
+    expect(mocks.openJobFormMock).toHaveBeenCalledWith(19)
+    unmount()
+
+    vi.clearAllMocks()
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      latestBriefing: {
+        occurrence_id: 31,
+        run_id: 123,
+        job_id: 7,
+        artifact_status: "ready",
+        delivery_status: "delivered",
+        stages: { persist_text: { status: "ready" } },
+        output: { id: 71, title: "Signal Check" },
+        audio: null,
+        editorial: { outcome_noun: "briefing", show_name: "Signal Check" },
+        selection: { candidate_count: 5, included_count: 3, omitted_count: 2 },
+        next_run_at: null,
+        timezone: "UTC",
+        recovery: { can_open_report: true }
+      }
+    }))
+
+    render(<OverviewTab />)
+    fireEvent.click(await screen.findByTestId("watchlists-overview-edit-briefing"))
+    expect(mocks.setActiveTabMock).toHaveBeenCalledWith("jobs")
+    expect(mocks.openJobFormMock).toHaveBeenCalledWith(7)
+    expect(screen.queryByTestId("watchlists-overview-setup-briefing")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("latest-briefing-more-actions"))
+    const menu = await screen.findByTestId("latest-briefing-more-menu")
+    expect(within(menu).getByTestId("watchlists-overview-setup-briefing")).toBeInTheDocument()
+  })
+
+  it("checks feeds only from the overflow menu, guards overlapping briefing runs, and shows concise status toasts", async () => {
+    const projection = {
+      occurrence_id: 31,
+      run_id: 123,
+      job_id: 7,
+      artifact_status: "ready",
+      delivery_status: "delivered",
+      stages: { persist_text: { status: "ready" } },
+      output: { id: 71, title: "Signal Check" },
+      audio: null,
+      editorial: { outcome_noun: "briefing", show_name: "Signal Check" },
+      selection: { candidate_count: 5, included_count: 3, omitted_count: 2 },
+      next_run_at: null,
+      timezone: "UTC",
+      recovery: { can_open_report: true }
+    }
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      sources: { total: 2, healthy: 2 },
+      latestBriefing: projection
+    }))
+
+    let resolveCheck!: (value: { items: unknown[]; total: number; success: number; failed: number; ingested: number }) => void
+    mocks.checkWatchlistSourcesNowMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveCheck = resolve
+    }))
+
+    render(<OverviewTab />)
+    const updateButton = await screen.findByRole("button", { name: "Update briefing now: Signal Check" })
+    fireEvent.click(screen.getByTestId("latest-briefing-more-actions"))
+    const checkFeedsButton = await screen.findByTestId("watchlists-overview-check-feeds")
+    fireEvent.click(checkFeedsButton)
+    fireEvent.click(checkFeedsButton)
+
+    await waitFor(() => expect(mocks.checkWatchlistSourcesNowMock).toHaveBeenCalledWith([], {
+      watchlist_id: 42,
+      all_watchlist_sources: true
+    }))
+    expect(mocks.checkWatchlistSourcesNowMock).toHaveBeenCalledTimes(1)
+    expect(updateButton).toBeDisabled()
+    fireEvent.click(updateButton)
+    expect(mocks.triggerWatchlistRunMock).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolveCheck({ items: [], total: 2, success: 2, failed: 0, ingested: 3 })
+    })
+    expect(await screen.findByText("Checked 2 feeds · 3 new updates")).toBeInTheDocument()
+    await waitFor(() => expect(updateButton).toBeEnabled())
+
+    mocks.checkWatchlistSourcesNowMock.mockResolvedValueOnce({
+      items: [],
+      total: 2,
+      success: 2,
+      failed: 0,
+      ingested: 0
+    })
+    fireEvent.click(screen.getByTestId("latest-briefing-more-actions"))
+    fireEvent.click(await screen.findByTestId("watchlists-overview-check-feeds"))
+    expect(await screen.findByText("Checked 2 feeds · All up to date")).toBeInTheDocument()
+
+    mocks.checkWatchlistSourcesNowMock.mockResolvedValueOnce({
+      items: [],
+      total: 0,
+      success: 0,
+      failed: 0,
+      ingested: 0
+    })
+    fireEvent.click(screen.getByTestId("latest-briefing-more-actions"))
+    fireEvent.click(await screen.findByTestId("watchlists-overview-check-feeds"))
+    expect(await screen.findByText("No active feeds to check")).toBeInTheDocument()
+  })
+
+  it("hides Check feeds only when the watchlist has no sources", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      sources: { total: 0, healthy: 0 },
+      latestBriefing: {
+        occurrence_id: 31,
+        run_id: 123,
+        job_id: 7,
+        artifact_status: "ready",
+        delivery_status: "delivered",
+        stages: { persist_text: { status: "ready" } },
+        output: { id: 71, title: "Signal Check" },
+        audio: null,
+        editorial: { outcome_noun: "briefing", show_name: "Signal Check" },
+        selection: { candidate_count: 5, included_count: 3, omitted_count: 2 },
+        next_run_at: null,
+        timezone: "UTC",
+        recovery: { can_open_report: true }
+      }
+    }))
+
+    render(<OverviewTab />)
+    await screen.findByRole("button", { name: "Update briefing now: Signal Check" })
+    fireEvent.click(screen.getByTestId("latest-briefing-more-actions"))
+    await screen.findByTestId("latest-briefing-more-menu")
+    expect(screen.queryByTestId("watchlists-overview-check-feeds")).not.toBeInTheDocument()
   })
 })

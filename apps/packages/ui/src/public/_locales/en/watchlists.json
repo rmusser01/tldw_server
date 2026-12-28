@@ -8092,5 +8092,26 @@
   },
   "items_delete_confirmSelectedContent": {
     "message": "You can undo right after deleting."
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "Generate briefing now"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "Update briefing now"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "Update briefing now: {{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "Update & deliver now"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "Edit briefing"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "Check feeds only"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "No active feeds to check"
   }
 }

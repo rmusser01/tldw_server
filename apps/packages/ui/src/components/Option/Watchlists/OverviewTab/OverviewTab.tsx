@@ -23,6 +23,7 @@ import {
 } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import {
+  checkWatchlistSourcesNow,
   createWatchlistJob,
   createWatchlistSource,
   fetchJobRuns,
@@ -223,7 +224,9 @@ export const OverviewTab: React.FC = () => {
     regenerate?: boolean
   }>()
   const [startingRun, setStartingRun] = useState(false)
+  const [checkingFeeds, setCheckingFeeds] = useState(false)
   const runToken = useRef<symbol | null>(null)
+  const checkFeedsTokenRef = useRef<symbol | null>(null)
   const briefingActionGenerationRef = useRef(0)
   const briefingActionControllerRef = useRef<AbortController | null>(null)
   const briefingActionKeyRef = useRef<BriefingActionKey | null>(null)
@@ -265,12 +268,15 @@ export const OverviewTab: React.FC = () => {
     setPendingStage(null)
     setOperation(undefined)
     setStartingRun(false)
+    checkFeedsTokenRef.current = null
+    setCheckingFeeds(false)
     previousBriefingRef.current = null
     explicitPoliteAnnouncementRef.current = false
     setPoliteAnnouncement("")
     setAssertiveAnnouncement("")
     return () => {
       runToken.current = null
+      checkFeedsTokenRef.current = null
       briefingActionControllerRef.current?.abort()
     }
   }, [selectedWatchlistId])
@@ -565,13 +571,92 @@ export const OverviewTab: React.FC = () => {
     }
   }, [openPipelineSetup])
 
+  const handleCheckFeedsOnly = useCallback(async () => {
+    if (
+      selectedWatchlistId == null ||
+      checkingFeeds ||
+      checkFeedsTokenRef.current ||
+      startingRun ||
+      pendingStage ||
+      runToken.current ||
+      briefingActionControllerRef.current
+    ) return
+    const token = Symbol()
+    checkFeedsTokenRef.current = token
+    setCheckingFeeds(true)
+    try {
+      assertCurrentAccount()
+      const result = await checkWatchlistSourcesNow([], {
+        watchlist_id: selectedWatchlistId,
+        all_watchlist_sources: true
+      })
+      assertCurrentAccount()
+      if (checkFeedsTokenRef.current !== token) return
+      void invalidate("overview", "items", "items-counts", "sources")
+      const checkedCount = typeof result.total === "number"
+        ? result.total
+        : Array.isArray(result.items)
+          ? result.items.length
+          : 0
+      const ingestedCount = typeof result.ingested === "number" ? result.ingested : 0
+      const failedCount = typeof result.failed === "number" ? result.failed : 0
+      if (checkedCount === 0) {
+        message.info(
+          t("watchlists:overview.latest.checkFeeds.noActiveFeeds", "No active feeds to check")
+        )
+      } else if (failedCount > 0) {
+        message.warning(
+          ingestedCount > 0
+            ? t(
+                "watchlists:items.checkFeeds.partialWithNew",
+                "Checked {{count}} feeds · {{ingested}} new updates · {{failed}} failed",
+                { count: checkedCount, ingested: ingestedCount, failed: failedCount }
+              )
+            : t(
+                "watchlists:items.checkFeeds.partial",
+                "Checked {{count}} feeds · {{failed}} failed",
+                { count: checkedCount, failed: failedCount }
+              )
+        )
+      } else if (ingestedCount > 0) {
+        message.success(
+          t(
+            "watchlists:items.checkFeeds.successWithNew",
+            "Checked {{count}} feeds · {{ingested}} new updates",
+            { count: checkedCount, ingested: ingestedCount }
+          )
+        )
+      } else {
+        message.success(
+          t(
+            "watchlists:items.checkFeeds.successUpToDate",
+            "Checked {{count}} feeds · All up to date",
+            { count: checkedCount }
+          )
+        )
+      }
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === "AbortError") return
+      if (checkFeedsTokenRef.current !== token) return
+      console.error("Failed to check watchlist feeds:", err)
+      message.error(
+        t("watchlists:items.checkFeeds.error", "Could not check feeds. Try again later.")
+      )
+    } finally {
+      if (checkFeedsTokenRef.current === token) {
+        checkFeedsTokenRef.current = null
+        setCheckingFeeds(false)
+      }
+    }
+  }, [assertCurrentAccount, checkingFeeds, invalidate, message, pendingStage, selectedWatchlistId, startingRun, t])
+
   // The hook, unlike Modal.confirm, follows the theme.
   const handleTestLatest = useCallback(async (jobId?: number) => {
     if (!jobId) {
       openPipelineSetup()
       return
     }
-    if (runToken.current || briefingActionControllerRef.current) return
+    if (runToken.current || briefingActionControllerRef.current || checkingFeeds || checkFeedsTokenRef.current) return
     const token = Symbol()
     runToken.current = token
     setStartingRun(true)
@@ -653,7 +738,7 @@ export const OverviewTab: React.FC = () => {
       onCancel: finish,
       onOk: run
     })
-  }, [assertCurrentAccount, invalidate, modal, openPipelineSetup, operation, t])
+  }, [assertCurrentAccount, checkingFeeds, invalidate, modal, openPipelineSetup, operation, t])
 
   const closePipelineSetup = useCallback(() => {
     if (pipelineSetupSubmitting) return
@@ -1060,10 +1145,13 @@ export const OverviewTab: React.FC = () => {
           onRetryStage={handleRetryBriefingStage}
           onRegenerate={handleRegenerateBriefing}
           startingRun={startingRun}
+          checkingFeeds={checkingFeeds}
           pendingStage={pendingStage}
           onTestNow={handleTestLatest}
           onViewReports={handleOpenAttentionOutputs}
           onReviewDeliverySettings={handleReviewDeliverySettings}
+          onEditBriefing={handleReviewDeliverySettings}
+          onCheckFeedsOnly={hasSources ? () => void handleCheckFeedsOnly() : undefined}
           onSetupBriefing={(data.jobs.nextActiveJob || data.latestBriefing) ? openPipelineSetup : undefined}
         />
       )}

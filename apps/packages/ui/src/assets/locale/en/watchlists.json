@@ -826,7 +826,16 @@
         "reviewScriptAria": "Review script for {{name}}",
         "runDeliverHint": "Runs this monitor now and sends configured deliveries.",
         "runDeliverNow": "Run & deliver now",
-        "runNowHint": "Runs this monitor now to generate a fresh briefing."
+        "runNowHint": "Runs this monitor now to generate a fresh briefing.",
+        "generateNow": "Generate briefing now",
+        "updateNow": "Update briefing now",
+        "updateNowAria": "Update briefing now: {{name}}",
+        "updateDeliverNow": "Update & deliver now",
+        "editBriefing": "Edit briefing",
+        "checkFeedsOnly": "Check feeds only"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "No active feeds to check"
       },
       "announcements": {
         "blockingFailure": "{{name}} failed. Inspect run {{runId}} to recover it.",
