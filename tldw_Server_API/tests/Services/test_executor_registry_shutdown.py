@@ -128,7 +128,7 @@ def test_the_drain_pool_rebuilt_by_a_drain_during_its_shutdown_is_registered_for
         shut_down(wait, cancel_futures=cancel_futures)
         assert pool.submit(lambda: "during").result(timeout=5) == "during"
 
-    pool.shutdown = shutdown_then_a_drain_arrives  # type: ignore[method-assign]
+    pool.shutdown = shutdown_then_a_drain_arrives
     try:
         executor_registry.shutdown_executor_sync(REQUEST_DRAIN_POOL_NAME)
 

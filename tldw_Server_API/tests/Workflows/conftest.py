@@ -2,22 +2,21 @@
 
 from __future__ import annotations
 
-import os
-from typing import Generator, Tuple
-import uuid
+from collections.abc import Generator
+from unittest.mock import AsyncMock
 
 import pytest
+
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 
 # Note: pytest >= 8 forbids defining `pytest_plugins` in non top-level
 # conftest files. The unified Postgres fixtures are loaded globally via
 # `pyproject.toml` under `[tool.pytest.ini_options].plugins`.
-
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_workflows_database,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
-from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Workflows import daily_ledger as _workflows_daily_ledger
 
 
@@ -38,6 +37,17 @@ def _isolate_workflows_daily_ledger(monkeypatch):
     monkeypatch.setattr(_workflows_daily_ledger, "get_workflows_daily_ledger", _no_ledger)
 
 
+@pytest.fixture
+def failing_prompt_adapter(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Fail only prompt dispatch while keeping the real scheduler and other adapters."""
+    from tldw_Server_API.app.core.Workflows import engine
+
+    original = engine.get_adapter
+    prompt = AsyncMock(side_effect=engine.AdapterError("prompt unavailable"))
+    monkeypatch.setattr(engine, "get_adapter", lambda kind: prompt if kind == "prompt" else original(kind))
+    return prompt
+
+
 @pytest.fixture()
 def auth_headers():
     settings = get_settings()
@@ -48,7 +58,7 @@ def auth_headers():
 def workflows_dual_backend_db(
     request: pytest.FixtureRequest,
     tmp_path,
-) -> Generator[Tuple[str, object], None, None]:
+) -> Generator[tuple[str, object], None, None]:
     """Yield workflow database instances for both SQLite and PostgreSQL backends."""
 
     label: str = request.param
@@ -75,3 +85,29 @@ def workflows_dual_backend_db(
             except Exception:
                 _ = None
         # No explicit drop; pg_database_config fixture cleans up the temp DB
+
+
+@pytest.fixture
+def saved_schedule_target(tmp_path, monkeypatch):
+    """Seed a real worker definition for tests of schedule timing and delivery."""
+    from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+    from tldw_Server_API.app.core.Scheduler.handlers import workflows
+
+    def open_db():
+        return WorkflowsDatabase(db_path=str(tmp_path / "schedule-definitions.db"))
+
+    monkeypatch.setattr(workflows, "_get_wf_db", open_db)
+
+    def save(owner="1"):
+        db = open_db()
+        try:
+            return db.create_definition(
+                tenant_id="default", name="timing", version=1, owner_id=owner,
+                visibility="private", description=None, tags=[],
+                definition={"name": "timing", "steps": [{"id": "marker", "type": "template_render",
+                            "config": {"template": "scheduled"}}]},
+            )
+        finally:
+            db.close()
+
+    return save

@@ -86,7 +86,7 @@ curl -sS http://127.0.0.1:8000/api/v1/config/quickstart
 
 ## First Value
 
-Run the provider-independent first-value ingest/search check. `make verify-docker-multi` logs in with the generated admin credentials, posts a small Markdown document to `/api/v1/media/add`, then searches for `tldw-onboarding-verification-unique` through `/api/v1/media/search`.
+Run the provider-independent first-value ingest/search check. `make verify-docker-multi` logs in with the generated admin credentials, posts a small Markdown document to `/api/v1/media/add`, then searches for a fresh marker through `/api/v1/media/search`. Verification waits up to five seconds for the new document to appear and checks its content.
 
 ```bash
 make verify-docker-multi

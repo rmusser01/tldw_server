@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, closing
 from typing import Any
 from uuid import uuid4
@@ -79,7 +79,10 @@ class CandidateIndex:
 
     def _add_vectors(self, pending: list[tuple[str, str]]) -> None:
         ids, texts = zip(*pending, strict=True)
-        self.collection.add(ids=list(ids), embeddings=self._embed(list(texts)))
+        if self.collection is None:
+            raise ValueError("Candidate vector index was not built")
+        vectors: list[Sequence[float] | Sequence[int]] = [*self._embed(list(texts))]
+        self.collection.add(ids=list(ids), embeddings=vectors)
 
     async def aretrieve(self, *, owner: str, query: str, mode: str, limit: int, alpha: float) -> list[Document]:
         """Read exclusively from this evaluation's lexical and vector indexes.
@@ -100,10 +103,11 @@ class CandidateIndex:
             for rank, number in enumerate(self.fts.lexical(query, limit), 1):
                 scores[number] = (1 - alpha if mode == "hybrid" else 1) / (60 + rank)
         if wants_vectors:
-            if self.collection is None:
+            if self.collection is None or vector is None:
                 raise ValueError("Candidate vector index was not built")
+            queries: list[Sequence[float] | Sequence[int]] = [vector]
             response = self.collection.query(
-                query_embeddings=[vector], n_results=min(limit, self.chunk_count), include=[]
+                query_embeddings=queries, n_results=min(limit, self.chunk_count), include=[]
             )
             for rank, row_id in enumerate(response["ids"][0], 1):
                 number = int(row_id)
@@ -151,7 +155,7 @@ class CandidateIndexes:
         self.scope = dict(scope)
         fields = {"media_db": "media_ids", "notes": "note_ids"}
         self.scope["sources"] = [source for source in scope["sources"] if scope.get(fields[source]) != []]
-        self.snapshot = None
+        self.snapshot: sqlite3.Connection | None = None
         self.indexes: dict[str, CandidateIndex] = {}
         self.vector_keys = {
             plans[c["candidate_id"]].index_key

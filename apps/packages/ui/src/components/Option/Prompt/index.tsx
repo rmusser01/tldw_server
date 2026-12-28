@@ -500,6 +500,11 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
 
     if (currentTab !== expectedTab) {
       const newParams = new URLSearchParams(searchParams)
+      // The router applies URL changes late, so these params may still hold a link already used.
+      if (lastProcessedPromptIdRef.current && newParams.get("prompt") === lastProcessedPromptIdRef.current) {
+        newParams.delete("prompt")
+        newParams.delete("source")
+      }
       if (expectedTab) {
         newParams.set("tab", expectedTab)
       } else {
@@ -3334,7 +3339,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
             editor.isEmptyingTrash,
           loading: editor.isEmptyingTrash
         }}
-        maskClosable={false}
+        mask={{ closable: false }}
         data-testid="prompts-empty-trash-confirm-modal"
       >
         <div className="space-y-3" data-testid="prompts-empty-trash-confirm">

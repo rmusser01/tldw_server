@@ -277,12 +277,13 @@ class OpenAICompletionTransport:
             _fail("model_transport_uncertified", ModelFailureDomain.SHARED_INFRASTRUCTURE)
         request = snapshot_model_completion_request(request)
         headers = _credential_headers(credentials, self._policy)
+        input_messages = [
+            {"role": "system", "content": request.system_prompt},
+            {"role": "user", "content": request.user_prompt},
+        ]
         payload = {
             "model": self._policy.model,
-            "messages": [
-                {"role": "system", "content": request.system_prompt},
-                {"role": "user", "content": request.user_prompt},
-            ],
+            "messages": input_messages,
             "stream": False,
             "n": 1,
             "tools": None,
@@ -292,7 +293,7 @@ class OpenAICompletionTransport:
         # failure like a quota refusal, so it cannot count against the shared transport.
         try:
             messages = await moderate_input_messages_for_surface_async(
-                payload["messages"], surface=_SURFACE, user_id=current_llm_user_id()
+                input_messages, surface=_SURFACE, user_id=current_llm_user_id()
             )
         except LLMPolicyRefusal:
             _fail("model_policy_refused", ModelFailureDomain.REQUEST)

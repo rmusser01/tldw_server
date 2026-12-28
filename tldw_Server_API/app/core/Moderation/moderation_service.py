@@ -27,6 +27,7 @@ import threading
 import time
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from typing import Literal, overload
 
 from loguru import logger
 
@@ -817,6 +818,21 @@ class ModerationService:
                         logger.warning("Moderation failure reporting unavailable")
                 raise error from None
 
+    @overload
+    def _execute_batch(
+        self, operation: Literal["evaluate"], text: str, policy: ModerationPolicy, phase: str | None
+    ) -> ModerationEvaluationResult: ...
+
+    @overload
+    def _execute_batch(
+        self, operation: Literal["redact"], text: str, policy: ModerationPolicy, phase: str | None
+    ) -> str: ...
+
+    @overload
+    def _execute_batch(
+        self, operation: Literal["redact_with_count"], text: str, policy: ModerationPolicy, phase: str | None
+    ) -> tuple[str, int]: ...
+
     def _execute_batch(
         self, operation: BaseOperation, text: str, policy: ModerationPolicy, phase: str | None
     ) -> ModerationEvaluationResult | str | tuple[str, int]:
@@ -830,7 +846,14 @@ class ModerationService:
                 raise
             except (AttributeError, TypeError, ValueError, re.error):
                 raise ModerationExecutionError("invalid_response") from None
-            return get_execution_runner().execute(request, scope).result
+            result = get_execution_runner().execute(request, scope).result
+            if operation == "evaluate" and isinstance(result, ModerationEvaluationResult):
+                return result
+            if operation == "redact" and isinstance(result, str):
+                return result
+            if operation == "redact_with_count" and isinstance(result, tuple):
+                return result
+            raise ModerationExecutionError("invalid_response")
 
     def check_text(
         self,
@@ -930,7 +953,10 @@ class ModerationService:
             ):
                 OutputBudget(request.bounds.max_output_chars).check(sum(map(len, request.text)))
                 return list(request.text)
-            return get_execution_runner().execute(request, scope).result
+            batch = get_execution_runner().execute(request, scope).result
+            if not isinstance(batch, list):
+                raise ModerationExecutionError("invalid_response")
+            return batch
 
     # --------------- Decision helpers ---------------
     def evaluate_text(

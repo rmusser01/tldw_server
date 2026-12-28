@@ -1,5 +1,6 @@
 """Tests for Persona Buddy live-control REST and WebSocket behavior."""
 
+import asyncio
 import json
 import queue
 import threading
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
@@ -131,8 +133,8 @@ def test_stream_stop_notifies_only_matching_owner_and_live_connection():
 
 
 def _recv_until(client, predicate, timeout=2.0):
-    start = time.time()
-    while time.time() - start < timeout:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         inbox: queue.Queue[tuple[str, object]] = queue.Queue(maxsize=1)
 
         def _reader() -> None:
@@ -143,11 +145,11 @@ def _recv_until(client, predicate, timeout=2.0):
 
         thread = threading.Thread(target=_reader, daemon=True)
         thread.start()
-        remaining = max(0.01, min(0.1, timeout - (time.time() - start)))
+        remaining = max(0.0, deadline - time.monotonic())
         try:
             status, payload = inbox.get(timeout=remaining)
         except queue.Empty:
-            continue
+            break
         if status == "err":
             raise payload  # type: ignore[misc]
         try:
@@ -157,6 +159,27 @@ def _recv_until(client, predicate, timeout=2.0):
         if predicate(data):
             return data
     raise AssertionError("Expected event not received in time")
+
+
+def test_recv_until_keeps_one_reader_for_a_delayed_event():
+    competing_read = threading.Event()
+
+    class DelayedSocket:
+        calls = 0
+
+        def receive_text(self):
+            self.calls += 1
+            if self.calls == 1:
+                # Hold the event past the former 100 ms polling interval.
+                competing_read.wait(timeout=0.25)
+            else:
+                competing_read.set()
+            return '{"event":"notice"}'
+
+    socket = DelayedSocket()
+    _recv_until(socket, lambda data: data.get("event") == "notice")
+    if competing_read.is_set():
+        pytest.fail("A second reader competed for the same WebSocket event")
 
 
 def _install_persona_stream_test_stubs(
@@ -1751,3 +1774,143 @@ def test_postgres_live_transitions_take_the_same_owner_lock_before_work():
     first = record_lock("owner-one")
     assert record_lock("owner-one") == first
     assert record_lock("owner-two") != first
+
+
+def test_live_resume_fetches_bounded_rows_with_long_history(persona_db, monkeypatch):
+    """A missing claim must not pull any historical sessions into the service."""
+    owner = {"user_id": "1", "persona_id": "history"}
+    _create_profile(persona_db, **owner)
+    with persona_db.transaction():
+        _create_session(
+            persona_db,
+            **owner,
+            session_id="old",
+            preferences={"persona_live_control": {"create_idempotency_key": "old-key"}},
+        )
+        for index in range(2000):
+            _create_session(persona_db, **owner, session_id=f"closed-{index}", status="closed")
+        _create_session(persona_db, **owner, session_id="active")
+    store = persona_db.persona_state_store
+    decode = store._persona_session_row_to_dict
+    decoded = []
+
+    def count(row):
+        result = decode(row)
+        if result:
+            decoded.append(result["id"])
+        return result
+
+    monkeypatch.setattr(store, "_persona_session_row_to_dict", count)
+    manager = SessionManager()
+    for key, expected in [("new-key", "active"), ("old-key", "old")]:
+        decoded.clear()
+        session = live_control_module.create_or_resume_live_session(
+            persona_db, session_manager=manager, **owner, idempotency_key=key
+        )
+        assert session["session_id"] == expected
+        assert len(decoded) <= 12
+        assert set(decoded) <= {"active", "old"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "suffix", "blocked_call"),
+    [
+        ("GET", "", "list_persona_sessions"),
+        ("POST", "", "get_persona_profile"),
+        ("POST", "/sample/focus", "get_persona_session"),
+        ("POST", "/sample/stop", "get_persona_session"),
+    ],
+)
+async def test_live_handlers_allow_async_probe_during_storage(persona_db, monkeypatch, method, suffix, blocked_call):
+    """Only the event loop can release the first pending synchronous DB read."""
+    owner = {"user_id": "1", "persona_id": "probe"}
+    _create_profile(persona_db, **owner)
+    _create_session(persona_db, **owner, session_id="sample")
+    monkeypatch.setattr(persona_ep._session_manager, "get_session_manager", lambda: SessionManager())
+    fastapi_app.dependency_overrides[get_request_user] = lambda: User(id=1, username="user-1", is_active=True)
+    fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: persona_db
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    progress = []
+    original = getattr(persona_db, blocked_call)
+
+    def blocking_read(*args, **kwargs):
+        if not progress:
+            loop.call_soon_threadsafe(entered.set)
+            progress.append(release.wait(timeout=2))
+        return original(*args, **kwargs)
+
+    async def probe():
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        release.set()
+
+    monkeypatch.setattr(persona_db, blocked_call, blocking_read)
+    body = {"persona_id": "probe"} if method == "POST" and not suffix else None
+    async with AsyncClient(transport=ASGITransport(app=fastapi_app), base_url="http://test") as client:
+        response, _ = await asyncio.gather(
+            client.request(method, f"/api/v1/persona/live/sessions{suffix}", json=body),
+            probe(),
+        )
+    assert response.status_code == 200, response.text
+    assert progress == [True]
+
+
+@pytest.mark.integration
+def test_live_candidate_scope_claims_and_tie_order(live_transition_handles, monkeypatch):
+    """Legacy scalar and original-surface claims retain their distinct matching rules."""
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+    from tldw_Server_API.app.core.Persona.live_claims import creation_key_digest
+
+    db = live_transition_handles[0]
+    owner = {"user_id": "1", "persona_id": "claim-owner"}
+    surface = "api.persona"
+    key = "retry-'quoted'-Ω"
+    store = db.persona_state_store
+    with chacha_operation(independent=True):
+        _create_profile(db, **owner)
+        monkeypatch.setattr(store, "_get_current_utc_timestamp_iso", lambda: "2026-01-01T00:00:00Z")
+        with store.live_control_transaction("1"):
+            for session_id, status in [
+                ("z-active", "active"),
+                ("a-paused", "paused"),
+                ("0-closed", "closed"),
+                ("0-archived", "archived"),
+                ("0-deleted", "active"),
+            ]:
+                db.create_persona_session(
+                    {
+                        **owner,
+                        "id": session_id,
+                        "status": status,
+                        "activity_surface": surface,
+                        "deleted": session_id == "0-deleted",
+                        "preferences_json": {"persona_live_control": {"create_idempotency_key": key}},
+                    }
+                )
+            _create_session(
+                db,
+                **owner,
+                session_id="moved",
+                surface="persona.sidepanel",
+                preferences={
+                    "persona_live_control": {
+                        "create_key_digests": [creation_key_digest(surface, "original")],
+                        "create_idempotency_key": "superseded",
+                    }
+                },
+            )
+            for lookup_key in [None, key]:
+                scope = dict(owner, activity_surface=surface, idempotency_key=lookup_key)
+                assert store.find_live_session_id(**scope) == "a-paused"
+                assert store.find_live_session_id(**{**scope, "user_id": "2"}) is None
+                assert store.find_live_session_id(**{**scope, "persona_id": "other"}) is None
+            assert store.find_live_session_id(**owner, activity_surface=surface, idempotency_key="original") == "moved"
+            for lookup_key in [key, "original", "superseded"]:
+                assert (
+                    store.find_live_session_id(
+                        **owner, activity_surface="persona.sidepanel", idempotency_key=lookup_key
+                    )
+                    is None
+                )

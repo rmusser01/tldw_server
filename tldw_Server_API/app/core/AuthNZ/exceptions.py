@@ -187,7 +187,7 @@ class StorageError(UserRegistrationException):
 
 class QuotaExceededError(StorageError):
     """Storage quota exceeded"""
-    def __init__(self, used_mb: float, quota_mb: int):
+    def __init__(self, used_mb: float, quota_mb: int | float):
         self.used_mb = used_mb
         self.quota_mb = quota_mb
         super().__init__(
@@ -229,6 +229,10 @@ class TransactionError(DatabaseError):
         if detail:
             message = f"{message} - {detail}"
         super().__init__(message)
+
+
+class DatabaseConnectionLostError(TransactionError):
+    """The database could not be reached, or dropped the connection, during a transaction."""
 
 
 class TransactionCleanupAfterCommitError(TransactionError):

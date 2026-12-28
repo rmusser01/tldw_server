@@ -535,7 +535,9 @@ async def test_standalone_html_runtime_reloads_only_narrower_generation_controls
         "resolve_user_db_base_dir",
         lambda: "/tmp/standalone-html-tests",
     )
-    monkeypatch.setattr(config_module, "load_comprehensive_config", lambda: {})
+    # Shared settings may load for the first time here, so give them a real config.
+    comprehensive_config = config_module.load_comprehensive_config()
+    monkeypatch.setattr(config_module, "load_comprehensive_config", lambda: comprehensive_config)
     monkeypatch.setattr(
         config_module,
         "refresh_config_cache",

@@ -117,7 +117,7 @@ def validate_script_program(
         )
 
     variables = _variables(program.get("variables"), errors)
-    reachable = _reachable_labels(entry_label, labels) if entry_label in label_names else set()
+    reachable = reachable_script_labels(entry_label, labels) if entry_label in label_names else set()
 
     for label, raw_ops in labels.items():
         path_prefix = f"$.labels.{label}"
@@ -605,7 +605,8 @@ def _variables(raw_variables: Any, errors: list[VNScriptDiagnostic]) -> dict[str
     }
 
 
-def _reachable_labels(entry_label: str, labels: Mapping[str, Any]) -> set[str]:
+def reachable_script_labels(entry_label: str, labels: Mapping[str, Any]) -> set[str]:
+    """Follow all static jump, choice and generation targets from the entry label."""
     reachable: set[str] = set()
     stack = [entry_label]
     while stack:

@@ -103,6 +103,11 @@ def build_manifest(
             content_url=_content_url(pack, item, content_url_builder),
         )
         if slot.asset_type == ASSET_TYPE_SPRITE:
+            if pack.cast:
+                member = slot.labels.get("member_key")
+                if not isinstance(member, str) or member not in pack.cast:
+                    raise ValueError("invalid_cast_member")
+                asset.update(member_key=member, stage_position="left" if member == "lead" else "right")
             asset.update(
                 {
                     "anchor": item.anchor or {"x": 0.5, "y": 1.0},
@@ -128,8 +133,30 @@ def build_manifest(
             )
         assets[collection_name].append(asset)
 
+    cast_fields: dict[str, Any] = {}
+    if pack.cast:
+        required = {(member, f"sprite.{member}.neutral") for member in pack.cast}
+        required.update(
+            (slot.labels["member_key"], slot.slot_key) for slot in slot_by_id.values()
+            if slot.asset_type == ASSET_TYPE_SPRITE and slot.required_for_runtime
+        )
+        present = {slot.slot_key for slot in slot_by_id.values()}
+        covered = {(sprite["member_key"], sprite["slot_key"]) for sprite in assets["sprites"]}
+        emitted = {item["slot_id"] for collection in assets.values() for item in collection}
+        cast_fields = {
+            "member_keys": ["lead", "guest"],
+            "missing_required": [
+                {"member_key": key, "slot_key": slot, "reason": "no_approved_item" if slot in present else "missing_slot"}
+                for key, slot in sorted(required - covered)
+            ] + [
+                {"slot_key": slot.slot_key, "reason": "no_approved_item"}
+                for slot in slot_by_id.values()
+                if slot.asset_type != ASSET_TYPE_SPRITE and slot.required_for_runtime and slot.id not in emitted
+            ],
+        }
     return {
-        "schema_version": MANIFEST_SCHEMA_VERSION,
+        **cast_fields,
+        "schema_version": "vn_asset_manifest.v2" if pack.cast else MANIFEST_SCHEMA_VERSION,
         "pack_id": pack.id,
         "title": pack.title,
         "primary_character_id": pack.primary_character_id,

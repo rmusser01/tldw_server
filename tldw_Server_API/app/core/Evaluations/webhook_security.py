@@ -8,17 +8,22 @@ rate limiting, and permission management for webhook operations.
 import asyncio
 import ipaddress
 import re
-import socket
-import ssl
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional
-from urllib.parse import parse_qs, urlparse, urlunparse
+from urllib.parse import parse_qs, urlparse
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Evaluations.config_manager import get_config
-from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
+from tldw_Server_API.app.core.Evaluations.webhook_transport import WebhookTarget, send_webhook_request
+from tldw_Server_API.app.core.Utils.egress import (
+    _host_matches_allowlist,
+    _normalize_hostname,
+    evaluate_platform_webhook_url_policy,
+)
+
+_DNS_TIMEOUT_SECONDS = 3.0
 
 
 class WebhookSecurityLevel(Enum):
@@ -54,6 +59,7 @@ class WebhookValidationResult:
     warnings: list[WebhookValidationError]
     security_score: float  # 0.0 to 1.0
     metadata: dict[str, Any]
+    target: WebhookTarget | None = None
 
     @property
     def has_errors(self) -> bool:
@@ -64,18 +70,6 @@ class WebhookValidationResult:
     def has_warnings(self) -> bool:
         """Check if validation has warnings."""
         return len(self.warnings) > 0
-
-
-async def _close_response(resp: Any) -> None:
-    if resp is None:
-        return
-    close = getattr(resp, "aclose", None)
-    if callable(close):
-        await close()
-        return
-    close = getattr(resp, "close", None)
-    if callable(close):
-        close()
 
 
 class WebhookSecurityValidator:
@@ -90,7 +84,6 @@ class WebhookSecurityValidator:
 
         # URL validation settings
         self.require_https = get_config("webhooks.security.require_https", False)
-        self.validate_ssl = get_config("webhooks.security.validate_ssl_certificates", True)
         self.max_url_length = get_config("webhooks.security.max_url_length", 2048)
 
         # Domain filtering
@@ -139,76 +132,13 @@ class WebhookSecurityValidator:
             27017, # MongoDB
         }
 
-    def resolve_safe_delivery_target(self, url: str) -> tuple[str, dict[str, str]]:
-        """Resolve a webhook URL to a delivery target.
-
-        HTTP delivery uses the resolved IP address and preserves the original
-        host in a Host header. HTTPS keeps the original URL after validating
-        resolved addresses so TLS SNI and certificate validation still use the
-        hostname.
-        """
-
-        parsed = urlparse(url)
-        if parsed.scheme not in {"http", "https"}:
-            raise ValueError("Webhook URL scheme must be http or https")
-        if not parsed.hostname:
-            raise ValueError("Webhook URL must include a hostname")
-        if parsed.username or parsed.password:
-            raise ValueError("Webhook URL credentials are not allowed")
-
-        hostname = parsed.hostname
-        try:
-            ip_addr = ipaddress.ip_address(hostname)
-            self._raise_if_private_ip(ip_addr)
-            safe_ip = str(ip_addr)
-        except ValueError as direct_ip_error:
-            safe_ips: list[str] = []
-            try:
-                resolved_ips = socket.getaddrinfo(hostname, parsed.port)
-            except socket.gaierror as e:
-                raise ValueError(f"DNS resolution failed: {str(e)}") from e
-
-            for addr_info in resolved_ips:
-                ip_str = addr_info[4][0]
-                try:
-                    ip_addr = ipaddress.ip_address(ip_str)
-                except ValueError:
-                    continue
-                try:
-                    self._raise_if_private_ip(ip_addr)
-                except ValueError as private_error:
-                    raise private_error from direct_ip_error
-                safe_ips.append(str(ip_addr))
-
-            if not safe_ips:
-                raise ValueError("No valid IPs found for hostname")
-            safe_ip = safe_ips[0]
-
-        if parsed.scheme == "https":
-            return url, {}
-
-        if parsed.port:
-            netloc = f"[{safe_ip}]:{parsed.port}" if ":" in safe_ip else f"{safe_ip}:{parsed.port}"
-        else:
-            netloc = f"[{safe_ip}]" if ":" in safe_ip else safe_ip
-
-        delivery_url = urlunparse((
-            parsed.scheme,
-            netloc,
-            parsed.path,
-            parsed.params,
-            parsed.query,
-            parsed.fragment,
-        ))
-        host_header = hostname
-        if parsed.port:
-            host_header = f"{hostname}:{parsed.port}"
-        return delivery_url, {"Host": host_header}
-
-    async def resolve_safe_delivery_target_async(self, url: str) -> tuple[str, dict[str, str]]:
-        """Resolve a webhook delivery target without blocking the event loop."""
-
-        return await asyncio.to_thread(self.resolve_safe_delivery_target, url)
+    async def resolve_safe_delivery_target_async(self, url: str) -> WebhookTarget:
+        """Recheck stored destinations on each dispatch, once for all its attempts."""
+        validation = await self.validate_webhook_url(url, user_id="", check_connectivity=False)
+        if not validation.valid or validation.target is None:
+            reason = validation.errors[0].message if validation.errors else "DNS resolution failed"
+            raise ValueError(reason)
+        return validation.target
 
     def _raise_if_private_ip(self, ip_addr: ipaddress._BaseAddress) -> None:
         for network in self.private_networks:
@@ -235,6 +165,7 @@ class WebhookSecurityValidator:
         errors = []
         warnings = []
         metadata = {}
+        target = None
 
         try:
             # Basic URL validation
@@ -290,8 +221,10 @@ class WebhookSecurityValidator:
                     severity="error",
                     field="url"
                 ))
-            else:
-                await self._validate_hostname(parsed_url.hostname, errors, warnings, metadata)
+            if parsed_url.username is not None or parsed_url.password is not None:
+                errors.append(WebhookValidationError(
+                    "URL_CREDENTIALS", "Webhook URL credentials are not allowed", "error", "url"
+                ))
 
             # Port validation
             port = parsed_url.port or (443 if parsed_url.scheme == "https" else 80)
@@ -317,11 +250,11 @@ class WebhookSecurityValidator:
             if parsed_url.query:
                 self._validate_query_params(parsed_url.query, warnings)
 
-            # Connectivity test
+            if parsed_url.hostname:
+                target = await self._validate_hostname(url, parsed_url.hostname, errors, warnings, metadata)
+
             if check_connectivity and not errors and parsed_url.hostname:
-                connectivity_result = await self._test_connectivity(
-                    url, parsed_url.hostname, port
-                )
+                connectivity_result = await self._test_connectivity(target)
                 metadata["connectivity"] = connectivity_result
 
                 if not connectivity_result["reachable"]:
@@ -350,93 +283,96 @@ class WebhookSecurityValidator:
             errors=errors,
             warnings=warnings,
             security_score=security_score,
-            metadata=metadata
+            metadata=metadata,
+            target=target if not errors else None,
         )
 
     async def _validate_hostname(
         self,
+        url: str,
         hostname: str,
         errors: list[WebhookValidationError],
         warnings: list[WebhookValidationError],
         metadata: dict[str, Any]
-    ):
-        """Validate hostname for security issues."""
+    ) -> WebhookTarget | None:
+        """Run the shared bounded resolver off-loop, preserving registration warnings."""
+        # Check for localhost variations
+        localhost_patterns = [
+            # Validation denylist literals (not socket bind targets).
+            "localhost", "127.0.0.1", "::1", "0.0.0.0",  # nosec B104
+            "10.0.", "172.16.", "172.17.", "172.18.", "172.19.",
+            "172.20.", "172.21.", "172.22.", "172.23.", "172.24.",
+            "172.25.", "172.26.", "172.27.", "172.28.", "172.29.",
+            "172.30.", "172.31.", "192.168."
+        ]
+
+        hostname_lower = hostname.lower()
+        for pattern in localhost_patterns:
+            if hostname_lower.startswith(pattern):
+                # Block private networks at STANDARD and STRICT levels for security
+                if self.security_level in [WebhookSecurityLevel.STANDARD, WebhookSecurityLevel.STRICT]:
+                    errors.append(WebhookValidationError(
+                        code="PRIVATE_NETWORK",
+                        message=f"Private network addresses are not allowed: {hostname}",
+                        severity="error",
+                        field="url"
+                    ))
+                else:
+                    warnings.append(WebhookValidationError(
+                        code="PRIVATE_NETWORK_WARNING",
+                        message=f"Private network address detected: {hostname}",
+                        severity="warning",
+                        field="url"
+                    ))
+                break
+
         try:
-            # Check for localhost variations
-            localhost_patterns = [
-                # Validation denylist literals (not socket bind targets).
-                "localhost", "127.0.0.1", "::1", "0.0.0.0",  # nosec B104
-                "10.0.", "172.16.", "172.17.", "172.18.", "172.19.",
-                "172.20.", "172.21.", "172.22.", "172.23.", "172.24.",
-                "172.25.", "172.26.", "172.27.", "172.28.", "172.29.",
-                "172.30.", "172.31.", "192.168."
-            ]
-
-            hostname_lower = hostname.lower()
-            for pattern in localhost_patterns:
-                if hostname_lower.startswith(pattern):
-                    # Block private networks at STANDARD and STRICT levels for security
-                    if self.security_level in [WebhookSecurityLevel.STANDARD, WebhookSecurityLevel.STRICT]:
-                        errors.append(WebhookValidationError(
-                            code="PRIVATE_NETWORK",
-                            message=f"Private network addresses are not allowed: {hostname}",
-                            severity="error",
-                            field="url"
-                        ))
-                    else:
-                        warnings.append(WebhookValidationError(
-                            code="PRIVATE_NETWORK_WARNING",
-                            message=f"Private network address detected: {hostname}",
-                            severity="warning",
-                            field="url"
-                        ))
-                    break
-
-            # DNS resolution and IP validation
+            literal = ipaddress.ip_address(hostname)
+        except ValueError:
+            literal = None
+        if literal is not None and self.security_level != WebhookSecurityLevel.PERMISSIVE:
             try:
-                import socket
-                ip_addresses = socket.getaddrinfo(hostname, None)
-                resolved_ips = list({addr[4][0] for addr in ip_addresses})
-                metadata["resolved_ips"] = resolved_ips
-
-                for ip_str in resolved_ips:
-                    try:
-                        ip_addr = ipaddress.ip_address(ip_str)
-
-                        # Check if IP is in private networks
-                        for network in self.private_networks:
-                            if ip_addr in network:
-                                # Block private networks at STANDARD and STRICT levels for security
-                                if self.security_level in [WebhookSecurityLevel.STANDARD, WebhookSecurityLevel.STRICT]:
-                                    errors.append(WebhookValidationError(
-                                        code="PRIVATE_IP",
-                                        message=f"Hostname resolves to private IP: {ip_str}",
-                                        severity="error",
-                                        field="url"
-                                    ))
-                                else:
-                                    warnings.append(WebhookValidationError(
-                                        code="PRIVATE_IP_WARNING",
-                                        message=f"Hostname resolves to private IP: {ip_str}",
-                                        severity="warning",
-                                        field="url"
-                                    ))
-                                break
-
-                    except ValueError:
-                        # Invalid IP address
-                        pass
-
-            except socket.gaierror as e:
-                warnings.append(WebhookValidationError(
-                    code="DNS_RESOLUTION_FAILED",
-                    message=f"Failed to resolve hostname: {str(e)}",
-                    severity="warning",
-                    field="url"
+                self._raise_if_private_ip(literal)
+            except ValueError:
+                errors.append(WebhookValidationError(
+                    "PRIVATE_IP", "Hostname resolves to private IP", "error", "url"
                 ))
+                return None
+        if errors:
+            return None
+        try:
+            async with asyncio.timeout(_DNS_TIMEOUT_SECONDS):
+                policy = await asyncio.to_thread(evaluate_platform_webhook_url_policy, url)
+        except TimeoutError:
+            policy = None
 
-        except Exception as e:
-            logger.warning(f"Hostname validation error: {e}")
+        if policy is None or policy.reason_code == "dns_unresolved":
+            warnings.append(WebhookValidationError(
+                "DNS_RESOLUTION_FAILED", "Failed to resolve hostname", "warning", "url"
+            ))
+            return None
+
+        metadata["resolved_ips"] = list(policy.resolved_ips)
+        try:
+            for address in policy.resolved_ips:
+                self._raise_if_private_ip(ipaddress.ip_address(address))
+        except ValueError:
+            if self.security_level == WebhookSecurityLevel.PERMISSIVE:
+                warnings.append(WebhookValidationError(
+                    "PRIVATE_IP_WARNING", "Hostname resolves to private IP", "warning", "url"
+                ))
+            else:
+                errors.append(WebhookValidationError(
+                    "PRIVATE_IP", "Hostname resolves to private IP", "error", "url"
+                ))
+            return None
+
+        if not policy.allowed or not policy.resolved_ips:
+            errors.append(WebhookValidationError(
+                "EGRESS_DENIED", policy.reason or "Webhook destination rejected", "error", "url"
+            ))
+            return None
+        return WebhookTarget(url, policy.resolved_ips)
 
     def _validate_domain(self, hostname: str) -> dict[str, Any]:
         """Validate domain against allow/block lists."""
@@ -489,11 +425,11 @@ class WebhookSecurityValidator:
 
     @staticmethod
     def _normalize_domain(domain: str) -> str:
-        return str(domain).strip().lower().strip(".")
+        return _normalize_hostname(str(domain).strip().strip("."))
 
     @staticmethod
     def _domain_matches(hostname: str, domain: str) -> bool:
-        return hostname == domain or hostname.endswith(f".{domain}")
+        return _host_matches_allowlist(hostname, (domain,))
 
     def _validate_path(self, path: str, warnings: list[WebhookValidationError]):
         """Validate URL path for potential issues."""
@@ -550,150 +486,32 @@ class WebhookSecurityValidator:
                 field="url"
             ))
 
-    async def _test_connectivity(
-        self,
-        url: str,
-        hostname: str,
-        port: int
-    ) -> dict[str, Any]:
-        """Test webhook URL connectivity."""
-        result = {
-            "reachable": False,
-            "response_time_ms": None,
-            "ssl_valid": None,
-            "error": None
+    async def _test_connectivity(self, target: WebhookTarget | None) -> dict[str, Any]:
+        """Probe the approved hop only. Never connect to a redirect destination."""
+        result: dict[str, Any] = {
+            "reachable": False, "response_time_ms": None, "ssl_valid": None, "error": None,
         }
+        if target is None:
+            result["error"] = "No approved webhook address"
+            return result
 
+        started = asyncio.get_running_loop().time()
         try:
-            # Create SSL context
-            ssl_context = ssl.create_default_context()
-            if not self.validate_ssl:
-                ssl_context.check_hostname = False
-                ssl_context.verify_mode = ssl.CERT_NONE
+            response = await send_webhook_request(target, method="HEAD", timeout=10)
+        except (OSError, ValueError, RuntimeError) as exc:
+            result["error"] = f"Connectivity test failed: {exc}"
+            return result
 
-            start_time = asyncio.get_event_loop().time()
-            resp = None
-            try:
-                # Validate hostname and port before making request
-                # Resolve the hostname once and use the IP directly to prevent DNS rebinding
-                safe_ip = None
-                try:
-                    ip_addr = ipaddress.ip_address(hostname)
-                    # Check if IP is in private networks
-                    for network in self.private_networks:
-                        if ip_addr in network:
-                            result["error"] = f"Private network address not allowed: {hostname}"
-                            return result
-                    safe_ip = str(ip_addr)
-                except ValueError:
-                    # Not a direct IP, resolve it
-                    try:
-                        ip_addresses = socket.getaddrinfo(hostname, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
-                        if not ip_addresses:
-                            result["error"] = "Failed to resolve hostname"
-                            return result
-
-                        # Check all resolved IPs
-                        safe_ips = []
-                        for addr_info in ip_addresses:
-                            ip_str = addr_info[4][0]
-                            try:
-                                ip_addr = ipaddress.ip_address(ip_str)
-                                # Check against private networks
-                                is_private = False
-                                for network in self.private_networks:
-                                    if ip_addr in network:
-                                        is_private = True
-                                        break
-
-                                if is_private:
-                                    result["error"] = f"Hostname resolves to private IP: {ip_str}"
-                                    return result
-
-                                safe_ips.append(ip_str)
-                            except ValueError:
-                                continue
-
-                        if not safe_ips:
-                            result["error"] = "No valid IPs found for hostname"
-                            return result
-
-                        # Use the first safe IP
-                        safe_ip = safe_ips[0]
-
-                    except socket.gaierror as e:
-                        result["error"] = f"DNS resolution failed: {str(e)}"
-                        return result
-
-                # Reconstruct URL with the resolved IP to prevent DNS rebinding
-                from urllib.parse import urlparse, urlunparse
-                parsed = urlparse(url)
-
-                # Build new URL with IP address instead of hostname
-                if parsed.port:
-                    netloc = f"[{safe_ip}]:{parsed.port}" if ":" in safe_ip else f"{safe_ip}:{parsed.port}"
-                else:
-                    netloc = f"[{safe_ip}]" if ":" in safe_ip else safe_ip
-
-                # Create the URL with IP
-                ip_url = urlunparse((
-                    parsed.scheme,
-                    netloc,
-                    parsed.path,
-                    parsed.params,
-                    parsed.query,
-                    parsed.fragment
-                ))
-
-                # Set Host header to original hostname for virtual hosting
-                headers = {'Host': hostname}
-
-                resp = await afetch(
-                    method="HEAD",
-                    url=ip_url,  # Use IP-based URL to prevent DNS rebinding
-                    headers=headers,
-                    timeout=10,
-                    allow_redirects=False,
-                    retry=RetryPolicy(attempts=1),
-                    verify=ssl_context,
-                )
-                end_time = asyncio.get_event_loop().time()
-                result["response_time_ms"] = int((end_time - start_time) * 1000)
-                result["reachable"] = True
-                status_code = int(resp.status_code)
-                result["status_code"] = status_code
-
-                # Check for redirect attempts
-                if status_code in [301, 302, 303, 307, 308]:
-                    redirect_location = resp.headers.get('Location', '') or resp.headers.get('location', '')
-                    if redirect_location:
-                        # Parse and validate redirect location
-                        try:
-                            redirect_parsed = urlparse(redirect_location)
-                            if redirect_parsed.hostname:
-                                # Validate redirect hostname
-                                try:
-                                    redirect_ip = socket.getaddrinfo(redirect_parsed.hostname, None)[0][4][0]
-                                    redirect_addr = ipaddress.ip_address(redirect_ip)
-                                    for network in self.private_networks:
-                                        if redirect_addr in network:
-                                            result["error"] = f"Redirect to private network blocked: {redirect_location}"
-                                            result["reachable"] = False
-                                            return result
-                                except (socket.gaierror, ValueError):
-                                    pass
-                            result["redirect_location"] = redirect_location[:200]  # Truncate for safety
-                        except Exception as redirect_error:
-                            logger.debug("Webhook redirect location parsing failed", exc_info=redirect_error)
-
-                # Check SSL if HTTPS
-                if url.startswith("https://"):
-                    result["ssl_valid"] = True  # If we got here, SSL is valid
-            finally:
-                await _close_response(resp)
-        except Exception as e:
-            result["error"] = f"Connectivity test failed: {str(e)}"
-
+        result["response_time_ms"] = int((asyncio.get_running_loop().time() - started) * 1000)
+        result["status_code"] = response.status_code
+        result["reachable"] = True
+        if urlparse(target.url).scheme == "https":
+            result["ssl_valid"] = True
+        if 300 <= response.status_code < 400:
+            if response.location:
+                result["redirect_location"] = response.location
+            result["reachable"] = False
+            result["error"] = "Webhook redirect not followed"
         return result
 
     def _calculate_security_score(

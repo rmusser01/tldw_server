@@ -29,12 +29,15 @@ def detect_chapters(
         options = getattr(result.metadata, "options", {}) or {}
         title = options.get("chapter_title")
         chapter_id = f"ch_{result.metadata.index + 1:03d}"
+        start, end = result.metadata.start_char, result.metadata.end_char
+        if start is None or end is None:
+            raise ValueError("Chapter detection requires source offsets")
         chapters.append(
             ChapterPreview(
                 chapter_id=chapter_id,
                 title=title,
-                start_offset=result.metadata.start_char,
-                end_offset=result.metadata.end_char,
+                start_offset=start,
+                end_offset=end,
                 word_count=result.metadata.word_count,
             )
         )
