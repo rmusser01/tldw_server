@@ -794,11 +794,6 @@
     "params": 2,
     "reason": "TASK-15430 controller-approved measured security-observer growth: 428/2 -> 435/2; threads chunk observer through existing sync transport selection and prevents retry after parent stop."
   },
-  "tldw_Server_API.app.services.admin_bundle_service:import_bundle": {
-    "lines": 306,
-    "params": 5,
-    "reason": null
-  },
   "tldw_Server_API.app.services.audio_jobs_worker:run_audio_jobs_worker": {
     "lines": 353,
     "params": 1,
