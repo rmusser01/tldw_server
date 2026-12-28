@@ -13,10 +13,11 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config_sections.ocr_concurrency import ocr_page_concurrency
 
-# A worker process can host multiple workflow loops. Only the counters share this mutex.
-_LOCK = threading.Lock()
+# A worker process can host multiple workflow loops. Only the counters share this condition.
+_COND = threading.Condition()
 _ACTIVE: dict[str, int] = {}
 _POLL_SECONDS = 0.05
+_CANCEL_POLL_SECONDS = 0.25
 _GLOBAL = "workflow-ocr"
 
 
@@ -38,7 +39,7 @@ def _provider_limit(backend: Any, global_limit: int) -> int:
 
 
 def _admit(key: str, limit: int) -> bool:
-    with _LOCK:
+    with _COND:
         active = _ACTIVE.get(key, 0)
         if active >= limit:
             return False
@@ -47,10 +48,11 @@ def _admit(key: str, limit: int) -> bool:
 
 
 def _release(key: str) -> None:
-    with _LOCK:
+    with _COND:
         _ACTIVE[key] -= 1
         if not _ACTIVE[key]:
             del _ACTIVE[key]
+        _COND.notify_all()
 
 
 def infer(
@@ -64,7 +66,9 @@ def infer(
     while not _admit(key, limit):
         if cancelled():
             return {"__status__": "cancelled"}
-        time.sleep(_POLL_SECONDS)
+        with _COND:
+            if _ACTIVE.get(key, 0) >= limit:
+                _COND.wait(timeout=_CANCEL_POLL_SECONDS)
     try:
         return {"__status__": "cancelled"} if cancelled() else operation()
     finally:
@@ -91,10 +95,14 @@ async def run_bounded(
         finally:
             _release(_GLOBAL)
 
+    next_cancel_check = time.monotonic() + _CANCEL_POLL_SECONDS
     while not _admit(_GLOBAL, limit):
         await asyncio.sleep(_POLL_SECONDS)
-        if await asyncio.to_thread(is_cancelled):
-            return {"__status__": "cancelled"}
+        now = time.monotonic()
+        if now >= next_cancel_check:
+            next_cancel_check = now + _CANCEL_POLL_SECONDS
+            if await asyncio.to_thread(is_cancelled):
+                return {"__status__": "cancelled"}
     try:
         return await asyncio.to_thread(invoke)
     finally:

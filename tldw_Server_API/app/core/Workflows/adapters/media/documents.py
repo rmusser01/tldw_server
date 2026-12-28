@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import re
+import threading
 import time
 from collections.abc import Callable
 from functools import partial
@@ -376,28 +377,23 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     return output
 
 
-def _stage_ocr_text(step_id: str, text: str) -> tuple[TemporaryDirectory[str], int]:
-    """Write privately beside the final artifact without replacing a previous attempt."""
+def _publish_ocr_text(
+    step_id: str,
+    text: str,
+    cancelled: Callable[[], bool],
+    stopped: threading.Event,
+) -> tuple[Path, int] | None:
+    """Stage, atomically replace, and clean up the OCR artifact off the event loop."""
     destination = resolve_artifacts_dir(step_id)
     destination.mkdir(parents=True, exist_ok=True)
-    pending = TemporaryDirectory(prefix=".ocr-", dir=destination)
-    try:
-        path = Path(pending.name) / "ocr_result.txt"
-        path.write_text(text, encoding="utf-8")
-        return pending, path.stat().st_size
-    except BaseException:
-        pending.cleanup()
-        raise
-
-
-def _discard_ocr_text(future: asyncio.Future[tuple[TemporaryDirectory[str], int]]) -> None:
-    """Observe late failures and remove any staging directory left after cancellation."""
-    if not future.cancelled() and future.exception() is None:
-        pending, _ = future.result()
-        try:
-            pending.cleanup()
-        except OSError:
-            logger.debug("OCR adapter: failed to remove pending artifact")
+    with TemporaryDirectory(prefix=".ocr-", dir=destination) as directory:
+        source = Path(directory) / "ocr_result.txt"
+        source.write_text(text, encoding="utf-8")
+        if stopped.is_set() or cancelled():
+            return None
+        size = source.stat().st_size
+        path = source.replace(destination / source.name)
+        return path, size
 
 
 async def _persist_ocr_artifact(
@@ -406,29 +402,26 @@ async def _persist_ocr_artifact(
     context: dict[str, Any],
     cancelled: Callable[[], bool],
 ) -> None:
-    """Keep publication and the workflow-owned registration callback on the calling loop."""
+    """Keep staging/replace/cleanup off-loop and register the artifact on the calling loop."""
     step_id = str(context.get("step_run_id") or f"ocr_{int(time.time() * 1000)}")
-    work = asyncio.get_running_loop().run_in_executor(None, _stage_ocr_text, step_id, output.get("text") or "")
+    stopped = threading.Event()
     try:
-        pending, size = await asyncio.shield(work)
-    except asyncio.CancelledError:
-        work.add_done_callback(_discard_ocr_text)
-        raise
-    with pending as directory:
-        if await asyncio.to_thread(cancelled):
-            return
-        source = Path(directory) / "ocr_result.txt"
-        path = source.replace(source.parent.parent / source.name)
-        context["add_artifact"](
-            type="ocr_text",
-            uri=f"file://{path}",
-            size_bytes=size,
-            mime_type="text/plain",
-            metadata={
-                "backend": (output.get("meta") or {}).get("backend"),
-                "format": output.get("format") or output_format,
-            },
-        )
+        published = await asyncio.to_thread(_publish_ocr_text, step_id, output.get("text") or "", cancelled, stopped)
+    finally:
+        stopped.set()
+    if published is None:
+        return
+    path, size = published
+    context["add_artifact"](
+        type="ocr_text",
+        uri=f"file://{path}",
+        size_bytes=size,
+        mime_type="text/plain",
+        metadata={
+            "backend": (output.get("meta") or {}).get("backend"),
+            "format": output.get("format") or output_format,
+        },
+    )
 
 
 def _process_image(
@@ -462,8 +455,8 @@ def _process_image(
     # Read image bytes
     try:
         image_bytes = local_path.read_bytes()
-    except _DOCUMENT_FILE_IO_EXCEPTIONS:
-        logger.debug("OCR adapter: failed to read image")
+    except _DOCUMENT_FILE_IO_EXCEPTIONS as exc:
+        logger.warning("OCR adapter: failed to read image ({})", type(exc).__name__)
         return {"error": "image_read_error", "text": ""}
 
     if cancelled():
@@ -482,8 +475,8 @@ def _process_image(
             cancelled,
             partial(_recognize, backend, image_bytes, language, output_format, prompt_preset),
         )
-    except _DOCUMENT_NONCRITICAL_EXCEPTIONS:
-        logger.debug("OCR adapter error")
+    except _DOCUMENT_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("OCR adapter error (backend={}, error_type={})", backend_name or "auto", type(exc).__name__)
         return {"error": "ocr_error", "text": ""}
 
 
