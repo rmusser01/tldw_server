@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, timedelta, timezone
+from typing import overload
 
 from icalendar.prop import vDuration
 
 from tldw_Server_API.app.core.Calendar.errors import CalendarValidationError
+
+
+@overload
+def add_ical_duration(start: datetime, value: str) -> datetime: ...
+
+
+@overload
+def add_ical_duration(start: date, value: str) -> date: ...
 
 
 def add_ical_duration(start: date | datetime, value: str) -> date | datetime:
@@ -28,7 +37,7 @@ def add_ical_duration(start: date | datetime, value: str) -> date | datetime:
             incompatible with an all-day start, or produces an out-of-range end.
     """
     try:
-        duration = vDuration.from_ical(value)
+        duration: timedelta = vDuration.from_ical(value)
         parts = re.fullmatch(
             r"\+?P(?:(\d+)W|(?:(\d+)D)?(?:T(?=\d)(?:\d+H)?(?:\d+M)?(?:\d+S)?)?)",
             value.upper(),

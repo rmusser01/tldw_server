@@ -7,10 +7,9 @@ import {
   Modal,
   Segmented,
   Spin,
-  Tag,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import {
   Download,
   ExternalLink,
@@ -18,13 +17,16 @@ import {
   Pause,
   Play,
   RotateCcw,
+  RotateCw,
   ScrollText,
   X
 } from "lucide-react"
 import DOMPurify from "dompurify"
 import { marked } from "marked"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import { useWatchlistsStore } from "@/store/watchlists"
 import { useNavigate } from "react-router-dom"
 import {
   dispatchWatchlistChatHandoff,
@@ -32,6 +34,7 @@ import {
   WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD,
   type WatchlistChatHandoffPayload
 } from "@/services/tldw/watchlist-chat-handoff"
+import { mapWatchlistsError } from "../shared/watchlists-error"
 import {
   downloadWatchlistOutput,
   getWatchlistRunAudio,
@@ -51,7 +54,9 @@ import type {
   WatchlistOutput
 } from "@/types/watchlists"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
+import { Badge } from "@/components/ui/primitives"
 import { AudioProviderNotice } from "../shared/AudioProviderNotice"
+import { tagColorToBadgeVariant } from "../shared/StatusTag"
 import {
   getFocusableActiveElement,
   restoreFocusToElement
@@ -115,6 +120,7 @@ type UnknownDeliveryConfirmState = {
 }
 
 interface OutputPreviewDrawerProps {
+  returnFocusRef?: React.RefObject<HTMLElement | null>
   output: WatchlistOutput | null | undefined
   open: boolean
   onClose: () => void
@@ -131,9 +137,11 @@ const useSafeNavigate = () => {
 export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   output,
   open,
+  returnFocusRef,
   onClose
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const tRef = useRef(t)
   tRef.current = t
   const navigate = useSafeNavigate()
@@ -142,6 +150,8 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   const [modalApi, modalContextHolder] = Modal.useModal()
 
   const [viewMode, setViewMode] = useState<"rendered" | "source">("rendered")
+  const [activeTab, setActiveTab] = useState<"report" | "evidence" | "delivery">("report")
+  const tabButtonRefs = useRef<Partial<Record<"report" | "evidence" | "delivery", HTMLButtonElement | null>>>({})
   const [chatHandoffBusy, setChatHandoffBusy] = useState(false)
 
   // Accessible audio playback state
@@ -151,6 +161,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   const [audioPlaybackError, setAudioPlaybackError] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [duration, setDuration] = useState(0)
+  const [playbackRate, setPlaybackRate] = useState<number>(1)
 
   // Inline script review modal state
   const [scriptOpen, setScriptOpen] = useState(false)
@@ -265,6 +276,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
       if (totalChars > WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD) {
         await new Promise<void>((resolve) => {
           modalApi.confirm({
+            rootClassName: "watchlists-portal",
             title: t(
               "watchlists:outputs.chatLargeContentTitle",
               "Large report context"
@@ -314,6 +326,14 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
         }
       }
 
+      const returnParams = new URLSearchParams()
+      returnParams.set("tab", "reports")
+      const currentWatchlistId = useWatchlistsStore.getState().selectedWatchlistId
+      if (currentWatchlistId != null) {
+        returnParams.set("watchlist", String(currentWatchlistId))
+      }
+      returnParams.set("output_id", String(output.id))
+      returnParams.set("open_output", "1")
       const payload: WatchlistChatHandoffPayload = {
         articles: [
           {
@@ -324,7 +344,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
           }
         ],
         mediaId: output.media_item_id ?? undefined,
-        returnPath: "/watchlists?tab=reports"
+        returnPath: `/watchlists?${returnParams.toString()}`
       }
 
       await confirmAndDispatchChatHandoff(payload)
@@ -352,9 +372,10 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
 
     if (wasOpenRef.current) {
       wasOpenRef.current = false
-      restoreFocusToElement(restoreFocusTargetRef.current)
+      const launch = restoreFocusTargetRef.current
+      restoreFocusToElement(launch?.isConnected && launch !== document.body ? launch : returnFocusRef?.current ?? null)
     }
-  }, [open])
+  }, [open, returnFocusRef])
 
   const artifactErrorMessage = useCallback((artifactError: unknown) => {
     const translate = tRef.current
@@ -371,10 +392,18 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
     )
   }, [])
 
+  const previewErrorMapped = previewQuery.error && !outputIsAudio
+    ? mapWatchlistsError(previewQuery.error, {
+        t,
+        context: t("watchlists:outputs.previewContext", "report preview"),
+        fallbackMessage: t("watchlists:outputs.previewError", "Failed to load report content"),
+        operationLabel: t("watchlists:errors.operation.load", "load")
+      })
+    : null
   const error = previewQuery.error
     ? outputIsAudio
       ? artifactErrorMessage(previewQuery.error)
-      : previewQuery.error.message || "Failed to load content"
+      : previewErrorMapped?.description || previewErrorMapped?.title || t("watchlists:outputs.previewError", "Failed to load report content")
     : null
 
   useEffect(() => {
@@ -395,6 +424,8 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   useEffect(() => {
     if (!open || !outputId) {
       setViewMode("rendered")
+      setActiveTab("report")
+      setPlaybackRate(1)
       setScriptOpen(false)
       setScriptText("")
       setScriptErrorKind(null)
@@ -403,6 +434,27 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
       scriptAbortRef.current?.abort()
     }
   }, [open, outputId])
+
+  useEffect(() => {
+    setActiveTab("report")
+  }, [outputId])
+
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = playbackRate
+    }
+  }, [playbackRate, audioObjectUrl])
+
+  const handleSkipAudio = (deltaSeconds: number) => {
+    const audio = audioRef.current
+    const current = audio ? audio.currentTime : elapsed
+    const maxTime = duration > 0 ? duration : Number.isFinite(audio?.duration) ? Number(audio?.duration) : Infinity
+    const next = Math.max(0, Math.min(maxTime, current + deltaSeconds))
+    if (audio) {
+      audio.currentTime = next
+    }
+    setElapsed(next)
+  }
 
   useEffect(() => {
     return () => {
@@ -520,16 +572,20 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
     return Boolean(audioStageFailed)
   }, [audioSummary.status, briefing?.stages, navigate])
 
-  // Handle download
+  // Handle download — reuse already-fetched audioBlob / text content when available
   const handleDownload = async () => {
     if (!output) return
     try {
       const resolvedMimeType = getOutputMimeType(output.format)
       const blob = outputIsAudio
-        ? await fetchWatchlistArtifactBlob(`/api/v1/watchlists/outputs/${output.id}/download`, {
+        ? audioBlob ??
+          (await fetchWatchlistArtifactBlob(`/api/v1/watchlists/outputs/${output.id}/download`, {
             mimeType: resolvedMimeType
-          })
-        : new Blob([await downloadWatchlistOutput(output.id)], { type: resolvedMimeType })
+          }))
+        : new Blob(
+            [content != null ? content : await downloadWatchlistOutput(output.id)],
+            { type: resolvedMimeType }
+          )
       const url = createWatchlistArtifactObjectUrl(blob)
       const a = document.createElement("a")
       a.href = url
@@ -766,22 +822,22 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             <div className="text-sm font-medium text-text">
               {t("watchlists:outputs.audioArtifactsLabel", "Audio artifacts")}
             </div>
-            <Tag color={audioSummary.statusColor}>{audioSummary.statusLabel}</Tag>
+            <Badge variant={tagColorToBadgeVariant(audioSummary.statusColor)} size="sm">{audioSummary.statusLabel}</Badge>
             {audioSummary.stale && (
-              <Tag color="gold">{t("watchlists:outputs.audioStale", "Stale")}</Tag>
+              <Badge variant="warning" size="sm">{t("watchlists:outputs.audioStale", "Stale")}</Badge>
             )}
           </div>
         )}
         {showAudioProviderNotice && <AudioProviderNotice />}
         {audioSummary.supersededBy && (
-          <div className="text-xs text-warning">
+          <div className="text-xs text-warn">
             {t("watchlists:outputs.audioSupersededBy", "Superseded by {{requestId}}", {
               requestId: audioSummary.supersededBy
             })}
           </div>
         )}
         {audioSummary.fallbackReason && (
-          <div className="text-xs text-warning">
+          <div className="text-xs text-warn">
             {t("watchlists:outputs.audioFallback", "Fallback: {{reason}}", {
               reason: audioSummary.fallbackReason
             })}
@@ -794,7 +850,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             })}
           </div>
         )}
-        {scriptDownloadUrl && (
+        {scriptDownloadUrl && !(outputIsAudio && Boolean(audioObjectUrl)) && (
           <div>
             <Button
               size="small"
@@ -823,6 +879,40 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
     )
   }
 
+  const renderCompactProvenanceStrip = () => {
+    if (!output) return null
+    return (
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs text-text-muted"
+        data-testid="output-preview-provenance"
+      >
+        <span>
+          {t(
+            "watchlists:outputs.provenanceDescription",
+            "Monitor #{{job}} • Run #{{run}} • Artifact: {{artifact}}",
+            {
+              job: output.job_id,
+              run: output.run_id,
+              artifact: artifactLabel
+            }
+          )}
+          {(templateName || templateVersion) && (
+            <>
+              {" • "}
+              {templateName || t("watchlists:outputs.templateUnknown", "Unknown")}
+              {templateVersion ? ` v${templateVersion}` : ""}
+            </>
+          )}
+        </span>
+        {(retryableArtifactStages.length > 0 || retryableDeliveryStages.length > 0) && (
+          <Badge variant="danger" size="sm">
+            {t("watchlists:outputs.stageRecoveryAvailable", "Stage recovery available")}
+          </Badge>
+        )}
+      </div>
+    )
+  }
+
   const renderMetadataCard = () => {
     if (!output) return null
     return (
@@ -836,22 +926,6 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             {templateVersion ? ` v${templateVersion}` : ""}
           </div>
         )}
-        <div className="space-y-1" data-testid="output-preview-provenance">
-          <div className="text-sm font-medium text-text">
-            {t("watchlists:outputs.provenanceLabel", "Provenance")}
-          </div>
-          <div className="text-xs text-text-muted">
-            {t(
-              "watchlists:outputs.provenanceDescription",
-              "Monitor #{{job}} • Run #{{run}} • Artifact: {{artifact}}",
-              {
-                job: output.job_id,
-                run: output.run_id,
-                artifact: artifactLabel
-              }
-            )}
-          </div>
-        </div>
         {deliveryStatuses.length > 0 && (
           <div className="space-y-1">
             <div className="text-sm font-medium text-text">
@@ -863,9 +937,9 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
                   key={`${delivery.channel}-${delivery.status}-${index}`}
                   title={delivery.detail}
                 >
-                  <Tag color={getDeliveryStatusColor(delivery.status)}>
+                  <Badge variant={tagColorToBadgeVariant(getDeliveryStatusColor(delivery.status))} size="sm">
                     {delivery.channel}: {delivery.status}
-                  </Tag>
+                  </Badge>
                 </Tooltip>
               ))}
             </div>
@@ -878,11 +952,106 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
     )
   }
 
+  const renderDrawerTabs = () => {
+    const hasStageIssues =
+      retryableArtifactStages.length > 0 || retryableDeliveryStages.length > 0
+    const tabs: Array<{ key: "report" | "evidence" | "delivery"; label: string; badge?: string | number }> = [
+      {
+        key: "report",
+        label: outputIsAudio
+          ? t("watchlists:outputs.tabs.audio", "Audio")
+          : t("watchlists:outputs.tabs.report", "Report")
+      },
+      ...(hasReportEvidenceMetadata
+        ? [
+            {
+              key: "evidence" as const,
+              label: t("watchlists:outputs.tabs.evidence", "Evidence")
+            }
+          ]
+        : []),
+      {
+        key: "delivery",
+        label: t("watchlists:outputs.tabs.deliveryStages", "Delivery & Stages"),
+        badge: hasStageIssues
+          ? retryableArtifactStages.length + retryableDeliveryStages.length
+          : undefined
+      }
+    ]
+    const handleTabKeyDown = (
+      event: React.KeyboardEvent<HTMLButtonElement>,
+      index: number
+    ) => {
+      if (tabs.length === 0) return
+      let nextIndex: number | null = null
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+        nextIndex = (index + 1) % tabs.length
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+        nextIndex = (index - 1 + tabs.length) % tabs.length
+      } else if (event.key === "Home") {
+        nextIndex = 0
+      } else if (event.key === "End") {
+        nextIndex = tabs.length - 1
+      }
+      if (nextIndex == null) return
+      event.preventDefault()
+      const nextTab = tabs[nextIndex]
+      if (!nextTab) return
+      setActiveTab(nextTab.key)
+      tabButtonRefs.current[nextTab.key]?.focus()
+    }
+    return (
+      <div
+        role="tablist"
+        aria-label={t("watchlists:outputs.tabs.aria", "Report sections")}
+        className="flex flex-wrap items-center gap-1 border-b border-border pb-2"
+        data-testid="output-preview-tabs"
+      >
+        {tabs.map((tab, index) => {
+          const selected = activeTab === tab.key
+          return (
+            <button
+              key={tab.key}
+              ref={(el) => {
+                tabButtonRefs.current[tab.key] = el
+              }}
+              id={`output-preview-tab-${tab.key}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={`output-preview-panel-${tab.key}`}
+              tabIndex={selected ? 0 : -1}
+              data-testid={`output-preview-tab-${tab.key}`}
+              onClick={() => setActiveTab(tab.key)}
+              onKeyDown={(event) => handleTabKeyDown(event, index)}
+              className={`inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+                selected
+                  ? "bg-primary/10 text-primary"
+                  : "text-text-muted hover:bg-surface2 hover:text-text"
+              }`}
+            >
+              <span>{tab.label}</span>
+              {tab.badge != null && (
+                <span className="rounded-full bg-danger/15 px-1.5 py-0.5 text-xs font-semibold text-danger">
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
+
   const playbackLabel = playing
     ? t("watchlists:overview.latest.playback.pause", "Pause")
     : hasPlayed
       ? t("watchlists:overview.latest.playback.resume", "Resume")
       : t("watchlists:overview.latest.playback.play", "Play")
+
+  const handleDrawerAfterOpenChange = useCallback((isOpen: boolean) => {
+    if (isOpen) closeButtonRef.current?.focus()
+  }, [])
 
   const displayTitle = output?.title || t("watchlists:outputs.preview", "Output Preview")
 
@@ -890,15 +1059,14 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
     <>
       {modalContextHolder}
       <Drawer
+        rootClassName="watchlists-portal"
         title={displayTitle}
         placement="right"
         onClose={onClose}
         open={open}
         closable={false}
         size={isConstrained ? "100%" : "min(100vw, 48rem)"}
-        afterOpenChange={(isOpen) => {
-          if (isOpen) closeButtonRef.current?.focus()
-        }}
+        afterOpenChange={handleDrawerAfterOpenChange}
         extra={
           <div className="flex items-center gap-2">
             {isHtmlFormat && (
@@ -943,6 +1111,11 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             <Tooltip title={t("common:close", "Close")}>
               <Button
                 ref={closeButtonRef}
+                onKeyDown={event => {
+                  if (event.key !== "Escape") return
+                  event.stopPropagation()
+                  onClose()
+                }}
                 type="text"
                 icon={<X className="h-4 w-4" aria-hidden />}
                 onClick={onClose}
@@ -960,12 +1133,191 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             <Spin size="large" />
           </div>
         ) : error ? (
-          <div className="text-center py-12 text-danger">{error}</div>
+          <Alert
+            variant="error"
+            title={
+              previewErrorMapped?.title ||
+              t("watchlists:outputs.previewError", "Failed to load report content")
+            }
+            action={{
+              label: t("common:retry", "Retry"),
+              onClick: () => void previewQuery.refetch()
+            }}
+          >
+            {error}
+          </Alert>
         ) : outputIsAudio ? (
           <div className="space-y-4">
-            {renderMetadataCard()}
-            {output && hasReportEvidenceMetadata && (
-              <div className="rounded-lg border border-border bg-surface p-3">
+            {renderCompactProvenanceStrip()}
+            {renderDrawerTabs()}
+
+            {activeTab === "report" && (
+              <div
+                id="output-preview-panel-report"
+                aria-labelledby="output-preview-tab-report"
+                className="space-y-4"
+                role="tabpanel"
+              >
+                {audioObjectUrl ? (
+                  <div
+                    className="rounded-lg border border-border bg-surface p-4 space-y-3"
+                    data-testid="output-preview-audio-player"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-sm font-medium text-text">
+                        {t("watchlists:outputs.audioPlayerLabel", "Audio playback")}
+                      </div>
+                      {scriptDownloadUrl && (
+                        <Button
+                          size="small"
+                          icon={<ScrollText className="h-3.5 w-3.5" aria-hidden />}
+                          onClick={() => void handleReviewScript()}
+                          data-testid="output-preview-review-script"
+                        >
+                          {t("watchlists:overview.latest.actions.reviewScript", "Review script")}
+                        </Button>
+                      )}
+                    </div>
+                    <audio
+                      ref={audioRef}
+                      preload="metadata"
+                      className="w-full"
+                      src={audioObjectUrl}
+                      onLoadedMetadata={(event) => {
+                        event.currentTarget.playbackRate = playbackRate
+                        setDuration(
+                          Number.isFinite(event.currentTarget.duration)
+                            ? event.currentTarget.duration
+                            : 0
+                        )
+                        setElapsed(event.currentTarget.currentTime || 0)
+                      }}
+                      onTimeUpdate={(event) => setElapsed(event.currentTarget.currentTime || 0)}
+                      onPlay={() => {
+                        setPlaying(true)
+                        setHasPlayed(true)
+                      }}
+                      onPause={() => setPlaying(false)}
+                      onEnded={() => setPlaying(false)}
+                      onError={() => {
+                        setPlaying(false)
+                        setAudioPlaybackError(true)
+                      }}
+                    >
+                      {t(
+                        "watchlists:outputs.audioPlayerUnsupported",
+                        "Your browser does not support audio playback."
+                      )}
+                    </audio>
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="small"
+                          className="min-h-11 min-w-11"
+                          icon={<RotateCcw className="h-3.5 w-3.5" aria-hidden />}
+                          aria-label={t("watchlists:outputs.audioSkipBack", "Back 15 seconds")}
+                          data-testid="output-preview-audio-skip-back"
+                          onClick={() => handleSkipAudio(-15)}
+                        >
+                          -15s
+                        </Button>
+                        <Button
+                          type="primary"
+                          className="min-h-11"
+                          icon={playing ? <Pause className="h-4 w-4" aria-hidden /> : <Play className="h-4 w-4" aria-hidden />}
+                          aria-label={t("watchlists:overview.latest.playback.playAria", "{{action}} {{name}}", {
+                            action: playbackLabel,
+                            name: displayTitle
+                          })}
+                          onClick={() => void handleTogglePlayback()}
+                        >
+                          {playbackLabel}
+                        </Button>
+                        <Button
+                          size="small"
+                          className="min-h-11 min-w-11"
+                          icon={<RotateCw className="h-3.5 w-3.5" aria-hidden />}
+                          aria-label={t("watchlists:outputs.audioSkipForward", "Forward 15 seconds")}
+                          data-testid="output-preview-audio-skip-forward"
+                          onClick={() => handleSkipAudio(15)}
+                        >
+                          +15s
+                        </Button>
+                      </div>
+                      <label className="min-w-0 flex-1 text-xs text-text-muted">
+                        <span className="sr-only">
+                          {t("watchlists:overview.latest.playback.seekAria", "Seek {{name}}", {
+                            name: displayTitle
+                          })}
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={duration || 0}
+                          step={1}
+                          value={Math.min(elapsed, duration || 0)}
+                          aria-label={t("watchlists:overview.latest.playback.seekAria", "Seek {{name}}", {
+                            name: displayTitle
+                          })}
+                          onChange={(event) => {
+                            const next = Number(event.target.value)
+                            if (audioRef.current) audioRef.current.currentTime = next
+                            setElapsed(next)
+                          }}
+                          className="min-h-11 w-full accent-primary"
+                        />
+                      </label>
+                      <span className="shrink-0 text-xs tabular-nums text-text-muted">
+                        {formatClock(elapsed)} / {formatClock(duration)}
+                      </span>
+                    </div>
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      role="group"
+                      aria-label={t("watchlists:outputs.audioSpeedAria", "Playback speed")}
+                    >
+                      <span className="text-xs text-text-muted">
+                        {t("watchlists:outputs.audioSpeedLabel", "Speed")}:
+                      </span>
+                      {[1, 1.25, 1.5, 2].map((rate) => (
+                        <Button
+                          key={rate}
+                          size="small"
+                          type={playbackRate === rate ? "primary" : "default"}
+                          aria-pressed={playbackRate === rate}
+                          data-testid={`output-preview-audio-speed-${rate}`}
+                          onClick={() => setPlaybackRate(rate)}
+                        >
+                          {`${rate}×`}
+                        </Button>
+                      ))}
+                    </div>
+                    {audioPlaybackError && (
+                      <p className="text-sm text-danger" role="alert">
+                        {t(
+                          "watchlists:overview.latest.playback.error",
+                          "Audio could not be played. Open the report or regenerate audio."
+                        )}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <Empty
+                    description={t("watchlists:outputs.noContent", "No content available")}
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  />
+                )}
+                {showAudioProviderNotice && <AudioProviderNotice />}
+              </div>
+            )}
+
+            {activeTab === "evidence" && output && hasReportEvidenceMetadata && (
+              <div
+                id="output-preview-panel-evidence"
+                aria-labelledby="output-preview-tab-evidence"
+                className="rounded-lg border border-border bg-surface p-3"
+                role="tabpanel"
+              >
                 <ReportEvidencePanel
                   outputId={output.id}
                   compact
@@ -974,116 +1326,87 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
               </div>
             )}
 
-            {audioObjectUrl ? (
+            {activeTab === "delivery" && (
               <div
-                className="rounded-lg border border-border bg-surface p-4 space-y-3"
-                data-testid="output-preview-audio-player"
+                id="output-preview-panel-delivery"
+                aria-labelledby="output-preview-tab-delivery"
+                className="space-y-4"
+                role="tabpanel"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-sm font-medium text-text">
-                    {t("watchlists:outputs.audioPlayerLabel", "Audio playback")}
-                  </div>
-                  {scriptDownloadUrl && (
-                    <Button
-                      size="small"
-                      icon={<ScrollText className="h-3.5 w-3.5" aria-hidden />}
-                      onClick={() => void handleReviewScript()}
-                    >
-                      {t("watchlists:overview.latest.actions.reviewScript", "Review script")}
-                    </Button>
-                  )}
-                </div>
-                <audio
-                  ref={audioRef}
-                  preload="metadata"
-                  className="w-full"
-                  src={audioObjectUrl}
-                  onLoadedMetadata={(event) => {
-                    setDuration(
-                      Number.isFinite(event.currentTarget.duration)
-                        ? event.currentTarget.duration
-                        : 0
-                    )
-                    setElapsed(event.currentTarget.currentTime || 0)
-                  }}
-                  onTimeUpdate={(event) => setElapsed(event.currentTarget.currentTime || 0)}
-                  onPlay={() => {
-                    setPlaying(true)
-                    setHasPlayed(true)
-                  }}
-                  onPause={() => setPlaying(false)}
-                  onEnded={() => setPlaying(false)}
-                  onError={() => {
-                    setPlaying(false)
-                    setAudioPlaybackError(true)
-                  }}
-                >
-                  {t(
-                    "watchlists:outputs.audioPlayerUnsupported",
-                    "Your browser does not support audio playback."
-                  )}
-                </audio>
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                  <Button
-                    type="primary"
-                    className="min-h-11"
-                    icon={playing ? <Pause className="h-4 w-4" aria-hidden /> : <Play className="h-4 w-4" aria-hidden />}
-                    aria-label={t("watchlists:overview.latest.playback.playAria", "{{action}} {{name}}", {
-                      action: playbackLabel,
-                      name: displayTitle
-                    })}
-                    onClick={() => void handleTogglePlayback()}
-                  >
-                    {playbackLabel}
-                  </Button>
-                  <label className="min-w-0 flex-1 text-xs text-text-muted">
-                    <span className="sr-only">
-                      {t("watchlists:overview.latest.playback.seekAria", "Seek {{name}}", {
-                        name: displayTitle
-                      })}
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={duration || 0}
-                      step={1}
-                      value={Math.min(elapsed, duration || 0)}
-                      aria-label={t("watchlists:overview.latest.playback.seekAria", "Seek {{name}}", {
-                        name: displayTitle
-                      })}
-                      onChange={(event) => {
-                        const next = Number(event.target.value)
-                        if (audioRef.current) audioRef.current.currentTime = next
-                        setElapsed(next)
-                      }}
-                      className="min-h-11 w-full accent-primary"
-                    />
-                  </label>
-                  <span className="shrink-0 text-xs tabular-nums text-text-muted">
-                    {formatClock(elapsed)} / {formatClock(duration)}
-                  </span>
-                </div>
-                {audioPlaybackError && (
-                  <p className="text-sm text-danger" role="alert">
-                    {t(
-                      "watchlists:overview.latest.playback.error",
-                      "Audio could not be played. Open the report or regenerate audio."
-                    )}
-                  </p>
-                )}
+                {renderMetadataCard()}
               </div>
-            ) : (
-              <Empty
-                description={t("watchlists:outputs.noContent", "No content available")}
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-              />
             )}
           </div>
         ) : content ? (
           <div className="space-y-4">
-            {renderMetadataCard()}
-            {output && hasReportEvidenceMetadata && (
-              <div className="rounded-lg border border-border bg-surface p-3">
+            {renderCompactProvenanceStrip()}
+            {renderDrawerTabs()}
+
+            {activeTab === "report" && (
+              <div
+                id="output-preview-panel-report"
+                aria-labelledby="output-preview-tab-report"
+                className="space-y-3"
+                role="tabpanel"
+              >
+                {/* View mode toggle for HTML and Markdown */}
+                {supportsRenderedToggle && (
+                  <div className="flex justify-end">
+                    <Segmented
+                      size="small"
+                      data-testid="output-preview-view-mode"
+                      options={[
+                        { value: "rendered", label: t("watchlists:outputs.rendered", "Rendered") },
+                        { value: "source", label: t("watchlists:outputs.source", "Source") }
+                      ]}
+                      value={viewMode}
+                      onChange={(v) => setViewMode(v as "rendered" | "source")}
+                    />
+                  </div>
+                )}
+
+                {/* Content display — narrative FIRST */}
+                {isHtmlFormat && viewMode === "rendered" ? (
+                  <div
+                    className="p-4 bg-surface rounded-lg border border-border overflow-auto max-h-[calc(100dvh-220px)]"
+                    tabIndex={0}
+                    data-testid="output-preview-html-rendered"
+                  >
+                    <div
+                      className="prose dark:prose-invert max-w-[68ch]"
+                      dangerouslySetInnerHTML={{ __html: sanitizedHtml || "" }}
+                    />
+                  </div>
+                ) : isMarkdownFormat && viewMode === "rendered" ? (
+                  <div
+                    className="p-4 bg-surface rounded-lg border border-border overflow-auto max-h-[calc(100dvh-220px)]"
+                    tabIndex={0}
+                    data-testid="output-preview-markdown-rendered"
+                  >
+                    <div
+                      className="prose dark:prose-invert max-w-[68ch] break-words prose-p:leading-relaxed"
+                      dangerouslySetInnerHTML={{ __html: sanitizedMarkdownHtml || "" }}
+                    />
+                  </div>
+                ) : (
+                  <pre
+                    className="p-4 bg-bg text-text rounded-lg font-mono text-xs overflow-auto max-h-[calc(100dvh-220px)] whitespace-pre-wrap border border-border"
+                    tabIndex={0}
+                    data-testid="output-preview-source"
+                  >
+                    {content}
+                  </pre>
+                )}
+              </div>
+            )}
+
+            {activeTab === "evidence" && output && hasReportEvidenceMetadata && (
+              <div
+                id="output-preview-panel-evidence"
+                aria-labelledby="output-preview-tab-evidence"
+                className="rounded-lg border border-border bg-surface p-3"
+                role="tabpanel"
+              >
                 <ReportEvidencePanel
                   outputId={output.id}
                   compact
@@ -1092,54 +1415,20 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
               </div>
             )}
 
-            {/* View mode toggle for HTML and Markdown */}
-            {supportsRenderedToggle && (
-              <div className="flex justify-end">
-                <Segmented
-                  size="small"
-                  data-testid="output-preview-view-mode"
-                  options={[
-                    { value: "rendered", label: t("watchlists:outputs.rendered", "Rendered") },
-                    { value: "source", label: t("watchlists:outputs.source", "Source") }
-                  ]}
-                  value={viewMode}
-                  onChange={(v) => setViewMode(v as "rendered" | "source")}
-                />
-              </div>
-            )}
-
-            {/* Content display */}
-            {isHtmlFormat && viewMode === "rendered" ? (
+            {activeTab === "delivery" && (
               <div
-                className="p-4 bg-surface rounded-lg border border-border overflow-auto max-h-[calc(100vh-200px)]"
-                data-testid="output-preview-html-rendered"
+                id="output-preview-panel-delivery"
+                aria-labelledby="output-preview-tab-delivery"
+                className="space-y-4"
+                role="tabpanel"
               >
-                <div
-                  className="prose dark:prose-invert max-w-[68ch]"
-                  dangerouslySetInnerHTML={{ __html: sanitizedHtml || "" }}
-                />
+                {renderMetadataCard()}
               </div>
-            ) : isMarkdownFormat && viewMode === "rendered" ? (
-              <div
-                className="p-4 bg-surface rounded-lg border border-border overflow-auto max-h-[calc(100vh-200px)]"
-                data-testid="output-preview-markdown-rendered"
-              >
-                <div
-                  className="prose dark:prose-invert max-w-[68ch] break-words prose-p:leading-relaxed"
-                  dangerouslySetInnerHTML={{ __html: sanitizedMarkdownHtml || "" }}
-                />
-              </div>
-            ) : (
-              <pre
-                className="p-4 bg-bg text-text rounded-lg font-mono text-xs overflow-auto max-h-[calc(100vh-200px)] whitespace-pre-wrap border border-border"
-                data-testid="output-preview-source"
-              >
-                {content}
-              </pre>
             )}
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-4" role="region" aria-label={displayTitle} tabIndex={0}>
+            {renderCompactProvenanceStrip()}
             {renderAudioArtifactGraph()}
             {renderStageRetryControls()}
             {renderDiagnosticsDisclosure()}
@@ -1161,6 +1450,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
       </Drawer>
 
       <Modal
+        rootClassName="watchlists-portal"
         open={Boolean(unknownDeliveryConfirm)}
         title={
           unknownDeliveryConfirm
@@ -1235,6 +1525,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
       </Modal>
 
       <Modal
+        rootClassName="watchlists-portal"
         open={scriptOpen}
         title={scriptTitle}
         onCancel={() => setScriptOpen(false)}
@@ -1252,7 +1543,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
                 )}
           </p>
         ) : (
-          <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words text-sm">
+          <pre className="max-h-[60dvh] overflow-auto whitespace-pre-wrap break-words text-sm">
             {scriptText}
           </pre>
         )}

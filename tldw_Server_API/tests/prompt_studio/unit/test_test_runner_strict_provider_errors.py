@@ -15,7 +15,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import test_runner
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import (
-    TestRunner,
+    TestRunner as StudioTestRunner,
 )
 
 pytestmark = pytest.mark.unit
@@ -198,7 +198,7 @@ async def test_strict_single_test_propagates_sanitized_provider_failures(
     expected_code: str,
 ) -> None:
     db = _RunnerDb()
-    runner = TestRunner(db)
+    runner = StudioTestRunner(db)
     mark_count = 0
 
     async def _mark_success() -> None:
@@ -232,7 +232,7 @@ async def test_strict_single_test_keeps_genuine_expected_output_mismatch_as_vali
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = _RunnerDb(expected="expected only")
-    runner = TestRunner(db)
+    runner = StudioTestRunner(db)
     mark_count = 0
 
     async def _mark_success() -> None:
@@ -268,7 +268,7 @@ async def test_strict_single_test_keeps_program_evaluator_zero_as_valid_provider
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = _RunnerDb(expected="program expectation", runner_hint="python")
-    runner = TestRunner(db)
+    runner = StudioTestRunner(db)
     mark_count = 0
 
     async def _mark_success() -> None:
@@ -319,7 +319,7 @@ async def test_non_strict_single_test_keeps_expected_output_mismatch_compatibili
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = _RunnerDb(expected="expected only")
-    runner = TestRunner(db)
+    runner = StudioTestRunner(db)
     monkeypatch.setattr(
         runner,
         "_call_adapter",
@@ -346,7 +346,7 @@ async def test_non_strict_single_test_preserves_scoreable_error_compatibility(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = _RunnerDb()
-    runner = TestRunner(db)
+    runner = StudioTestRunner(db)
 
     def _raise_provider_error(**_kwargs: Any) -> Any:
         raise ChatProviderError(provider="openai", message=_SENTINEL)
@@ -373,7 +373,7 @@ async def test_single_test_lets_an_llm_quota_refusal_through(monkeypatch: pytest
     from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 
     db = _RunnerDb()
-    runner = TestRunner(db)
+    runner = StudioTestRunner(db)
 
     def _refused(**_kwargs: Any) -> Any:
         raise LLMQuotaExceededError(

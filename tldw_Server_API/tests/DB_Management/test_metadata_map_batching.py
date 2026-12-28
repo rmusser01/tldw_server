@@ -1,10 +1,7 @@
 """Query-count tests for batched citations and RAG-context metadata (TASK-13515).
 
-Stage 1 of the n-plus-one batching performance batch:
-``get_conversation_citations`` and ``get_messages_with_rag_context`` must
-fetch message metadata with one batched ``get_message_metadata_map`` query
-instead of one ``get_message_metadata`` round-trip per message, while
-preserving their exact output shapes.
+Citation reads project documents in one join. The RAG history view batches
+metadata for the messages it displays. Both preserve their output shapes.
 
 The tests reuse the Batch-0 perf fixture builders so the counted shape is
 the one the benchmarks measure (offline: no Docker, no network).
@@ -64,8 +61,8 @@ def _seed_mixed_rag_contexts(db: Any, message_ids: list[str]) -> None:
             db.add_message_metadata(message_id, tool_calls=None, extra={"index": index})
 
 
-def test_citations_two_queries_for_500_messages(tmp_path: Path) -> None:
-    """Aggregating citations for 500 messages issues <=3 statements."""
+def test_citations_one_query_for_500_messages(tmp_path: Path) -> None:
+    """The bibliography uses a single SELECT regardless of conversation length."""
     db, conversation_id, message_ids = build_chachanotes_conversation(
         tmp_path, CITATION_MESSAGE_COUNT
     )
@@ -78,11 +75,12 @@ def test_citations_two_queries_for_500_messages(tmp_path: Path) -> None:
         db.close_all_connections()
 
     assert citations, "expected aggregated retrieved_documents"
-    # Constant bound (measured 6 after B2 S1: messages SELECT + batched images
-    # map + batched metadata map + fixed per-execute overhead). Any per-message
-    # round-trip regression pushes this to CITATION_MESSAGE_COUNT+ immediately.
+    # The connection check issues SELECT 1 before the one data query.
+    selects = [" ".join(sql.upper().split()) for sql in counter.statements if sql.lstrip().upper().startswith("SELECT")]
+    reads = [sql for sql in selects if sql != "SELECT 1"]
+    assert len(reads) == 1
+    assert "MESSAGE_METADATA" in reads[0]
     assert counter.count <= 10
-    assert counter.count_matching("SELECT") >= 1
 
 
 def test_rag_context_two_queries_for_100_messages(tmp_path: Path) -> None:

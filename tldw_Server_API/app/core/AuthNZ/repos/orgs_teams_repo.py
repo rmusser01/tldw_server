@@ -45,6 +45,8 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGa
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
+from tldw_Server_API.app.core.DB_Management.provider_credential_scope import bind_scope
+from tldw_Server_API.app.core.DB_Management.transaction_queries import fetch_all
 
 DEFAULT_BASE_TEAM_NAME = "Default-Base"
 DEFAULT_BASE_TEAM_SLUG = "default-base"
@@ -177,8 +179,9 @@ class AuthnzOrgsTeamsRepo:
         context: MembershipWriteContext,
         anchor_ownership: AnchorOwnership,
         operation_time: datetime,
+        include_changed: bool = False,
     ) -> dict[str, Any]:
-        """Add one team membership without opening a transaction."""
+        """Add one team membership, optionally reporting who won a concurrent add."""
 
         result = await MembershipWriter(self.db_pool).apply_membership_mutations(
             conn=conn,
@@ -201,6 +204,8 @@ class AuthnzOrgsTeamsRepo:
         legacy = mutation_result.to_legacy_result()
         if legacy is None:  # pragma: no cover - impossible for ADD
             raise RuntimeError("Membership add produced no result")
+        if include_changed:
+            legacy["changed"] = mutation_result.changed
         return legacy
 
     async def remove_team_member_on_connection(
@@ -913,17 +918,21 @@ class AuthnzOrgsTeamsRepo:
                             operation_time=datetime.now(timezone.utc),
                         )
                         if self._is_postgres(conn):
+                            await bind_scope(conn, f"shared:org:{org_id}")
                             await conn.execute(
                                 "DELETE FROM public.org_provider_secrets "
                                 "WHERE scope_type = 'org' AND scope_id = $1",
                                 org_id,
                             )
-                            await conn.execute(
-                                "DELETE FROM public.org_provider_secrets "
-                                "WHERE scope_type = 'team' AND scope_id IN "
-                                "(SELECT id FROM public.teams WHERE org_id = $1)",
-                                org_id,
-                            )
+                            for parent in snapshot.team_parents:
+                                await bind_scope(conn, f"shared:team:{parent.team_id}")
+                                await conn.execute(
+                                    "DELETE FROM public.org_provider_secrets "
+                                    "WHERE scope_type = 'team' AND scope_id = $1 AND scope_id IN "
+                                    "(SELECT id FROM public.teams WHERE org_id = $2)",
+                                    parent.team_id,
+                                    org_id,
+                                )
                             await _execute_membership_scope_sql(
                                 conn,
                                 "DELETE FROM public.organizations WHERE id = $1",
@@ -1142,6 +1151,7 @@ class AuthnzOrgsTeamsRepo:
                             operation_time=datetime.now(timezone.utc),
                         )
                         if self._is_postgres(conn):
+                            await bind_scope(conn, f"shared:team:{team_id}")
                             await conn.execute(
                                 "DELETE FROM public.org_provider_secrets "
                                 "WHERE scope_type = 'team' AND scope_id = $1",
@@ -2291,6 +2301,47 @@ class AuthnzOrgsTeamsRepo:
                 "AuthnzOrgsTeamsRepo.update_org_member_role failed"
             )
             raise
+
+    async def active_admin_scope_roles(
+        self, user_id: int, *, conn: Any | None = None
+    ) -> tuple[dict[int, str], dict[int, str]]:
+        """Read current organization and team roles for delegated administration.
+
+        Keep the organization even when there is no active team. Historical
+        membership lists include suspended rows and cannot authorize actions.
+        """
+        query = (
+            """
+            SELECT om.org_id, om.role AS org_role, t.id AS team_id, tm.role AS team_role
+            FROM public.org_members om
+            JOIN public.organizations o ON o.id = om.org_id AND o.is_active
+            LEFT JOIN (
+                public.team_members tm
+                JOIN public.teams t ON t.id = tm.team_id AND t.is_active
+            ) ON t.org_id = om.org_id AND tm.user_id = om.user_id AND tm.status = 'active'
+            WHERE om.user_id = $1 AND om.status = 'active'
+            """
+            if self._is_postgres()
+            else """
+            SELECT om.org_id, om.role AS org_role, t.id AS team_id, tm.role AS team_role
+            FROM main.org_members om
+            JOIN main.organizations o ON o.id = om.org_id AND o.is_active = 1
+            LEFT JOIN (
+                main.team_members tm
+                JOIN main.teams t ON t.id = tm.team_id AND t.is_active = 1
+            ) ON t.org_id = om.org_id AND tm.user_id = om.user_id AND tm.status = 'active'
+            WHERE om.user_id = ? AND om.status = 'active'
+            """
+        )
+        if conn is None:
+            rows = await self.db_pool.fetchall(query, user_id)
+        else:
+            rows = await fetch_all(
+                conn, self._is_postgres(), query, (user_id,), ("org_id", "org_role", "team_id", "team_role")
+            )
+        orgs = {int(row["org_id"]): str(row["org_role"]) for row in rows}
+        teams = {int(row["team_id"]): str(row["team_role"]) for row in rows if row["team_role"] is not None}
+        return orgs, teams
 
     async def list_org_memberships_for_user(
         self,

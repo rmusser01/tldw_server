@@ -641,7 +641,7 @@ async function observeQualificationErrors(page: Page) {
     const values: string[] = []
     ;(window as any).__h1QualificationErrors = values
     new MutationObserver(() => {
-      for (const node of document.querySelectorAll('.ant-notification-notice-description, .ant-message-custom-content')) {
+      for (const node of document.querySelectorAll('.ant-notification-notice-description, .ant-message-notice-title')) {
         const text = node.textContent || ''
         if (!values.includes(text)) values.push(text)
       }

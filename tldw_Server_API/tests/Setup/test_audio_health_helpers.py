@@ -128,7 +128,7 @@ async def test_get_stt_health_warmup_failure_log_is_sanitized(mocker, monkeypatc
 @pytest.mark.asyncio
 async def test_get_tts_health_surfaces_sanitized_omnivoice_sidecar_status(monkeypatch):
     class _FakeRegistry:
-        def list_capabilities(self, include_disabled=True):
+        def snapshot_capabilities(self, include_disabled=True):
             assert include_disabled is True
             return [
                 {
@@ -141,7 +141,7 @@ async def test_get_tts_health_surfaces_sanitized_omnivoice_sidecar_status(monkey
                 }
             ]
 
-        async def get_adapter(self, _provider):
+        def get_kokoro_health_context(self):
             return None
 
     class _FakeFactory:
@@ -241,11 +241,11 @@ async def test_get_tts_health_top_level_failure_log_is_sanitized(monkeypatch):
 @pytest.mark.asyncio
 async def test_get_tts_health_envelope_enrichment_failure_log_is_sanitized(monkeypatch):
     class _FakeRegistry:
-        def list_capabilities(self, include_disabled=True):
+        def snapshot_capabilities(self, include_disabled=True):
             assert include_disabled is True
             raise RuntimeError("registry leak /private/tts-registry.json")
 
-        async def get_adapter(self, _provider):
+        def get_kokoro_health_context(self):
             return None
 
     class _FakeFactory:
@@ -286,11 +286,11 @@ async def test_get_tts_health_kokoro_espeak_introspection_failure_log_is_sanitiz
         device = "cpu"
 
     class _FakeRegistry:
-        def list_capabilities(self, include_disabled=True):
+        def snapshot_capabilities(self, include_disabled=True):
             assert include_disabled is True
             return []
 
-        async def get_adapter(self, _provider):
+        def get_kokoro_health_context(self):
             return _FakeAdapter()
 
     class _FakeFactory:
@@ -339,11 +339,11 @@ async def test_get_tts_health_kokoro_espeak_introspection_failure_log_is_sanitiz
 @pytest.mark.asyncio
 async def test_get_tts_health_kokoro_enrichment_failure_log_is_sanitized(monkeypatch):
     class _FakeRegistry:
-        def list_capabilities(self, include_disabled=True):
+        def snapshot_capabilities(self, include_disabled=True):
             assert include_disabled is True
             return []
 
-        async def get_adapter(self, _provider):
+        def get_kokoro_health_context(self):
             raise RuntimeError("kokoro adapter leak /private/kokoro-adapter.json")
 
     class _FakeFactory:
@@ -500,7 +500,7 @@ def test_tts_health_espeak_ctypes_discovery_failure_log_is_sanitized(monkeypatch
 @pytest.mark.asyncio
 async def test_get_tts_health_derives_omnivoice_backoff_state_from_supervisor(monkeypatch):
     class _FakeRegistry:
-        def list_capabilities(self, include_disabled=True):
+        def snapshot_capabilities(self, include_disabled=True):
             assert include_disabled is True
             return [
                 {
@@ -513,7 +513,7 @@ async def test_get_tts_health_derives_omnivoice_backoff_state_from_supervisor(mo
                 }
             ]
 
-        async def get_adapter(self, _provider):
+        def get_kokoro_health_context(self):
             return None
 
     class _FakeFactory:
@@ -576,7 +576,7 @@ async def test_get_tts_health_derives_omnivoice_backoff_state_from_supervisor(mo
 @pytest.mark.asyncio
 async def test_get_tts_health_marks_enabled_omnivoice_without_supervisor_idle_stopped(monkeypatch):
     class _FakeRegistry:
-        def list_capabilities(self, include_disabled=True):
+        def snapshot_capabilities(self, include_disabled=True):
             assert include_disabled is True
             return [
                 {
@@ -588,7 +588,7 @@ async def test_get_tts_health_marks_enabled_omnivoice_without_supervisor_idle_st
                 }
             ]
 
-        async def get_adapter(self, _provider):
+        def get_kokoro_health_context(self):
             return None
 
     class _FakeFactory:
@@ -635,7 +635,7 @@ async def test_get_tts_health_marks_enabled_omnivoice_without_supervisor_idle_st
 @pytest.mark.asyncio
 async def test_get_tts_health_keeps_live_omnivoice_startup_as_starting(monkeypatch):
     class _FakeRegistry:
-        def list_capabilities(self, include_disabled=True):
+        def snapshot_capabilities(self, include_disabled=True):
             assert include_disabled is True
             return [
                 {
@@ -647,7 +647,7 @@ async def test_get_tts_health_keeps_live_omnivoice_startup_as_starting(monkeypat
                 }
             ]
 
-        async def get_adapter(self, _provider):
+        def get_kokoro_health_context(self):
             return None
 
     class _FakeFactory:

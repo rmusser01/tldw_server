@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.Sync_Contracts.blob_keys import namespace_storage_key
+from tldw_Server_API.app.core.Utils.sync_wire.blob_keys import namespace_storage_key
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.native_fork_schemas import (

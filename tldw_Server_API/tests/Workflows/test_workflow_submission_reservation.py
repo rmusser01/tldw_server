@@ -12,7 +12,7 @@ from tldw_Server_API.app.api.v1.endpoints import workflows as routes
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import ResourceDailyLedger
-from tldw_Server_API.app.core.Workflows import daily_ledger
+from tldw_Server_API.app.core.Workflows import WorkflowEngine, daily_ledger
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -28,7 +28,7 @@ def submissions(workflows_dual_backend_db, monkeypatch):
         scheduled.append(run_id)
         db.update_run_status(run_id, status="succeeded")
 
-    monkeypatch.setattr(routes._Workflows.WorkflowEngine, "submit", dispatch)
+    monkeypatch.setattr(WorkflowEngine, "submit", dispatch)
     saved = db.create_definition("default", "idem", 1, "1", "private", None, [], DEFINITION)
 
     async def submit(kind="adhoc", key="same", *, tenant="default", user_id=1, value=1):
@@ -88,6 +88,11 @@ async def test_simultaneous_keyed_submissions_share_run_charge_and_dispatch(
         await pool.close()
 
 
+def _set_quota_consumer(monkeypatch, consumer):
+    """Install the admission decision used by the reservation under test."""
+    monkeypatch.setattr(routes, "workflows_runs_consume", consumer)
+
+
 async def test_denial_does_not_publish_and_retry_is_admitted(submissions, monkeypatch):
     db, submit, scheduled = submissions
     original = routes.workflows_runs_consume
@@ -95,13 +100,13 @@ async def test_denial_does_not_publish_and_retry_is_admitted(submissions, monkey
     async def deny(*args, **kwargs):
         return SimpleNamespace(allowed=False, limit=1, used=1)
 
-    monkeypatch.setattr(routes, "workflows_runs_consume", deny)
+    _set_quota_consumer(monkeypatch, deny)
     with pytest.raises(HTTPException) as denied:
         await submit()
     assert denied.value.status_code == 429
     assert scheduled == []
     assert db.list_runs(tenant_id="default") == []
-    monkeypatch.setattr(routes, "workflows_runs_consume", original)
+    _set_quota_consumer(monkeypatch, original)
     retry = await submit()
     assert scheduled == [retry.run_id]
 
@@ -133,7 +138,7 @@ async def test_expired_and_independent_submissions_are_new(submissions, monkeypa
 @pytest.mark.parametrize("kind", ["saved", "adhoc"])
 async def test_retry_dispatches_a_published_run_after_failed_handoff(submissions, monkeypatch, kind):
     db, submit, scheduled = submissions
-    original_dispatch = routes._Workflows.WorkflowEngine.submit
+    original_dispatch = WorkflowEngine.submit
     charges = []
 
     async def charge(user_id, run_id, **kwargs):
@@ -143,13 +148,13 @@ async def test_retry_dispatches_a_published_run_after_failed_handoff(submissions
     def unavailable(engine, run_id, mode):
         raise OSError("scheduler unavailable")
 
-    monkeypatch.setattr(routes, "workflows_runs_consume", charge)
-    monkeypatch.setattr(routes._Workflows.WorkflowEngine, "submit", unavailable)
+    _set_quota_consumer(monkeypatch, charge)
+    monkeypatch.setattr(WorkflowEngine, "submit", unavailable)
     with pytest.raises(OSError, match="scheduler unavailable"):
         await submit(kind)
     [pending] = db.list_runs(tenant_id="default")
     assert pending.status == "queued"
-    monkeypatch.setattr(routes._Workflows.WorkflowEngine, "submit", original_dispatch)
+    monkeypatch.setattr(WorkflowEngine, "submit", original_dispatch)
     replay = await submit(kind, value=2)
     assert replay.run_id == pending.run_id
     assert replay.inputs == {"value": 1}
@@ -169,7 +174,7 @@ async def test_late_admission_cannot_publish_over_its_replacement(submissions, m
             await finish.wait()
         return SimpleNamespace(allowed=True)
 
-    monkeypatch.setattr(routes, "workflows_runs_consume", admission)
+    _set_quota_consumer(monkeypatch, admission)
     slow = asyncio.create_task(submit(value=1))
     await asyncio.wait_for(suspended.wait(), timeout=5)
     sql = "UPDATE workflow_submission_reservations SET lease_until = '' WHERE run_id = ?"
@@ -200,7 +205,7 @@ async def test_cancelled_admission_retries_with_same_quota_receipt(submissions, 
             await asyncio.Future()
         return SimpleNamespace(allowed=True)
 
-    monkeypatch.setattr(routes, "workflows_runs_consume", admission)
+    _set_quota_consumer(monkeypatch, admission)
     cancelled = asyncio.create_task(submit())
     await asyncio.wait_for(entered.wait(), timeout=5)
     cancelled.cancel()
@@ -225,7 +230,7 @@ async def test_healthy_slow_quota_keeps_its_submission_lease(submissions, monkey
         await finish.wait()
         return SimpleNamespace(allowed=True)
 
-    monkeypatch.setattr(routes, "workflows_runs_consume", slow)
+    _set_quota_consumer(monkeypatch, slow)
     first = asyncio.create_task(submit(value=1))
     await asyncio.wait_for(entered.wait(), timeout=5)
     await asyncio.sleep(0.55)
@@ -241,7 +246,7 @@ async def test_cancelling_handoff_waits_for_scheduler_result(submissions, monkey
     db, submit, scheduled = submissions
     entered = threading.Event()
     finish = threading.Event()
-    original = routes._Workflows.WorkflowEngine.submit
+    original = WorkflowEngine.submit
 
     def blocking(engine, run_id, mode):
         entered.set()
@@ -249,7 +254,7 @@ async def test_cancelling_handoff_waits_for_scheduler_result(submissions, monkey
             raise RuntimeError("handoff timed out")
         original(engine, run_id, mode)
 
-    monkeypatch.setattr(routes._Workflows.WorkflowEngine, "submit", blocking)
+    monkeypatch.setattr(WorkflowEngine, "submit", blocking)
     first = asyncio.create_task(submit())
     assert await asyncio.to_thread(entered.wait, 5)
     first.cancel()
@@ -270,7 +275,7 @@ async def test_legacy_live_run_replays_without_admission(submissions, monkeypatc
     async def unexpected_charge(*args, **kwargs):
         pytest.fail("live historical run reached quota")
 
-    monkeypatch.setattr(routes, "workflows_runs_consume", unexpected_charge)
+    _set_quota_consumer(monkeypatch, unexpected_charge)
     replay = await submit()
     assert replay.run_id == "legacy-run"
     assert replay.inputs == {"legacy": True}

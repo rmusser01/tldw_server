@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
 from tldw_Server_API.app.api.v1.endpoints import llm_providers
+from tldw_Server_API.app.core.Image_Generation import listing
 from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
 from tldw_Server_API.tests.LLM_Adapters.unit.test_llm_providers_optional_metadata import (
     _catalog_config,
@@ -30,7 +31,8 @@ def catalog(monkeypatch: pytest.MonkeyPatch):
     config.remove_option("API", "openai_api_key")
     config.set("Local-API", "ollama_model", _LOCAL_MODEL)
     _patch_catalog_dependencies(monkeypatch, config)
-    monkeypatch.setattr("tldw_Server_API.app.core.Image_Generation.listing.list_image_models_for_catalog", lambda: [])
+    registry = SimpleNamespace(list_backend_names=lambda **kwargs: [])
+    monkeypatch.setattr(listing, "get_registry", lambda: registry)
     app = FastAPI()
     app.include_router(llm_providers.router, prefix="/api/v1")
     app.dependency_overrides[llm_providers.listing_user_id] = lambda: None
@@ -137,3 +139,42 @@ def test_unavailable_policy_snapshot_fails_closed(catalog, monkeypatch: pytest.M
     else:
         assert all(m["provider"] != "openai" for m in result["models"])
     lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("enabled", "families", "supports_images"),
+    [
+        (True, None, True),
+        (True, ["qwen-image-edit-2511"], True),
+        (True, ["unrelated-model"], False),
+        (True, [], False),
+        (False, ["qwen-image-edit"], False),
+    ],
+)
+def test_reference_image_inputs_match_both_model_catalog_filters(
+    catalog, monkeypatch, enabled, families, supports_images
+):
+    """Both routes use the enabled backend's configured reference-image families."""
+    client, _ = catalog
+    config = SimpleNamespace(
+        enabled_backends=["modelstudio"] if enabled else [],
+        reference_image_supported_models={"modelstudio": families} if families is not None else None,
+    )
+    registry = SimpleNamespace(
+        list_backend_names=lambda **kwargs: ["modelstudio"],
+        get_adapter_class=lambda name: None,
+    )
+    monkeypatch.setattr(listing, "get_image_generation_config", lambda: config)
+    monkeypatch.setattr(listing, "get_registry", lambda: registry)
+    model_id = "image/modelstudio"
+    rows = client.get(_METADATA).json()["models"]
+    entry = next(row for row in rows if row.get("id") == model_id)
+    assert entry["capabilities"]["image_reference_input"] is supports_images  # nosec B101
+    expected_inputs = ["text", "image"] if supports_images else ["text"]
+    assert entry["modalities"] == {"input": expected_inputs, "output": ["image"]}  # nosec B101
+
+    params = {"input_modality": "image"}
+    metadata = client.get(_METADATA, params=params).json()["models"]
+    flat = client.get("/api/v1/llm/models", params=params).json()
+    assert (model_id in [row.get("id") for row in metadata]) is supports_images  # nosec B101
+    assert (model_id in flat) is supports_images  # nosec B101

@@ -4,10 +4,11 @@
 #
 # Imports
 from datetime import datetime
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, Generic, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing_extensions import TypeVar
 
 from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
@@ -287,8 +288,11 @@ class KeywordResponse(KeywordBase):
 
 
 # --- Prompt Schemas ---
-class PromptBase(BaseModel):
-    name: str = Field(..., min_length=1, max_length=255, description="Unique name of the prompt.")
+_PromptName = TypeVar("_PromptName", default=str)
+
+
+class PromptBase(BaseModel, Generic[_PromptName]):
+    name: _PromptName = Field(..., min_length=1, max_length=255, description="Unique name of the prompt.")
     author: Optional[str] = Field(None, max_length=100, description="Author of the prompt.")
     details: Optional[str] = Field(None, max_length=4000, description="Detailed description or notes about the prompt.")
     # Transport allows v2 snapshots; routes retain the legacy/v1 20k input bound.
@@ -317,11 +321,11 @@ class PromptBase(BaseModel):
     )
 
 
-class PromptCreate(PromptBase):
+class PromptCreate(PromptBase[_PromptName], Generic[_PromptName]):
     keywords: Optional[list[str]] = Field(None, description="List of keyword strings to associate with the prompt.")
 
 
-class PromptReplace(PromptCreate):
+class PromptReplace(PromptCreate[str | None]):
     """An existing library entry can be saved against the version shown in its editor."""
 
     name: str | None = Field(None, min_length=1, max_length=255)

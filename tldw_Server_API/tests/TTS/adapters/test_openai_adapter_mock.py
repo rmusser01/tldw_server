@@ -185,20 +185,15 @@ class TestOpenAIAdapterMock:
 
         assert exc_info.value.provider == "OpenAI"
 
-    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.apost')
-    async def test_streaming_generation(self, mock_post):
-        """Test streaming audio generation"""
-        # Mock streaming response
-        async def mock_aiter_bytes(chunk_size=1024):
+    @patch('tldw_Server_API.app.core.TTS.adapters.openai_adapter.astream_bytes')
+    async def test_streaming_generation(self, mock_stream):
+        """Test streaming audio generation."""
+        async def frames():
             yield b"chunk1"
             yield b"chunk2"
             yield b"chunk3"
 
-        mock_response = AsyncMock()
-        mock_response.status_code = 200
-        mock_response.headers = {"content-type": "audio/mpeg"}
-        mock_response.aiter_bytes = mock_aiter_bytes
-        mock_post.return_value = mock_response
+        mock_stream.return_value = frames()
 
         adapter = OpenAIAdapter({"openai_api_key": "test-key"})
         await adapter.initialize()
