@@ -68,7 +68,8 @@ Users on `/watchlists` reported confusion across four tightly connected workflow
     - `report_exclusions`
     - `batch_update_items`
   - **SQLite variable limit safety:** All bulk ID lookups, soft-deletes, and restores bind ID arrays as JSON via `json_each(?)` (SQLite) / `jsonb_array_elements_text(CAST(? AS jsonb))` (PostgreSQL), matching `report_exclusions` and `sources_for_run`, avoiding `SQLITE_MAX_VARIABLE_NUMBER` (999) crashes up to `limit=5000`.
-  - **Displayed-date age filter (`older_than_days`):** Add `older_than_days: int | None` support to `list_items`, `batch_update_items`, and `batch_delete_items`, evaluated against `COALESCE(NULLIF(si.published_at, ''), si.created_at) <= cutoff_iso` (UTC ISO-8601, matching the timestamp displayed on every row in `Updates`).
+  - **Displayed-date age filter (`older_than_days`):** Add `older_than_days: int | None` support to `list_items`, `batch_update_items`, and `batch_delete_items`, reusing `Watchlists_DB.py`'s existing safe ISO-8601 fallback SQL expression (`CASE WHEN SUBSTR(si.published_at, 1, 1) BETWEEN '0' AND '9' THEN si.published_at ELSE si.created_at END <= cutoff_iso`), so even unparseable legacy `published_at` strings compare accurately against the UTC cutoff.
+  - **`include_noise` parity:** Add `include_noise: bool | None = None` to `ScrapedItemBatchScope` (threaded into `list_items` in both `batch_update_items` and `batch_delete_items`), so cleanup `dry_run` counts and actual deletions match the exact visibility shown in `Updates` (rather than silently counting hidden `filtered`/`duplicate` rows when `Show hidden` is off).
   - **Lazy hard purge:** Extend `_purge_expired_deleted_records()` to execute:
     ```sql
     DELETE FROM scraped_items
@@ -79,10 +80,10 @@ Users on `/watchlists` reported confusion across four tightly connected workflow
     Historical `watchlist_content_alerts` retain their own `title`/`snippet`/`matched_text` snapshots and `collections_db` report evidence remains unaffected.
 
 ### 3.2 API Contracts (`watchlists.py` & `watchlists_schemas.py`)
-All routes use `get_request_user` and `get_watchlists_db_for_user`, reuse `WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS`, and emit live stream events (`record_watchlist_items_deleted` / `record_watchlist_items_restored`).
+All routes use `get_request_user` and `get_watchlists_db_for_user` and reuse `WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS`. (No new `Personalization/companion_activity` event types are needed; UI cache invalidation + 30s polling keep tabs synchronized.)
 
 - **`ScrapedItemBatchScope`** (shared by `batch-update` and `batch-delete`):
-  - Add optional `older_than_days: int | None = Field(default=None, ge=1, le=3650)`.
+  - Add optional `older_than_days: int | None = Field(default=None, ge=1, le=3650)` and `include_noise: bool | None = None`.
 - **`DELETE /api/v1/watchlists/items/{item_id}`** (`ScrapedItemDeleteResponse`):
   - Soft-deletes the item and any live sibling repeats in the same Watchlist.
   - Returns `{ success: true, item_id, deleted_ids, deleted_count, restore_window_seconds, restore_expires_at }`.
@@ -133,6 +134,7 @@ All routes use `get_request_user` and `get_watchlists_db_for_user`, reuse `WATCH
 - Add optional backward-compatible fields to `SourcesCheckNowResponse`:
   - `ingested: int = 0` (from `run_result.get("items_ingested")` / `items_found`)
   - `truncated: bool = False`
+- **Exclude `[System] Manual Source Refresh` from user monitor counts:** `check_sources_now` lazily creates an inactive internal job named `[System] Manual Source Refresh (Watchlist #N)`. Exclude `name LIKE '[System] Manual Source Refresh%'` from `jobs_total` in `get_overview_summary` and `monitors` in `get_watchlists_summaries` so clicking **Check feeds** in a Watchlist with 0 user monitors never hides the *"create a monitor"* banner or shows *"0 of 1 active"*.
 - Regenerate `@tldw/api-types` contract artifacts (`ADR-069`) for all new/updated endpoints.
 
 ---
