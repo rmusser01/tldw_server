@@ -848,6 +848,10 @@ async def cancel_job(
     try:
         service = service_cls(db)
 
+        if service.cancel_job(job_id):
+            return {"message": f"Job {job_id} cancelled successfully"}
+
+        # A worker may have finished first. Only a rejected update needs a status lookup.
         job = service.get_job_status(job_id)
         if not job:
             raise HTTPException(
@@ -865,15 +869,10 @@ async def cancel_job(
                 detail=f"Job {job_id} is already {job['status']}",
             )
 
-        success = service.update_job_status(job_id, GenStatus.CANCELLED)
-
-        if not success:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to cancel job",
-            )
-
-        return {"message": f"Job {job_id} cancelled successfully"}
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to cancel job",
+        )
     except HTTPException:
         raise
     except CharactersRAGDBError as e:

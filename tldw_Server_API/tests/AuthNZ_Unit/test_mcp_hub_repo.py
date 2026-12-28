@@ -354,26 +354,33 @@ async def test_workspace_profile_read_rejects_invalid_ids_and_active_flag(worksp
 
 @pytest.mark.asyncio
 async def test_workspace_profile_missing_pg_revision_schema_does_not_break_legacy_hub(monkeypatch) -> None:
+    from contextlib import nullcontext
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
     import asyncpg
 
     from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
-    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import MCP_HUB_REQUIRED_TABLES, McpHubRepo
 
-    monkeypatch.setattr(pg_migrations_extra, "ensure_authnz_core_tables_pg", AsyncMock(return_value=True))
-    pool = SimpleNamespace(
-        pool=object(),
-        _initialized=True,
-        execute=AsyncMock(),
+    # A serving role may inspect its Hub tables, but must never run revision DDL.
+    installer = AsyncMock()
+    monkeypatch.setattr(pg_migrations_extra, "ensure_mcp_permission_profile_revisions_pg", installer)
+    conn = SimpleNamespace(
         fetchval=AsyncMock(return_value=False),
-        transaction=Mock(side_effect=RuntimeError("Serving role cannot install revision DDL")),
-        fetchone=AsyncMock(side_effect=[asyncpg.UndefinedColumnError(), {"policy_document_json": "{}"}]),
+        fetch=AsyncMock(return_value=[{"table_name": name} for name in MCP_HUB_REQUIRED_TABLES]),
+        execute=AsyncMock(),
     )
+    pool = DatabasePool()
+    pool.pool = Mock(spec=asyncpg.Pool)
+    pool._initialized = True
+    pool.transaction = Mock(side_effect=lambda: nullcontext(conn))
+    pool.fetchone = AsyncMock(side_effect=[asyncpg.UndefinedColumnError(), {"policy_document_json": "{}"}])
     repo = McpHubRepo(pool)
     await repo.ensure_tables()
-    pool.transaction.assert_not_called()
+    conn.execute.assert_not_awaited()
+    installer.assert_not_awaited()
     assert await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
     pool.fetchone.assert_awaited_once()
     snapshot_sql = " ".join(pool.fetchone.await_args.args[0].split())
@@ -815,6 +822,18 @@ async def test_repo_can_crud_approval_policy_and_match_active_decision(tmp_path,
     assert decision["decision"] == "approved"
     assert decision["consume_on_match"] is False
 
+    # The absence of a policy is a distinct approval context.
+    policyless = {
+        "approval_policy_id": None,
+        "context_key": "user:7|persona:researcher",
+        "conversation_id": "sess-1",
+        "tool_name": "Bash",
+        "scope_key": "tool:Bash|command:git-status",
+        "decision": "approved",
+        "now": datetime.now(timezone.utc),
+    }
+    assert await repo.find_active_approval_decision(**policyless) is None
+
     matched = await repo.find_active_approval_decision(
         approval_policy_id=int(policy["id"]),
         context_key="user:7|persona:researcher",
@@ -857,6 +876,8 @@ async def test_repo_can_crud_approval_policy_and_match_active_decision(tmp_path,
         actor_id=7,
     )
     assert single_use["consume_on_match"] is True
+    policyless.pop("decision")
+    assert await repo.consume_active_approval_decision(**policyless) is None
 
     consumed = await repo.consume_active_approval_decision(
         approval_policy_id=int(policy["id"]),
@@ -906,6 +927,16 @@ async def test_repo_can_crud_approval_policy_and_match_active_decision(tmp_path,
 
     deleted = await repo.delete_approval_policy(int(policy["id"]))
     assert deleted is True
+    policyless.update(conversation_id=None, now=datetime.now(timezone.utc))
+    assert await repo.find_active_approval_decision(**policyless) is None
+    unbound = await repo.create_approval_decision(
+        approval_policy_id=None, context_key=policyless["context_key"], conversation_id=None,
+        tool_name="Bash", scope_key=policyless["scope_key"], decision="approved",
+        consume_on_match=True, actor_id=7,
+    )
+    consumed = await repo.consume_active_approval_decision(**policyless)
+    assert consumed["id"] == unbound["id"]
+    assert await repo.consume_active_approval_decision(**policyless) is None
 
 
 @pytest.mark.asyncio

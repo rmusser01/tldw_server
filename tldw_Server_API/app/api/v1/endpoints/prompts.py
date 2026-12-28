@@ -12,7 +12,7 @@ import re
 import traceback
 from collections.abc import Mapping
 from dataclasses import asdict
-from typing import Any, Optional, Union, cast
+from typing import Any, Literal, Optional, Union, cast
 
 #
 # 3rd-party imports
@@ -52,6 +52,7 @@ from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_crede
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Chat.chat_exceptions import set_request_id
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.prompt_export_files import remove_prompt_export
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     ConflictError,
@@ -903,10 +904,8 @@ async def improve_prompt_endpoint(
 async def prompts_health():
     """Lightweight health endpoint for the Prompts subsystem."""
     import importlib
-    import os
-    from pathlib import Path
 
-    from tldw_Server_API.app.core.config import settings
+    from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 
     health = {
         "service": "prompts",
@@ -916,21 +915,9 @@ async def prompts_health():
     }
 
     try:
-        base_dir = settings.get("USER_DB_BASE_DIR")
-        exists = Path(base_dir).exists() if base_dir else False
-        writable = False
-        if exists:
-            try:
-                test_path = Path(base_dir) / ".prompts_health_check"
-                with open(test_path, "w") as f:
-                    f.write("ok")
-                os.remove(test_path)
-                writable = True
-            except OSError:
-                writable = False
-
+        base_dir, exists, writable = await run_in_threadpool(DatabasePaths.probe_user_db_storage)
         health["components"]["storage"] = {
-            "base_dir": str(base_dir) if base_dir else None,
+            "base_dir": str(base_dir),
             "exists": exists,
             "writable": writable
         }
@@ -945,11 +932,9 @@ async def prompts_health():
 
         health["components"]["library"] = {"import_ok": lib_ok}
 
-        if not base_dir or not exists or not lib_ok:
+        if not exists or not writable or not lib_ok:
             health["status"] = "degraded"
-        if base_dir and exists and not writable:
-            health["status"] = "degraded"
-    except _PROMPTS_LOOKUP_EXCEPTIONS:
+    except (*_PROMPTS_LOOKUP_EXCEPTIONS, StoragePathValidationError):
         health["status"] = "unhealthy"
         health["error"] = "Prompts health check failed"
 
@@ -1133,7 +1118,7 @@ def _read_prompt_export(path: str) -> str | None:
     dependencies=[Depends(verify_prompts_user)]
 )
 async def export_prompts_api(
-    export_format: str = Query("csv", json_schema_extra={"enum": ["csv", "markdown"]}),
+    export_format: Literal["csv", "markdown"] = Query("csv"),
     filter_keywords: Optional[list[str]] = Query(None),
     include_system: bool = Query(True),
     include_user: bool = Query(True),

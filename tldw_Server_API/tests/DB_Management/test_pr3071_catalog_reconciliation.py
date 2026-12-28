@@ -239,7 +239,7 @@ def _assert_union_catalog(database):
         version = (
             database._get_schema_version_postgres(connection) if postgres else database._get_db_version(connection)
         )
-        assert version == (109 if postgres else 103)
+        assert version == (110 if postgres else 104)
         for table, column in (
             ("notes", "pinned_at"),
             ("conversations", "pinned_at"),
@@ -601,7 +601,7 @@ def test_published_v93_postgres_reviews_upgrade_and_write(db_factory, collided_c
 
     upgraded = db_factory()
     with upgraded.transaction() as connection:
-        assert upgraded._get_schema_version_postgres(connection) == 109
+        assert upgraded._get_schema_version_postgres(connection) == 110
         columns = connection.execute(
             "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND table_name = 'flashcard_reviews' "
@@ -1036,10 +1036,12 @@ def pg_bootstrap_harness(monkeypatch):
 
         def status(
             _ctx, connection, *, repair_fts=False, repair_flashcard_sessions=False, repair_receipts=False,
-            repair_chat_metadata=False,
+            repair_chat_metadata=False, repair_owner_schema=False,
         ):
             repairing = connection is migration_connection
-            assert (repair_fts, repair_flashcard_sessions, repair_receipts, repair_chat_metadata) == (repairing,) * 4
+            assert (
+                repair_fts, repair_flashcard_sessions, repair_receipts, repair_chat_metadata, repair_owner_schema,
+            ) == (repairing,) * 5
             checks.append((connection, version))
             return version == target_version
 
