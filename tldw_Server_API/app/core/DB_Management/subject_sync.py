@@ -118,7 +118,7 @@ def _used_by_other_stores(paths: list[Path], stores: list[SyncDatabase], keys: s
         with db.backend.transaction() as conn:
             if db.backend_type == BackendType.POSTGRESQL:
                 db.execute("LOCK TABLE sync_blob_objects IN SHARE MODE", connection=conn)
-            used |= _used_in(lambda sql, params: db.execute(sql, params, connection=conn).rows, keys, "", ())  # noqa: B023
+            used |= _used_in(lambda sql, params: db.execute(sql, params, connection=conn).rows, keys, "", ())  # noqa: B023 -- called before the loop moves on
     for path in paths:
         if keys <= used:
             break
@@ -126,7 +126,7 @@ def _used_by_other_stores(paths: list[Path], stores: list[SyncDatabase], keys: s
         with closing(sqlite3.connect(uri, uri=True, timeout=_OTHER_STORE_LOCK_SECONDS, isolation_level=None)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_blob_objects'").fetchone():
-                used |= _used_in(lambda sql, params: conn.execute(sql, params).fetchall(), keys - used, "", ())  # noqa: B023
+                used |= _used_in(lambda sql, params: conn.execute(sql, params).fetchall(), keys - used, "", ())  # noqa: B023 -- called before the loop moves on
             conn.execute("ROLLBACK")
     return used
 
