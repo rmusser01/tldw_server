@@ -227,7 +227,11 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
     })
     sourceBindingRef.current = binding
     assertCurrentAccount(testOptions?.signal)
-    const pipeline = toBriefingPipelineDraft(draft, binding.ids)
+    const basePipeline = toBriefingPipelineDraft(draft, binding.ids)
+    const pipeline =
+      draft.sourceMode === "new"
+        ? { ...basePipeline, allWatchlistSources: true }
+        : { ...basePipeline, availableSourceIds: sources.map((source) => source.id) }
     const jobPayload = testOptions
       ? toPipelineTestJobCreatePayload(pipeline, testOptions)
       : toPipelineJobCreatePayload({ ...pipeline, active: false })

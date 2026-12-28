@@ -8120,6 +8120,9 @@
   "sources_checkAllConfirmTitle": {
     "message": "Check all {{count}} feeds now?"
   },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "Check all active feeds in this Watchlist now?"
+  },
   "sources_checkAllConfirmDescription": {
     "message": "This will check every active feed in this Watchlist for new updates."
   },

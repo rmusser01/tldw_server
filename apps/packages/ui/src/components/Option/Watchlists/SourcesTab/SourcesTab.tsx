@@ -209,6 +209,8 @@ export const SourcesTab: React.FC = () => {
   const checkingAllTokenRef = useRef<symbol | null>(null)
   const [attachingSourceIds, setAttachingSourceIds] = useState<number[]>([])
   const attachingSourceIdsRef = useRef<Set<number>>(new Set())
+  const [attachingMonitorIds, setAttachingMonitorIds] = useState<number[]>([])
+  const attachingMonitorIdsRef = useRef<Set<number>>(new Set())
   const [attachPopoverSourceId, setAttachPopoverSourceId] = useState<number | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [seenDrawerSourceId, setSeenDrawerSourceId] = useState<number | null>(null)
@@ -420,7 +422,7 @@ export const SourcesTab: React.FC = () => {
   const hasActiveFilters = useMemo(
     () =>
       Boolean(
-        selectedGroupId ||
+        selectedGroupId != null ||
           selectedTagName ||
           selectedTypeFilter ||
           selectedHealthFilter ||
@@ -428,6 +430,7 @@ export const SourcesTab: React.FC = () => {
       ),
     [selectedGroupId, selectedTagName, selectedTypeFilter, selectedHealthFilter, sourcesSearch]
   )
+  const isFilteredWatchlistCheck = selectedWatchlistId != null && hasActiveFilters
   const unifiedEmptyState = shouldShowUnifiedWatchlistsEmptyState({
     groupsCount: groups.length,
     sourcesCount: sources.length,
@@ -1318,7 +1321,24 @@ export const SourcesTab: React.FC = () => {
   }, [allFetchedSources, invalidateWatchlists, isCurrentAccount, message, selectedWatchlistId, setActiveTab, t])
 
   const requestCheckAllFeeds = useCallback(() => {
-    if (serverSourcesTotal === 0 || checkingAllFeeds || checkingAllTokenRef.current) return
+    if ((!isFilteredWatchlistCheck && serverSourcesTotal === 0) || checkingAllFeeds || checkingAllTokenRef.current) return
+    if (isFilteredWatchlistCheck) {
+      modal.confirm({
+        rootClassName: "watchlists-portal",
+        title: t(
+          "watchlists:sources.checkAllActiveConfirmTitle",
+          "Check all active feeds in this Watchlist now?"
+        ),
+        content: t(
+          "watchlists:sources.checkAllConfirmDescription",
+          "This will check every active feed in this Watchlist for new updates."
+        ),
+        okText: t("watchlists:sources.checkAllFeeds", "Check all feeds"),
+        cancelText: t("common:cancel", "Cancel"),
+        onOk: () => executeCheckAllFeeds()
+      })
+      return
+    }
     if (serverSourcesTotal > 1) {
       modal.confirm({
         rootClassName: "watchlists-portal",
@@ -1338,15 +1358,21 @@ export const SourcesTab: React.FC = () => {
       return
     }
     void executeCheckAllFeeds()
-  }, [checkingAllFeeds, executeCheckAllFeeds, modal, serverSourcesTotal, t])
+  }, [checkingAllFeeds, executeCheckAllFeeds, isFilteredWatchlistCheck, modal, serverSourcesTotal, t])
 
   const handleAttachSourceToMonitor = useCallback(async (
     source: WatchlistSource,
     monitor: WatchlistJob
   ) => {
-    if (!isCurrentAccount() || attachingSourceIdsRef.current.has(source.id)) return
+    if (
+      !isCurrentAccount() ||
+      attachingSourceIdsRef.current.has(source.id) ||
+      attachingMonitorIdsRef.current.has(monitor.id)
+    ) return
     attachingSourceIdsRef.current.add(source.id)
+    attachingMonitorIdsRef.current.add(monitor.id)
     setAttachingSourceIds((prev) => Array.from(new Set([...prev, source.id])))
+    setAttachingMonitorIds((prev) => Array.from(new Set([...prev, monitor.id])))
     try {
       const nextSources = Array.from(new Set([...(monitor.scope?.sources ?? []), source.id]))
       await updateWatchlistJob(monitor.id, {
@@ -1368,7 +1394,9 @@ export const SourcesTab: React.FC = () => {
       }
     } finally {
       attachingSourceIdsRef.current.delete(source.id)
+      attachingMonitorIdsRef.current.delete(monitor.id)
       setAttachingSourceIds((prev) => prev.filter((id) => id !== source.id))
+      setAttachingMonitorIds((prev) => prev.filter((id) => id !== monitor.id))
     }
   }, [invalidateWatchlists, isCurrentAccount, message, t])
 
@@ -1808,35 +1836,48 @@ export const SourcesTab: React.FC = () => {
                   <span>{t("watchlists:sources.notScheduled", "Not scheduled")}</span>
                 </span>
               </Badge>
-              {explicitScheduledMonitors.length === 1 ? (
-                <Button
-                  size="small"
-                  loading={attachingSourceIds.includes(source.id)}
-                  data-testid={`watchlists-source-include-monitor-${source.id}`}
-                  onClick={() => void handleAttachSourceToMonitor(source, explicitScheduledMonitors[0])}
-                >
-                  {t("watchlists:sources.includeInMonitor", "Include in monitor")}
-                </Button>
-              ) : explicitScheduledMonitors.length > 1 ? (
+              {explicitScheduledMonitors.length === 1 ? (() => {
+                const targetMonitor = explicitScheduledMonitors[0]
+                const isAttachBusy =
+                  attachingSourceIds.includes(source.id) ||
+                  attachingMonitorIds.includes(targetMonitor.id)
+                return (
+                  <Button
+                    size="small"
+                    loading={isAttachBusy}
+                    disabled={isAttachBusy}
+                    data-testid={`watchlists-source-include-monitor-${source.id}`}
+                    onClick={() => void handleAttachSourceToMonitor(source, targetMonitor)}
+                  >
+                    {t("watchlists:sources.includeInMonitor", "Include in monitor")}
+                  </Button>
+                )
+              })() : explicitScheduledMonitors.length > 1 ? (
                 <Popover
                   trigger="click"
                   open={attachPopoverSourceId === source.id}
                   onOpenChange={(open) => setAttachPopoverSourceId(open ? source.id : null)}
                   content={
                     <div className="flex min-w-44 flex-col gap-1">
-                      {explicitScheduledMonitors.map((monitor) => (
-                        <Button
-                          key={monitor.id}
-                          type="text"
-                          size="small"
-                          block
-                          className="justify-start"
-                          loading={attachingSourceIds.includes(source.id)}
-                          onClick={() => void handleAttachSourceToMonitor(source, monitor)}
-                        >
-                          {monitor.name}
-                        </Button>
-                      ))}
+                      {explicitScheduledMonitors.map((monitor) => {
+                        const isMonitorBusy =
+                          attachingSourceIds.includes(source.id) ||
+                          attachingMonitorIds.includes(monitor.id)
+                        return (
+                          <Button
+                            key={monitor.id}
+                            type="text"
+                            size="small"
+                            block
+                            className="justify-start"
+                            loading={isMonitorBusy}
+                            disabled={isMonitorBusy}
+                            onClick={() => void handleAttachSourceToMonitor(source, monitor)}
+                          >
+                            {monitor.name}
+                          </Button>
+                        )
+                      })}
                     </div>
                   }
                 >
@@ -2138,7 +2179,7 @@ export const SourcesTab: React.FC = () => {
           <Button
             icon={<RefreshCw className="h-4 w-4" aria-hidden />}
             loading={checkingAllFeeds}
-            disabled={serverSourcesTotal === 0 || checkingAllFeeds}
+            disabled={(!isFilteredWatchlistCheck && serverSourcesTotal === 0) || checkingAllFeeds}
             onClick={requestCheckAllFeeds}
             data-testid="watchlists-sources-check-all"
           >

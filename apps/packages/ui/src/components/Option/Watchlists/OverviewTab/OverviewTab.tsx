@@ -903,7 +903,15 @@ export const OverviewTab: React.FC = () => {
     const sourceIds = binding.ids
 
     assertCurrentAccount(testOptions?.signal)
-    const draft = toBriefingPipelineDraft(wizardDraft, sourceIds)
+    const baseDraft = toBriefingPipelineDraft(wizardDraft, sourceIds)
+    const draft =
+      selectedWatchlistId != null
+        ? wizardDraft.sourceMode === "existing"
+          ? { ...baseDraft, availableSourceIds: pipelineSources.map((s) => s.id) }
+          : pipelineSources.length === 0
+            ? { ...baseDraft, allWatchlistSources: true }
+            : baseDraft
+        : baseDraft
     const jobPayload = testOptions
       ? toPipelineTestJobCreatePayload(draft, testOptions)
       : toPipelineJobCreatePayload({ ...draft, active: false })
@@ -924,7 +932,7 @@ export const OverviewTab: React.FC = () => {
     void invalidate("overview", "jobs")
     pipelinePersistedJobIdRef.current = job.id
     return { jobId: job.id, draft }
-  }, [assertCurrentAccount, invalidate, pipelineSessionKey, selectedWatchlistId])
+  }, [assertCurrentAccount, invalidate, pipelineSessionKey, pipelineSources, selectedWatchlistId])
 
   const testPipeline = useCallback(async (
     wizardDraft: PipelineWizardDraft,

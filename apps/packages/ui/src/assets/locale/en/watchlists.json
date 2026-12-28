@@ -1780,6 +1780,7 @@
     "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
     "checkAllFeeds": "Check all feeds",
     "checkAllConfirmTitle": "Check all {{count}} feeds now?",
+    "checkAllActiveConfirmTitle": "Check all active feeds in this Watchlist now?",
     "checkAllConfirmDescription": "This will check every active feed in this Watchlist for new updates.",
     "checkAllError": "Failed to check feeds",
     "viewInUpdates": "View in Updates",

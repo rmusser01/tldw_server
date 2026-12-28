@@ -388,6 +388,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
 
   it("updates a persisted new source when its draft identity changes", async () => {
     mocks.fetchOverview.mockResolvedValue(overview(0, 0))
+    mocks.fetchSources.mockResolvedValue({ items: [], total: 0 })
     render(<OverviewTab />)
     fireEvent.click(await screen.findByRole("button", { name: "Set up briefing" }))
     if (pipeline().queryByLabelText("Add a new feed")) {
@@ -419,7 +420,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     expect(mocks.updateSource.mock.calls[0]?.[1]).not.toHaveProperty("watchlist_id")
     expect(mocks.updateJob).toHaveBeenCalledWith(
       303,
-      expect.objectContaining({ scope: { sources: [501] }, active: false })
+      expect.objectContaining({ scope: { all_watchlist_sources: true }, active: false })
     )
     expect(mocks.createJob).toHaveBeenCalledTimes(1)
   })
@@ -480,5 +481,21 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
       expect.objectContaining({ scope: { sources: [12] }, active: false })
     ))
     expect(mocks.updateSource).not.toHaveBeenCalled()
+  })
+
+  it("emits all_watchlist_sources when all existing Watchlist feeds are selected", async () => {
+    render(<OverviewTab />)
+    await openPipelineWithSources()
+    await setExistingSourceSelected("Security Feed", true)
+    await reachTestStep()
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate 60-second sample" }))
+
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { all_watchlist_sources: true },
+        active: false,
+        watchlist_id: 42
+      })
+    ))
   })
 })

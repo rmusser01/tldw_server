@@ -992,4 +992,88 @@ describe("SourcesTab advanced details disclosure", () => {
       expect(mocks.messageSuccessMock).toHaveBeenCalledWith("Added · Not on a schedule yet")
     })
   })
+
+  it("serializes Include in monitor per monitor id across concurrent clicks on different feeds", async () => {
+    const sources = [buildSource(101), buildSource(102)]
+    mocks.storeStateRef.current = baseState({ sources, sourcesTotal: 2, selectedWatchlistId: 42 })
+    mocks.fetchWatchlistSourcesMock.mockResolvedValue({
+      items: sources,
+      total: 2,
+      page: 1,
+      size: 20,
+      has_more: false
+    })
+    mocks.fetchWatchlistJobsMock.mockResolvedValue({
+      items: [
+        {
+          id: 55,
+          name: "Morning News",
+          watchlist_id: 42,
+          active: true,
+          schedule_expr: "0 8 * * *",
+          scope: { sources: [200] },
+          created_at: "2026-02-01T00:00:00Z"
+        }
+      ],
+      total: 1,
+      has_more: false
+    })
+
+    let resolvePatch!: (value: { id: number }) => void
+    mocks.updateWatchlistJobMock.mockReturnValueOnce(
+      new Promise<{ id: number }>((resolve) => {
+        resolvePatch = resolve
+      })
+    )
+
+    render(<SourcesTab />)
+
+    const firstAttach = await screen.findByTestId("watchlists-source-include-monitor-101")
+    const secondAttach = screen.getByTestId("watchlists-source-include-monitor-102")
+
+    fireEvent.click(firstAttach)
+
+    await waitFor(() => {
+      expect(mocks.updateWatchlistJobMock).toHaveBeenCalledTimes(1)
+      expect(secondAttach).toBeDisabled()
+    })
+
+    fireEvent.click(secondAttach)
+    expect(mocks.updateWatchlistJobMock).toHaveBeenCalledTimes(1)
+
+    resolvePatch({ id: 55 })
+    await waitFor(() => {
+      expect(secondAttach).not.toBeDisabled()
+    })
+  })
+
+  it("keeps Check all feeds enabled with generic Watchlist confirmation when filters hide feeds", async () => {
+    mocks.storeStateRef.current = baseState({
+      sources: [],
+      sourcesTotal: 0,
+      sourcesSearch: "zzz-no-match",
+      selectedWatchlistId: 42
+    })
+    mocks.fetchWatchlistSourcesMock.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      size: 20,
+      has_more: false
+    })
+
+    render(<SourcesTab />)
+
+    const checkAllBtn = await screen.findByTestId("watchlists-sources-check-all")
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistSourcesMock).toHaveBeenCalled()
+    })
+    expect(checkAllBtn).not.toBeDisabled()
+
+    fireEvent.click(checkAllBtn)
+    expect(mocks.modalConfirmMock).toHaveBeenCalledTimes(1)
+    expect(mocks.modalConfirmMock.mock.calls[0][0].title).toBe(
+      "Check all active feeds in this Watchlist now?"
+    )
+  })
 })
