@@ -306,7 +306,7 @@ def test_apply_starter_list_creates_new_watchlist_and_monitor_presets(
     assert job is not None
     assert job["name"] == f"World ({preset}) monitor"
     assert job["watchlist_id"] == body["watchlist"]["id"]
-    assert job["scope"] == {"sources": [s["id"] for s in body["sources"]]}
+    assert job["scope"] == {"all_watchlist_sources": True}
     assert job["schedule_expr"] == expected_cron
     assert job["timezone"] == "America/New_York"
     assert job["active"] is True

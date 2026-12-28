@@ -641,9 +641,13 @@ def _maybe_promote_feed_schedule(
 
 
 def _select_sources_for_scope(
-    db: WatchlistsDatabase, scope: dict[str, Any], *, include_paused: bool = False
+    db: WatchlistsDatabase,
+    scope: dict[str, Any],
+    *,
+    watchlist_id: int | None = None,
+    include_paused: bool = False,
 ) -> list[SourceRow]:
-    """Resolve explicit IDs, all requested tags, or membership in any selected group."""
+    """Resolve explicit IDs, all requested tags, any selected group, or all watchlist sources."""
 
     def ids(name: str) -> list[int]:
         result: dict[int, None] = {}
@@ -657,7 +661,11 @@ def _select_sources_for_scope(
         return list(result)
 
     return db.sources_for_run(
-        ids("sources"), scope.get("tags") or [], ids("groups"), include_paused=include_paused
+        ids("sources"),
+        scope.get("tags") or [],
+        ids("groups"),
+        watchlist_id=watchlist_id if bool(scope.get("all_watchlist_sources")) else None,
+        include_paused=include_paused,
     )
 
 
@@ -708,7 +716,11 @@ class WatchlistScheduleGeneration:
 
 
 def _resolve_job_sources(
-    db: WatchlistsDatabase, scope_json: str | None, source_ids_override: list[int] | None,
+    db: WatchlistsDatabase,
+    scope_json: str | None,
+    source_ids_override: list[int] | None,
+    *,
+    watchlist_id: int | None = None,
 ) -> tuple[list[SourceRow], list[int]]:
     try:
         scope = json.loads(scope_json) if scope_json else {}
@@ -726,7 +738,10 @@ def _resolve_job_sources(
         seen_override.add(source_id)
         override_ids.append(source_id)
     return _select_sources_for_scope(
-        db, {"sources": override_ids} if override_ids else scope or {}, include_paused=True,
+        db,
+        {"sources": override_ids} if override_ids else scope or {},
+        watchlist_id=None if override_ids else watchlist_id,
+        include_paused=True,
     ), override_ids
 
 
@@ -813,7 +828,12 @@ async def run_watchlist_job(
             companion_profile = companion_activity_db.get_or_create_profile(normalized_user_id)
             companion_capture_enabled = bool(companion_profile.get("enabled", 0))
 
-        in_scope, override_ids = _resolve_job_sources(db, job.scope_json, source_ids_override)
+        in_scope, override_ids = _resolve_job_sources(
+            db,
+            job.scope_json,
+            source_ids_override,
+            watchlist_id=getattr(job, "watchlist_id", None),
+        )
         sources = [src for src in in_scope if src.active]
 
         items_found = 0

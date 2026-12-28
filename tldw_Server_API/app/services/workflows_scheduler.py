@@ -65,6 +65,7 @@ from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_wi
 from tldw_Server_API.app.services.recurring_schedule_inventory import ScheduleStoreInventory
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
     from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
 
 from .recurring_cron import RecurringCronExecutor, RecurringCronTrigger, occurrence_key
@@ -422,7 +423,8 @@ class _WFRecurringScheduler:
         if not self._aps:
             return
         if await self._may_submit_cron():
-            await self._recover_schedule_retirements()
+            if await self._recover_schedule_retirements() is not False:
+                await self._recover_orphaned_watchlist_schedules()
         await self._reconcile_schedules(remove_missing=True)
 
     def _read_schedule_stores(self) -> tuple[ScheduleStoreInventory, dict[int, list[WorkflowSchedule]]]:
@@ -523,23 +525,30 @@ class _WFRecurringScheduler:
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to reconcile jobs: {e}")
 
-    async def _recover_schedule_retirements(self) -> None:
+    async def _run_with_cron_lease(self, worker_fn: Callable[[Callable[[], bool]], None]) -> bool:
         """Keep store contexts on one worker and lease renewal on the scheduler loop."""
         loop = asyncio.get_running_loop()
         stopped = threading.Event()
+        lost_lease = False
 
         def still_leader() -> bool:
+            nonlocal lost_lease
             if stopped.is_set():
                 return False
             check = asyncio.run_coroutine_threadsafe(self._may_submit_cron(), loop)
-            return check.result() and not stopped.is_set()
+            if not check.result() or stopped.is_set():
+                lost_lease = True
+                stopped.set()
+                return False
+            return True
 
-        worker = asyncio.create_task(asyncio.to_thread(self._retire_pending_schedules, still_leader))
+        worker = asyncio.create_task(asyncio.to_thread(worker_fn, still_leader))
         try:
             # Discovery can outlast the lease before the first per-row check.
             while not worker.done():
                 done, _ = await asyncio.wait({worker}, timeout=self._cron_heartbeat)
                 if not done and not await self._may_submit_cron():
+                    lost_lease = True
                     stopped.set()
                     if self._aps and self._aps.state == STATE_RUNNING:
                         self._aps.pause()
@@ -550,20 +559,35 @@ class _WFRecurringScheduler:
             with contextlib.suppress(*_WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS):
                 await worker
             raise
+        return not lost_lease
+
+    def _discover_watchlist_owners(
+        self, *, shared_owners_fn: Callable[[DatabaseBackend], list[str]],
+    ) -> tuple[DatabaseBackend | None, list[int]]:
+        from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+
+        shared_scheduler = self._db.backend.config.backend_type == BackendType.POSTGRESQL
+        content = WatchlistsDatabase.shared_retirement_backend()
+        if content is not None:
+            with scoped_context(user_id=None, is_admin=True):
+                known = shared_owners_fn(content)
+            owners = [int(owner) for owner in known if owner.isascii() and owner.isdecimal() and not owner.startswith("0")]
+        else:
+            owners = self._local_schedule_user_ids() if shared_scheduler else self._schedule_scan_user_ids()
+        return content, owners
+
+    async def _recover_schedule_retirements(self) -> bool:
+        """Keep store contexts on one worker and lease renewal on the scheduler loop."""
+        return await self._run_with_cron_lease(self._retire_pending_schedules)
 
     def _retire_pending_schedules(self, still_leader: Callable[[], bool]) -> None:
         """Discover retirement journals and check leadership before each retirement."""
         from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
-        shared_scheduler = self._db.backend.config.backend_type == BackendType.POSTGRESQL
         try:
-            content = WatchlistsDatabase.shared_retirement_backend()
-            if content is not None:
-                with scoped_context(user_id=None, is_admin=True):
-                    known = WatchlistsDatabase.list_shared_retirement_owners(content)
-                owners = [int(owner) for owner in known if owner.isascii() and owner.isdecimal() and not owner.startswith("0")]
-            else:
-                owners = self._local_schedule_user_ids() if shared_scheduler else self._schedule_scan_user_ids()
+            content, owners = self._discover_watchlist_owners(
+                shared_owners_fn=WatchlistsDatabase.list_shared_retirement_owners,
+            )
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
             logger.warning("Watchlist schedule retirement discovery unavailable")
             return
@@ -585,6 +609,60 @@ class _WFRecurringScheduler:
                             _retire_watchlist_schedule(db, job_id, schedule_id, store, delete)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
                 logger.warning("Watchlist schedule retirement remains pending for owner {}", owner)
+
+    async def _recover_orphaned_watchlist_schedules(self) -> None:
+        """Reconcile active scheduled watchlist jobs missing a workflow schedule link."""
+        await self._run_with_cron_lease(self._reconcile_orphaned_watchlist_schedules)
+
+    def _reconcile_orphaned_watchlist_schedules(self, still_leader: Callable[[], bool]) -> None:
+        """Scan Watchlists stores directly so users without a prior scheduler DB are reconciled."""
+        from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+        from tldw_Server_API.app.core.Watchlists.pipeline import _normalize_tz
+
+        try:
+            content, owners = self._discover_watchlist_owners(
+                shared_owners_fn=WatchlistsDatabase.list_shared_orphaned_schedule_owners,
+            )
+        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
+            logger.warning("Watchlist orphan schedule discovery unavailable")
+            return
+
+        for owner in owners:
+            try:
+                with scoped_context(user_id=owner), WatchlistsDatabase.open_existing_store(
+                    owner, shared_backend=content, required_table="scrape_jobs",
+                ) as db:
+                    if db is None or not (orphaned := db.list_orphaned_scheduled_jobs()):
+                        continue
+                    pending_retirement_job_ids = (
+                        {job_id for job_id, _sid in db.list_schedule_retirements()}
+                        if db.backend.table_exists("watchlist_schedule_retirements")
+                        else set()
+                    )
+                    for job in orphaned:
+                        # Wait until pending retirement rows are cleared instead of racing them
+                        # or materializing a missing owner scheduler store just to retry cleanup.
+                        if job.id in pending_retirement_job_ids:
+                            continue
+                        if not still_leader():
+                            return
+                        try:
+                            register_watchlist_schedule(
+                                db,
+                                job,
+                                timezone=_normalize_tz(job.schedule_timezone) or "UTC",
+                                tenant_id="default",
+                                force=True,
+                            )
+                        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
+                            logger.debug(
+                                "Watchlist orphan schedule reconciliation skipped for owner {} job {}: {}",
+                                owner,
+                                job.id,
+                                exc,
+                            )
+            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("Watchlist orphan schedule scan skipped for owner {}: {}", owner, exc)
 
     def _add_job(self, schedule: WorkflowSchedule, user_id: int | None = None) -> None:
         """Register an APScheduler job for a recurring workflow schedule."""

@@ -606,10 +606,22 @@ class TagsListResponse(BaseModel):
         return _default_offset_pagination_aliases(self)
 
 
+class JobScope(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    sources: list[int] | None = None
+    groups: list[int] | None = None
+    tags: list[str] | None = None
+    all_watchlist_sources: bool | None = None
+
+
 class JobCreateRequest(BaseModel):
     name: str
     description: str | None = None
-    scope: dict[str, Any] = Field(default_factory=dict, description="Selection: {sources:[], groups:[], tags:[]}")
+    scope: JobScope = Field(
+        default_factory=JobScope,
+        description="Selection: {sources:[], groups:[], tags:[], all_watchlist_sources:false}",
+    )
     schedule_expr: str | None = Field(None, description="Cron or interval expression; stored as provided")
     timezone: str | None = Field(None, description="Timezone for schedule; PRD default UTC")
     active: bool = True
@@ -642,7 +654,7 @@ class WatchlistSchedulePreviewResponse(BaseModel):
 class JobUpdateRequest(BaseModel):
     name: str | None = None
     description: str | None = None
-    scope: dict[str, Any] | None = None
+    scope: JobScope | None = None
     schedule_expr: str | None = None
     timezone: str | None = None
     active: bool | None = None

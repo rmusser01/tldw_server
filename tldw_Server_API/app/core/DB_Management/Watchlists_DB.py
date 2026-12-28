@@ -798,6 +798,44 @@ class WatchlistsDatabase:
         rows = backend.execute("SELECT DISTINCT user_id FROM watchlist_schedule_retirements ORDER BY user_id").rows
         return [str(row["user_id"]) for row in rows]
 
+    @staticmethod
+    def list_shared_orphaned_schedule_owners(backend: DatabaseBackend) -> list[str]:
+        if not backend.table_exists("scrape_jobs"):
+            return []
+        rows = backend.execute(
+            """SELECT DISTINCT user_id FROM scrape_jobs
+               WHERE active = 1
+                 AND schedule_expr IS NOT NULL
+                 AND TRIM(schedule_expr) <> ''
+                 AND (wf_schedule_id IS NULL OR TRIM(wf_schedule_id) = '')
+                 AND name NOT LIKE '[System] Manual Source Refresh%'
+               ORDER BY user_id"""
+        ).rows
+        return [str(row["user_id"]) for row in rows]
+
+    @classmethod
+    @contextlib.contextmanager
+    def open_existing_store(
+        cls,
+        user_id: int,
+        *,
+        shared_backend: DatabaseBackend | None,
+        required_table: str,
+    ) -> Generator[WatchlistsDatabase | None, None, None]:
+        if shared_backend is not None:
+            if not shared_backend.table_exists(required_table):
+                yield None
+                return
+            yield cls._borrow_backend(str(user_id), shared_backend)
+            return
+        path = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
+        config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path))
+        with SQLiteBackend.open_existing(config) as backend:
+            if backend is None or not backend.table_exists(required_table):
+                yield None
+            else:
+                yield cls._borrow_backend(str(user_id), backend)
+
     @classmethod
     @contextlib.contextmanager
     def open_retirement_store(
@@ -806,13 +844,12 @@ class WatchlistsDatabase:
         if shared_backend is not None:
             yield cls._borrow_backend(str(user_id), shared_backend)
             return
-        path = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
-        config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path))
-        with SQLiteBackend.open_existing(config) as backend:
-            if backend is None or not backend.table_exists("watchlist_schedule_retirements"):
-                yield None
-            else:
-                yield cls._borrow_backend(str(user_id), backend)
+        with cls.open_existing_store(
+            user_id,
+            shared_backend=None,
+            required_table="watchlist_schedule_retirements",
+        ) as db:
+            yield db
 
     @property
     def backend(self) -> DatabaseBackend:
@@ -2818,11 +2855,12 @@ class WatchlistsDatabase:
         tag_names: list[str],
         group_ids: list[int],
         *,
+        watchlist_id: int | None = None,
         include_paused: bool = False,
     ) -> list[SourceRow]:
         """Select the ordered union once, then hydrate tags in bounded batches."""
         tags = dedupe_keywords(tag_names)
-        if not (source_ids or tags or group_ids):
+        if not (source_ids or tags or group_ids or watchlist_id is not None):
             return []
         # Bind each ID list once, independently of the driver's parameter limit.
         values = (
@@ -2852,6 +2890,17 @@ class WatchlistsDatabase:
                 )
             )
             params.extend((self.user_id, json.dumps(group_ids)))
+        if watchlist_id is not None:
+            branches.append(
+                " ".join(
+                    (
+                        "SELECT ws.source_id AS id, 3 AS priority FROM watchlist_sources ws",
+                        "JOIN watchlists w ON w.id = ws.watchlist_id",
+                        "WHERE w.user_id = ? AND w.deleted_at IS NULL AND ws.watchlist_id = ?",
+                    )
+                )
+            )
+            params.extend((self.user_id, int(watchlist_id)))
         # ADR-116 requires paused sources in run statistics, never in fetches.
         active = (
             "(s.active = 1 OR (s.active = 0 AND substr(s.status, 1, 6) = 'paused'))"
@@ -4131,6 +4180,25 @@ class WatchlistsDatabase:
             if not inserted.rowcount:
                 raise WatchlistJobIdentityConflictError("job_restore_identity_conflict")
             return self.get_job(job_id, connection=conn)
+
+    def list_orphaned_scheduled_jobs(self) -> list[JobRow]:
+        """Return active scheduled non-system jobs missing a workflow schedule link."""
+        rows = self.backend.execute(
+            """SELECT id, user_id, name, description, scope_json, schedule_expr, schedule_timezone, active,
+                      max_concurrency, per_host_delay_ms, retry_policy_json, output_prefs_json, job_filters_json,
+                      created_at, updated_at, last_run_at, next_run_at, wf_schedule_id, watchlist_id,
+                      collections_feed_binding_json
+               FROM scrape_jobs
+               WHERE user_id = ?
+                 AND active = 1
+                 AND schedule_expr IS NOT NULL
+                 AND TRIM(schedule_expr) <> ''
+                 AND (wf_schedule_id IS NULL OR TRIM(wf_schedule_id) = '')
+                 AND name NOT LIKE '[System] Manual Source Refresh%'
+               ORDER BY id ASC""",
+            (self.user_id,),
+        ).rows
+        return [JobRow(**r) for r in rows]
 
     # ---- Schedule/history helpers ----
     def set_job_schedule_id(
