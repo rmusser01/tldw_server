@@ -1374,15 +1374,15 @@ class VNAssetPackService:
     ) -> VNAssetPromptPreviewResponse:
         pack = self._require_pack(pack_id)
         slot = self._require_slot_in_pack(pack_id, request.slot_id)
-        _, character_id = slot_actor(pack, slot)
+        member, character_id = slot_actor(pack, slot)
         character = self.repo.get_character(character_id)
         if character is None:
-            raise ValueError("primary_character_not_found")
+            raise ValueError("cast_character_not_found" if member else "primary_character_not_found")
         budgets = _prompt_budgets_from_request(request.budgets)
         context = PackPromptContext.load(self.repo, pack)
-        preview = context.preview(
-            slot, character=character, labels=_loads_json(slot["labels_json"], {}), budgets=budgets
-        )
+        raw_labels = _loads_json(slot["labels_json"], {})
+        labels = raw_labels if isinstance(raw_labels, dict) else {}
+        preview = context.preview(slot, character=character, labels=labels, budgets=budgets)
         return VNAssetPromptPreviewResponse(
             prompt=preview.prompt,
             negative_prompt=preview.negative_prompt,

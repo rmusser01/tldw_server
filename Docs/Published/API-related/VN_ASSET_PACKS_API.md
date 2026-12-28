@@ -92,6 +92,8 @@ Redelivery of an interrupted import reuses its journal and staged pack and item 
 
 The status API reports `import_interrupted` when a terminal job still has staged assets. Job redelivery can resume the restore. To abandon it, call `POST /portability/imports/{import_id}/cleanup` as the owner. Cleanup removes the journal's staged items, registrations and bytes and can resume after another interruption. Earlier imports with incomplete ownership records may require manual recovery.
 
+Cleanup reports which staged items, slots and generated files it removed. If storage refuses a removal, cleanup stays in `discarding` so it can resume. A failed new pack import releases the name of its unused character for a retry and soft-deletes the card. Existing linked characters, edited cards and cards adopted by other records remain available.
+
 The preview's `expires_at` timestamp is the deadline for starting a new restore. An already accepted restore can resume while its archive remains staged. Cleanup of the related interrupted restore and subsequent uploads for the same owner remove eligible expired archives. Replaying an accepted commit request returns its original receipt after preview expiry.
 
 ## Endpoint Summary
@@ -222,11 +224,17 @@ Response:
   "negative_prompt": "low quality",
   "omitted_source_counts": { "world_book": 2 },
   "token_estimates": { "total": 512 },
-  "warnings": ["world_book_truncated"]
+  "warnings": ["world_book truncated by 2 estimated tokens"]
 }
 ```
 
-Do not log full prompt previews in production logs; world-book and scenario content may contain private user data.
+With default budgets, the preview shows the prompt and diagnostics a new batch
+would store for the same pack and slot. It includes enabled entries from every
+linked world book in priority order. A missing or unreadable linked book fails
+the preview just as it fails generation. Custom budgets affect only the preview.
+Editing a book later leaves already accepted batches unchanged.
+
+Keep previews out of production logs because they can contain private world-book and scenario content.
 
 ## Generation Lifecycle
 

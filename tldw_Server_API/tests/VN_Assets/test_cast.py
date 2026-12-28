@@ -85,6 +85,11 @@ def test_cast_generation_and_manifest(cast_service):
     with pytest.raises(ValueError, match="cast"):
         service.update_slot(happy[0]["id"], VNAssetSlotUpdate(labels={}))
 
+    guest_slot = next(entry["slot_id"] for entry in recipe["slots"] if entry["member_key"] == "guest")
+    service.repo.db.soft_delete_character_card(guest, expected_version=1)
+    with pytest.raises(ValueError, match="cast_character_not_found"):
+        service.preview_prompt(pack.id, VNAssetPromptPreviewRequest(slot_id=guest_slot))
+
 
 def test_cast_rejects_unavailable_actor_before_pack_write(cast_service):
     service, (lead, guest) = cast_service
