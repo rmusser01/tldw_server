@@ -187,6 +187,42 @@ def _get_http_error_text(exc: Exception) -> str:
     return str(exc)
 
 
+def _raise_for_provider_http_status(e: Exception, endpoint_lower: str) -> None:
+    """Classify a provider HTTP response before falling back to transport errors."""
+    status_code = _get_http_status_from_exception(e)
+    if status_code is not None:
+        error_text = _get_http_error_text(e)
+        log_message_base = f"{endpoint_lower} API call failed with status {status_code}"
+        try:
+            logger.error("{} details_summary={}", log_message_base, text_summary(error_text), exc_info=False)
+        except _CHAT_ORCHESTRATOR_NONCRITICAL_EXCEPTIONS as log_e:
+            logger.error("Error during logging HTTP error details: {}", exception_summary(log_e))
+        sanitized_error = _sanitize_error_for_client(error_text)
+        if status_code == 401:
+            raise ChatAuthenticationError(
+                provider=endpoint_lower, message="Authentication failed. Please check your API key."
+            ) from e
+        if status_code == 429:
+            raise ChatRateLimitError(
+                provider=endpoint_lower, message="Rate limit exceeded. Please try again later."
+            ) from e
+        if 400 <= status_code < 500:
+            raise ChatBadRequestError(
+                provider=endpoint_lower, message=f"Invalid request (Status {status_code}). {sanitized_error}"
+            ) from e
+        if 500 <= status_code < 600:
+            raise ChatProviderError(
+                provider=endpoint_lower,
+                message=f"Provider error (Status {status_code}). Please try again.",
+                status_code=status_code,
+            ) from e
+        raise ChatAPIError(
+            provider=endpoint_lower,
+            message=f"Unexpected error (Status {status_code}). {sanitized_error}",
+            status_code=status_code,
+        ) from e
+
+
 def _is_network_exception(exc: Exception) -> bool:
     if isinstance(exc, (NetworkError, RetryExhaustedError)):
         return True
@@ -400,11 +436,11 @@ def chat_api_call(
         log_counter("chat_api_call_success", labels={"api_endpoint": endpoint_lower})
 
         if isinstance(response, str):
-             logger.debug("Debug - Chat API Call - Response summary: {}", response_summary(response))
+            logger.debug("Debug - Chat API Call - Response summary: {}", response_summary(response))
         elif hasattr(response, '__iter__') and not isinstance(response, (str, bytes, dict)):
-             logger.debug("Debug - Chat API Call - Response: Streaming Generator")
+            logger.debug("Debug - Chat API Call - Response: Streaming Generator")
         else:
-             logger.debug("Debug - Chat API Call - Response summary: {}", response_summary(response))
+            logger.debug("Debug - Chat API Call - Response summary: {}", response_summary(response))
         if streaming:
             return execute_stream(response)
         return response
@@ -447,31 +483,7 @@ def chat_api_call(
         # Don't catch system-level signals - let them propagate
         raise
     except _CHAT_ORCHESTRATOR_PROVIDER_EXCEPTIONS as e:
-        status_code = _get_http_status_from_exception(e)
-        if status_code is not None:
-            error_text = _get_http_error_text(e)
-            log_message_base = f"{endpoint_lower} API call failed with status {status_code}"
-            try:
-                logger.error("{} details_summary={}", log_message_base, text_summary(error_text), exc_info=False)
-            except _CHAT_ORCHESTRATOR_NONCRITICAL_EXCEPTIONS as log_e:
-                logger.error("Error during logging HTTP error details: {}", exception_summary(log_e))
-            sanitized_error = _sanitize_error_for_client(error_text)
-            if status_code == 401:
-                raise ChatAuthenticationError(provider=endpoint_lower,
-                                              message="Authentication failed. Please check your API key.") from e
-            if status_code == 429:
-                raise ChatRateLimitError(provider=endpoint_lower,
-                                         message="Rate limit exceeded. Please try again later.") from e
-            if 400 <= status_code < 500:
-                raise ChatBadRequestError(provider=endpoint_lower,
-                                          message=f"Invalid request (Status {status_code}). {sanitized_error}") from e
-            if 500 <= status_code < 600:
-                raise ChatProviderError(provider=endpoint_lower,
-                                        message=f"Provider error (Status {status_code}). Please try again.",
-                                        status_code=status_code) from e
-            raise ChatAPIError(provider=endpoint_lower,
-                               message=f"Unexpected error (Status {status_code}). {sanitized_error}",
-                               status_code=status_code) from e
+        _raise_for_provider_http_status(e, endpoint_lower)
         if _is_network_exception(e):
             logger.error(
                 "Network error connecting to {}: {}",
@@ -577,6 +589,8 @@ async def chat_api_call_async(
     except LLMPolicyRefusal:
         raise  # a moderation refusal is a 400 for the caller, never a rebuilt provider error
     except Exception as e:
+        if isinstance(e, (NetworkError, RetryExhaustedError)):
+            _raise_for_provider_http_status(e, endpoint_lower)
         mapped_error = map_stream_error(e)
         if _is_network_exception(e):
             raise ChatProviderError(

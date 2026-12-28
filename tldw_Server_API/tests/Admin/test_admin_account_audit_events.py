@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -200,6 +201,8 @@ async def test_reset_user_password_emits_durable_audit_event(monkeypatch) -> Non
     monkeypatch.setattr(admin_users_service, "hash_password", lambda value: hashed_passwords.append(value) or f"hashed::{value}")
 
     db = _FakeUserDb()
+    passwords = AsyncMock()
+    passwords.check_password_history.return_value = True
     result = await admin_users_service.reset_user_password(
         _admin_principal(),
         42,
@@ -210,11 +213,14 @@ async def test_reset_user_password_emits_durable_audit_event(monkeypatch) -> Non
             force_password_change=True,
         ),
         db,
-        password_service=object(),
+        password_service=passwords,
         is_pg_fn=lambda: _false_async(),
     )
 
     assert result["message"] == "Password reset successfully"
+    passwords.check_password_history.assert_awaited_once()
+    passwords.add_to_password_history.assert_awaited_once()
+    assert passwords.add_to_password_history.await_args.args[0] == 42
     assert not db.committed
     assert hashed_passwords == ["TempPass123!"]
     assert len(emitted) == 1
@@ -269,7 +275,7 @@ async def test_postgres_admin_metadata_updates_lock_and_reject_concurrent_delete
                     force_password_change=True,
                 ),
                 db,
-                password_service=object(),
+                password_service=AsyncMock(),
                 is_pg_fn=_is_pg,
             )
         else:

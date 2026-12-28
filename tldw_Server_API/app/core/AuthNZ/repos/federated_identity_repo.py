@@ -85,9 +85,12 @@ class FederatedIdentityRepo:
         """
         status_value = _normalize_status(status)
         seen_at = last_seen_at or datetime.now(timezone.utc)
+        subject = external_subject.strip()
+        if not subject:
+            raise ValueError("Federated subject must not be empty")
         params = (
             int(identity_provider_id),
-            external_subject.strip(),
+            subject,
             int(user_id),
             external_username,
             external_email,
@@ -103,7 +106,7 @@ class FederatedIdentityRepo:
                     cursor = await db.execute(BIND_OR_REFRESH_IDENTITY, (*params, seen_at.isoformat(), status_value))
                     row = await cursor.fetchone()
         except Exception as exc:
-            logger.error(f"FederatedIdentityRepo.upsert_identity failed: {exc}")
+            logger.bind(error_type=type(exc).__name__).error("FederatedIdentityRepo.upsert_identity failed")
             if conn is None or isinstance(exc, DatabaseError):
                 raise
             raise DatabaseError("Failed to write the federated identity link") from exc

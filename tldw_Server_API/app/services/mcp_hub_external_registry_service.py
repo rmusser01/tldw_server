@@ -102,5 +102,5 @@ async def get_mcp_hub_external_registry_service() -> McpHubExternalRegistryServi
     """Resolve the managed external runtime registry service from the active AuthNZ DB."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     return McpHubExternalRegistryService(repo=repo)
