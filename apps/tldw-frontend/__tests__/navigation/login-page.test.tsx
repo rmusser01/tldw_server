@@ -92,6 +92,7 @@ describe('LoginPage deployment policy', () => {
     await waitFor(() => {
       expect(mockReplace).toHaveBeenCalledWith('/settings/tldw?next=%2Faccount');
     });
+    expect(mockGetConfig).toHaveBeenCalled();
   });
 
   it('keeps hosted login on the auth form', async () => {
