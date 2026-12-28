@@ -169,9 +169,10 @@ class SeatbeltRunner:
     @staticmethod
     def _max_log_bytes() -> int:
         try:
-            return int(getattr(app_settings, "SANDBOX_MAX_LOG_BYTES", 10 * 1024 * 1024))
+            limit = int(getattr(app_settings, "SANDBOX_MAX_LOG_BYTES", 10 * 1024 * 1024))
         except _SEATBELT_NONCRITICAL_EXCEPTIONS:
             return 10 * 1024 * 1024
+        return limit if limit > 0 else 10 * 1024 * 1024
 
     @staticmethod
     def _path_within_root(root_path: Path, candidate: Path) -> bool:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -11,7 +12,9 @@ import tldw_Server_API.app.core.Sandbox.runners.firecracker_runner as firecracke
 import tldw_Server_API.app.core.Sandbox.runners.lima_runner as lima_module
 from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunSpec, RuntimeType
 from tldw_Server_API.app.core.Sandbox.runners.guest_entry import STATUS_FILE, read_guest_exit_code
+from tldw_Server_API.app.core.Sandbox.runners.guest_logs import tail_guest_log
 from tldw_Server_API.app.core.Sandbox.runners.lima_runner import LimaRunner
+from tldw_Server_API.app.core.Sandbox.streams import RunStreamHub
 
 
 def test_lima_tail_reads_newline_free_output_in_bounded_chunks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -119,3 +122,24 @@ def test_guest_final_drain_uses_live_cursor(monkeypatch: pytest.MonkeyPatch, tmp
     tail("guest-drain", str(log), state)
     assert b"".join(chunks) == log.read_bytes()
     assert max(map(len, chunks)) <= 64 * 1024
+
+
+def test_guest_log_tail_rejects_symlink_without_publishing_host_file(tmp_path: Path) -> None:
+    secret = tmp_path / "host-secret.txt"
+    secret.write_bytes(b"top-secret-host-data")
+    link = tmp_path / "run.log"
+    link.symlink_to(secret)
+    hub = RunStreamHub()
+    tail_guest_log(hub, "guest-symlink", str(link), {"stop": False})
+    assert hub.get_log_bytes("guest-symlink") == 0
+    assert hub.get_buffer_snapshot("guest-symlink") == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="mkfifo unavailable on this platform")
+def test_guest_log_tail_rejects_fifo_without_blocking(tmp_path: Path) -> None:
+    fifo = tmp_path / "run.log"
+    os.mkfifo(fifo)
+    hub = RunStreamHub()
+    tail_guest_log(hub, "guest-fifo", str(fifo), {"stop": False})
+    assert hub.get_log_bytes("guest-fifo") == 0
+    assert hub.get_buffer_snapshot("guest-fifo") == []
