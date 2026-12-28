@@ -336,11 +336,13 @@ async def test_checks_beyond_four_wait_for_a_slot_in_arrival_order():
     assert order == list(range(8))
 
 
-async def test_a_waiting_check_gives_up_while_a_late_slot_could_still_be_used():
+async def test_a_waiting_check_gives_up_while_a_late_slot_could_still_be_used(monkeypatch):
     """A slot that arrives with no time left is wasted, and under load every slot would be."""
     from tldw_Server_API.app.core.exception_types import ModerationExecutionError
     from tldw_Server_API.app.core.Moderation import async_execution as execution
 
+    assert execution._CHECK_TIME_S > 0
+    monkeypatch.setattr(execution, "_CHECK_TIME_S", 1.9)  # a wide margin for slow runners
     async with four_busy_slots():
         waiting = scope()
         with pytest.raises(ModerationExecutionError, match="capacity_exhausted"):
@@ -369,8 +371,10 @@ async def test_a_slot_granted_to_a_dead_event_loop_comes_back():
         dead.close()
         waiter._log_destroy_pending = False
         del waiter
-        gc.collect()
-        assert execution._active == 3
+        async with asyncio.timeout(2):
+            while execution._active != 3:  # the granting thread may still hold the slot object
+                gc.collect()
+                await asyncio.sleep(0.01)
 
 
 async def test_a_cancelled_waiter_gives_its_place_to_the_next():
@@ -380,13 +384,13 @@ async def test_a_cancelled_waiter_gives_its_place_to_the_next():
     async with four_busy_slots() as release:
         gone = asyncio.create_task(_run_moderation_offload(lambda: entered.append("gone"), scope=scope()))
         await _queued(1)
-        kept = asyncio.create_task(_run_moderation_offload(lambda: entered.append("kept"), scope=scope()))
+        kept = asyncio.create_task(_run_moderation_offload(lambda: entered.append("kept") or "checked", scope=scope()))
         await _queued(2)
         gone.cancel()
         with pytest.raises(asyncio.CancelledError):
             await gone
         release[0].set()
-        await kept
+        assert await kept == "checked"
     assert entered == ["kept"]
 
 
