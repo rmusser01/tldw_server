@@ -201,13 +201,15 @@ def _serialize(parser: configparser.ConfigParser) -> str:
 
 def _validate_ini_changes(changes: Sections) -> None:
     for section_name, options in changes.items():
-        if not section_name.strip() or any(ch in section_name for ch in "\r\n]"):
+        if not isinstance(section_name, str) or not section_name.strip() or any(ch in section_name for ch in "\r\n]\x00"):
             raise ConfigProfileInputError("Invalid INI section or value")
         for option_name, value in options.items():
-            if not option_name.strip() or any(ch in option_name for ch in "\r\n=:"):
+            if not isinstance(option_name, str) or not option_name.strip() or any(ch in option_name for ch in "\r\n=:\x00"):
+                raise ConfigProfileInputError("Invalid INI section or value")
+            if not isinstance(value, str) or "\x00" in value:
                 raise ConfigProfileInputError("Invalid INI section or value")
             # Universal newline parsing otherwise treats a bare CR as a new line.
-            if "\r" in str(value).replace("\r\n", "\n"):
+            if "\r" in value.replace("\r\n", "\n"):
                 raise ConfigProfileInputError("Invalid INI section or value")
     try:
         configparser.ConfigParser().read_dict(changes)
@@ -374,7 +376,12 @@ class ConfigProfileStore:
                         response = dict(effective.items(section))
                 field = setup_manager.REMOTE_ACCESS_FIELD
                 if restore is not None or any(k.lower() == field for k in changes.get(setup_manager.SETUP_SECTION, {})):
-                    remote_access = effective.getboolean(setup_manager.SETUP_SECTION, field, fallback=False)
+                    try:
+                        remote_access = effective.getboolean(setup_manager.SETUP_SECTION, field, fallback=False)
+                    except ValueError:
+                        if restore is None:
+                            raise
+                        remote_access = False
             except (ValueError, configparser.Error):
                 raise ConfigProfileInputError("Invalid INI section or value") from None
 

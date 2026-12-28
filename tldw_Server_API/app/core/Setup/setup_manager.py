@@ -700,7 +700,7 @@ def commit_config(
     if remote_access is not None and _remote_access_hook:
         try:
             _remote_access_hook(remote_access)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 -- remote setup access hook failure must not fail a completed save
             logger.exception("Failed to propagate remote setup access change")
 
 
