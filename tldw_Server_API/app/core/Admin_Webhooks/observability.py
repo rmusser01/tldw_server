@@ -480,7 +480,14 @@ class JobsCapabilityStatus:
 
 
 class _HealthRepository(Protocol):
-    async def get_delivery_health_snapshot(self, **kwargs: object) -> DeliveryHealthSnapshot: ...
+    async def get_delivery_health_snapshot(
+        self,
+        *,
+        now: datetime,
+        heartbeat_freshness_seconds: int,
+        key_available: bool,
+        expected_primary_key_id: str | None,
+    ) -> DeliveryHealthSnapshot: ...
 
 
 class _JobsProbe(Protocol):

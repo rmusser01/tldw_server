@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
@@ -92,14 +93,22 @@ def _source_row(*, settings: dict | None = None, tags: list[str] | None = None) 
     )
 
 
+class _CreatingFeedDb:
+    def ensure_default_watchlist(self):
+        return SimpleNamespace(id=1)
+
+    def transaction(self):
+        return nullcontext()
+
+
 class _ListingFeedDb:
-    def list_sources(self, **kwargs):
-        assert kwargs["limit"] == 100
-        assert kwargs["offset"] == 0
+    def list_collection_feeds(self, **kwargs):
+        assert kwargs["limit"] == 1
+        assert kwargs["offset"] == 1
         rows = [_source_row() for _ in range(3)]
         for index, row in enumerate(rows, start=1):
             row.id = index
-        return rows, 3
+        return rows[1:2], 3
 
 
 async def test_list_feed_subscriptions_includes_canonical_page_pagination() -> None:
@@ -218,13 +227,19 @@ def test_sync_job_schedule_sanitizes_scheduler_update_failure_log(monkeypatch, c
     assert collections_debug_messages == [("Collections feeds schedule update failed", False)]
 
 
+def _capture_endpoint_log(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Collect endpoint log calls in an isolated recorder for this test."""
+    captured = MagicMock()
+    monkeypatch.setattr(collections_feeds, "logger", captured)
+    return captured
+
+
 async def test_create_feed_subscription_source_failure_log_is_sanitized(monkeypatch):
-    class _FailingCreateSourceDb:
-        def create_source(self, **_kwargs):
+    class _FailingCreateSourceDb(_CreatingFeedDb):
+        def create_collection_feed_source(self, **_kwargs):
             raise RuntimeError("collections source backend exploded at /private/feeds-source.db")
 
-    fake_logger = MagicMock()
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
 
     with pytest.raises(HTTPException) as exc_info:
         await collections_feeds.create_feed_subscription(
@@ -243,17 +258,18 @@ async def test_create_feed_subscription_source_failure_log_is_sanitized(monkeypa
 
 
 async def test_create_feed_subscription_job_failure_log_is_sanitized(monkeypatch):
-    class _FailingCreateJobDb:
+    class _FailingCreateJobDb(_CreatingFeedDb):
         def __init__(self) -> None:
             self.deleted_sources: list[int] = []
 
-        def create_source(self, **kwargs):
+        def create_collection_feed_source(self, **kwargs):
             return SimpleNamespace(
                 id=7,
                 name=kwargs["name"],
                 url=kwargs["url"],
                 source_type=kwargs["source_type"],
                 active=kwargs["active"],
+                was_created=True,
             )
 
         def create_job(self, **_kwargs):
@@ -262,9 +278,8 @@ async def test_create_feed_subscription_job_failure_log_is_sanitized(monkeypatch
         def delete_source(self, source_id: int) -> None:
             self.deleted_sources.append(source_id)
 
-    fake_logger = MagicMock()
     fake_db = _FailingCreateJobDb()
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
 
     with pytest.raises(HTTPException) as exc_info:
         await collections_feeds.create_feed_subscription(
@@ -276,7 +291,7 @@ async def test_create_feed_subscription_job_failure_log_is_sanitized(monkeypatch
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "feed_create_failed"
-    assert fake_db.deleted_sources == [7]
+    assert fake_db.deleted_sources == []
     fake_logger.error.assert_called_once_with("collections_feeds_create_job_failed")
     rendered = " ".join(str(part) for call_args in fake_logger.error.call_args_list for part in call_args.args)
     assert "/private/feeds-job.db" not in rendered
@@ -293,8 +308,7 @@ async def test_update_feed_subscription_source_failure_log_is_sanitized(monkeypa
             assert feed_id == 7
             raise RuntimeError("collections update backend exploded at /private/feeds-update.db")
 
-    fake_logger = MagicMock()
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
 
     with pytest.raises(HTTPException) as exc_info:
         await collections_feeds.update_feed_subscription(
@@ -326,8 +340,7 @@ async def test_update_feed_subscription_tags_failure_log_is_sanitized(monkeypatc
             assert feed_id == 7
             raise RuntimeError("collections tags backend exploded at /private/feeds-tags.db")
 
-    fake_logger = MagicMock()
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_updated", lambda **_kwargs: None)
 
     response = await collections_feeds.update_feed_subscription(
@@ -366,8 +379,7 @@ async def test_update_feed_subscription_job_failure_log_is_sanitized(monkeypatch
             assert job_patch["schedule_expr"] == "*/15 * * * *"
             raise RuntimeError("collections job update backend exploded at /private/feeds-job-update.db")
 
-    fake_logger = MagicMock()
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_updated", lambda **_kwargs: None)
 
     with pytest.raises(HTTPException) as exc:
@@ -389,22 +401,20 @@ async def test_update_feed_subscription_job_failure_log_is_sanitized(monkeypatch
 async def test_create_feed_subscription_first_run_failure_log_is_sanitized(monkeypatch, collections_debug_messages):
     from tldw_Server_API.app.core.Watchlists import pipeline as pipeline_module
 
-    class _CreateFeedDb:
+    class _CreateFeedDb(_CreatingFeedDb):
         def __init__(self) -> None:
             self.source = _source_row(settings={"collections_origin": collections_feeds.FEED_ORIGIN})
             self.job = _job_row()
 
-        def create_source(self, **kwargs):
-            self.source = _source_row(
-                settings=collections_feeds.json.loads(kwargs["settings_json"]),
-                tags=kwargs["tags"],
-            )
+        def create_collection_feed_source(self, **kwargs):
+            self.source = _source_row(tags=kwargs["tags"])
+            self.source.was_created = True
             return self.source
 
         def create_job(self, **_kwargs):
             return self.job
 
-        def update_source(self, _source_id: int, patch: dict):
+        def update_source(self, _source_id: int, patch: dict, *, connection=None):
             self.source = _source_row(settings=collections_feeds.json.loads(patch["settings_json"]))
             return self.source
 

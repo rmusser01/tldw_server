@@ -903,3 +903,24 @@ async def test_postgres_unpublished_rollback_only_removes_its_original_charge(is
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 
     await _verify_unpublished_charge_fence(ResourceDailyLedger(db_pool=await get_db_pool()))
+
+
+@pytest.mark.asyncio
+async def test_same_size_completions_charge_separately_except_trusted_logical_replay(ledger, monkeypatch):
+    from tldw_Server_API.app.core.Usage import usage_tracker
+
+    async def token_ledger():
+        return ledger
+
+    async def db_pool():
+        return ledger.db_pool
+
+    monkeypatch.setattr(usage_tracker, "_get_tokens_daily_ledger", token_ledger)
+    monkeypatch.setattr(usage_tracker, "get_db_pool", db_pool)
+    for logical_id in (None, None, "job-7", "job-7"):
+        await usage_tracker.log_llm_usage(
+            user_id=1, key_id=None, endpoint="chat", operation="completion", provider="test",
+            model="model", status=200, latency_ms=1, prompt_tokens=4, completion_tokens=1,
+            request_id="correlation", operation_id=logical_id,
+        )
+    assert await ledger.total_for_day("user", "1", "tokens") == 15

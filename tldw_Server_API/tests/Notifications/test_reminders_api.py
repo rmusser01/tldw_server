@@ -198,11 +198,12 @@ def live_reminders(reminders_app, monkeypatch, tmp_path):
     """Mount both reminder routes against real per-user SQLite and a paused APS scheduler."""
     from tldw_Server_API.app.api.v1.endpoints.scheduled_tasks_control_plane import router as control_router
     from tldw_Server_API.app.services import reminders_scheduler, scheduled_tasks_control_plane_service
+    from tldw_Server_API.app.services.recurring_schedule_inventory import ScheduleStoreInventory
 
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
     monkeypatch.setenv("REMINDERS_SCHEDULER_TZ", "America/New_York")
     scheduler = reminders_scheduler._RemindersScheduler()
-    monkeypatch.setattr(scheduler, "_enumerate_user_ids", set)
+    monkeypatch.setattr(reminders_scheduler, "local_schedule_stores", lambda _: ScheduleStoreInventory(set()))
     monkeypatch.setattr(reminders_scheduler, "get_reminders_scheduler", lambda: scheduler)
     monkeypatch.setattr(scheduled_tasks_control_plane_service, "get_reminders_scheduler", lambda: scheduler)
     reminders_app.include_router(control_router, prefix="/api/v1")

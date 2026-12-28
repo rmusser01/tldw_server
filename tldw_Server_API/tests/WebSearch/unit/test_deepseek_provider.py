@@ -397,7 +397,7 @@ def test_search_web_deepseek_validates_count_ori_question_and_localization(
     monkeypatch.setattr(http_client, "fetch", fetch)
 
     with pytest.raises(WebSearchValidationError, match="between 1 and 50"):
-        ds.search_web_deepseek("ok", result_count=True, deepseek_api_key="sk-test")  # type: ignore[arg-type]
+        ds.search_web_deepseek("ok", result_count=True, deepseek_api_key="sk-test")
     with pytest.raises(WebSearchValidationError, match="between 1 and 50"):
         ds.search_web_deepseek("ok", result_count=51, deepseek_api_key="sk-test")
     with pytest.raises(WebSearchValidationError, match="ori_question"):

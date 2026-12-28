@@ -27,6 +27,7 @@ vi.mock("react-i18next", () => ({
 vi.mock("antd", () => {
   const Select = ({ value, onChange, options = [], allowClear, ...rest }: any) => (
     <select
+      aria-label={rest["aria-label"]}
       data-testid={rest["data-testid"] || "antd-select"}
       value={value == null ? "" : String(value)}
       onChange={(event) => {
@@ -159,6 +160,8 @@ describe("RunsTab advanced filters disclosure", () => {
 
     expect(screen.getByTestId("watchlists-runs-job-filter")).toBeInTheDocument()
     expect(screen.getByTestId("watchlists-runs-status-filter")).toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "Filter by monitor" })).toBeVisible()
+    expect(screen.getByRole("combobox", { name: "Filter by status" })).toBeVisible()
     const toggle = screen.getByTestId("watchlists-runs-advanced-toggle")
     expect(toggle).toHaveTextContent("Show advanced columns")
     fireEvent.click(toggle)
@@ -177,55 +180,38 @@ describe("RunsTab advanced filters disclosure", () => {
     expect(screen.getByTestId("watchlists-runs-job-filter")).toBeInTheDocument()
   })
 
-  it("loads additional job-run pages when status filtering needs more than the first page", async () => {
-    const firstPageRuns = Array.from({ length: 200 }, (_unused, index) => ({
-      id: index + 1,
+  it("delegates job-run status filtering to server-side pagination in a single request", async () => {
+    const failedRuns = Array.from({ length: 20 }, (_unused, index) => ({
+      id: 1001 + index,
       job_id: 1,
-      status: "completed",
+      status: "failed",
       started_at: "2026-02-24T08:00:00Z",
       finished_at: "2026-02-24T08:05:00Z",
       stats: {},
-      error_msg: null,
+      error_msg: "Timeout",
       log_path: null
     }))
-    const secondPageRuns = [
-      ...Array.from({ length: 30 }, (_unused, index) => ({
-        id: 1001 + index,
-        job_id: 1,
-        status: "failed",
-        started_at: "2026-02-24T08:00:00Z",
-        finished_at: "2026-02-24T08:05:00Z",
-        stats: {},
-        error_msg: "Timeout",
-        log_path: null
-      })),
-      ...Array.from({ length: 170 }, (_unused, index) => ({
-        id: 2001 + index,
-        job_id: 1,
-        status: "completed",
-        started_at: "2026-02-24T08:00:00Z",
-        finished_at: "2026-02-24T08:05:00Z",
-        stats: {},
-        error_msg: null,
-        log_path: null
-      }))
-    ]
 
     mocks.storeStateRef.current = baseState({
       runsJobFilter: 1,
       runsStatusFilter: "failed"
     })
-    mocks.fetchJobRunsMock
-      .mockResolvedValueOnce({ items: firstPageRuns, total: 500, has_more: true })
-      .mockResolvedValueOnce({ items: secondPageRuns, total: 500, has_more: true })
+    mocks.fetchJobRunsMock.mockResolvedValueOnce({
+      items: failedRuns,
+      total: 30,
+      has_more: true
+    })
 
     render(<RunsTab />)
 
     await waitFor(() => {
-      expect(mocks.fetchJobRunsMock.mock.calls.length).toBeGreaterThanOrEqual(2)
+      expect(mocks.fetchJobRunsMock).toHaveBeenCalledTimes(1)
     })
-    expect(mocks.fetchJobRunsMock).toHaveBeenNthCalledWith(1, 1, { page: 1, size: 200 }, expect.any(AbortSignal))
-    expect(mocks.fetchJobRunsMock).toHaveBeenNthCalledWith(2, 1, { page: 2, size: 200 }, expect.any(AbortSignal))
+    expect(mocks.fetchJobRunsMock).toHaveBeenCalledWith(
+      1,
+      { page: 1, size: 20, status: "failed" },
+      expect.any(AbortSignal)
+    )
     await screen.findByText("1001")
     expect(screen.getByTestId("runs-table").querySelectorAll("tbody tr")).toHaveLength(20)
   })

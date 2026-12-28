@@ -157,7 +157,7 @@ def read_xml_source(source: str) -> XMLDocument:
         while line < events.CurrentLineNumber:
             line_start = next(line_ends)
             line += 1
-        return line_start + events.CurrentColumnNumber
+        return line_start + int(events.CurrentColumnNumber)
 
     builder.position = position
     events.StartCdataSectionHandler = events.EndCdataSectionHandler = builder.finish_data

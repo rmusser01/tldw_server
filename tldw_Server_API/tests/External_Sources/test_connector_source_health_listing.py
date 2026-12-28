@@ -65,13 +65,17 @@ async def check_owner_list(db, queries, job_ids, job_queries):
     )
 
     async def listed_reads(size):
+        await asyncio.sleep(0)  # Drain any asyncpg setup callbacks before measuring.
         queries.clear()
         job_queries.clear()
         sources = await api.get_sources(db, owner)
         # Native asyncpg schedules its query logger callbacks on the event loop.
         await asyncio.sleep(0)
         assert [row.id for row in sources] == list(range(size, 0, -1))
-        data_reads = [q for q in queries if q.lstrip().upper().startswith(("SELECT", "WITH"))]
+        # Bound the entire warm path, including the two version metadata reads.
+        assert len(queries) == 3
+        assert all(q.lstrip().upper().startswith(("SELECT", "WITH")) for q in queries)
+        data_reads = [q for q in queries if "external_connector_migrations" not in q]
         job_reads = [q for q in job_queries if q.lstrip().upper().startswith(("SELECT", "WITH"))]
         return sources, (len(data_reads), len(job_reads))
 

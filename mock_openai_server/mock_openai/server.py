@@ -10,10 +10,13 @@ import json
 import logging
 import random
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional, Union
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 import uvicorn
@@ -38,18 +41,6 @@ from .streaming import StreamingResponseGenerator
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 _scenario_failure_counts: dict[str, int] = {}
-
-# Create FastAPI app
-app = FastAPI(
-    title="Mock OpenAI API Server",
-    description="A mock OpenAI API server for testing purposes",
-    version="1.0.0"
-)
-
-# Dependency injection functions
-from functools import lru_cache
-from fastapi import Depends
-
 
 @lru_cache()
 def get_config_instance() -> MockConfig:
@@ -77,6 +68,25 @@ def get_streaming_generator(config: MockConfig = Depends(get_config_instance)) -
     )
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Initialize the server on startup."""
+    config = get_config_instance()
+
+    logger.info(f"Mock OpenAI server started on {config.server.host}:{config.server.port}")
+    logger.info(f"Streaming enabled: {config.streaming.enabled}")
+    logger.info(f"CORS origins: {config.server.cors_origins}")
+    yield
+
+
+# Create FastAPI app
+app = FastAPI(
+    title="Mock OpenAI API Server",
+    description="A mock OpenAI API server for testing purposes",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
 # Add CORS middleware right after app creation
 config = get_config_instance()
 app.add_middleware(
@@ -86,16 +96,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.on_event("startup")
-async def startup_event():
-    """Initialize the server on startup."""
-    config = get_config_instance()
-
-    logger.info(f"Mock OpenAI server started on {config.server.host}:{config.server.port}")
-    logger.info(f"Streaming enabled: {config.streaming.enabled}")
-    logger.info(f"CORS origins: {config.server.cors_origins}")
 
 
 def validate_api_key(
@@ -115,7 +115,7 @@ def validate_api_key(
     # Mock validation - accept any key starting with "sk-"
     api_key = authorization.replace("Bearer ", "")
     if not api_key.startswith("sk-"):
-        logger.warning(f"Invalid API key format: {api_key[:10]}...")
+        logger.warning("Invalid API key format")
         return False
 
     return True

@@ -33,7 +33,7 @@ final class VSockSession {
     let workspaceRoot: String
     let port: UInt32
 
-    private let lock = NSLock()
+    private let lock: NSLock
     private var channel: VSockChanneling?
     private var ready = false
     private var readinessError: Error?
@@ -47,8 +47,10 @@ final class VSockSession {
         vmID: String,
         connectionToken: String,
         workspaceRoot: String,
-        port: UInt32
+        port: UInt32,
+        lock: NSLock = NSLock()
     ) {
+        self.lock = lock
         self.vmID = vmID
         self.connectionToken = connectionToken
         self.workspaceRoot = workspaceRoot
@@ -69,36 +71,37 @@ final class VSockSession {
         }
     }
 
-    func waitUntilReady(timeoutSeconds: TimeInterval) throws {
-        if let result = currentReadinessResult() {
-            switch result {
-            case .success:
-                return
-            case let .failure(error):
-                throw error
-            }
-        }
+    var readinessWaiterCount: Int {
+        lock.withLock { readinessWaiters.count }
+    }
 
+    func waitUntilReady(timeoutSeconds: TimeInterval) throws {
         let waiter = DispatchSemaphore(value: 0)
-        lock.lock()
-        readinessWaiters.append(waiter)
-        lock.unlock()
+        let initialResult = lock.withLock { () -> Result<Void, Error>? in
+            if let result = readinessResultLocked {
+                return result
+            }
+            // A ready or failure transition must see us before we release the lock.
+            readinessWaiters.append(waiter)
+            return nil
+        }
+        if let initialResult {
+            return try initialResult.get()
+        }
 
         let timedOut = waiter.wait(timeout: .now() + timeoutSeconds) == .timedOut
-        if timedOut {
-            throw VSockSessionError.requestTimedOut(vmID)
-        }
-
-        if let result = currentReadinessResult() {
-            switch result {
-            case .success:
-                return
-            case let .failure(error):
-                throw error
+        try lock.withLock {
+            // A publisher can claim the waiter before it signals outside the lock.
+            // Only report a timeout if this caller still owns its registration.
+            if timedOut, let index = readinessWaiters.firstIndex(where: { $0 === waiter }) {
+                readinessWaiters.remove(at: index)
+                throw VSockSessionError.requestTimedOut(vmID)
             }
+            guard let result = readinessResultLocked else {
+                throw VSockSessionError.connectionNotReady(vmID)
+            }
+            try result.get()
         }
-
-        throw VSockSessionError.connectionNotReady(vmID)
     }
 
     func sendExecRequest(_ requestData: Data, timeoutSeconds: TimeInterval) throws -> Data {
@@ -162,16 +165,14 @@ final class VSockSession {
         }
     }
 
-    private func currentReadinessResult() -> Result<Void, Error>? {
-        lock.withLock {
-            if ready {
-                return .success(())
-            }
-            if let readinessError {
-                return .failure(readinessError)
-            }
-            return nil
+    private var readinessResultLocked: Result<Void, Error>? {
+        if ready {
+            return .success(())
         }
+        if let readinessError {
+            return .failure(readinessError)
+        }
+        return nil
     }
 
     private func handleIncoming(_ result: Result<Data, Error>) {

@@ -166,10 +166,16 @@ def _prepare_v60_product_database(
     CharactersRAGDB._CURRENT_SCHEMA_VERSION = 60
     try:
         db = CharactersRAGDB(str(db_path), client_id=OWNER)
-        assert db.add_note("Board note", "Pinned content", note_id=BOARD_NOTE_ID) == BOARD_NOTE_ID  # nosec B101
-        assert db.add_note("Studio target", "Studio markdown", note_id=STUDIO_NOTE_ID) == STUDIO_NOTE_ID  # nosec B101
-        assert db.add_note("Source note", "Source excerpt body", note_id=SOURCE_NOTE_ID) == SOURCE_NOTE_ID  # nosec B101
         with db.transaction() as conn:
+            # The v60 schema predates the purged-note identity check in the live writer.
+            conn.executemany(
+                "INSERT INTO notes(id, title, content, client_id) VALUES (?, ?, ?, ?)",
+                [
+                    (BOARD_NOTE_ID, "Board note", "Pinned content", OWNER),
+                    (STUDIO_NOTE_ID, "Studio target", "Studio markdown", OWNER),
+                    (SOURCE_NOTE_ID, "Source note", "Source excerpt body", OWNER),
+                ],
+            )
             conn.execute(
                 """
                 CREATE TABLE note_studio_documents(
@@ -1014,10 +1020,15 @@ def test_v61_rejects_task_authority_mismatch_before_blessing_existing_row(
     CharactersRAGDB._CURRENT_SCHEMA_VERSION = 60
     try:
         db = CharactersRAGDB(str(db_path), client_id=OWNER)
-        note_id = db.add_note("Task parent", "Body")
+        note_id = "44444444-4444-4444-8444-444444444444"
         now = db._get_current_utc_timestamp_iso()
         task_hash = db._note_task_v60_hash({"id": "task-1", "dataset_id": DATASET_A})
         with db.transaction() as conn:
+            # Insert the parent using only the columns available before the v61 upgrade.
+            conn.execute(
+                "INSERT INTO notes(id, title, content, client_id) VALUES (?, ?, ?, ?)",
+                (note_id, "Task parent", "Body", OWNER),
+            )
             conn.execute(
                 """
                 INSERT INTO note_tasks(
