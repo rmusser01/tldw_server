@@ -219,7 +219,19 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
     ident = backend.escape_identifier
     role_created = False
     try:
+        user1_canonical_id = postgres_db.add_note("Canonical Note v1", "Canonical content v1")
+        postgres_db.workspace_store.link_canonical_quick_note(
+            "workspace-source",
+            user1_canonical_id,
+            owner_id="user-1",
+        )
         other_user_db.workspace_store.upsert_workspace("workspace-user-2", "User 2 Workspace")
+        user2_canonical_id = other_user_db.add_note("User 2 Canonical", "User 2 content")
+        other_user_db.workspace_store.link_canonical_quick_note(
+            "workspace-user-2",
+            user2_canonical_id,
+            owner_id="user-2",
+        )
         with backend.transaction() as connection:
             backend.execute(
                 f"CREATE ROLE {ident(role_name)} NOLOGIN NOSUPERUSER NOBYPASSRLS",
@@ -281,9 +293,25 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
         ):
             with pytest.raises(CloneSnapshotUnavailable):
                 other_user_db.workspace_store.read_workspace_clone_snapshot("workspace-source")
+            other_owner_snapshot = other_user_db.workspace_store.read_workspace_clone_snapshot(
+                "workspace-user-2"
+            )
+            assert [row["title"] for row in other_owner_snapshot.notes] == ["User 2 Canonical"]
+            assert all("native_last_modified" not in row for row in other_owner_snapshot.notes)
+
+        with scoped_context(
+            user_id="user-1",
+            org_ids=[],
+            team_ids=[],
+            is_admin=False,
+            session_role=role_name,
+        ):
+            owner_snapshot = postgres_db.workspace_store.read_workspace_clone_snapshot("workspace-source")
+            assert {row["title"] for row in owner_snapshot.notes} == {"Note v1", "Canonical Note v1"}
+            assert all("native_last_modified" not in row for row in owner_snapshot.notes)
 
         visible_notes = postgres_db.workspace_store.list_workspace_notes("workspace-source")
-        assert [row["title"] for row in visible_notes] == ["Note v1"]
+        assert {row["title"] for row in visible_notes} == {"Note v1", "Canonical Note v1"}
         assert postgres_db.workspace_store.get_workspace("workspace-user-2") is None
         assert {row["id"] for row in postgres_db.workspace_store.list_workspaces()} == {
             "workspace-source"

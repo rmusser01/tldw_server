@@ -31,13 +31,29 @@ SELECT w.id, w.workspace_id, w.created_at, w.deleted,
 """
 
 
+PROJECT_CASE_SQL = (
+    "CASE WHEN n.last_modified > w.last_modified "
+    "THEN n.last_modified ELSE w.last_modified END AS last_modified"
+)
+POSTGRES_PROJECT_CASE_SQL = (
+    "CASE WHEN n.last_modified > (w.last_modified AT TIME ZONE 'UTC') "
+    "THEN n.last_modified ELSE (w.last_modified AT TIME ZONE 'UTC') END AS last_modified"
+)
+
+
 class ResearchQuickNoteCheckpointPending(CharactersRAGDBError):
     """A native Note request can resume its durable Sync checkpoint."""
 
 
 def project_sql(ctx):
     if ctx.backend_type == BackendType.POSTGRESQL:
-        return PROJECT + " AND (l.note_id IS NULL OR n.client_id=l.owner_id)"
+        # notes.last_modified is TIMESTAMPTZ while workspace_notes stores UTC in TIMESTAMP.
+        # Interpret w.last_modified as UTC inside the mixed-type CASE so non-UTC sessions
+        # do not shift linked timestamps or misorder mixed lists; native_last_modified stays raw.
+        return (
+            PROJECT.replace(PROJECT_CASE_SQL, POSTGRES_PROJECT_CASE_SQL, 1)
+            + " AND (l.note_id IS NULL OR n.client_id=l.owner_id)"
+        )
     return PROJECT
 
 

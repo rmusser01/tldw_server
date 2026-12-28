@@ -4,6 +4,7 @@ import json
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -19,7 +20,9 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_WRITE_RATE_LIMIT,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha import research_quick_notes
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 pytestmark = pytest.mark.integration
@@ -68,23 +71,49 @@ def _url(note: dict) -> str:
 
 
 def test_native_and_linked_workspace_timestamps(stores, note):
-    """A later canonical edit moves its link ahead of the unchanged native row."""
+    """A later canonical edit moves its link ahead of the unchanged native row, even in non-UTC sessions."""
     editor, observer = stores
     note_id = editor.add_note("Linked", "Library version")
     linked = editor.workspace_store.link_canonical_quick_note(WORKSPACE, note_id, owner_id="user-1")
+    earlier = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
     with editor.transaction() as conn:
         conn.execute(
-            "UPDATE workspace_notes SET last_modified = ? WHERE workspace_id = ? AND id = ?",
-            ("2000-01-01T00:00:00+00:00", WORKSPACE, linked["id"]),
+            "UPDATE workspace_notes SET last_modified = ? WHERE workspace_id = ? AND id IN (?, ?)",
+            (earlier, WORKSPACE, note["id"], linked["id"]),
         )
-        conn.execute("UPDATE notes SET last_modified = ? WHERE id = ?", ("2099-01-01T00:00:00+00:00", note_id))
+    expected_native = observer.workspace_store.get_workspace_note(WORKSPACE, note["id"])
+    assert expected_native is not None
+    assert editor.update_note(note_id, {"content": "Updated library version"}, 1)
+    updated_canonical = observer.get_note_by_id(note_id)
+    assert updated_canonical is not None
 
-    first, second = observer.workspace_store.list_workspace_notes(WORKSPACE)
-    assert first["canonical_note_id"] == note_id
-    assert str(first["last_modified"]).startswith("2099-01-01")
-    assert first == observer.workspace_store.get_workspace_note(WORKSPACE, linked["id"])
-    assert second == note
-    assert observer.workspace_store.get_workspace_note(WORKSPACE, note["id"]) == note
+    is_postgres = observer.backend.backend_type == BackendType.POSTGRESQL
+    if is_postgres:
+        conn = observer.get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute("SET TIME ZONE 'America/Los_Angeles'")
+        conn.commit()
+    try:
+        first, second = observer.workspace_store.list_workspace_notes(WORKSPACE)
+        assert first["canonical_note_id"] == note_id
+        assert first["content"] == "Updated library version"
+        assert first["last_modified"] == updated_canonical["last_modified"]
+        assert first == observer.workspace_store.get_workspace_note(WORKSPACE, linked["id"])
+        assert second == expected_native
+        assert observer.workspace_store.get_workspace_note(WORKSPACE, note["id"]) == expected_native
+    finally:
+        if is_postgres:
+            conn = observer.get_connection()
+            with conn.cursor() as cursor:
+                cursor.execute("RESET TIME ZONE")
+            conn.commit()
+
+
+def test_postgres_project_sql_interprets_workspace_timestamp_as_utc():
+    sql = research_quick_notes.project_sql(SimpleNamespace(backend_type=BackendType.POSTGRESQL))
+    assert "n.last_modified > (w.last_modified AT TIME ZONE 'UTC')" in sql
+    assert "ELSE (w.last_modified AT TIME ZONE 'UTC') END AS last_modified" in sql
+    assert "w.last_modified AS native_last_modified" in sql
 
 
 def test_keyword_edits_round_trip(client, stores, note):
