@@ -56,7 +56,7 @@ const open = () =>
 const quote = (i: number) => screen.findByText('"Quote ' + i + '"')
 const cards = () => Array.from(document.querySelectorAll("blockquote"))
 const page = async (n: number) => {
-  const link = screen.getByTitle(String(n))
+  const link = screen.getByRole("button", { name: `Page ${n}` })
   link.focus()
   await userEvent.keyboard("{Enter}")
 }

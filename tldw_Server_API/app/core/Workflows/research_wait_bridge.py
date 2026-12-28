@@ -123,7 +123,7 @@ async def resume_workflows_waiting_on_research_checkpoint(
     db: WorkflowsDatabase | None = None,
 ) -> int:
     """Commit the owner's notification before dispatching. Recovery can redeliver an unstarted step."""
-    if not research_run_id or not checkpoint_id or not owner_user_id:
+    if not research_run_id or not checkpoint_id or not owner_user_id or not tenant_id:
         return 0
     scope = {
         "research_run_id": research_run_id,
