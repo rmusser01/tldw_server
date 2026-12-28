@@ -675,10 +675,10 @@ async def test_content_restored_between_attempts_is_erased_before_completion(use
     notes = CharactersRAGDB(DatabasePaths.get_chacha_db_path(7), client_id="7")
     try:
         notes.note_store.add_note("First", MARKER)
-        monkeypatch.setitem(service._ERASURE_HANDLERS, "audit_log", AsyncMock(side_effect=[RuntimeError("temporary"), 0]))
+        monkeypatch.setitem(service._ERASURE_HANDLERS, "audit_events", AsyncMock(side_effect=[RuntimeError("temporary"), 0]))
         requests = _Requests()
         request = {
-            "request_id": 1, "user_id": 7, "selected_categories": ["sync_history", "notes", "audit_log"],
+            "request_id": 1, "user_id": 7, "selected_categories": ["sync_history", "notes", "audit_events"],
             "dsr_repo": requests,
         }
         assert (await service.execute_dsr_erasure(**request))["status"] == "failed"
@@ -688,7 +688,7 @@ async def test_content_restored_between_attempts_is_erased_before_completion(use
         assert (await service.execute_dsr_erasure(**request))["status"] == "completed"
 
         assert await service._count_notes(7) == 0
-        assert requests.completed == {"sync_history": 0, "notes": 1, "audit_log": 0}
+        assert requests.completed == {"sync_history": 0, "notes": 1, "audit_events": 0}
     finally:
         notes.close_all_connections()
 
@@ -697,9 +697,9 @@ async def test_failed_repeat_is_tried_again_before_completion(user_dbs, monkeypa
     """A saved count from the first attempt must not hide that the repeated step failed."""
     erase_notes = AsyncMock(side_effect=[1, RuntimeError("temporary"), 1])
     monkeypatch.setitem(service._ERASURE_HANDLERS, "notes", erase_notes)
-    monkeypatch.setitem(service._ERASURE_HANDLERS, "audit_log", AsyncMock(side_effect=[RuntimeError("temporary"), 0]))
+    monkeypatch.setitem(service._ERASURE_HANDLERS, "audit_events", AsyncMock(side_effect=[RuntimeError("temporary"), 0]))
     request = {
-        "request_id": 1, "user_id": 7, "selected_categories": ["sync_history", "notes", "audit_log"],
+        "request_id": 1, "user_id": 7, "selected_categories": ["sync_history", "notes", "audit_events"],
         "dsr_repo": _Requests(),
     }
     outcomes = [(await service.execute_dsr_erasure(**request))["status"] for _ in range(3)]
