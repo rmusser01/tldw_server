@@ -1308,10 +1308,10 @@ class Settings(BaseSettings):
                 "DATABASE_URL is malformed: remove any quotes around it and use the form "
                 "postgresql://user:password@host:5432/database"
             )
-        # A single letter without "//" is a Windows drive.
+        # A single letter is a Windows drive, unless the value holds credentials.
         elif (
             auth_mode == "multi_user"
-            and (len(scheme) > 1 or (scheme and "://" in v))
+            and (len(scheme) > 1 or (scheme and re.search("://.*(@|password=)", v)))
             and scheme.split("+", 1)[0] not in {"postgres", "postgresql", "sqlite", "file"}
         ):
             problem = "DATABASE_URL must be a PostgreSQL or SQLite URL, starting with postgresql:// or sqlite:///"

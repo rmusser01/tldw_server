@@ -281,7 +281,7 @@ def test_multi_user_settings_accept_every_supported_scheme(scheme):
     assert Settings(AUTH_MODE="multi_user", DATABASE_URL=url).DATABASE_URL
 
 
-@pytest.mark.parametrize("path", ["C:/data/users.db", "C:\\data\\users.db", "data/me@home/users.db", ":memory:"])
+@pytest.mark.parametrize("path", ["C:/data/users.db", "C://data/users.db", "C:\\data\\users.db", "data/me@home/users.db", ":memory:"])
 def test_multi_user_settings_accept_a_plain_path(path):
     assert Settings(AUTH_MODE="multi_user", DATABASE_URL=path).DATABASE_URL == path
 
