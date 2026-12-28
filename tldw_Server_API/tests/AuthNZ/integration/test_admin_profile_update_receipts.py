@@ -271,6 +271,7 @@ async def test_bulk_profile_selection_intersects_organization_and_team(profiles:
 
     before = await profiles.get(profiles.target)
     assert await bulk() == sorted([profiles.target, profiles.other])  # nosec B101
+    assert await bulk(user_ids=None) == sorted([profiles.target, profiles.other])  # nosec B101 - pytest assertion
     assert await bulk(team_id=team["id"], user_ids=[profiles.other, profiles.target]) == [profiles.target]  # nosec B101
     assert await bulk(user_ids=[profiles.other], dry_run=False, confirm=True) == [profiles.other]  # nosec B101
     assert await profiles.get(profiles.target) == before  # nosec B101

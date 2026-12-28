@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.endpoints.admin import _load_bulk_user_candidates
@@ -61,9 +63,8 @@ _BOOTSTRAP_MEMBERSHIP_CONTEXT = TrustedMembershipWriteContext(
 )
 
 
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_team_admin_scope_bulk_candidates(tmp_path, monkeypatch, fresh_services) -> None:
+@pytest_asyncio.fixture
+async def team_admin_env(tmp_path, monkeypatch, fresh_services) -> SimpleNamespace:
     db_path = tmp_path / "users.db"
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
@@ -132,9 +133,21 @@ async def test_team_admin_scope_bulk_candidates(tmp_path, monkeypatch, fresh_ser
         active_org_id=None,
         active_team_id=None,
     )
-
-    target_ids = await _load_bulk_user_candidates(
+    return SimpleNamespace(
         principal=principal,
+        org_id=org_id,
+        team_id=team_id,
+        admin_id=int(admin_id),
+        member_id=int(member_id),
+        suffix=suffix,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_team_admin_scope_bulk_candidates(team_admin_env: SimpleNamespace) -> None:
+    target_ids = await _load_bulk_user_candidates(
+        principal=team_admin_env.principal,
         org_id=None,
         team_id=None,
         role=None,
@@ -142,19 +155,26 @@ async def test_team_admin_scope_bulk_candidates(tmp_path, monkeypatch, fresh_ser
         search=None,
         user_ids=None,
     )
-    assert set(target_ids) == {int(admin_id), int(member_id)}
+    assert set(target_ids) == {team_admin_env.admin_id, team_admin_env.member_id}
 
     team_only_ids = await _load_bulk_user_candidates(
-        principal=principal,
-        org_id=org_id,
-        team_id=team_id,
+        principal=team_admin_env.principal,
+        org_id=team_admin_env.org_id,
+        team_id=team_admin_env.team_id,
         role=None,
         is_active=None,
         search=None,
         user_ids=None,
     )
-    assert set(team_only_ids) == {int(admin_id), int(member_id)}
+    assert set(team_only_ids) == {team_admin_env.admin_id, team_admin_env.member_id}
 
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_team_admin_empty_bulk_selection_skips_enumeration_and_enforces_scope(
+    team_admin_env: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def unexpected_member_listing(self: AuthnzOrgsTeamsRepo, team_id: int) -> None:
         pytest.fail(f"Empty selection enumerated members of team {team_id}")
 
@@ -162,20 +182,31 @@ async def test_team_admin_scope_bulk_candidates(tmp_path, monkeypatch, fresh_ser
     directory = Mock(wraps=admin_profiles_service.AuthnzUsersRepo)
     monkeypatch.setattr(admin_profiles_service, "AuthnzUsersRepo", directory)
     empty_team_ids = await _load_bulk_user_candidates(
-        principal=principal, org_id=org_id, team_id=team_id, role=None, is_active=None, search=None, user_ids=[],
+        principal=team_admin_env.principal,
+        org_id=team_admin_env.org_id,
+        team_id=team_admin_env.team_id,
+        role=None,
+        is_active=None,
+        search=None,
+        user_ids=[],
     )
-    assert empty_team_ids == []  # nosec B101
+    assert empty_team_ids == []  # nosec B101 - pytest assertion
     directory.from_pool.assert_not_called()
 
     # An explicit empty selection still validates the requested tenant boundary.
-    other_team = await create_team(org_id=org_id, name=f"Unmanaged team {suffix}")
+    other_team = await create_team(org_id=team_admin_env.org_id, name=f"Unmanaged team {team_admin_env.suffix}")
     for scope_filters, expected_status in (
-        ({"org_id": org_id + 1000, "team_id": None}, 403),
-        ({"org_id": org_id, "team_id": team_id + 1000}, 404),
-        ({"org_id": org_id, "team_id": other_team["id"]}, 403),
+        ({"org_id": team_admin_env.org_id + 1000, "team_id": None}, 403),
+        ({"org_id": team_admin_env.org_id, "team_id": team_admin_env.team_id + 1000}, 404),
+        ({"org_id": team_admin_env.org_id, "team_id": other_team["id"]}, 403),
     ):
         with pytest.raises(HTTPException) as denied:
             await _load_bulk_user_candidates(
-                principal=principal, **scope_filters, role=None, is_active=None, search=None, user_ids=[],
+                principal=team_admin_env.principal,
+                **scope_filters,
+                role=None,
+                is_active=None,
+                search=None,
+                user_ids=[],
             )
-        assert denied.value.status_code == expected_status  # nosec B101
+        assert denied.value.status_code == expected_status  # nosec B101 - pytest assertion

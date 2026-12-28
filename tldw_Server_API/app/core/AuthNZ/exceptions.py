@@ -231,6 +231,10 @@ class TransactionError(DatabaseError):
         super().__init__(message)
 
 
+class DatabaseConnectionLostError(TransactionError):
+    """The database could not be reached, or dropped the connection, during a transaction."""
+
+
 class TransactionCleanupAfterCommitError(TransactionError):
     """The database confirmed the commit, then connection cleanup failed."""
 

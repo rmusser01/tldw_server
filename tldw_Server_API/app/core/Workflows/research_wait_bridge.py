@@ -74,7 +74,8 @@ async def _deliver(link: dict, *, verify_source: bool, db: WorkflowsDatabase | N
     try:
         if verify_source and not await asyncio.to_thread(_approved_checkpoint, link):
             return False
-        db = db or await asyncio.to_thread(_build_workflows_db)
+        if db is None:
+            db = await asyncio.to_thread(_build_workflows_db)
         step_run_id = await asyncio.to_thread(db.reserve_research_wait_step, link, source_approved=verify_source)
         if step_run_id:
             return await _schedule_resume(engine=WorkflowEngine(db), link=link, step_run_id=step_run_id)
@@ -122,7 +123,7 @@ async def resume_workflows_waiting_on_research_checkpoint(
     db: WorkflowsDatabase | None = None,
 ) -> int:
     """Commit the owner's notification before dispatching. Recovery can redeliver an unstarted step."""
-    if not research_run_id or not checkpoint_id or not owner_user_id:
+    if not research_run_id or not checkpoint_id or not owner_user_id or not tenant_id:
         return 0
     scope = {
         "research_run_id": research_run_id,

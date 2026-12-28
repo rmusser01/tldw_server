@@ -1348,9 +1348,9 @@ def _build_content_from_evidence(evidence_items: Sequence[dict[str, Any]]) -> st
 def _validate_strict_provenance(questions: Sequence[dict[str, Any]], evidence: Sequence[dict[str, Any]]) -> None:
     chunks_by_source: dict[tuple[str, str], set[str]] = {}
     for item in evidence:
-        chunks = chunks_by_source.setdefault((item["source_type"], item["source_id"]), set())
+        source_chunks = chunks_by_source.setdefault((item["source_type"], item["source_id"]), set())
         if item.get("chunk_id"):
-            chunks.add(str(item["chunk_id"]))
+            source_chunks.add(str(item["chunk_id"]))
     if not chunks_by_source:
         raise QuizProvenanceValidationError("No selected sources available for provenance validation")
 

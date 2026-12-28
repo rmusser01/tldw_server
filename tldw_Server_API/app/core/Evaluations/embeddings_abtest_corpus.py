@@ -9,7 +9,6 @@ from typing import Any, cast
 
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import ABTestChunking, EmbeddingsABTestConfig
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbReadLike
-from tldw_Server_API.app.core.testing import env_flag_enabled
 
 
 def _digest(value: object) -> str:
@@ -24,7 +23,13 @@ class CorpusSnapshot:
     digest: str
 
 
-def load_snapshot(config: EmbeddingsABTestConfig, media_db: MediaDbReadLike, user_id: str) -> CorpusSnapshot:
+def load_snapshot(
+    config: EmbeddingsABTestConfig,
+    media_db: MediaDbReadLike,
+    user_id: str,
+    *,
+    query_examples: tuple[str, ...] = (),
+) -> CorpusSnapshot:
     """Read and digest each source once, independent of arm count and selection order."""
     texts = []
     manifest: list[tuple[object, ...]] = []
@@ -44,11 +49,11 @@ def load_snapshot(config: EmbeddingsABTestConfig, media_db: MediaDbReadLike, use
         manifest.append((mid, "present", revision, hashlib.sha256(text.encode()).hexdigest()))
 
     # Never substitute synthetic queries for a deleted or unavailable selection.
-    if not config.media_ids and env_flag_enabled("TESTING"):
-        for index, query in enumerate(config.queries):
+    if not config.media_ids:
+        for index, text in enumerate(query_examples):
             mid = 100000 + index
-            texts.append((mid, query.text))
-            manifest.append((mid, "synthetic", hashlib.sha256(query.text.encode()).hexdigest()))
+            texts.append((mid, text))
+            manifest.append((mid, "synthetic", hashlib.sha256(text.encode()).hexdigest()))
     return CorpusSnapshot(tuple(texts), _digest([str(user_id), manifest]))
 
 

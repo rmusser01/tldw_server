@@ -893,7 +893,10 @@ def prepare_jobs_sla_fixture() -> dict[str, Any]:
         "queue": "default",
         "job_type": f"fixture-{secrets.token_hex(6)}",
     }
-    job = JobManager().create_job(**identity, payload={}, owner_user_id="admin-e2e-fixture")
+    job = JobManager().create_job(
+        domain=identity["domain"], queue=identity["queue"], job_type=identity["job_type"],
+        payload={}, owner_user_id="admin-e2e-fixture",
+    )
     return {"job_id": int(job["id"]), **identity}
 
 

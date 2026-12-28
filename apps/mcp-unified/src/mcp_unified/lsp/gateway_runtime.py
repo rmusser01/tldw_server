@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePath, PureWindowsPath
-from typing import Any
+from typing import Any, cast
 
 from mcp_unified.gateway.runtime import GatewayPolicyDenied, GatewayRequestContext
 
@@ -93,7 +93,7 @@ class LspGatewayRuntime:
         service: Any | None = None,
         config: LspRuntimeConfig | None = None,
         path_allow_predicate: PathAllowPredicate | None = None,
-        explicit_commands: Mapping[str, object] | None = None,
+        explicit_commands: Mapping[str, Sequence[str] | str] | None = None,
     ) -> None:
         self.workspace_root = _coerce_workspace_root(workspace_root)
         self._service = service
@@ -219,10 +219,12 @@ class LspGatewayRuntime:
         )
         ruff = None
         if resolver.resolve("ruff").available:
-            ruff = (await self._sessions.get_session("ruff", workspace_root=workspace_root)).backend
+            session = await self._sessions.get_session("ruff", workspace_root=workspace_root)
+            ruff = cast(RuffLspBackend, session.backend)
         pylsp = None
         if resolver.resolve("pylsp").available:
-            pylsp = (await self._sessions.get_session("pylsp", workspace_root=workspace_root)).backend
+            session = await self._sessions.get_session("pylsp", workspace_root=workspace_root)
+            pylsp = cast(PylspLspBackend, session.backend)
         return LspCodeIntelligenceService.from_backends(ruff=ruff, pylsp=pylsp)
 
     async def _dispatch(
@@ -334,7 +336,7 @@ _RANGE_SCHEMA = {
     "properties": {"start": _POSITION_SCHEMA, "end": _POSITION_SCHEMA},
     "required": ["start", "end"],
 }
-_TOOL_PARAMETERS = {
+_TOOL_PARAMETERS: dict[str, dict[str, Any]] = {
     LSP_STATUS_TOOL: {"properties": {}},
     LSP_DIAGNOSTICS_TOOL: {
         "properties": {"path": {"type": "string"}},
@@ -559,7 +561,8 @@ def _filter_serialized_result(
     *,
     is_path_allowed: PathAllowPredicate,
 ) -> dict[str, Any]:
-    inner = payload.get("result") if isinstance(payload.get("result"), dict) else payload
+    result = payload.get("result")
+    inner = result if isinstance(result, dict) else payload
     filtered = dict(inner)
     if tool_name == LSP_DIAGNOSTICS_TOOL and isinstance(inner.get("diagnostics"), list):
         diagnostics = [

@@ -9,18 +9,23 @@ from pydantic import BaseModel, ConfigDict, Field
 from tldw_Server_API.app.core.Workflows.adapters._base import BaseAdapterConfig
 
 
-class ChunkingConfig(BaseAdapterConfig):
-    """Chunking configuration for media ingestion."""
+class _ChunkingOptions(BaseAdapterConfig):
+    """Shared chunk sizes and language hints."""
 
-    method: Literal["sentences", "words", "paragraphs", "tokens", "semantic", "recursive"] = Field(
-        "sentences", description="Chunking method"
-    )
     max_size: int = Field(500, ge=50, description="Maximum chunk size")
     overlap: int = Field(50, ge=0, description="Overlap between chunks")
     language: str | None = Field(None, description="Language hint for chunking")
 
 
-class IngestChunkingConfig(ChunkingConfig):
+class ChunkingConfig(_ChunkingOptions):
+    """Chunking configuration for media ingestion."""
+
+    method: Literal["sentences", "words", "paragraphs", "tokens", "semantic", "recursive"] = Field(
+        "sentences", description="Chunking method"
+    )
+
+
+class IngestChunkingConfig(_ChunkingOptions):
     """Methods supported by the local text chunker used by media_ingest."""
 
     method: Literal["sentences", "words", "paragraphs", "tokens", "semantic", "fixed_size"] = "sentences"
@@ -38,8 +43,9 @@ class MediaIngestConfig(BaseAdapterConfig):
 
     model_config = ConfigDict(json_schema_extra={
         "oneOf": [
-            *({"required": [name], "properties": {name: {"type": "string", "minLength": 1}}}
-              for name in ("url", "file_uri", "content")),
+            {"required": ["url"], "properties": {"url": {"type": "string", "minLength": 1}}},
+            {"required": ["file_uri"], "properties": {"file_uri": {"type": "string", "minLength": 1}}},
+            {"required": ["content"], "properties": {"content": {"type": "string", "minLength": 1}}},
             {"required": ["sources"], "properties": {"sources": {"type": "array", "minItems": 1}}},
         ],
     })

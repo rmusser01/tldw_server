@@ -423,8 +423,11 @@ function buildRequestHistoryConfig(
   };
 }
 
-function recordSuccess<T>(response: ApiResponse<T>): void {
+function recordSuccess<T>(response: ApiResponse<T>, responseType: ApiRequestConfig['responseType']): void {
   try {
+    // Fetch can return a Blob from a different realm. Never retain its bytes in history.
+    const body = response.data;
+    const blob = responseType === 'blob' ? (body as Blob | undefined) : body instanceof Blob ? body : undefined;
     const start = response.config.metadata?.start || Date.now();
     const duration = Date.now() - start;
     addRequestHistory({
@@ -438,7 +441,7 @@ function recordSuccess<T>(response: ApiResponse<T>): void {
       timestamp: new Date().toISOString(),
       requestHeaders: response.config.headers,
       requestBody: response.config.data,
-      responseBody: response.data instanceof Blob ? { size: response.data.size, type: response.data.type } : response.data,
+      responseBody: blob ? { size: blob.size, type: blob.type } : body,
     });
   } catch {
     // Silently ignore history logging errors to not disrupt API responses
@@ -735,7 +738,7 @@ async function request<T = unknown>(
     headers: response.headers,
     config: requestConfig,
   };
-  recordSuccess(apiResponse);
+  recordSuccess(apiResponse, config.responseType);
   return apiResponse;
 }
 
