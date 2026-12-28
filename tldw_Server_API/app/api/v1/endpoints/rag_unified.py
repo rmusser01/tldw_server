@@ -1710,6 +1710,7 @@ async def unified_batch_endpoint(
 
     admission_complete = False
     try:
+        retrieval_owner = _authenticated_retrieval_owner(current_user)
         requested_units = len(request.queries or [])
         limit_checker = _billing_deps.require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
         org_header = request_raw.headers.get("X-TLDW-Org-Id")
@@ -1774,7 +1775,7 @@ async def unified_batch_endpoint(
             checkpoint_config["max_concurrent"] = request.max_concurrent
             checkpoint_metadata = _checkpoint_creation_metadata(credential_scope)
             if _batch_searches_notes(request.sources, request.include_note_ids):
-                deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(current_user.id))
+                deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, retrieval_owner)
                 if deletion_epoch is not None:
                     checkpoint_metadata["notes_deletion_epoch"] = deletion_epoch
             checkpoint_state = checkpoint_manager.create(
@@ -2039,7 +2040,9 @@ async def resume_batch_endpoint(
         )
         if _batch_searches_notes(checkpoint.config.get("sources"), checkpoint.config.get("include_note_ids")):
             # An older checkpoint without an owner runs as the administrator who resumes it.
-            notes_owner = current_user.id if credential_scope[0] is None else credential_scope[0]
+            notes_owner = credential_scope[0]
+            if notes_owner is None:
+                notes_owner = _authenticated_retrieval_owner(current_user)
             deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(notes_owner))
             if deletion_epoch != (checkpoint.metadata or {}).get("notes_deletion_epoch"):
                 raise HTTPException(status_code=409, detail="Restart Notes retrieval after permanent deletion.")
@@ -2315,6 +2318,7 @@ async def unified_search_stream_endpoint(
 ):
     if not request.enable_generation:
         raise HTTPException(status_code=400, detail="enable_generation must be true for streaming.")
+    _authenticated_retrieval_owner(current_user)
     # Usage quotas (LLM usage accounting spec §4a), before the streaming response starts. The providers come
     # from the resolved request, which carries a profile's switches and the server's search defaults (TASK-13956).
     resolved_settings = _resolved_rag_settings(request, current_user)

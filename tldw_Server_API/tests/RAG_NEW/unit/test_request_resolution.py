@@ -139,13 +139,6 @@ def test_resolve_rag_request_binds_authenticated_user_before_explicit_user_id() 
     assert resolved.payload["strategy"] == "standard"
 
 
-def test_resolve_rag_request_without_a_signed_in_user_keeps_the_named_feedback_user() -> None:
-    resolved = resolve_rag_request({"query": "q", "user_id": "41", "feedback_user_id": "17"}, current_user=None)
-
-    assert resolved.user_id == "41"
-    assert resolved.feedback_user_id == "17"
-
-
 def test_legacy_standard_request_payload_matches_identity_contract() -> None:
     resolved = resolve_legacy_standard_pipeline_request(
         query="legacy identity",

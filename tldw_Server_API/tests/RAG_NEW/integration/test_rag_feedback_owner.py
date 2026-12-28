@@ -174,3 +174,10 @@ def test_implicit_feedback_is_saved_for_the_signed_in_user(rag, named):
     assert response.json() == {"ok": True}
     assert UserPersonalizationStore(CALLER).get_prior(rag.doc) > 0
     assert not (rag.users / OTHER).exists()
+
+
+@pytest.mark.parametrize(("path", "query"), [("batch", {"queries": [QUERY]}), ("search/stream", {"query": QUERY})])
+def test_a_principal_without_a_usable_id_is_refused_not_an_error(rag, path, query):
+    rag.client.app.dependency_overrides[get_request_user] = lambda: User(id=" ", username="reader")
+    body = _body(**{**query, "enable_generation": True})
+    assert rag.client.post(f"/api/v1/rag/{path}", json=body).status_code == 401
