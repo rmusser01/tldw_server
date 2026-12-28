@@ -810,13 +810,19 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
         </p>
       ) : null}
       {workspace.isExpanding ? (
-        <p role="status" className="bg-surface px-3 py-2 text-sm text-text-muted">
+        <p
+          className="border-b border-border bg-surface px-3 py-2 text-xs text-text-muted"
+          data-testid="notes-graph-expanding-state"
+          role="status">
           {t("option:notesSearch.graphExpanding", {
             defaultValue: "Loading more graph items…"
           })}
         </p>
       ) : workspace.expansionFailed && workspace.canExpand ? (
-        <p role="status" className="bg-surface px-3 py-2 text-sm text-danger">
+        <p
+          className="border-b border-border bg-surface px-3 py-2 text-xs text-danger"
+          data-testid="notes-graph-expand-failed-state"
+          role="status">
           {t("option:notesSearch.graphExpandFailed", {
             defaultValue: "Could not load more graph items. Select Expand graph to try again."
           })}

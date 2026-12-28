@@ -252,6 +252,90 @@ describe("useNotesGraphWorkspace", () => {
     expect(result.current.canExpand).toBe(false)
   })
 
+  it("clears expansion failure on navigation, refresh, and ignores abandoned scope rejections", async () => {
+    let rejectNoteAExpansion: ((error: Error) => void) | undefined
+    const noteAExpansion = new Promise<ReturnType<typeof graph>>((_resolve, reject) => {
+      rejectNoteAExpansion = reject
+    })
+    mocks.fetchNotesGraph.mockImplementation(async ({ centerNoteId, cursor }) => {
+      if (centerNoteId === "note:a" && cursor === "a-page-2") {
+        return noteAExpansion
+      }
+      if (centerNoteId === "note:b" && cursor === "b-page-2") {
+        throw new Error("note-b failure")
+      }
+      return graph({
+        nodes: [{ id: centerNoteId ?? "note:a", type: "note", label: centerNoteId ?? "note:a" }],
+        edges: [],
+        has_more: true,
+        cursor: centerNoteId === "note:b" ? "b-page-2" : "a-page-2"
+      })
+    })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } }
+    })
+    const { result } = renderHook(
+      () =>
+        useNotesGraphWorkspace({
+          authorityScope: "authority-a",
+          enabled: true,
+          isOnline: true,
+          initialFocusNoteId: "note:a"
+        }),
+      { wrapper: wrapper(client) }
+    )
+    await flush()
+
+    let abandonedExpansion: Promise<unknown>
+    act(() => {
+      abandonedExpansion = result.current.expand()
+    })
+    await flush()
+
+    act(() => {
+      result.current.focus("note:b")
+    })
+    await flush()
+    expect(result.current.expansionFailed).toBe(false)
+
+    await act(async () => {
+      await expect(result.current.expand()).rejects.toThrow("note-b failure")
+    })
+    await flush()
+    expect(result.current.expansionFailed).toBe(true)
+
+    await act(async () => {
+      rejectNoteAExpansion?.(new Error("abandoned note-a failure"))
+      await expect(abandonedExpansion!).rejects.toThrow("abandoned note-a failure")
+    })
+    await flush()
+    expect(result.current.expansionFailed).toBe(true)
+
+    act(() => {
+      result.current.focus("note:a")
+    })
+    await flush()
+    expect(result.current.expansionFailed).toBe(false)
+
+    act(() => {
+      result.current.focus("note:b")
+    })
+    await flush()
+    expect(result.current.expansionFailed).toBe(false)
+
+    await act(async () => {
+      await expect(result.current.expand()).rejects.toThrow("note-b failure")
+    })
+    await flush()
+    expect(result.current.expansionFailed).toBe(true)
+
+    await act(async () => {
+      await result.current.refresh()
+    })
+    await flush()
+    expect(result.current.expansionFailed).toBe(false)
+  })
+
   it("single-flights expansion and stops when a continuing cursor adds no progress", async () => {
     let resolveExpansion:
       | ((value: ReturnType<typeof graph>) => void)

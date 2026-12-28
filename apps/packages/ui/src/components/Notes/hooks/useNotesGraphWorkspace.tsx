@@ -325,6 +325,10 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     ]
   )
   const queryIdentity = JSON.stringify(queryKey)
+  const activeQueryIdentityRef = React.useRef(queryIdentity)
+  React.useEffect(() => {
+    activeQueryIdentityRef.current = queryIdentity
+  }, [queryIdentity])
   /**
    * An older server ignores time_start (#3558): it answers unfiltered, or
    * refuses a library over the cap. Either way the window is dropped and the
@@ -664,7 +668,12 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
       })
       .catch((error) => {
         if (isPermissionError(error) || isCancelledError(error)) return null
-        if (activeAuthorityRef.current === authorityScope) setFailedPage(pageIdentity)
+        if (
+          activeAuthorityRef.current === authorityScope &&
+          activeQueryIdentityRef.current === queryIdentity
+        ) {
+          setFailedPage(pageIdentity)
+        }
         throw error
       })
     expansionInFlight.current.set(queryIdentity, expansion)
@@ -690,6 +699,7 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
 
   const focus = React.useCallback(
     (noteId: string) => {
+      setFailedPage(null)
       setNavigation({
         inputIdentity,
         focusNoteId: noteId,
@@ -703,6 +713,7 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
 
   const showAllNotes = React.useCallback(() => {
     if (!allNotes.eligible) return false
+    setFailedPage(null)
     setNavigation((current) => ({
       inputIdentity,
       focusNoteId:
@@ -724,6 +735,7 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
   const filterByTag = React.useCallback(
     (tag: string | null) => {
       const nextTag = tag?.trim() || null
+      setFailedPage(null)
       setNavigation((current) => {
         const sameInput = current.inputIdentity === inputIdentity
         const focusNoteId = sameInput
@@ -751,6 +763,7 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
   const filterByRecency = React.useCallback(
     (preset: NotesGraphRecency | null): boolean => {
       if (recencyUnsupported) return false
+      setFailedPage(null)
       const start = preset
         ? new Date(
             Date.now() - NOTES_GRAPH_RECENCY_DAYS[preset] * DAY_MS
@@ -796,6 +809,7 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
 
   const refresh = React.useCallback(async () => {
     if (!canRequest) return graph
+    setFailedPage(null)
     const result = await graphQuery.refetch({ cancelRefetch: true })
     if (isPermissionError(result.error)) return null
     if (!result.error) {
@@ -930,7 +944,12 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     semanticIndex,
     allNotes,
     isExpanding,
-    expansionFailed: enabled && failedPage === pageIdentity,
+    expansionFailed: Boolean(
+      enabled &&
+        !graphQuery.isFetching &&
+        !graphQuery.error &&
+        failedPage === pageIdentity
+    ),
     canExpand: Boolean(
       enabled &&
         !isExpanding &&

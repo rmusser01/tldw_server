@@ -248,6 +248,21 @@ describe("NotesGraphWorkspace list picks and filters (NL-11)", () => {
     expect(screen.queryByText("Alpha body")).not.toBeInTheDocument()
   })
 
+  it("announces pending expansion while keeping the canvas mounted and disabling Expand graph", () => {
+    const baseState = workspaceState()
+    mockUseNotesGraphWorkspace.mockReturnValue(
+      workspaceState({
+        isExpanding: true,
+        canExpand: false,
+        graph: { ...baseState.graph!, has_more: true, cursor: "page-2" }
+      })
+    )
+    renderWorkspace()
+    expect(screen.getByText(/Loading more graph items/)).toHaveAttribute("role", "status")
+    expect(screen.getByTestId("notes-graph-canvas")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Expand graph" })).toBeDisabled()
+  })
+
   it("announces a failed expansion and offers retry without hiding the canvas", () => {
     const expand = vi.fn()
     mockUseNotesGraphWorkspace.mockReturnValue(workspaceState({
