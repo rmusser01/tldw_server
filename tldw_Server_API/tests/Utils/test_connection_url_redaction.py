@@ -922,6 +922,9 @@ def test_sync_storage_error_hides_password(url, tmp_path):
         ("app_user:FAKEone@db.example/app", "SYNC_V2_DATABASE_URL is malformed"),
         # Everything before the first ":" counts as the scheme.
         ("FAKEone:5432/app", "Unsupported SYNC_V2_DATABASE_URL scheme"),
+        ("postgresql://app:FAKEone@FAKEtwo@127.0.0.1:1/app", "SYNC_V2_DATABASE_URL cannot be used"),
+        # urlparse accepts this URL; reading its port fails and quotes "FAKEone".
+        ("postgresql://app:FAKEone/FAKEtwo@db.invalid/app", "SYNC_V2_DATABASE_URL cannot be used"),
     ],
 )
 def test_notes_paused_by_a_refused_sync_url_name_the_setting(url, expected, monkeypatch, log):
@@ -932,12 +935,11 @@ def test_notes_paused_by_a_refused_sync_url_name_the_setting(url, expected, monk
     assert_hidden("".join(log), expected)
 
 
-def test_sync_storage_port_error_hides_password(tmp_path):
-    # urlparse accepts this URL; reading its port fails and quotes "FAKEone".
-    target = parse_sync_storage_target("postgresql://app:FAKEone/FAKEtwo@db.invalid/app", "", tmp_path / "sync.db")
-    with pytest.raises(DatabaseError) as error:
-        target.open_backend().connect()
-    assert_traceback_hidden(error, "malformed")
+@pytest.mark.parametrize("url", MISREAD_PG_URLS)
+def test_sync_storage_refuses_a_misread_url(url, tmp_path):
+    with pytest.raises(SyncStoreConfigurationError) as error:
+        parse_sync_storage_target(url, "", tmp_path / "sync.db")
+    assert_traceback_hidden(error, "SYNC_V2_DATABASE_URL")
 
 
 def test_sync_storage_accepts_two_hosts(tmp_path):

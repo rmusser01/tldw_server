@@ -56,7 +56,12 @@ Accepted limits, where a URL reads the same either way:
 - For Redis, unix://:password@/dir@/redis.sock is refused; so is a directory that ends in "@localhost". Both work with "%40".
 - Jobs schema setup still refuses an unescaped "?" in a password, which libpq allows. It never worked there, because normalize_pg_dsn splits the URL at the "?". The error says to percent-encode it.
 
-Sync: reading the port of a misread SYNC_V2_DATABASE_URL raised an error that quoted the password, and refused a valid URL with several hosts. Such a URL now reaches the shared check. A value with credentials but no usable scheme is refused as well; it used to become a SQLite file name. Notes then answer 503, as they already did for an unsupported scheme, and the log now names the setting.
+Sync: reading the port of a misread SYNC_V2_DATABASE_URL raised an error that quoted the password, and refused a valid URL with several hosts. The shared check now runs where the setting is read, and its error names SYNC_V2_DATABASE_URL. A live run had shown Notes answering 503 for a misread URL with no cause in the log. A value with credentials but no usable scheme is refused as well; it used to become a SQLite file name. Notes then answer 503, as they already did for an unsupported scheme, and the log now names the setting.
+
+Verification at 55835c5eebd, with PR 6035 and dev d9ac7b135ec merged in:
+- Full suites (redaction, Jobs, sandbox stores, shared config keys, Infrastructure, vector stores, database, backup scope, AuthNZ database and pool units, Sync): 10817 passed, 8 failed. The same 8 fail on dev d9ac7b135ec.
+- The real server was started 16 times, now also with two misread Sync URLs. No file it wrote held any part of a password.
+- Static lint suite: 117 passed. ruff and mypy ratchets (mypy also without Pydantic, as in CI), bandit and pre-commit: nothing new.
 
 Verification at 5a47e8d7ac8, before PR 6035 was merged in:
 - 390 redaction tests pass; 144 of them fail on the TASK-18040 code (7b0db6f8b32) with a do-nothing stub for the new function.
