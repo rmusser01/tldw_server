@@ -407,3 +407,36 @@ def test_postgres_allowed_set_skips_locked_matching_candidate(jobs_pg_dsn, monke
     assert claimed["id"] == available["id"]  # nosec B101 - pytest existing SKIP LOCKED assertion.
     assert jobs.get_job(locked["id"])["status"] == "queued"  # nosec B101 - pytest locked candidate preservation assertion.
     assert jobs.get_job(foreign["id"])["status"] == "queued"  # nosec B101 - pytest locked-queue type scope assertion.
+
+
+@pytest.mark.asyncio
+async def test_legacy_queue_alternates_typed_claims_with_one_lease(jobs):
+    from tldw_Server_API.app.services.audio_jobs_worker import _queued_owners_with_processing_counts
+
+    sdk = WorkerSDK(jobs, WorkerConfig(domain="audio", queue="tts", worker_id="narrator"))
+
+    rows = [
+        create(jobs, "tts_longform", queue=queue, domain="audio", owner="1")
+        for queue in ("tts", "tts", "default", "default")
+    ]
+    conversion = create(jobs, "audio_convert", domain="audio", owner="2", priority=1)
+    owners, _ = _queued_owners_with_processing_counts(jobs)
+    assert [str(owner) for owner in owners] == ["2"]
+    seen = []
+
+    async def handle(row):
+        processing = jobs.list_jobs(domain="audio", status="processing")
+        seen.append((row["queue"], len(processing)))
+        if len(seen) == len(rows):
+            sdk.stop()
+        return {}
+
+    with pytest.raises(ValueError, match="job type"):
+        await sdk.run(handler=handle, legacy_queue="default")
+    for invalid in (" ", "tts"):
+        with pytest.raises(ValueError, match="distinct"):
+            await sdk.run(handler=handle, job_type="tts_longform", legacy_queue=invalid)
+    await asyncio.wait_for(sdk.run(handler=handle, job_type="tts_longform", legacy_queue="default"), timeout=5)
+    assert seen == [("tts", 1), ("default", 1)] * 2
+    assert jobs.get_job(conversion["id"])["status"] == "queued"
+    assert all(jobs.get_job(row["id"])["status"] == "completed" for row in rows)

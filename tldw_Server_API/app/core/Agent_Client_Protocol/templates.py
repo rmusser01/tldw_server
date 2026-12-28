@@ -52,17 +52,17 @@ class ACPConfigTemplate:
 # ---------------------------------------------------------------------------
 
 
-def _row_to_template(row: dict[str, Any]) -> ACPConfigTemplate:
+def _row_to_template(row: dict[str, Any], *, strict: bool = False) -> ACPConfigTemplate:
     """Convert a DB row dict to an :class:`ACPConfigTemplate`."""
-    config_raw = row.get("config_json", "{}")
-    if isinstance(config_raw, str):
+    config = row.get("config_json", "{}")
+    if isinstance(config, str):
         try:
-            config = json.loads(config_raw)
-        except (json.JSONDecodeError, TypeError):
-            config = {}
-    elif isinstance(config_raw, dict):
-        config = config_raw
-    else:
+            config = json.loads(config)
+        except json.JSONDecodeError:
+            config = None
+    if not isinstance(config, dict):
+        if strict:
+            raise ValueError(f"Template {row.get('id')} requires a JSON object config")
         config = {}
 
     return ACPConfigTemplate(
@@ -87,37 +87,44 @@ def _row_to_template(row: dict[str, Any]) -> ACPConfigTemplate:
 def _resolve_inheritance(
     db: Any,
     template: ACPConfigTemplate,
+    *,
+    cache: dict[int, ACPConfigTemplate | None] | None = None,
 ) -> list[ACPConfigTemplate]:
     """Walk the ``base_template_id`` chain, returning templates from root to *template*.
 
-    Raises :class:`ValueError` on circular references.
+    Cache rows across scopes, but check cycles and depth on every path.
+    A missing parent retains the legacy warning and partial chain.
     """
+    if cache is None:
+        cache = {}
     chain: list[ACPConfigTemplate] = [template]
     seen_ids: set[int] = set()
     if template.id is not None:
         seen_ids.add(template.id)
 
     current = template
-    for _ in range(_MAX_INHERITANCE_DEPTH):
+    while current.base_template_id is not None:
         base_id = current.base_template_id
-        if base_id is None:
-            break
         if base_id in seen_ids:
             raise ValueError(
                 f"Circular template inheritance detected: "
                 f"template {current.id} references ancestor {base_id} "
                 f"which is already in the chain"
             )
+        if len(chain) > _MAX_INHERITANCE_DEPTH:
+            raise ValueError(f"Template {template.id} exceeds inheritance depth {_MAX_INHERITANCE_DEPTH}")
         seen_ids.add(base_id)
-        parent_row = db.get_config_template(base_id)
-        if parent_row is None:
+        if base_id not in cache:
+            row = db.get_config_template(base_id)
+            cache[base_id] = _row_to_template(row, strict=True) if row is not None else None
+        parent = cache[base_id]
+        if parent is None:
             logger.warning(
                 "Template {} references missing base_template_id {}",
                 current.id,
                 base_id,
             )
             break
-        parent = _row_to_template(parent_row)
         chain.append(parent)
         current = parent
 
@@ -157,35 +164,28 @@ def resolve_for_session(
     Returns the merged config dict, or ``None`` if no templates were found
     (caller should fall back to flat ``PERMISSION_POLICY_TEMPLATES``).
     """
+    if not template_name:
+        return None
+
+    scopes = [("system", None), ("persona", persona_id), ("session", session_id)]
+    cache: dict[int, ACPConfigTemplate | None] = {}
+    applied: set[int] = set()
     layers: list[ACPConfigTemplate] = []
-
-    # 1. System-scope template (by name)
-    if template_name:
-        system_rows = db.list_config_templates(scope="system", name=template_name)
-        if system_rows:
-            system_tpl = _row_to_template(system_rows[0])
-            chain = _resolve_inheritance(db, system_tpl)
-            layers.extend(chain)
-
-    # 2. Persona-scope override (by persona_id + template_name)
-    if persona_id and template_name:
-        persona_rows = db.list_config_templates(
-            scope="persona", scope_id=persona_id, name=template_name,
-        )
-        if persona_rows:
-            persona_tpl = _row_to_template(persona_rows[0])
-            chain = _resolve_inheritance(db, persona_tpl)
-            layers.extend(chain)
-
-    # 3. Session-scope override (by session_id + template_name)
-    if session_id and template_name:
-        session_rows = db.list_config_templates(
-            scope="session", scope_id=session_id, name=template_name,
-        )
-        if session_rows:
-            session_tpl = _row_to_template(session_rows[0])
-            chain = _resolve_inheritance(db, session_tpl)
-            layers.extend(chain)
+    for scope, scope_id in scopes:
+        if scope != "system" and not scope_id:
+            continue
+        rows = db.list_config_templates(scope=scope, scope_id=scope_id, name=template_name)
+        if not rows:
+            continue
+        leaf = _row_to_template(rows[0], strict=True)
+        if leaf.id is not None:
+            cache[leaf.id] = leaf
+        for layer in _resolve_inheritance(db, leaf, cache=cache):
+            if layer.id is not None:
+                if layer.id in applied:
+                    continue
+                applied.add(layer.id)
+            layers.append(layer)
 
     if not layers:
         return None

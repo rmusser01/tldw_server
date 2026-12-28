@@ -29,6 +29,9 @@ use which RBAC scopes, roles, and rate-limit resources.
 - `service.py` builds summaries and high-level map responses.
 - `cache.py` stores computed maps with TTL and route-signature invalidation.
 - `snapshots.py` and `trends.py` record point-in-time summaries for comparison.
+  Trend snapshots replace repeated timestamps per bucket in one transaction.
+  Baselines use the latest record at or before the window start, falling
+  back to the earliest later record. Missing history contributes zero counts.
 - `startup.py` wires collection into app startup when enabled.
 
 ## How It Connects
@@ -37,6 +40,20 @@ use which RBAC scopes, roles, and rate-limit resources.
 - `privileges.py` exposes admin endpoints and can create Jobs for heavier
   snapshot/export workflows.
 - Logging helpers add request IDs to privilege operations.
+
+## Snapshot creation and export
+
+Each synchronous request gets a new UUID. A background job keeps its allocated
+ID across deliveries. The first committed header and details win, and a failed
+transaction can be retried. Historical timestamp IDs remain readable.
+
+CSV and JSON exports page by `row_index` and release the database connection
+before sending each page. Both skip malformed and non-object JSON rows. The
+ETag and JSON total count only exported objects. SQLite and PostgreSQL 16 or
+later count these objects in the database. Earlier PostgreSQL versions need a
+bounded validation pass before the response starts. Use `prepare_export` and
+`iter_export_details` for streaming. The direct `export_snapshot` method
+collects the full result for callers that require a list.
 
 ## Extension Points
 
@@ -53,6 +70,7 @@ use which RBAC scopes, roles, and rate-limit resources.
   `tests/Privileges/test_privilege_schema_aliases.py`.
 - Cache/snapshot behavior: `tests/Privileges/test_privilege_cache.py` and
   `tests/Privileges/test_privilege_snapshot_retention.py`.
+- SQLite and PostgreSQL trend behavior and statement counts: `tests/Privileges/test_privilege_trend_batches.py`.
 
 ## Gotchas
 

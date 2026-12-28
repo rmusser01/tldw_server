@@ -12,7 +12,7 @@ class _FakeRegistry:
     def __init__(self, kokoro_adapter):
         self._kokoro_adapter = kokoro_adapter
 
-    def list_capabilities(self, include_disabled=True):
+    def snapshot_capabilities(self, include_disabled=True):
         assert include_disabled is True
         return [
             {
@@ -27,10 +27,8 @@ class _FakeRegistry:
             },
         ]
 
-    async def get_adapter(self, provider):
-        if str(getattr(provider, "value", provider)) == "kokoro":
-            return self._kokoro_adapter
-        return None
+    def get_kokoro_health_context(self):
+        return self._kokoro_adapter
 
 
 class _FakeFactory:

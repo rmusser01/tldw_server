@@ -8,7 +8,6 @@ from tldw_Server_API.app.core.Chat.completion_errors import _CHAT_ENDPOINT_NONCR
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.testing import is_truthy
 
-
 CONFIG = load_comprehensive_config()
 CHAT_CONFIG = dict(CONFIG.items("Chat-Module")) if CONFIG and CONFIG.has_section("Chat-Module") else {}
 

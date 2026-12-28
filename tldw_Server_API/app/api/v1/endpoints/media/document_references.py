@@ -11,7 +11,7 @@ import re
 import time
 from datetime import datetime, timezone
 from math import ceil, isfinite
-from typing import Any
+from typing import Any, TypeGuard
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from loguru import logger
@@ -135,7 +135,7 @@ def _parse_year_from_date(date_str: str | None) -> int | None:
     return None
 
 
-def _is_rate_limited(err: str | None) -> bool:
+def _is_rate_limited(err: str | None) -> TypeGuard[str]:
     if not err:
         return False
     lowered = err.lower()
@@ -1223,6 +1223,9 @@ def _empty_reference_page(
     response = DocumentReferencesResponse(
         media_id=media_id,
         has_references=total_available > 0,
+        returned_count=0,
+        has_more=False,
+        next_offset=None,
         offset=offset,
         limit=limit,
         total_detected=total_detected,

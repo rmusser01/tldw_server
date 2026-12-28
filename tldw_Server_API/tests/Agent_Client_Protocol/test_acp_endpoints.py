@@ -9,6 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPResponseError
 from tldw_Server_API.app.services.acp_runtime_policy_service import ACPRuntimePolicySnapshot
@@ -767,7 +768,7 @@ def test_acp_session_prompt_sanitizes_runtime_errors(client_user_only, monkeypat
         error_logs.append((args, kwargs))
 
     monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
-    monkeypatch.setattr(acp_endpoints.logger, "error", _capture_error)
+    monkeypatch.setattr(logger, "error", _capture_error)
 
     resp = client_user_only.post(
         "/api/v1/acp/sessions/prompt",
@@ -798,7 +799,7 @@ def test_acp_session_cancel_sanitizes_runtime_errors(client_user_only, monkeypat
         error_logs.append((args, kwargs))
 
     monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
-    monkeypatch.setattr(acp_endpoints.logger, "error", _capture_error)
+    monkeypatch.setattr(logger, "error", _capture_error)
 
     resp = client_user_only.post(
         "/api/v1/acp/sessions/cancel",
@@ -829,7 +830,7 @@ def test_acp_session_close_sanitizes_runtime_errors(client_user_only, monkeypatc
         error_logs.append((args, kwargs))
 
     monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
-    monkeypatch.setattr(acp_endpoints.logger, "error", _capture_error)
+    monkeypatch.setattr(logger, "error", _capture_error)
 
     resp = client_user_only.post(
         "/api/v1/acp/sessions/close",
@@ -1135,13 +1136,13 @@ async def test_session_fork_storage_error_closes_allocated_runtime(stub_runner_c
     conn = db._get_conn()
     if failure == "insert":
         conn.execute("""
-            CREATE TEMP TRIGGER fail_message_copy BEFORE INSERT ON session_messages
+            CREATE TRIGGER fail_message_copy BEFORE INSERT ON session_messages
             WHEN NEW.session_id != 'source' BEGIN SELECT RAISE(ABORT, 'copy failed'); END
         """)
         error = sqlite3.IntegrityError
     else:
         conn.execute("""
-            CREATE TEMP TRIGGER fail_message_copy AFTER INSERT ON session_messages
+            CREATE TRIGGER fail_message_copy AFTER INSERT ON session_messages
             WHEN NEW.session_id != 'source'
             BEGIN UPDATE session_messages SET raw_data = X'FF' WHERE id = NEW.id; END
         """)
@@ -1171,11 +1172,12 @@ async def test_cancelled_session_fork_closes_allocated_runtime(stub_runner_clien
     db.register_session("source", user_id=1, cwd="/workspace")
     db.record_prompt("source", [], {"content": "seed"})
     allocated = asyncio.Event()
+    source_lock = store._session_lock("source")
     create = stub_runner_client.create_session
 
     async def create_while_store_is_busy(cwd, mcp_servers, user_id):
         child = await create(cwd, mcp_servers, user_id=user_id)
-        await store._lock.acquire()
+        await source_lock.acquire()
         allocated.set()
         return child
 
@@ -1189,7 +1191,7 @@ async def test_cancelled_session_fork_closes_allocated_runtime(stub_runner_clien
         with pytest.raises(asyncio.CancelledError):
             await request
     finally:
-        store._lock.release()
+        source_lock.release()
     assert stub_runner_client.closed == ["session-123"]
     assert await store.get_session("session-123") is None
 

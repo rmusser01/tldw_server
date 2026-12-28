@@ -673,13 +673,13 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
         routes = [(default_provider, default_model, kokoro_voice)]
         if fallback_route:
             routes.append(fallback_route)
-        speech = None
+        speech: dict[str, str | bool | None] | None = None
         try_system = allow_system_tts_fallback
         for attempt, (provider, model, voice) in enumerate(routes):
             if _cancelled(context):
                 return {"__status__": "cancelled"}
             try:
-                speech = await _synthesize_section(
+                route = await _synthesize_section(
                     clean_text, model, voice, fmt, speed, section_path, provider=provider,
                     user_id=resolve_context_user_int(context),
                 )
@@ -698,7 +698,7 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
                     try_system = False
                 break
             else:
-                speech["fallback"] = bool(attempt)
+                speech = {**route, "fallback": bool(attempt)}
                 if attempt:
                     speech["fallback_reason"] = "primary_tts_failed"
                 break

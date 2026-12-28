@@ -24,7 +24,7 @@ import pytest
 from tldw_Server_API.app.core.exceptions import DataTablesJobError, EgressPolicyError, LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as sgl
 from tldw_Server_API.app.core.LLM_Calls import gateway
-from tldw_Server_API.tests.Media.test_document_insights_service_prompt import context  # noqa: F401  (fixture)
+from tldw_Server_API.tests.Media.test_document_insights_service_prompt import context  # noqa: F401 - expose the context fixture to pytest.
 from tldw_Server_API.tests.Moderation.conftest import (
     DONE,
     PROVIDER,
@@ -159,7 +159,7 @@ def _insights(provider: str = PROVIDER) -> Any:
     insights = LiveMeetingInsights(
         SimpleNamespace(send_json=send_json), LiveInsightSettings(enabled=True, provider=provider, model=MODEL["v"])
     )
-    insights.frames = frames  # type: ignore[attr-defined]
+    insights.frames = frames  # type: ignore[attr-defined]  # Expose the captured frames on the test instance.
     return insights
 
 
@@ -341,21 +341,21 @@ async def test_audio_insights_refusal_is_an_error_frame_with_its_code(moderation
     assert [(f["type"], f.get("code")) for f in insights.frames] == [("insight_error", "llm_policy_refused")]
 
 
-async def test_document_insights_input_block_is_a_400(moderation_hooks, provider, context):  # noqa: F811
+async def test_document_insights_input_block_is_a_400(moderation_hooks, provider, context):  # noqa: F811 - Pytest injects the imported context fixture by name.
     context.content = "forbidden words"
     response = context.client.post("/api/v1/media/7/insights", json={"force": True})
     assert response.status_code == 400, response.text
     assert provider.requests == []
 
 
-async def test_document_insights_output_block_is_a_400_and_not_cached(moderation_hooks, provider, context):  # noqa: F811
+async def test_document_insights_output_block_is_a_400_and_not_cached(moderation_hooks, provider, context):  # noqa: F811 - Pytest injects the imported context fixture by name.
     provider.reply = REFUSED_REPLY
     response = context.client.post("/api/v1/media/7/insights", json={"force": True})
     assert response.status_code == 400, response.text
     assert context.cache == {}
 
 
-async def test_document_insights_reaches_gateway(spy, provider, context):  # noqa: F811
+async def test_document_insights_reaches_gateway(spy, provider, context):  # noqa: F811 - Pytest injects the imported context fixture by name.
     context.client.post("/api/v1/media/7/insights", json={"force": True})
     assert spy == ["media.document_insights"]
 
@@ -599,7 +599,7 @@ def test_rag_gap_analysis_names_the_auxiliary_surface():
 
 
 @pytest.mark.provider_inventory
-async def test_document_insights_runs_the_gateway_model_validation(listed_model, provider, context):  # noqa: F811
+async def test_document_insights_runs_the_gateway_model_validation(listed_model, provider, context):  # noqa: F811 - Pytest injects the imported context fixture by name.
     """R6: the model-inventory check runs for the endpoint, and passes for a listed model."""
     context.client.post("/api/v1/media/7/insights", json={"force": True, "model": "listed-model"})
     assert "openai" in listed_model
@@ -628,7 +628,7 @@ async def test_qa3_refused_prediction_is_a_sample_error_not_an_aborted_run_or_a_
     async def store(**_kwargs: Any) -> str:
         return "eval-1"
 
-    service._store_evaluation_result = store  # type: ignore[method-assign]
+    service._store_evaluation_result = store  # type: ignore[method-assign]  # Replace persistence with a test recorder.
     provider.reply = reply("SUPPORTED")
     items = [{"id": 1, "question": "forbidden words", "label": "SUPPORTED"}, {"id": 2, "question": "fine", "label": "SUPPORTED"}]
     out = await service.evaluate_qa3(items, generate_predictions=True, api_name=PROVIDER)

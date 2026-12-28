@@ -62,6 +62,9 @@ from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
+    AccessTokenDecodeError as AccessTokenDecodeError,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     User as User,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
@@ -77,6 +80,9 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     resolve_user_id_for_request as resolve_user_id_for_request,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
+    verified_access_user as verified_access_user,
 )
 from tldw_Server_API.app.core.DB_Management.scope_context import set_scope
 from tldw_Server_API.app.core.exceptions import InactiveUserError
@@ -397,7 +403,10 @@ async def get_password_service_dep() -> PasswordService:
 
 
 async def get_jwt_service_dep() -> JWTService:
-    """Get JWT service dependency"""
+    """Warm server keys before synchronous JWT signing or password-reset hashing."""
+    from tldw_Server_API.app.core.AuthNZ.crypto_utils import prepare_current_hmac_keys
+
+    await prepare_current_hmac_keys()
     return get_jwt_service()
 
 
@@ -1383,7 +1392,7 @@ async def get_org_policy_from_principal(
     # pattern 1: the policy read (its table check commits per statement). No transaction is open while
     # get_auth_principal writes: the API key's use (written there whether or not the RG ingress deferred it),
     # and in single-user mode a cookie session's last activity (validate_session).
-    db: Any = Depends(get_login_db_connection),  # noqa: B008
+    db: Any = Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),  # noqa: B008
 ) -> dict[str, Any]:
     """

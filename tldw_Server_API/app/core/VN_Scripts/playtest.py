@@ -80,6 +80,7 @@ def build_script_playtest(
                 choice_id=None,
                 seed=seed,
                 max_steps=bounded_max_steps,
+                on_label_enter=visited_labels.add,
             )
         except VNPlayTurnError as exc:
             diagnostics["errors"].append(
@@ -95,9 +96,6 @@ def build_script_playtest(
 
         total_steps += 1
         next_position = _mapping_or_empty(execution.get("position"))
-        label = str(next_position.get("label") or position.get("label") or "")
-        if label:
-            visited_labels.add(label)
 
         pending_generation = execution.get("pending_generation")
         if isinstance(pending_generation, Mapping):

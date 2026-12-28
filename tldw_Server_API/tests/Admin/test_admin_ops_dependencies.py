@@ -34,6 +34,17 @@ def _configure_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[A
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+def _install_health_checks(monkeypatch, authnz, chacha, workflows, embeddings, metrics):
+    """Isolate all five probes while the endpoint records each result."""
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
+
+    monkeypatch.setattr(admin_ops, "_check_authnz_database", authnz)
+    monkeypatch.setattr(admin_ops, "_check_chacha_notes", chacha)
+    monkeypatch.setattr(admin_ops, "_check_workflows_engine", workflows)
+    monkeypatch.setattr(admin_ops, "_check_embeddings_service", embeddings)
+    monkeypatch.setattr(admin_ops, "_check_metrics_registry", metrics)
+
+
 class TestGetAllDependencies:
     """Tests for the GET /admin/dependencies endpoint logic."""
 
@@ -65,11 +76,7 @@ class TestGetAllDependencies:
         async def _healthy_metrics():
             return {"status": "healthy"}
 
-        monkeypatch.setattr(admin_ops, "_check_authnz_database", _healthy_authnz)
-        monkeypatch.setattr(admin_ops, "_check_chacha_notes", _healthy_chacha)
-        monkeypatch.setattr(admin_ops, "_check_workflows_engine", _healthy_workflows)
-        monkeypatch.setattr(admin_ops, "_check_embeddings_service", _healthy_embeddings)
-        monkeypatch.setattr(admin_ops, "_check_metrics_registry", _healthy_metrics)
+        _install_health_checks(monkeypatch, _healthy_authnz, _healthy_chacha, _healthy_workflows, _healthy_embeddings, _healthy_metrics)
 
         mock_principal = type("P", (), {"user_id": 1, "email": "a@b.c", "username": "a"})()
         result = await admin_ops.get_all_dependencies(principal=mock_principal)
@@ -113,11 +120,7 @@ class TestGetAllDependencies:
         async def _degraded_embeddings():
             return {"status": "degraded", "error": "Provider timeout", "providers_healthy": 1, "providers_total": 3}
 
-        monkeypatch.setattr(admin_ops, "_check_authnz_database", _healthy)
-        monkeypatch.setattr(admin_ops, "_check_chacha_notes", _healthy)
-        monkeypatch.setattr(admin_ops, "_check_workflows_engine", _healthy)
-        monkeypatch.setattr(admin_ops, "_check_embeddings_service", _degraded_embeddings)
-        monkeypatch.setattr(admin_ops, "_check_metrics_registry", _healthy)
+        _install_health_checks(monkeypatch, _healthy, _healthy, _healthy, _degraded_embeddings, _healthy)
 
         mock_principal = type("P", (), {"user_id": 1, "email": "a@b.c", "username": "a"})()
         result = await admin_ops.get_all_dependencies(principal=mock_principal)

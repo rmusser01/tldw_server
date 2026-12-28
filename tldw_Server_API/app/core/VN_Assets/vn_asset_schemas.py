@@ -32,6 +32,7 @@ class VNAssetPackCreate(BaseModel):
 
     title: str = Field(..., min_length=1, max_length=500)
     primary_character_id: int = Field(..., ge=1)
+    cast: dict[Literal["lead", "guest"], StrictInt] | None = Field(default=None, min_length=2, max_length=2)
     description: str | None = None
     content_rating: str = Field(default="general", min_length=1, max_length=100)
     source_world_book_ids: list[int] = Field(default_factory=list)
@@ -80,6 +81,7 @@ class VNAssetPackResponse(BaseModel):
     owner_user_id: int
     title: str
     primary_character_id: int
+    cast: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
     description: str | None = None
     status: str
     content_rating: str
@@ -335,6 +337,8 @@ class VNAssetManifestResponse(BaseModel):
     """Approved-only runtime asset manifest."""
 
     schema_version: str
+    member_keys: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    missing_required: list[dict[str, str]] | None = Field(default=None, exclude_if=lambda value: value is None)
     pack_id: int
     title: str
     primary_character_id: int

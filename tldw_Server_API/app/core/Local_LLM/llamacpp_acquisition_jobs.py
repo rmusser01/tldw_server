@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypeGuard
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Local_LLM import llamacpp_acquisition_publication, llamacpp_acquisition_service
@@ -105,7 +105,7 @@ def job_to_response(job: dict[str, Any]) -> LlamaCppAcquisitionJobResponse:
     )
 
 
-def _is_llamacpp_download_job(job: dict[str, Any] | None) -> bool:
+def _is_llamacpp_download_job(job: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
     return bool(
         job
         and job.get("domain") == LLAMACPP_ACQUISITION_DOMAIN
