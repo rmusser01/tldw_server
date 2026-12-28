@@ -402,7 +402,7 @@ class FleetSupervisorService:
                 )
                 conn.commit()
             return seq
-        except Exception:
+        except Exception:  # noqa: BLE001 -- notification failures must not roll back the persisted mailbox entry
             logger.exception(
                 "Failed to publish supervisor wake for parent={} child={} mailbox_id={}",
                 parent_session_id,

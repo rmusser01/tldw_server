@@ -17,6 +17,11 @@ from loguru import logger
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.http_client as _http_client
+import tldw_Server_API.app.core.LLM_Calls.adapter_utils as _adapter_utils
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, check_rate_limit, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota
 from tldw_Server_API.app.api.v1.schemas.anthropic_messages import (
@@ -58,6 +63,11 @@ from tldw_Server_API.app.core.LLM_Calls.gateway import _validate_provider_model_
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.LLM_Calls.usage_accounting import accounted_direct_stream, record_direct_response
+from tldw_Server_API.app.core.Moderation.gateway_hooks import (
+    moderate_anthropic_request_async,
+    moderate_anthropic_response_async,
+    wrap_anthropic_stream,
+)
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
     record_byok_missing_credentials,
@@ -73,18 +83,8 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     mark_provider_credential_used,
 )
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
-from tldw_Server_API.app.core.Moderation.gateway_hooks import (
-    moderate_anthropic_request_async,
-    moderate_anthropic_response_async,
-    wrap_anthropic_stream,
-)
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id
-from tldw_Server_API.app.core.Usage.llm_quota_gate import check_llm_call_async
-import tldw_Server_API.app.core.Chat.chat_service as _chat_service
-import tldw_Server_API.app.core.LLM_Calls.adapter_utils as _adapter_utils
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.config as _config
-import tldw_Server_API.app.core.http_client as _http_client
+from tldw_Server_API.app.core.Usage.llm_quota_gate import check_llm_call_async, daily_call_user, reserve_daily_async
 
 router = APIRouter()
 public_router = APIRouter()
@@ -562,6 +562,8 @@ def _native_context_management_is_valid(value: Any) -> bool:
         if not isinstance(edit, dict):
             return False
         edit_type = edit.get("type")
+        if not isinstance(edit_type, str):
+            return False
         count_field = {
             "clear_thinking_20251015": "cleared_thinking_turns",
             "clear_tool_uses_20250919": "cleared_tool_uses",
@@ -2138,7 +2140,9 @@ async def _handle_messages(
             payload = await _moderate_native_request(payload, current_user)
             stream = _extract_stream_flag(request_data.stream)
             # No ChatProvider on this path, so it gets the adapters' check at the call (a no-op once admitted).
-            await check_llm_call_async(getattr(credentials, "credential_source", None))
+            source = getattr(credentials, "credential_source", None)
+            await check_llm_call_async(source)
+            await reserve_daily_async(daily_call_user(source))
             started = time.monotonic()
             if stream:
                 stream_iter = await _prepare_native_stream_iterator(

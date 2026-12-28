@@ -13,6 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from tldw_Server_API.app.core.config import get_config_value
+from tldw_Server_API.app.core.config_sections.audio import (
+    audiobook_artifact_quota_mb_env,
+    audiobook_quota_recompute_env,
+)
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.testing import is_truthy
@@ -42,7 +46,7 @@ class AudiobookArtifactQuota:
 
 
 def _resolve_audiobook_artifact_quota_bytes() -> int | None:
-    env_val = os.getenv("AUDIOBOOK_ARTIFACT_QUOTA_MB")
+    env_val = audiobook_artifact_quota_mb_env()
     cfg_val = get_config_value("Audiobooks", "artifact_quota_mb")
     raw = env_val if env_val not in (None, "") else cfg_val
     if raw is None:
@@ -57,7 +61,7 @@ def _resolve_audiobook_artifact_quota_bytes() -> int | None:
 
 
 def _should_recompute_audiobook_usage() -> bool:
-    env_val = os.getenv("AUDIOBOOK_QUOTA_RECOMPUTE")
+    env_val = audiobook_quota_recompute_env()
     cfg_val = get_config_value("Audiobooks", "artifact_quota_recompute")
     raw = env_val if env_val not in (None, "") else cfg_val
     if raw is None:

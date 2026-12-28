@@ -200,9 +200,9 @@ def test_audio_transcriptions_minutes_op_id_ignores_client_request_id(
     from unittest.mock import AsyncMock, MagicMock
 
     cost = AsyncMock(return_value=1)
-    monkeypatch.setattr(audio_tx.cost_units, "record_cost_units_for_entity", cost)
-    monkeypatch.setattr(audio_tx._enforcement, "enforcement_enabled", lambda: True)
-    monkeypatch.setattr(audio_tx._enforcement, "get_billing_enforcer", MagicMock())
+    monkeypatch.setattr("tldw_Server_API.app.core.Resource_Governance.cost_units.record_cost_units_for_entity", cost)
+    monkeypatch.setattr("tldw_Server_API.app.core.Billing.enforcement.enforcement_enabled", lambda: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Billing.enforcement.get_billing_enforcer", MagicMock())
     app = FastAPI()
     app.dependency_overrides[audio_tx.get_billing_org_id] = lambda: 27
     app.dependency_overrides[get_request_user] = _fake_get_request_user

@@ -132,7 +132,7 @@ def _update_latest_document_version_metadata(
     update_params.extend([latest_version["id"], current_doc_version])
     update_cursor = db._execute_with_connection(conn, update_sql, tuple(update_params))
     if update_cursor.rowcount == 0:
-        raise ConflictError(  # noqa: TRY003, TRY301
+        raise ConflictError(
             f"DocumentVersions (identical content metadata update for media id={media_id})",
             media_id,
         )

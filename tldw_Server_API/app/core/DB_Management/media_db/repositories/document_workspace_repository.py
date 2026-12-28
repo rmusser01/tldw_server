@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import json
 import sqlite3
-try:
+import sys
+from collections.abc import Iterator
+
+if sys.version_info >= (3, 12):
     from itertools import batched
-except ImportError:  # Python < 3.12 compatibility
+else:  # Python < 3.12 compatibility
     from itertools import islice
 
     def batched(iterable: Any, n: int) -> Iterator[tuple[Any, ...]]:

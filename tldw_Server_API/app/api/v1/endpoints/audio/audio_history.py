@@ -192,7 +192,7 @@ async def list_tts_history(
         )
     except DatabaseError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to list TTS history") from exc
-    with contextlib.suppress(_TTS_HISTORY_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_TTS_HISTORY_NONCRITICAL_EXCEPTIONS):
         log_counter(
             "tts_history_reads_total",
             labels={
@@ -202,7 +202,7 @@ async def list_tts_history(
             },
         )
     if list_start is not None:
-        with contextlib.suppress(_TTS_HISTORY_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_TTS_HISTORY_NONCRITICAL_EXCEPTIONS):
             log_histogram(
                 "tts_history_read_latency_ms",
                 value=max(0.0, (time.monotonic() - list_start) * 1000),
@@ -278,7 +278,7 @@ async def list_tts_history(
         except DatabaseError as exc:
             raise map_db_error_to_http(exc, default_detail="Failed to list TTS history") from exc
         if total_start is not None:
-            with contextlib.suppress(_TTS_HISTORY_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_TTS_HISTORY_NONCRITICAL_EXCEPTIONS):
                 log_histogram(
                     "tts_history_read_latency_ms",
                     value=max(0.0, (time.monotonic() - total_start) * 1000),
@@ -327,13 +327,13 @@ async def get_tts_history_entry(
         )
     except DatabaseError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch TTS history entry") from exc
-    with contextlib.suppress(_TTS_HISTORY_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_TTS_HISTORY_NONCRITICAL_EXCEPTIONS):
         log_counter(
             "tts_history_reads_total",
             labels={"mode": "detail"},
         )
     if detail_start is not None:
-        with contextlib.suppress(_TTS_HISTORY_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_TTS_HISTORY_NONCRITICAL_EXCEPTIONS):
             log_histogram(
                 "tts_history_read_latency_ms",
                 value=max(0.0, (time.monotonic() - detail_start) * 1000),

@@ -367,7 +367,7 @@ class KeywordsRepository:
         for kw in valid_keywords:
             row = by_identity.get(normalize_keyword_identity(kw))
             if row is None:
-                raise DatabaseError(f"Failed get/add keyword '{kw}'")  # noqa: TRY003, TRY301
+                raise DatabaseError(f"Failed get/add keyword '{kw}'")
             target[int(row["id"])] = str(row["uuid"])
         return target
 
@@ -429,7 +429,7 @@ class KeywordsRepository:
                 target_keyword_data = self._resolve_keywords_batched(valid_keywords, connection)
                 ids_to_remove = active.keys() - target_keyword_data.keys() if mode == "set" else set()
             else:
-                raise InputError("Invalid keyword update mode.")  # noqa: TRY003, TRY301
+                raise InputError("Invalid keyword update mode.")
             ids_to_add = target_keyword_data.keys() - current_links.keys()
             link_sync_version = 1
 

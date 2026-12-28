@@ -10,29 +10,22 @@ from typing import Any, BinaryIO
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.document_figures import (
     DocumentFiguresResponse,
     Figure,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
-import tldw_Server_API.app.core.Storage as _Storage
+from tldw_Server_API.app.services.media_pdf_original import MAX_PDF_FILE_SIZE as MAX_FIGURES_FILE_SIZE
+from tldw_Server_API.app.services.media_pdf_original import (
+    OriginalLookupError,
+    OriginalTooLarge,
+    load_pdf_original,
+)
+from tldw_Server_API.app.services.media_pdf_original import pymupdf_available as _check_pymupdf_available
 
 router = APIRouter(tags=["Document Workspace"])
-
-# Maximum file size for figure extraction (500 MB)
-MAX_FIGURES_FILE_SIZE = 500 * 1024 * 1024
-
-
-def _check_pymupdf_available() -> bool:
-    """Check if PyMuPDF is available for import."""
-    try:
-        import pymupdf  # noqa: F401
-
-        return True
-    except ImportError:
-        return False
 
 
 _CAPTION_PATTERN = re.compile(r"^\s*(?:fig(?:ure)?\.?|table|chart|diagram|plate)\s*[0-9A-Za-z.\-]*\s*[:.\-–—]?\s*.+", re.IGNORECASE)
@@ -265,110 +258,19 @@ async def get_document_figures(
             detail="Media not found or is inactive/trashed",
         )
 
-    # 2. Check media type - only PDFs supported
-    media_type = media.get("type", "").lower()
-    if media_type not in ("pdf", "document"):
-        # Non-PDF types return empty gracefully
-        logger.debug(
-            "Media type '{}' does not support figure extraction (media_id={})",
-            media_type,
-            media_id,
-        )
-        return DocumentFiguresResponse(
-            media_id=media_id,
-            has_figures=False,
-            figures=[],
-            total_count=0,
-        )
-
-    # 3. Get original file from storage
-    file_record = db.get_media_file(media_id, "original")
-    if not file_record:
-        logger.debug(
-            "No original file found for figure extraction (media_id={})",
-            media_id,
-        )
-        return DocumentFiguresResponse(
-            media_id=media_id,
-            has_figures=False,
-            figures=[],
-            total_count=0,
-        )
-
-    storage_path = file_record.get("storage_path")
-    mime_type = file_record.get("mime_type", "")
-
-    if not storage_path:
-        logger.error(
-            "File record exists but storage_path is empty for media_id={}",
-            media_id,
-        )
-        return DocumentFiguresResponse(
-            media_id=media_id,
-            has_figures=False,
-            figures=[],
-            total_count=0,
-        )
-
-    # Verify it's a PDF
-    is_pdf_mime = mime_type.lower() == "application/pdf"
-    is_pdf_extension = storage_path.lower().endswith(".pdf")
-    if not is_pdf_mime and not is_pdf_extension:
-        logger.debug(
-            "File is not a PDF for figure extraction (media_id={}, mime={})",
-            media_id,
-            mime_type,
-        )
-        return DocumentFiguresResponse(
-            media_id=media_id,
-            has_figures=False,
-            figures=[],
-            total_count=0,
-        )
-
-    # 4. Retrieve file from storage
-    storage = _Storage.get_storage_backend()
     try:
-        file_exists = await storage.exists(storage_path)
-        if not file_exists:
-            logger.warning(
-                "File missing from storage for figure extraction: {} (media_id={})",
-                storage_path,
-                media_id,
-            )
-            return DocumentFiguresResponse(
-                media_id=media_id,
-                has_figures=False,
-                figures=[],
-                total_count=0,
-            )
-
-        # Check file size
-        try:
-            file_size = await storage.get_size(storage_path)
-            if file_size > MAX_FIGURES_FILE_SIZE:
-                logger.warning(
-                    "File too large for figure extraction: {} bytes (max: {}) (media_id={})",
-                    file_size,
-                    MAX_FIGURES_FILE_SIZE,
-                    media_id,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                    detail=f"File too large for figure extraction. Maximum size is {MAX_FIGURES_FILE_SIZE // (1024 * 1024)} MB.",
-                )
-        except FileNotFoundError:
-            # Race condition - file deleted between exists() and get_size()
-            return DocumentFiguresResponse(
-                media_id=media_id,
-                has_figures=False,
-                figures=[],
-                total_count=0,
-            )
-
-        # Read file
-        pdf_file = await storage.retrieve(storage_path)
-
+        pdf_file = await load_pdf_original(db, media_id, media)
+    except OriginalLookupError as exc:
+        logger.error("Database error fetching original file for figure extraction")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database error while fetching media item",
+        ) from exc
+    except OriginalTooLarge as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File too large for figure extraction. Maximum size is {MAX_FIGURES_FILE_SIZE // (1024 * 1024)} MB.",
+        ) from exc
     except StorageError as e:
         logger.error("Storage error retrieving file for figures")
         raise HTTPException(
@@ -376,7 +278,9 @@ async def get_document_figures(
             detail="Error accessing file storage",
         ) from e
 
-    # 5. Extract figures
+    if pdf_file is None:
+        return DocumentFiguresResponse(media_id=media_id, has_figures=False, figures=[], total_count=0)
+
     try:
         with pdf_file:
             figures = _extract_pdf_figures(pdf_file, min_size)

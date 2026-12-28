@@ -6,12 +6,16 @@ import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.Personalization.personal_context_service import (
     ProfileConflictError,
 )
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
+from tldw_Server_API.app.core.Sync_Contracts.models import (
+    normalize_supported_adapter_versions,
+    normalize_sync_timestamp,
+)
 from tldw_Server_API.app.core.Sync_Contracts.owned_workspaces import FEATURE as OWNED_WORKSPACES
 from tldw_Server_API.app.core.Sync_Contracts.personal_collections import FEATURE as PERSONAL_COLLECTIONS
 from tldw_Server_API.app.core.Sync_Contracts.prompt_artifacts import FEATURE as PROMPT_ARTIFACTS
@@ -40,8 +44,6 @@ from .models import (
     SyncKeyRecord,
     SyncKeyRecordCreate,
     client_private_server_frontend_limitation_warning,
-    normalize_supported_adapter_versions,
-    normalize_sync_timestamp,
     server_frontend_mutation_blockers_for_policy,
     server_frontend_mutation_enabled_for_policy,
 )
@@ -51,6 +53,10 @@ from .notes_moodboard_studio_readiness import (
 from .notes_task_readiness import parse_notes_task_readiness_record
 from .personal_context_ongoing_contract import PersonalContextActivationReceipt, PersonalContextExchangeProof
 from .store import SyncV2Store
+
+if TYPE_CHECKING:
+    from tldw_profile_core import ProfileManifest, ProfileProposal, ProfileRecord, ProfileScope
+
 
 SYNC_V2_M1_PROTOCOL_VERSION = "sync-v2-m1"
 BOOTSTRAP_MODES = frozenset({"server_frontend", "offline_sync"})
@@ -91,10 +97,10 @@ class PersonalContextBootstrap:
 
     dataset_id: str
     authority_id: str
-    manifest: object
-    scopes: tuple[object, ...]
-    records: tuple[object, ...]
-    proposals: tuple[object, ...]
+    manifest: ProfileManifest
+    scopes: tuple[ProfileScope, ...]
+    records: tuple[ProfileRecord, ...]
+    proposals: tuple[ProfileProposal, ...]
     purge_generation: int
     schema_version: int
     quotas: dict[str, int]

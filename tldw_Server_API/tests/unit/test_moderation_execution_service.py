@@ -228,6 +228,7 @@ def test_reporting_failure_never_replaces_original_error(monkeypatch):
 async def test_service_and_public_async_wrapper_report_once(monkeypatch, tmp_path):
     from tldw_Server_API.app.core.DB_Management.Moderation_Review_DB import ModerationReviewStore
     from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
+    from tldw_Server_API.app.core.Moderation.execution_incidents import close_moderation_incident_reporting
     from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata
 
     runner = Mock()
@@ -238,6 +239,8 @@ async def test_service_and_public_async_wrapper_report_once(monkeypatch, tmp_pat
             lambda: make_service().evaluate_action("secret", make_policy(), "input"),
             metadata=FailureMetadata("evaluate", "input", 6),
         )
+    # An offloaded service owns the background write even after the wrapper raises.
+    await close_moderation_incident_reporting()
     store = ModerationReviewStore(str(tmp_path / "review.db"))
     assert store.list_items()["total"] == 1
     assert len(store.list_audit()["events"]) == 1
