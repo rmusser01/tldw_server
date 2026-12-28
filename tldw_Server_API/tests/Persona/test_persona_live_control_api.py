@@ -133,8 +133,8 @@ def test_stream_stop_notifies_only_matching_owner_and_live_connection():
 
 
 def _recv_until(client, predicate, timeout=2.0):
-    start = time.time()
-    while time.time() - start < timeout:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         inbox: queue.Queue[tuple[str, object]] = queue.Queue(maxsize=1)
 
         def _reader() -> None:
@@ -145,11 +145,11 @@ def _recv_until(client, predicate, timeout=2.0):
 
         thread = threading.Thread(target=_reader, daemon=True)
         thread.start()
-        remaining = max(0.01, min(0.1, timeout - (time.time() - start)))
+        remaining = max(0.0, deadline - time.monotonic())
         try:
             status, payload = inbox.get(timeout=remaining)
         except queue.Empty:
-            continue
+            break
         if status == "err":
             raise payload  # type: ignore[misc]
         try:
@@ -159,6 +159,27 @@ def _recv_until(client, predicate, timeout=2.0):
         if predicate(data):
             return data
     raise AssertionError("Expected event not received in time")
+
+
+def test_recv_until_keeps_one_reader_for_a_delayed_event():
+    competing_read = threading.Event()
+
+    class DelayedSocket:
+        calls = 0
+
+        def receive_text(self):
+            self.calls += 1
+            if self.calls == 1:
+                # Hold the event past the former 100 ms polling interval.
+                competing_read.wait(timeout=0.25)
+            else:
+                competing_read.set()
+            return '{"event":"notice"}'
+
+    socket = DelayedSocket()
+    _recv_until(socket, lambda data: data.get("event") == "notice")
+    if competing_read.is_set():
+        pytest.fail("A second reader competed for the same WebSocket event")
 
 
 def _install_persona_stream_test_stubs(

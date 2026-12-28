@@ -206,7 +206,7 @@ def persist_extracted_memories(
     db: CharactersRAGDB, memories: list[dict[str, Any]], *, user_id: str, persona_id: str, chat_id: str,
 ) -> list[dict[str, Any]]:
     """Commit the accepted facts together and return their canonical rows in provider order."""
-    return db.add_persona_memory_entries([
+    return db.persona_state_store.add_persona_memory_entries([
         {
             "persona_id": persona_id,
             "user_id": user_id,

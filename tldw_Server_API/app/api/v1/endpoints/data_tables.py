@@ -1103,12 +1103,11 @@ def _admit_regeneration(
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=409, detail="data_table_generation_changed") from exc
         same = current.get("key") == reservation["key"] and current.get("owner") == reservation["owner"]
-        if same:
-            reservation["queue"] = current["queue"]
         job = _lookup_regeneration(jm, reservation)
         if job is not None:
             if not same or current.get("uuid", job["uuid"]) != job["uuid"]:
                 raise HTTPException(status_code=409, detail="data_table_generation_superseded")
+            reservation["queue"] = current["queue"]
             _validate_regeneration(job, reservation, payload)
             return job
         if same and (

@@ -9,6 +9,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable, Generator
 from typing import Any, TypedDict
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
@@ -170,7 +171,7 @@ def summarize(
     system_message: str | None = None,
     streaming: bool = False,
     **extra_kwargs: Any,
-) -> str:
+) -> str | Generator[str, None, None]:
     """
     Backwards-compatible summarization helper to keep monkeypatch-based tests working.
 
@@ -205,7 +206,7 @@ def _build_messages(
 
 def _call_adapter_text(
     *,
-    api_endpoint: str,
+    api_endpoint: str | None,
     messages_payload: list[dict[str, Any]],
     llm_surface: str,
     temperature: float | None = None,
@@ -238,7 +239,7 @@ def _call_adapter_text(
 
 def chat_api_call(
     *,
-    api_endpoint: str,
+    api_endpoint: str | None,
     messages_payload: list[dict[str, Any]],
     llm_surface: str,
     temperature: float | None = None,
@@ -272,7 +273,6 @@ def chat_api_call(
 
 ######################### Main Orchestration Workflow #########################
 #
-# FIXME - Add Logging
 
 def initialize_web_search_results_dict(search_params: dict) -> dict:
     """
@@ -373,7 +373,7 @@ def generate_and_search(question: str, search_params: dict) -> dict:
 
     # 1. Generate sub-queries if requested
     search_id = uuid.uuid4().hex
-    sub_query_dict = {
+    sub_query_dict: dict[str, Any] = {
         "main_goal": question,
         "sub_questions": [],
         "search_queries": [],
@@ -660,12 +660,11 @@ def analyze_question(question: str, api_endpoint) -> dict:
 
 ######################### Relevance Analysis #########################
 #
-# FIXME - Ensure edge cases are handled properly / Structured outputs?
 async def search_result_relevance(
     search_results: list[dict],
     original_question: str,
     sub_questions: list[str],
-    api_endpoint: str,
+    api_endpoint: str | None,
     cancel_event: asyncio.Event | None = None,
 ) -> dict[str, dict]:
     """
@@ -752,10 +751,10 @@ async def search_result_relevance(
 
             async def _llm_call(_messages_payload=messages_payload):
                 return await asyncio.to_thread(
-                    lambda _mp=_messages_payload: chat_api_call(
+                    lambda: chat_api_call(
                         api_endpoint=api_endpoint,
                         llm_surface="web.search",
-                        messages_payload=_mp,
+                        messages_payload=_messages_payload,
                         temperature=0.7,
                         app_config=get_loaded_config(),
                         timeout=timeouts["llm"],
@@ -820,9 +819,9 @@ async def search_result_relevance(
                         logging.info(f"Summarizing relevant result: ID={result_id}")
                         async def _summ_call(_source_content=source_content, _summary_prompt=summary_prompt):
                             return await asyncio.to_thread(
-                                lambda _sc=_source_content, _sp=_summary_prompt: summarize(
-                                    input_data=_sc,
-                                    custom_prompt_arg=_sp,
+                                lambda: summarize(
+                                    input_data=_source_content,
+                                    custom_prompt_arg=_summary_prompt,
                                     api_name=api_endpoint,
                                     api_key=None,
                                     temp=0.7,
@@ -861,7 +860,7 @@ async def search_result_relevance(
     return relevant_results
 
 
-def review_and_select_results(web_search_results_dict: dict, selector: callable | None = None) -> dict:
+def review_and_select_results(web_search_results_dict: dict, selector: Callable[[dict], bool] | None = None) -> dict:
     """
     Allows the user to review and select relevant results from the search results.
 

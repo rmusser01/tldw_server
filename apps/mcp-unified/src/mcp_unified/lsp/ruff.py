@@ -221,7 +221,9 @@ def _diagnostics(payload: object, *, path: str) -> list[LspDiagnostic]:
 
 
 def _severity(value: object) -> str | None:
-    return {1: "error", 2: "warning", 3: "information", 4: "hint"}.get(value if isinstance(value, int) else None)
+    if not isinstance(value, int):
+        return None
+    return {1: "error", 2: "warning", 3: "information", 4: "hint"}.get(value)
 
 
 def _text_edits(payload: object) -> list[LspTextEdit]:
@@ -348,9 +350,7 @@ def _matches_diagnostics_notification(
     if params.get("uri") != uri:
         return False
     version = params.get("version")
-    if isinstance(version, int) and not isinstance(version, bool) and version < min_version:
-        return False
-    return True
+    return not (isinstance(version, int) and not isinstance(version, bool) and version < min_version)
 
 
 def _truncate_utf8(text: str, max_bytes: int) -> str:

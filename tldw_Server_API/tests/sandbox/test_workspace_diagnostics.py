@@ -117,7 +117,7 @@ def _seed_run(
         workspace_group_id=workspace_group_id,
         scope_snapshot_id=scope_snapshot_id,
     )
-    default_service.sandbox_service._orch._store.put_run(user_id, st)  # type: ignore[attr-defined]
+    default_service.sandbox_service._orch._store.put_run(user_id, st)  # type: ignore[attr-defined]  # The test uses the concrete sandbox orchestrator behind the service interface.
 
 
 @pytest.mark.unit

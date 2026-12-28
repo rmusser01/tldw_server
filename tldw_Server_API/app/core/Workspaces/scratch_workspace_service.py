@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import shutil
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
 from tldw_Server_API.app.core.Workspaces.root_binding_service import (
     WorkspaceRootAttachRequest,
     WorkspaceRootValidationError,
@@ -165,7 +167,7 @@ class ScratchWorkspaceService:
             if not existed_before and hasattr(ws_store, "delete_workspace"):
                 try:
                     ws_store.delete_workspace(ws["id"])
-                except Exception:
+                except (CharactersRAGDBError, OSError, RuntimeError, TypeError, ValueError):
                     pass
             raise
         now = _now_iso()

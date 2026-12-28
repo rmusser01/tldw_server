@@ -790,6 +790,14 @@ class ResearchSessionsDB:
             )
         return int(cursor.rowcount)
 
+    @staticmethod
+    def _require_session_owner(conn: sqlite3.Connection, session_id: str, owner_user_id: str) -> None:
+        """Bind research child writes to the owner of the parent session."""
+        if conn.execute(
+            "SELECT 1 FROM research_sessions WHERE id = ? AND owner_user_id = ?", (session_id, str(owner_user_id))
+        ).fetchone() is None:
+            raise KeyError(session_id)
+
     def create_chat_handoff(
         self,
         *,
@@ -800,6 +808,7 @@ class ResearchSessionsDB:
     ) -> ResearchChatHandoffRow:
         now = _utc_now()
         with self._transaction() as conn:
+            self._require_session_owner(conn, session_id, owner_user_id)
             conn.execute(
                 """
                 INSERT INTO research_chat_handoffs (
@@ -830,7 +839,8 @@ class ResearchSessionsDB:
     def get_chat_handoff(self, session_id: str) -> ResearchChatHandoffRow | None:
         with self._transaction() as conn:
             row = conn.execute(
-                "SELECT * FROM research_chat_handoffs WHERE session_id = ?",
+                "SELECT h.* FROM research_chat_handoffs h JOIN research_sessions s "
+                "ON s.id = h.session_id AND s.owner_user_id = h.owner_user_id WHERE h.session_id = ?",
                 (session_id,),
             ).fetchone()
         return self._chat_handoff_from_row(row)
@@ -893,6 +903,36 @@ class ResearchSessionsDB:
             ).fetchall()
         return [run for row in rows if (run := self._chat_linked_run_from_row(row)) is not None]
 
+    def reserve_chat_handoff(self, handoff: ResearchChatHandoffRow, *, chat_available: bool) -> str:
+        """Pin one channel before a cross-database write, including across worker restarts."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                """
+                UPDATE research_chat_handoffs
+                SET handoff_status = ?, updated_at = ?
+                WHERE session_id = ? AND owner_user_id = ? AND chat_id = ? AND handoff_status = 'pending'
+                RETURNING handoff_status
+                """,
+                (
+                    "pending_chat" if chat_available else "pending_notification",
+                    _utc_now(),
+                    handoff.session_id,
+                    handoff.owner_user_id,
+                    handoff.chat_id,
+                ),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    """
+                    SELECT handoff_status FROM research_chat_handoffs
+                    WHERE session_id = ? AND owner_user_id = ? AND chat_id = ?
+                    """,
+                    (handoff.session_id, handoff.owner_user_id, handoff.chat_id),
+                ).fetchone()
+            if row is None:
+                raise KeyError(handoff.session_id)
+            return str(row["handoff_status"])
+
     def mark_chat_handoff_chat_inserted(
         self,
         session_id: str,
@@ -906,7 +946,7 @@ class ResearchSessionsDB:
                 UPDATE research_chat_handoffs
                 SET handoff_status = ?, delivered_chat_message_id = ?, last_error = NULL,
                     updated_at = ?, delivered_at = ?
-                WHERE session_id = ?
+                WHERE session_id = ? AND handoff_status = 'pending_chat'
                 """,
                 (
                     "chat_inserted",
@@ -934,7 +974,7 @@ class ResearchSessionsDB:
                 UPDATE research_chat_handoffs
                 SET handoff_status = ?, delivered_notification_id = ?, last_error = NULL,
                     updated_at = ?, delivered_at = ?
-                WHERE session_id = ?
+                WHERE session_id = ? AND handoff_status = 'pending_notification'
                 """,
                 (
                     "notification_only",
@@ -956,7 +996,7 @@ class ResearchSessionsDB:
                 """
                 UPDATE research_chat_handoffs
                 SET handoff_status = ?, last_error = ?, updated_at = ?
-                WHERE session_id = ?
+                WHERE session_id = ? AND handoff_status = 'pending'
                 """,
                 (
                     "failed",
@@ -1796,9 +1836,12 @@ class ResearchSessionsDB:
                    WHERE id = ? AND status = 'pending'""",
                 (resolution, json.dumps(patch, sort_keys=True), now, checkpoint_id),
             )
-            return self._checkpoint_from_row(
+            resolved = self._checkpoint_from_row(
                 conn.execute("SELECT * FROM research_checkpoints WHERE id = ?", (checkpoint_id,)).fetchone()
             )
+            if resolved is None:
+                raise KeyError(checkpoint_id)
+            return resolved
 
     def record_artifact(
         self,
@@ -1969,6 +2012,7 @@ class ResearchSessionsDB:
     ) -> int:
         if check_phase_writer:
             self._assert_phase_writer(conn)
+        self._require_session_owner(conn, session_id, owner_user_id)
         cursor = conn.execute(
             """
             INSERT INTO research_run_events (

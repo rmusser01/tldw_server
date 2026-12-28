@@ -11,6 +11,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from loguru import logger
 from pydantic import BaseModel, Field
 
+import tldw_Server_API.app.core.Evaluations.benchmark_loaders as _benchmark_loaders
+import tldw_Server_API.app.core.Evaluations.benchmark_registry as _benchmark_registry
+import tldw_Server_API.app.core.Evaluations.evaluation_manager as _evaluation_manager
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota_on_own_key
 from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth import (
@@ -20,9 +23,6 @@ from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import EVALS_MANAGE, EVALS_READ
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
-import tldw_Server_API.app.core.Evaluations.benchmark_loaders as _benchmark_loaders
-import tldw_Server_API.app.core.Evaluations.benchmark_registry as _benchmark_registry
-import tldw_Server_API.app.core.Evaluations.evaluation_manager as _evaluation_manager
 
 # Create router
 router = APIRouter(prefix="/benchmarks", tags=["benchmarks"])

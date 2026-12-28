@@ -99,7 +99,7 @@ export const TimelineModal: React.FC = () => {
           {/* Loading state */}
           {isLoading && (
             <div className="timeline-loading">
-              <Spin size="large" tip="Building conversation tree..." />
+              <Spin size="large" description="Building conversation tree..." />
             </div>
           )}
 
