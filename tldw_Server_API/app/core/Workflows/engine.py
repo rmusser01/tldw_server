@@ -185,6 +185,23 @@ def _resolve_step_config_templates(step_type: str, cfg: dict[str, Any], context:
     return dict(cfg)
 
 
+_step_run_tick_lock = threading.Lock()
+_last_step_run_tick = 0
+
+
+def _new_step_run_id(run_id: str, step_id: str) -> str:
+    """Return a unique ID for one execution of a step, sorting after this process's earlier ones.
+
+    The wall clock alone repeats when a step runs again within one tick (about 15.6 ms on Windows).
+    Order matters because step rows with equal start times are sorted by this ID. The suffix keeps the
+    13 characters of the millisecond value it replaced, since artifact folder names cut the ID at 80.
+    """
+    global _last_step_run_tick
+    with _step_run_tick_lock:
+        _last_step_run_tick = max(_last_step_run_tick + 1, time.time_ns() // 1000)
+        return f"{run_id}:{step_id}:{_last_step_run_tick:013x}"
+
+
 class RunMode(str, Enum):
     ASYNC = "async"
     SYNC = "sync"
@@ -816,7 +833,7 @@ class WorkflowEngine:
                     context["last"] = last_outputs
 
                     self._append_event(run_id, "step_started", {"step_id": step_id, "type": step_type})
-                    step_run_id = f"{run_id}:{step_id}:{int(time.time()*1000)}"
+                    step_run_id = _new_step_run_id(run_id, step_id)
                     try:
                         assigned_to = self._resolve_assigned_to(step_type, step_cfg, context)
                         self.db.create_step_run(
@@ -1300,7 +1317,7 @@ class WorkflowEngine:
             reserved_step.attempt_id = first_attempt_id
             self._append_event(run_id, "run_resumed", {"after": after_step_id})
         self._append_event(run_id, "step_started", {"step_id": sid, "type": stype})
-        step_run_id = reserved_step.step_run_id if reserved_step else f"{run_id}:{sid}:{int(time.time()*1000)}"
+        step_run_id = reserved_step.step_run_id if reserved_step else _new_step_run_id(run_id, sid)
         try:
             if reserved_step is None:
                 assigned_to = self._resolve_assigned_to(stype, config, context)

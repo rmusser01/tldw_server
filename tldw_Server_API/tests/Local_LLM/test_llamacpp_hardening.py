@@ -424,3 +424,16 @@ async def test_model_swap_rollback_on_stop_failure(monkeypatch, tmp_path: Path):
     assert handler._active_server_process is original_proc
     assert handler._active_server_model == "model1.gguf"
     assert handler._active_server_port == 8080
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filename", ["/m.gguf", "\\m.gguf", "C:m.gguf", "C:\\m.gguf", "\\\\host\\share\\m.gguf", "../m.gguf", "..\\m.gguf"])
+async def test_start_server_rejects_filenames_that_leave_the_models_folder_on_any_host(tmp_path: Path, filename: str):
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    handler = LlamaCppHandler(
+        LlamaCppConfig(executable_path=tmp_path / "llama_server", models_dir=model_dir), global_app_config={}
+    )
+
+    with pytest.raises(ServerError, match="must be a relative filename"):
+        await handler.start_server(filename)

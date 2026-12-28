@@ -3,6 +3,7 @@
 import asyncio
 import json
 import multiprocessing
+import os
 import threading
 import time
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ModelDownloadError
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Manager import LLMInferenceManager
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Schemas import HuggingFaceConfig, LLMManagerConfig
+from tldw_Server_API.app.core.Local_LLM.huggingface_model_store import installed_model
 
 
 def manager(root):
@@ -654,3 +656,15 @@ def test_precancelled_publish_skips_mkdir_and_releases_lock_if_cancelled_on_acqu
     probe = FileLock(lock_path, timeout=0)
     assert probe.acquire() is True  # nosec B101
     probe.release()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the backslash is a separator there, so the shard cannot be created")
+@pytest.mark.parametrize("shard", ["\\part.safetensors", "C:part.safetensors", "..\\part.safetensors"])
+def test_shard_names_that_windows_would_resolve_elsewhere_are_not_installed_files(tmp_path, shard):
+    """The files exist here under these literal names, so only the name check can refuse them."""
+    directory = tmp_path / "bundle"
+    local_bundle(directory)
+    assert installed_model(directory) == (True, None)  # nosec B101
+    (directory / "model.safetensors").rename(directory / shard)
+    (directory / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"layer": shard}}))
+    assert installed_model(directory) == (False, None)  # nosec B101
