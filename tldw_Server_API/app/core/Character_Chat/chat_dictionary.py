@@ -30,7 +30,7 @@ import random
 import re
 import sqlite3
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -66,7 +66,10 @@ from tldw_Server_API.app.core.Character_Chat.dictionary_metadata import (
 from tldw_Server_API.app.core.Character_Chat.regex_safety import (
     safe_compile_regex as _safe_compile_regex,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    BackendType,
+    ConstraintViolationError,
+)
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -1106,11 +1109,17 @@ class ChatDictionaryService:
         ).fetchall()
 
         for index, row in enumerate(rows, start=1):
-            if row["sort_order"] == index:
+            if isinstance(row, dict):
+                raw_id, raw_order = row.get("id"), row.get("sort_order")
+            elif hasattr(row, "_mapping"):
+                raw_id, raw_order = row._mapping.get("id"), row._mapping.get("sort_order")
+            else:
+                raw_id, raw_order = row[0], row[1]
+            if raw_id is None or raw_order == index:
                 continue
             conn.execute(
                 "UPDATE dictionary_entries SET sort_order = ? WHERE id = ?",
-                (index, int(row["id"])),
+                (index, int(raw_id)),
             )
 
     # --- Dictionary CRUD Operations ---
@@ -2434,10 +2443,24 @@ class ChatDictionaryService:
 
         return entries
 
+    @staticmethod
+    @contextmanager
+    def _bulk_entry_savepoint(conn: Any) -> Iterator[None]:
+        """Isolate a single bulk entry statement with rollback-before-release semantics."""
+        conn.execute("SAVEPOINT dictionary_entry_edit")
+        try:
+            yield
+        except BaseException:
+            conn.execute("ROLLBACK TO SAVEPOINT dictionary_entry_edit")
+            conn.execute("RELEASE SAVEPOINT dictionary_entry_edit")
+            raise
+        else:
+            conn.execute("RELEASE SAVEPOINT dictionary_entry_edit")
+
     def _entry_for_write(self, conn: Any, entry_id: int) -> Optional[dict[str, Any]]:
         """Lock the entry and its live parent through the write and revision."""
         query = (
-            "SELECT e.dictionary_id, e.key, e.is_regex FROM dictionary_entries e "
+            "SELECT e.dictionary_id, e.key, e.is_regex, e.enabled FROM dictionary_entries e "
             "JOIN chat_dictionaries d ON d.id = e.dictionary_id WHERE e.id = ? AND d.deleted = ?"
         )
         # ChaCha starts SQLite writes with BEGIN IMMEDIATE.
@@ -2597,39 +2620,60 @@ class ChatDictionaryService:
 
     def bulk_edit_entries(self, entry_ids: list[int], operation: str, group_name: Optional[str] = None) -> list[int]:
         """Return failed IDs in request order and commit one revision per changed dictionary."""
+        normalized_group = group_name.strip() if isinstance(group_name, str) else ""
         if operation == "delete":
             statement = "DELETE FROM dictionary_entries WHERE id = ?"
             values: tuple[Any, ...] = ()
         elif operation in ("activate", "deactivate"):
             statement = "UPDATE dictionary_entries SET enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
             values = (operation == "activate",)
-        elif operation == "group" and group_name:
+        elif operation == "group" and normalized_group:
             statement = "UPDATE dictionary_entries SET group_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-            values = (group_name,)
+            values = (normalized_group,)
         else:
             raise InputError("Invalid bulk dictionary entry operation")
 
+        max_int32 = 2_147_483_647
         failed_ids: list[int] = []
-        affected: dict[int, int] = {}
+        affected: dict[int, set[int]] = {}
+        valid_ids = sorted(
+            {eid for eid in entry_ids if isinstance(eid, int) and not isinstance(eid, bool) and 0 < eid <= max_int32}
+        )
         with self.db.savepoint_transaction() as conn:
+            if self.db.backend_type == BackendType.POSTGRESQL and valid_ids:
+                placeholders = ",".join("?" for _ in valid_ids)
+                # Pre-lock live parent dictionaries and target entries in canonical ascending ID
+                # order so concurrent multi-dictionary bulk edits cannot deadlock on FOR UPDATE.
+                conn.execute(
+                    f"SELECT id FROM chat_dictionaries WHERE id IN ("  # nosec B608 - static placeholders only
+                    f"SELECT dictionary_id FROM dictionary_entries WHERE id IN ({placeholders})"
+                    f") AND deleted = ? ORDER BY id FOR UPDATE",
+                    (*valid_ids, False),
+                ).fetchall()
+                conn.execute(
+                    f"SELECT id FROM dictionary_entries WHERE id IN ({placeholders}) ORDER BY id FOR UPDATE",  # nosec B608 - static placeholders only
+                    tuple(valid_ids),
+                ).fetchall()
+
             for entry_id in entry_ids:
-                # PostgreSQL requires rollback to a savepoint after a failed statement.
-                conn.execute("SAVEPOINT dictionary_entry_edit")
+                if not isinstance(entry_id, int) or isinstance(entry_id, bool) or not (0 < entry_id <= max_int32):
+                    failed_ids.append(entry_id)
+                    continue
                 try:
-                    current = self._entry_for_write(conn, entry_id)
-                    if current is None or not conn.execute(statement, (*values, entry_id)).rowcount:
-                        failed_ids.append(entry_id)
-                        continue
-                    dictionary_id = int(current["dictionary_id"])
-                    affected[dictionary_id] = affected.get(dictionary_id, 0) + 1
-                except (CharactersRAGDBError, DatabaseError, InputError, sqlite3.Error, OverflowError):
-                    conn.execute("ROLLBACK TO SAVEPOINT dictionary_entry_edit")
+                    # PostgreSQL requires rollback to a savepoint after a failed statement.
+                    with self._bulk_entry_savepoint(conn):
+                        current = self._entry_for_write(conn, entry_id)
+                        if current is None or not conn.execute(statement, (*values, entry_id)).rowcount:
+                            failed_ids.append(entry_id)
+                            continue
+                        dictionary_id = int(current["dictionary_id"])
+                        affected.setdefault(dictionary_id, set()).add(entry_id)
+                except (ConstraintViolationError, sqlite3.IntegrityError, CharactersRAGDBError, InputError, OverflowError):
                     logger.warning("Bulk dictionary entry operation failed")
                     failed_ids.append(entry_id)
-                finally:
-                    conn.execute("RELEASE SAVEPOINT dictionary_entry_edit")
 
-            for dictionary_id, count in affected.items():
+            for dictionary_id, entry_set in affected.items():
+                count = len(entry_set)
                 revision = self._create_dictionary_version_snapshot(
                     conn,
                     dictionary_id,
@@ -3867,17 +3911,16 @@ class ChatDictionaryService:
 
     def toggle_entry_active(self, entry_id: int, is_active: Optional[bool] = None) -> bool:
         try:
-            with self._connection() as conn:
+            with self.db.savepoint_transaction() as conn:
+                current = self._entry_for_write(conn, entry_id)
+                if current is None:
+                    return False
                 if is_active is None:
-                    cur = conn.execute("SELECT enabled FROM dictionary_entries WHERE id = ?", (entry_id,))
-                    row = cur.fetchone()
-                    current = bool(row[0]) if row else True
-                    is_active = not current
+                    is_active = not bool(current.get("enabled", True))
                 cur = conn.execute(
                     "UPDATE dictionary_entries SET enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                     (bool(is_active), entry_id),
                 )
-                conn.commit()
                 if cur.rowcount > 0:
                     self._invalidate_cache()
                     return True

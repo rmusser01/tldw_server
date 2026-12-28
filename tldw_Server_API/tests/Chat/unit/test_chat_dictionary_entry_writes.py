@@ -168,3 +168,50 @@ async def test_forty_edits_serialize_one_revision_in_one_transaction(tmp_path: P
         assert sum(statement.startswith("UPDATE dictionary_entries") for statement in statements) == 40
     finally:
         db.close_all_connections()
+
+
+@pytest.mark.asyncio
+async def test_operational_error_rolls_back_entire_bulk_edit_and_rejects_partial_commit(
+    service: ChatDictionaryService,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.backends.base import TransientContentionError
+
+    parent = service.create_dictionary("Contention")
+    ids = [service.add_entry(parent, key, "value") for key in ("first", "second")]
+    versions_before = service.list_dictionary_versions(parent)
+    lookup = ChatDictionaryService._entry_for_write
+
+    def raise_contention(self, conn, entry_id):
+        if entry_id == ids[1]:
+            raise TransientContentionError("deadlock detected")
+        return lookup(self, conn, entry_id)
+
+    with patch.object(ChatDictionaryService, "_entry_for_write", raise_contention):
+        with pytest.raises(HTTPException) as exc:
+            await api.bulk_dictionary_entry_operations(
+                api.BulkEntryOperation(entry_ids=ids, operation="deactivate"), db=service.db
+            )
+    assert exc.value.status_code == 500
+    assert all(service.get_entry(entry_id)["enabled"] for entry_id in ids)
+    assert service.list_dictionary_versions(parent) == versions_before
+
+
+def test_duplicate_non_delete_counts_distinct_entries_and_guards_deleted_toggle(
+    service: ChatDictionaryService,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import InputError
+
+    parent = service.create_dictionary("Distinct")
+    entry_id = service.add_entry(parent, "dup", "val")
+    failed = service.bulk_edit_entries([entry_id, entry_id], "deactivate")
+    assert failed == []
+    history, _ = service.list_dictionary_versions(parent)
+    assert history[0]["summary"] == "Bulk deactivate applied to 1 entries"
+
+    with pytest.raises(InputError):
+        service.bulk_edit_entries([entry_id], "group", group_name="   ")
+
+    assert service.toggle_entry_active(entry_id)
+    assert service.get_entry(entry_id)["enabled"] in (True, 1)
+    service.delete_dictionary(parent)
+    assert not service.toggle_entry_active(entry_id)
