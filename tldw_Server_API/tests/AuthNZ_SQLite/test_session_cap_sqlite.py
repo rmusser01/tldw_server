@@ -288,7 +288,11 @@ async def test_workflows_require_online_uses_live_predicate(
         return SessionManager(db_pool=pool)
 
     monkeypatch.setattr(mod, "get_session_manager", _sm)
-    schedule = dataclasses.replace(_schedule("s1", user_id=str(uid)), require_online=True)
+    schedule = dataclasses.replace(
+        _schedule("s1", user_id=str(uid)),
+        require_online=True,
+        inputs_json='{"watchlist_job_id": 1}',
+    )
     history: list[dict[str, Any]] = []
 
     class _StubDB:
