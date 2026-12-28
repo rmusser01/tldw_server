@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 import numpy as np
 from loguru import logger
 
+from tldw_Server_API.app.core.Embeddings.chroma_settings import embedded_chroma_settings
+
 if TYPE_CHECKING:
     from chromadb.api import ClientAPI as ChromaClient
 else:
@@ -31,7 +33,6 @@ else:
 
 try:
     import chromadb
-    from chromadb.config import Settings
     CHROMADB_AVAILABLE = True
 except ImportError:
     CHROMADB_AVAILABLE = False
@@ -184,7 +185,7 @@ class ChromaDBOptimizer:
                 # Create new client
                 client = chromadb.PersistentClient(
                     path=path,
-                    settings=Settings(
+                    settings=embedded_chroma_settings(
                         anonymized_telemetry=False,
                         allow_reset=False
                     )
@@ -640,7 +641,7 @@ class OptimizedChromaStore:
         # Initialize client with optimized settings
         self.client = chromadb.PersistentClient(
             path=path,
-            settings=Settings(
+            settings=embedded_chroma_settings(
                 anonymized_telemetry=False,
                 allow_reset=False
             )
