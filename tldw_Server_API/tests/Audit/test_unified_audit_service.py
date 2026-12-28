@@ -2576,21 +2576,28 @@ def test_a_flush_requested_during_a_takeover_gets_a_worker(tmp_path, monkeypatch
     service, _owner_loop, flushing = _service_with_flush_stuck_on_a_dead_loop(db_path, monkeypatch)
     service._requested_flush_task = flushing
     service._flush_requested = True
-    seen = []
+    service.buffer_size = 1  # Every new event now asks for a flush.
+    worker = None
     close = service._close_abandoned_connection
 
-    async def record(connection):
-        seen.append((service._requested_flush_task, service._flush_requested))
+    async def log_urgent_event_first(connection):
+        nonlocal worker
+        await service.log_event(
+            event_type=AuditEventType.DATA_READ, context=AuditContext(user_id="1"), resource_id="urgent"
+        )
+        worker = service._requested_flush_task  # Kept here: the service forgets a worker that has finished.
         await close(connection)
 
-    monkeypatch.setattr(service, "_close_abandoned_connection", record)
+    monkeypatch.setattr(service, "_close_abandoned_connection", log_urgent_event_first)
 
     async def reuse():
         await service.initialize(start_background_tasks=False)
+        await worker
+        saved = _saved_resource_ids(db_path)
         await service.stop()
+        return saved
 
-    asyncio.run(asyncio.wait_for(reuse(), 10))
-    assert seen == [(None, False)]
+    assert asyncio.run(asyncio.wait_for(reuse(), 20)) == ["in-flight", "buffered", "urgent"]
 
 
 def test_initialize_on_a_new_loop_restarts_background_tasks(tmp_path):

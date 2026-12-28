@@ -301,12 +301,10 @@ def test_sync_interruption_keeps_writer_until_actual_work_exits_then_releases(mo
                 break
     finally:
         release.set()
-        # Clean up the pre-cutover abandoned loop on RED; never interrupt a live bridge.
-        for loop in loops:
-            if not loop.is_running() and not loop.is_closed():
-                loop.run_until_complete(asyncio.gather(*asyncio.all_tasks(loop)))
-                loop.run_until_complete(loop.shutdown_default_executor())
-                loop.close()
+        # The bridge thread closes its own loop; touching the loop here would race with that.
+        deadline = time.monotonic() + 5
+        while any(not loop.is_closed() for loop in loops) and time.monotonic() < deadline:
+            time.sleep(0.01)
 
 
 @pytest.mark.asyncio

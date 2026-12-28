@@ -280,13 +280,13 @@ def test_candidate_search_grows_linearly_not_quadratically():
     1600 chunks; all-pairs 2.9x, 3.3x, 3.6x, heading for 4x. Each chunk's SimHash
     is linear work the rules need anyway, so the speed-up is not a fixed
     multiple: it widens with the document (1.6x at 200 chunks, 6.3x at 1600).
-    Ratios of CPU time, so a loaded machine does not change the answer.
+    Ratios of CPU time, so waiting for a busy machine does not count.
     """
     rng = random.Random(11)
     large = _chunks([_long_text(rng) for _ in range(800)])
     small = large[:400]
 
-    def seconds(run, chunks):
+    def once(run, chunks):
         # A full collection scans the whole suite's heap and lands in one timing but not the other.
         gc.disable()
         try:
@@ -296,11 +296,16 @@ def test_candidate_search_grows_linearly_not_quadratically():
         finally:
             gc.enable()
 
+    def seconds(run, chunks, tries=3):
+        # The fastest try counts: a busy or throttled core only ever adds time.
+        return min(once(run, chunks) for _ in range(tries))
+
     indexed = lambda chunks: _manager()._dedupe_text_chunks(chunks, threshold=0.9)
     all_pairs = lambda chunks: _all_pairs_reference(chunks, 0.9)
     indexed(small[:2])  # The first call pays one-off setup; keep it out of the ratios.
     indexed_growth = seconds(indexed, large) / seconds(indexed, small)
-    all_pairs_growth = seconds(all_pairs, large) / seconds(all_pairs, small)
+    # One try for the slowest scan: extra time there cannot fail the test.
+    all_pairs_growth = seconds(all_pairs, large, tries=1) / seconds(all_pairs, small)
 
     assert all_pairs_growth > 2.6, all_pairs_growth
     assert indexed_growth < all_pairs_growth / 1.3, (indexed_growth, all_pairs_growth)

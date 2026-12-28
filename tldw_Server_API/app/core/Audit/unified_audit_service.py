@@ -2127,8 +2127,11 @@ class UnifiedAuditService:
     # Longer than SQLite's 5 s busy timeout: a dead loop's flush can still be waiting for the lock.
     _ABANDONED_CONNECTION_WAIT_S = 6.0
 
-    async def _close_abandoned_connection(self, pool: aiosqlite.Connection) -> None:
-        """Roll back and close a dead loop's connection, or its open transaction keeps the database locked."""
+    async def _close_abandoned_connection(self, pool: Any) -> None:
+        """Roll back and close a dead loop's connection, or its open transaction keeps the database locked.
+
+        ``pool`` is an aiosqlite connection; ``Any`` because its private parts differ between versions.
+        """
         # Before aiosqlite 0.22 the connection is itself the worker thread.
         worker, connection = getattr(pool, "_thread", pool), pool._connection
         if connection is None:
