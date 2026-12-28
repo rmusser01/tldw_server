@@ -23,7 +23,7 @@ import { WorkspaceSourcePreview } from "../ResearchWorkspace/SourcesPane/Workspa
 
 export type ChatWorkspaceConsoleProps = Pick<
   ChatWorkspaceRuntimeStatus,
-  "connectionMode" | "sending" | "historyLoading" | "historyLoadError"
+  "connectionMode" | "sending" | "historyLoading" | "historyLoadError" | "sendRecovery"
 > & {
   workspaceId?: string | null
   workspaceReady: boolean
@@ -66,6 +66,7 @@ export const ChatWorkspaceConsole = ({
   assistantSource,
   workspaceAssistantDegradedReason,
   sendError,
+  sendRecovery,
   effectiveAssistantDefault,
   backendAvailable,
   chatBackendAvailable,
@@ -203,6 +204,7 @@ export const ChatWorkspaceConsole = ({
             historyLoading={historyLoading}
             historyLoadError={historyLoadError}
             sendError={sendError}
+            sendRecovery={sendRecovery}
           />
         </div>
       </div>
@@ -215,6 +217,7 @@ export const ChatWorkspaceConsole = ({
         historyLoading={historyLoading}
         historyLoadError={historyLoadError}
         sendError={sendError}
+        sendRecovery={sendRecovery}
         stagedSourceCount={stagedSources.length}
         hasModelSelected={hasModelSelected}
         selectedPersonaLabel={selectedPersonaLabel}

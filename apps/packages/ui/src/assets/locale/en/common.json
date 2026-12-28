@@ -468,6 +468,7 @@
     "macroMergeRecovery": "Review the individual branch results.",
     "workspaceScopeFailed": "Could not verify the server and account.",
     "workspaceInterrupted": "The reply was interrupted. Review the partial reply before trying again.",
+    "workspaceSavedChatRefused": "This saved chat cannot send with the current selection. Clear the assistant in Chat and try again.",
     "workspaceModelsFailed": "Could not load models.",
     "workspaceReloadModels": "Reload models",
     "workspaceNoModels": "No models available.",

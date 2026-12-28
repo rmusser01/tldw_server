@@ -764,6 +764,9 @@
   "requestError_workspaceInterrupted": {
     "message": "The reply was interrupted. Review the partial reply before trying again."
   },
+  "requestError_workspaceSavedChatRefused": {
+    "message": "This saved chat cannot send with the current selection. Clear the assistant in Chat and try again."
+  },
   "requestError_workspaceModelsFailed": {
     "message": "Could not load models."
   },

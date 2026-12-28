@@ -281,6 +281,7 @@ export const ChatWorkspacePage = ({ targetWorkspaceId }: { targetWorkspaceId?: s
           runtimeState.workspaceAssistantDegradedReason
         }
         sendError={runtimeState.sendError}
+        sendRecovery={runtimeState.sendRecovery}
         effectiveAssistantDefault={effectiveAssistantDefault}
         backendAvailable={backendAvailable}
         chatBackendAvailable={backendAvailable && workspaceReady}

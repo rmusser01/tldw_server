@@ -1277,7 +1277,7 @@ class UnifiedRAGRequest(BaseModel):
 
     feedback_user_id: Optional[str] = Field(
         default=None,
-        description="User ID for feedback tracking",
+        description="Ignored for authenticated requests: feedback is stored for the signed-in user",
         example="user123"
     )
 
@@ -1596,7 +1596,7 @@ class UnifiedRAGRequest(BaseModel):
     # ========== USER CONTEXT ==========
     user_id: Optional[str] = Field(
         default=None,
-        description="User ID for personalization",
+        description="Ignored for authenticated requests: storage and personalization use the signed-in user",
         example="user123"
     )
 

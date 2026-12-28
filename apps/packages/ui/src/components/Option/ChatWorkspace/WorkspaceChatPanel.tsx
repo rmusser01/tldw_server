@@ -19,6 +19,7 @@ import {
 } from "@/hooks/chat/chat-action-utils"
 import { cancelChatMacroRun } from "@/services/chat-macros"
 import { fetchChatModels } from "@/services/tldw-server"
+import type { ChatTurnIdentity } from "@/services/tldw/TldwApiClient"
 import { resolveServicePromptScope } from "@/services/service-prompts"
 import type { Message } from "@/store/option"
 import { useStoreChatModelSettings, type ChatModelSettings } from "@/store/model"
@@ -79,6 +80,7 @@ const getRetryModelKey = (model: RetryModel) =>
 type FailedWorkspaceTurn = {
   request: WorkspaceSubmit & {
     requestOverrides: NonNullable<WorkspaceSubmit["requestOverrides"]> & {
+      tldwTurn?: ChatTurnIdentity
       currentChatModelSettings: ChatModelSettings
     }
   }
@@ -231,6 +233,7 @@ export const WorkspaceChatPanel = ({
   }, [])
   const pendingReprepareUUID = React.useRef<string | null>(null)
   const [sendError, setSendError] = React.useState<string | null>(null)
+  const [lastInputId, setLastInputId] = React.useState<string | null>(null)
   const [failedTurn, setFailedTurn] = React.useState<FailedWorkspaceTurn | null>(null)
   const [settledAttempt, setSettledAttempt] = React.useState<{
     attempt: FailedWorkspaceTurn
@@ -405,6 +408,7 @@ export const WorkspaceChatPanel = ({
 
   React.useLayoutEffect(() => {
     if (!checkpoint.active) setDraft("")
+    setLastInputId(null)
     setSendError(null)
     setFailedTurn(null)
     setSettledAttempt(null)
@@ -455,13 +459,17 @@ export const WorkspaceChatPanel = ({
     }
     setSettledAttempt(null)
     const interrupted = !unreplacedTurn && turn.assistant?.generationInfo?.streamTransportInterrupted === true
+    const reason = result.status === "failed" ? result.errorMessage : result.status === "skipped" ? result.reason : null
     let guidance: string | null = null
-    if (result.status === "failed") guidance = result.recoveryMessage?.trim() || null
+    if (reason === "unsupported_history_action_context" || reason === "native_history_persona_unsupported") {
+      // The send path's own guidance does not say how to clear the assistant from this page.
+      guidance = t("common:requestError.workspaceSavedChatRefused", { defaultValue: "This saved chat cannot send with the current selection. Clear the assistant in Chat and try again." })
+    } else if (result.status === "failed") guidance = result.recoveryMessage?.trim() || null
     if (!guidance && !intentionalSkip) {
       if (interrupted) {
         guidance = t("common:requestError.workspaceInterrupted", { defaultValue: "The reply was interrupted. Review the partial reply before trying again." })
       } else if (result.status === "failed" || result.status === "skipped") {
-        guidance = describeWorkspaceChatError("send", result.status === "failed" ? result.errorMessage : result.reason, t)
+        guidance = describeWorkspaceChatError("send", reason, t)
       }
     }
     setSendError(guidance)
@@ -490,6 +498,17 @@ export const WorkspaceChatPanel = ({
     target?.focus()
   }, [modelPickerOpen, modelsLoading, retryModels])
 
+  // A server-owned failure may leave a recovery record but no local message pair.
+  const recovery = !temporaryChat && lastInputId && serverChatId &&
+    recoveryReference?.conversation_id === serverChatId
+    ? checkpointSelection?.recoveries.find(({ turn }) =>
+        turn.persistence === "server" && turn.logical_user_message_id === lastInputId &&
+        turn.owner_key === recoveryReference.owner_key && turn.conversation_id === serverChatId &&
+        (turn.state === "unknown" || turn.state === "accepted_unsent" || turn.state === "generated_unsaved")
+      )
+    : null
+  const sendRecovery = !recovery ? null : recovery.turn.state === "unknown" ? "unknown" : "review"
+
   React.useEffect(() => {
     onRuntimeStateChange?.({
       backendAvailable: chatBackendAvailable,
@@ -498,6 +517,7 @@ export const WorkspaceChatPanel = ({
       historyLoading,
       historyLoadError,
       sendError,
+      sendRecovery,
       selectedModelLabel: selectedModel || "No model selected",
       hasModelSelected: Boolean(selectedModel),
       selectedPersonaLabel: runtimeSelectedPersonaLabel,
@@ -515,6 +535,7 @@ export const WorkspaceChatPanel = ({
     runtimeSelectedPersonaLabel,
     selectedModel,
     sendError,
+    sendRecovery,
     sending,
     historyLoading,
     historyLoadError,
@@ -603,6 +624,7 @@ export const WorkspaceChatPanel = ({
         }
       }
       activeTurnRef.current = attempt
+      setLastInputId(attempt.request.requestOverrides.tldwTurn?.user_message_id ?? null)
       setPreparationPending(true)
       setSettledAttempt(null)
       setFailedTurn(null)
