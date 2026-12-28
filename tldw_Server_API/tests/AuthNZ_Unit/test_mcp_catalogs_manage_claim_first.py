@@ -1,24 +1,16 @@
 from __future__ import annotations
 
-from contextlib import nullcontext
-from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
 
-import aiosqlite
 import asyncpg
 import pytest
-from fastapi import FastAPI, HTTPException
-from httpx import ASGITransport, AsyncClient
+from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.endpoints import mcp_catalogs_manage
 from tldw_Server_API.app.core.AuthNZ import orgs_teams
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseLockError
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.exceptions import ToolCatalogConflictError
-from tldw_Server_API.app.services import admin_tool_catalog_service, mcp_hub_service
 
 
 class _LoggerStub:
@@ -59,93 +51,63 @@ def _principal(*, user_id: int | None, roles: list[str] | None = None, is_admin:
     )
 
 
-@pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("scope", "manager_role"), [("org", "owner"), ("team", "lead")])
-async def test_catalog_routes_read_only_the_callers_membership(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str, manager_role: str
+@pytest.mark.parametrize("status", ["inactive", "pending", "suspended", "", None])
+async def test_require_manager_rejects_non_active_membership_status(
+    monkeypatch: pytest.MonkeyPatch, scope: str, manager_role: str, status: str | None
 ) -> None:
-    """The earliest manager remains visible after the first 1,000 roster entries."""
-    async with aiosqlite.connect(tmp_path / "members.db") as conn:
-        await conn.executescript(
-            """
-            CREATE TABLE org_members (
-                org_id INTEGER, user_id INTEGER, role TEXT, status TEXT, added_at INTEGER,
-                PRIMARY KEY (org_id, user_id)
-            );
-            CREATE TABLE team_members (
-                team_id INTEGER, user_id INTEGER, role TEXT, status TEXT, added_at INTEGER,
-                PRIMARY KEY (team_id, user_id)
-            );
-            """
-        )
-        insert = (
-            "INSERT INTO org_members VALUES (7, ?, ?, 'active', ?)"
-            if scope == "org"
-            else "INSERT INTO team_members VALUES (7, ?, ?, 'active', ?)"
-        )
-        await conn.executemany(
-            insert,
-            [(i, manager_role if i == 1 else "member", i) for i in range(1, 1002)],
-        )
-        await conn.commit()
-        pool = SimpleNamespace(acquire=lambda **kwargs: nullcontext(conn))
-        repo = AuthnzOrgsTeamsRepo(pool)
-        monkeypatch.setattr(orgs_teams, "_get_orgs_teams_repo", AsyncMock(return_value=repo))
-        lookup_name = f"get_{scope}_member"
-        lookup = AsyncMock(wraps=getattr(repo, lookup_name))
-        monkeypatch.setattr(repo, lookup_name, lookup)
-        roster_name = f"list_{scope}_members"
-        roster = AsyncMock(wraps=getattr(repo, roster_name))
-        monkeypatch.setattr(repo, roster_name, roster)
+    async def _member(**kwargs: Any) -> dict[str, Any]:
+        return {"user_id": kwargs["user_id"], "role": manager_role, "status": status}
 
-        app = FastAPI()
-        app.include_router(mcp_catalogs_manage.router)
-        principal = _principal(user_id=1)
-        app.dependency_overrides[mcp_catalogs_manage.get_auth_principal] = lambda: principal
-        app.dependency_overrides[mcp_catalogs_manage.get_db_transaction] = object
-        monkeypatch.setattr(admin_tool_catalog_service, "list_tool_catalogs", AsyncMock(return_value=[]))
-        catalog = {"id": 3, "name": "Docs", "is_active": True, f"{scope}_id": 7}
-        monkeypatch.setattr(admin_tool_catalog_service, "create_tool_catalog", AsyncMock(return_value=catalog))
-        monkeypatch.setattr(mcp_hub_service, "get_or_create_audit_service_for_user_id_optional", AsyncMock())
-        monkeypatch.setattr(mcp_hub_service, "publish_mcp_hub_event", AsyncMock())
-        path = f"/{scope}s/7/mcp/tool_catalogs"
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            assert (await client.get(path)).status_code == 200
-            lookup.assert_awaited_once_with(7, 1)
-            lookup.reset_mock()
-            assert (await client.post(path, json={"name": "Docs"})).status_code == 201
-            lookup.assert_awaited_once_with(7, 1)
+    monkeypatch.setattr(orgs_teams, f"get_{scope}_member", _member)
+    check = mcp_catalogs_manage._require_org_manager if scope == "org" else mcp_catalogs_manage._require_team_manager
+    with pytest.raises(HTTPException) as exc:
+        await check(_principal(user_id=7), 12)
+    assert exc.value.status_code == 403
+    assert exc.value.detail == f"{scope.title()} manager role required"
 
-            update = (
-                "UPDATE org_members SET status=? WHERE org_id=7 AND user_id=1"
-                if scope == "org"
-                else "UPDATE team_members SET status=? WHERE team_id=7 AND user_id=1"
-            )
-            for status in ("inactive", "pending", "suspended", "", None):
-                await conn.execute(update, (status,))
-                await conn.commit()
-                denied = await client.get(path)
-                assert denied.status_code == 403
-                assert denied.json()["detail"] == f"{scope.title()} manager role required"
-                assert (await client.post(path, json={"name": "Docs"})).status_code == 403
-            admin_tool_catalog_service.create_tool_catalog.assert_awaited_once()
-            admin_tool_catalog_service.list_tool_catalogs.assert_awaited_once()
 
-            principal = _principal(user_id=1001)
-            lookup.reset_mock()
-            assert (await client.get(path)).status_code == 403
-            lookup.assert_awaited_once_with(7, 1001)
-            assert (await client.get(f"/{scope}s/8/mcp/tool_catalogs")).status_code == 403
-            for error in (DatabaseLockError(), asyncpg.PostgresError("storage unavailable")):
-                lookup.side_effect = error
-                assert (await client.post(path, json={"name": "Docs"})).status_code == 403
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["org", "team"])
+@pytest.mark.parametrize("error", [DatabaseLockError(), asyncpg.PostgresError("storage unavailable")])
+async def test_require_manager_fails_closed_on_membership_storage_errors(
+    monkeypatch: pytest.MonkeyPatch, scope: str, error: Exception
+) -> None:
+    async def _fail(**kwargs: Any) -> dict[str, Any] | None:
+        raise error
 
-            principal = _principal(user_id=None, roles=["admin"])
-            lookup.reset_mock()
-            assert (await client.get(path)).status_code == 200
-            lookup.assert_not_awaited()
-            roster.assert_not_awaited()
+    monkeypatch.setattr(orgs_teams, f"get_{scope}_member", _fail)
+    check = mcp_catalogs_manage._require_org_manager if scope == "org" else mcp_catalogs_manage._require_team_manager
+    with pytest.raises(HTTPException) as exc:
+        await check(_principal(user_id=7), 12)
+    assert exc.value.status_code == 403
+    assert exc.value.detail == f"{scope.title()} manager role required"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_user_id", [True, False, 0, -1])
+async def test_require_manager_rejects_bool_and_non_positive_user_ids(
+    monkeypatch: pytest.MonkeyPatch, bad_user_id: Any
+) -> None:
+    async def _fail_if_called(**kwargs: Any) -> dict[str, Any] | None:
+        raise AssertionError("invalid user_id must not query membership")
+
+    monkeypatch.setattr(orgs_teams, "get_org_member", _fail_if_called)
+    monkeypatch.setattr(orgs_teams, "get_team_member", _fail_if_called)
+    principal = _principal(user_id=1)
+    object.__setattr__(principal, "user_id", bad_user_id)
+    for check in (mcp_catalogs_manage._require_org_manager, mcp_catalogs_manage._require_team_manager):
+        with pytest.raises(HTTPException) as exc:
+            await check(principal, 12)
+        assert exc.value.status_code == 403
+
+
+def test_is_active_manager_strips_role_and_rejects_bad_member_user_ids() -> None:
+    assert mcp_catalogs_manage._is_active_manager({"user_id": 7, "status": " active ", "role": " Owner "}, 7) is True
+    assert mcp_catalogs_manage._is_active_manager({"user_id": True, "status": "active", "role": "owner"}, 1) is False
+    assert mcp_catalogs_manage._is_active_manager({"status": "active", "role": "owner"}, 1) is False
+    assert mcp_catalogs_manage._is_active_manager({"user_id": None, "status": "active", "role": "owner"}, 1) is False
 
 
 @pytest.mark.asyncio

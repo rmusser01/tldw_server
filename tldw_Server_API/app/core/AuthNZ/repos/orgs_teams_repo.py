@@ -120,7 +120,7 @@ class AuthnzOrgsTeamsRepo:
         )
 
     def _membership_acquire(self) -> Any:
-        """Bound read-only discovery without taking a second SQLite writer lock."""
+        """Acquire a membership discovery connection with the shared bound."""
 
         policy = get_authnz_transaction_policy()
         return self.db_pool.acquire(timeout=policy.db_pool_acquire_timeout_seconds)

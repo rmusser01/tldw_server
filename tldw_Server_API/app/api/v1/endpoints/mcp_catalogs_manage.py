@@ -46,11 +46,19 @@ _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platfor
 
 def _is_active_manager(member: dict[str, Any] | None, user_id: int) -> bool:
     """Require the caller's own active membership before trusting a scoped role."""
+    if member is None or type(user_id) is bool or user_id <= 0:
+        return False
+    raw_uid = member.get("user_id")
+    if type(raw_uid) is bool:
+        return False
+    try:
+        member_uid = int(raw_uid)
+    except (TypeError, ValueError):
+        return False
     return (
-        member is not None
-        and int(member["user_id"]) == user_id
+        member_uid == user_id
         and str(member.get("status") or "").strip().lower() == "active"
-        and str(member.get("role") or "").lower() in {"owner", "admin", "lead"}
+        and str(member.get("role") or "").strip().lower() in {"owner", "admin", "lead"}
     )
 
 
@@ -68,10 +76,12 @@ async def _require_org_manager(principal: AuthPrincipal, org_id: int) -> None:
     # Admin bypass
     if _is_admin_principal(principal):
         return
-    if principal.user_id is None:
+    if principal.user_id is None or type(principal.user_id) is bool:
         raise HTTPException(status_code=403, detail="Org manager role required")
     try:
         uid = int(principal.user_id)
+        if uid <= 0:
+            raise HTTPException(status_code=403, detail="Org manager role required")
         member = await _orgs_teams.get_org_member(org_id=org_id, user_id=uid)
         if _is_active_manager(member, uid):
             return
@@ -84,10 +94,12 @@ async def _require_team_manager(principal: AuthPrincipal, team_id: int) -> None:
     # Admin bypass
     if _is_admin_principal(principal):
         return
-    if principal.user_id is None:
+    if principal.user_id is None or type(principal.user_id) is bool:
         raise HTTPException(status_code=403, detail="Team manager role required")
     try:
         uid = int(principal.user_id)
+        if uid <= 0:
+            raise HTTPException(status_code=403, detail="Team manager role required")
         member = await _orgs_teams.get_team_member(team_id=team_id, user_id=uid)
         if _is_active_manager(member, uid):
             return
