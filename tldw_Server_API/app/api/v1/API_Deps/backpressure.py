@@ -34,8 +34,19 @@ _BACKPRESSURE_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+_INGEST_REDIS_CONNECT_TIMEOUT_SECONDS = 2.0
+_INGEST_REDIS_SOCKET_TIMEOUT_SECONDS = 2.0
+_MISSING_STATE_ATTR = object()
+
+
 async def _get_redis_client() -> aioredis.Redis:
-    return await create_async_redis_client(context="ingest_backpressure")
+    return await create_async_redis_client(
+        context="ingest_backpressure",
+        redis_kwargs={
+            "socket_connect_timeout": _INGEST_REDIS_CONNECT_TIMEOUT_SECONDS,
+            "socket_timeout": _INGEST_REDIS_SOCKET_TIMEOUT_SECONDS,
+        },
+    )
 
 
 def _cfg_int(name: str, default_val: int) -> int:
@@ -80,22 +91,66 @@ def _bp_limits() -> tuple[int, float]:
 @asynccontextmanager
 async def ingest_redis_lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Own one lazy Redis pool per running app. A failed connect can be retried."""
-    client = None
-    lock = asyncio.Lock()
+    client: aioredis.Redis | None = None
+    inflight: asyncio.Task[aioredis.Redis] | None = None
+    closed = False
+
+    async def _connect() -> aioredis.Redis:
+        nonlocal client, inflight
+        created: aioredis.Redis | None = None
+        try:
+            created = await _get_redis_client()
+            if closed:
+                await ensure_async_client_closed(created)
+                created = None
+                raise RuntimeError("Ingest Redis lifespan closed during connect")
+            client = created
+            created = None
+            return client
+        finally:
+            inflight = None
+            if created is not None:
+                await ensure_async_client_closed(created)
+
+    def _consume_exception(task: asyncio.Task[aioredis.Redis]) -> None:
+        if not task.cancelled():
+            task.exception()
 
     async def acquire() -> aioredis.Redis:
-        nonlocal client
-        if client is None:
-            async with lock:
-                if client is None:
-                    client = await _get_redis_client()
-        return client
+        nonlocal inflight
+        if client is not None:
+            return client
+        if closed:
+            raise RuntimeError("Ingest Redis lifespan is closed")
+        if inflight is None:
+            inflight = asyncio.create_task(_connect())
+            inflight.add_done_callback(_consume_exception)
+        pending = inflight
+        try:
+            return await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            if closed and pending.cancelled():
+                raise RuntimeError("Ingest Redis lifespan closed during connect") from None
+            raise
 
+    previous = getattr(app.state, "ingest_redis_client", _MISSING_STATE_ATTR)
     app.state.ingest_redis_client = acquire
     try:
         yield
     finally:
-        del app.state.ingest_redis_client
+        closed = True
+        if previous is _MISSING_STATE_ATTR:
+            if getattr(app.state, "ingest_redis_client", None) is acquire:
+                delattr(app.state, "ingest_redis_client")
+        else:
+            app.state.ingest_redis_client = previous
+        pending = inflight
+        if pending is not None and not pending.done():
+            pending.cancel()
+            try:
+                await pending
+            except (asyncio.CancelledError, *_BACKPRESSURE_NONCRITICAL_EXCEPTIONS):
+                pass
         if client is not None:
             await ensure_async_client_closed(client)
 

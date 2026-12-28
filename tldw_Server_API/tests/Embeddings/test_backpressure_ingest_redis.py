@@ -226,3 +226,61 @@ async def test_partial_probe_preserves_admission_depth_without_charging_quota(ad
     assert error.value.status_code == 429
     assert error.value.detail == "Backpressure: queue overload"
     assert execute.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_nested_lifespan_restores_previous_hook_and_cancels_inflight_connect(admission, monkeypatch):
+    app, check = admission
+    started = asyncio.Event()
+    release = asyncio.Event()
+    created: list[Redis] = []
+
+    async def slow_connect():
+        started.set()
+        await release.wait()
+        client = Redis()
+        created.append(client)
+        return client
+
+    close = AsyncMock()
+    monkeypatch.setattr(bp, "_get_redis_client", slow_connect)
+    monkeypatch.setattr(bp, "ensure_async_client_closed", close)
+
+    async def sentinel():
+        return Redis()
+
+    app.state.ingest_redis_client = sentinel
+    async with bp.ingest_redis_lifespan(app):
+        assert app.state.ingest_redis_client is not sentinel
+        task = asyncio.create_task(check())
+        await started.wait()
+    assert app.state.ingest_redis_client is sentinel
+    release.set()
+    with pytest.raises(HTTPException) as error:
+        await task
+    assert error.value.status_code == 503
+    if created:
+        close.assert_awaited_once_with(created[0])
+
+
+@pytest.mark.asyncio
+async def test_malformed_group_row_is_isolated_and_string_lag_is_coerced(monkeypatch):
+    client = Redis()
+    queues = SimpleNamespace(
+        streams={"chunking": "bad_stream", "storage": "good_stream"},
+        groups={"chunking": "g1", "storage": "g2"},
+    )
+    monkeypatch.setattr(bp.ingest_pressure, "load_queues", lambda: queues)
+    execute = AsyncMock(
+        side_effect=[
+            [
+                [{"name": "g1", "pending": "not-an-int", "lag": 1, "last-delivered-id": "1-0"}],
+                [{"name": "g2", "pending": 0, "lag": "4", "last-delivered-id": "1-0"}],
+            ],
+            [[("2000-0", {})]],
+        ]
+    )
+    monkeypatch.setattr(Pipeline, "execute", execute)
+    depth, age = await bp.ingest_pressure.orchestrator_depth_and_age(client, stop_at=10)
+    assert depth == 4
+    assert age > 0

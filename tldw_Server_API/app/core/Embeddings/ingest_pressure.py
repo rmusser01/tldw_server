@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -11,8 +10,8 @@ from loguru import logger
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from tldw_Server_API.app.core.config_sections.embeddings import priority_queues_enabled
 from tldw_Server_API.app.core.Embeddings.redis_pipeline import load_queues, next_stream_id
-from tldw_Server_API.app.core.testing import is_truthy
 
 
 @dataclass
@@ -93,9 +92,7 @@ async def _measure(client: Redis, probe: _Probe, replies: list[Any], stop_at: in
 async def orchestrator_depth_and_age(client: Redis, *, stop_at: int) -> tuple[int, float]:
     """Batch group snapshots, then request only the additional counts and IDs needed."""
     queues = load_queues()
-    suffixes = (
-        ["", ":high", ":normal", ":low"] if is_truthy(os.getenv("EMBEDDINGS_PRIORITY_ENABLED", "false")) else [""]
-    )
+    suffixes = ["", ":high", ":normal", ":low"] if priority_queues_enabled() else [""]
     targets = [(base + suffix, queues.groups[stage]) for stage, base in queues.streams.items() for suffix in suffixes]
     streams = dict.fromkeys(stream for stream, _ in targets)
     async with client.pipeline(transaction=False) as pipe:
@@ -107,28 +104,33 @@ async def orchestrator_depth_and_age(client: Redis, *, stop_at: int) -> tuple[in
     async with client.pipeline(transaction=False) as pipe:
         for stream, group in targets:
             states = groups[stream]
-            if isinstance(states, RedisError):
+            if isinstance(states, (RedisError, OSError)):
                 # XINFO GROUPS returns an error for an absent stream.
                 continue
-            state = next((row for row in states if _stream_id(row["name"]) == group), None)
-            probe = _Probe(stream)
-            probes.append(probe)
-            if state is None:
-                # Workers start at ID 0, so all entries are unread before group creation.
-                probe.summary = len(pipe)
-                pipe.xlen(stream)
-                probe.first = len(pipe)
-                pipe.xrange(stream, count=1)
-                continue
-            probe.after = _stream_id(state["last-delivered-id"])
-            probe.lag = state.get("lag")
-            probe.pending = int(state["pending"])
-            if probe.pending:
-                probe.summary = len(pipe)
-                pipe.xpending(stream, group)
-            if probe.lag:
-                probe.first = len(pipe)
-                pipe.xrange(stream, min=next_stream_id(probe.after), count=1)
+            try:
+                state = next((row for row in states if _stream_id(row["name"]) == group), None)
+                probe = _Probe(stream)
+                if state is None:
+                    # Workers start at ID 0, so all entries are unread before group creation.
+                    probe.summary = len(pipe)
+                    pipe.xlen(stream)
+                    probe.first = len(pipe)
+                    pipe.xrange(stream, count=1)
+                    probes.append(probe)
+                    continue
+                probe.after = _stream_id(state["last-delivered-id"])
+                raw_lag = state.get("lag")
+                probe.lag = int(raw_lag) if raw_lag is not None else None
+                probe.pending = int(state["pending"])
+                if probe.pending:
+                    probe.summary = len(pipe)
+                    pipe.xpending(stream, group)
+                if probe.lag:
+                    probe.first = len(pipe)
+                    pipe.xrange(stream, min=next_stream_id(probe.after), count=1)
+                probes.append(probe)
+            except (RedisError, OSError, ValueError, TypeError, KeyError) as exc:
+                logger.debug("Ingest pressure group state invalid ({})", type(exc).__name__)
         count = len(pipe)
         try:
             replies = await pipe.execute(raise_on_error=False) if count else []

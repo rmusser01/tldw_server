@@ -126,3 +126,8 @@ def load_embeddings_config(
 def redis_reclaim_idle_ms() -> int:
     raw = resolve(("EMBEDDINGS_REDIS_RECLAIM_IDLE_MS",)).value
     return max(1, _parse_int(raw, 300_000))
+
+
+def priority_queues_enabled() -> bool:
+    raw = resolve(("EMBEDDINGS_PRIORITY_ENABLED",), default="false").value
+    return _parse_bool(raw, False)
