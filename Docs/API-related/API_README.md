@@ -72,7 +72,7 @@ For comprehensive documentation, see:
   - ACL: target must pass connector ACL checks via `sql.target:*` or `sql.target:<target_id>` (returns `403` with `unauthorized_target` when denied)
   - SQL policy: single read-only statement with guardrails and deterministic limit enforcement
   - SQLite returns up to 500 whole rows within a 1 MiB JSON budget for columns and rows. Text keeps 512 characters. BLOBs use a `{"base64": "..."}` object containing up to 384 input bytes.
-  - `guardrail.result_budget` distinguishes omitted rows from shortened cells. HTTP 413 indicates an oversized SQLite value, record or column list. HTTP 504 indicates the SQL deadline expired. See [SQLite result and timeout limits](../../tldw_Server_API/app/core/Text2SQL/README.md#reading-query-results).
+  - `guardrail.result_budget` distinguishes omitted rows from shortened cells. HTTP 413 indicates an oversized SQLite value, record or column list. HTTP 504 indicates the SQL deadline expired. See `tldw_Server_API/app/core/Text2SQL/README.md` (`#reading-query-results`).
 
 Notes:
 - Unified RAG can include SQL retrieval by setting `sources` to include `sql` and optionally `sql_target_id` in `POST /api/v1/rag/search`.
@@ -109,6 +109,16 @@ Capability notes:
 
 Presentation Studio clients should treat saved presentation content as the source of truth and
 rendered `mp4`/`webm` artifacts as versioned derivatives.
+
+`POST /api/v1/slides/generate/from-chat` reads all live, nonempty messages in chronological
+order, without attachments. It counts the sender, colon, space, message text and separating
+newlines against `max_source_chars` (default `SLIDES_MAX_SOURCE_CHARS`, 200,000). With
+`enable_chunking`, the read limit is the larger of that budget and
+`SLIDES_MAX_SOURCE_CHUNKS × 4,000 × TOKEN_CHAR_APPROX_DIVISOR` (320,000 by default).
+The database read is capped at 2,147,483,646 characters to leave room for an overflow
+check. Generation still applies its token or chunk limits. Oversized sources return HTTP 413
+(`input_too_large`) without generating a partial deck. Empty chats return HTTP 404
+(`conversation_empty`).
 
 #### Reading List - `/api/v1/reading`
 

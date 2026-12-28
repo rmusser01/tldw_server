@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 from uuid import UUID, uuid4
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
 from tldw_Server_API.app.core.DB_Management import research_studio_files as transfer
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import _WORKSPACE_ARTIFACT_JSON_FIELDS
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
-from tldw_Server_API.app.core.Sync_Contracts.research_studio import (
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio import (
     FEATURE,
     MAX_BYTES,
     encoded,
@@ -21,11 +21,11 @@ from tldw_Server_API.app.core.Sync_Contracts.research_studio import (
     supports_history,
     validate_record,
 )
-from tldw_Server_API.app.core.Sync_Contracts.research_studio_deck import revise_deck
-from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import (
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio_deck import revise_deck
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio_files import (
     FEATURE as FILE_FEATURE,
 )
-from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import (
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio_files import (
     FILE_TYPES,
     describe_file,
     describe_project,
@@ -38,7 +38,7 @@ _LINKS = """SELECT i.*,f.portable_id IS NOT NULL AS is_file FROM research_studio
 _LINK = _LINKS + " AND i.portable_id=?"
 
 
-def _scope(db, conn, dataset, device, epoch, *, enroll=False, require=True, files=False):
+def _scope(db, conn, dataset, device, epoch, *, enroll=False, require=True, files=False) -> dict:
     scope, _ = parents._scope(db, conn, dataset, device, epoch, lock=True)
     key = (db.owner_user_id, dataset, device)
     if enroll and not files:
@@ -169,6 +169,7 @@ def _read(db, conn, link, ws, *, files=False, index=None):
     if extended and not files:
         raise BookmarkConflict
     payload = None
+    descriptor = None
     try:
         if link["native_id"] is None:
             native = None
@@ -180,7 +181,6 @@ def _read(db, conn, link, ws, *, files=False, index=None):
             if extended != (native["artifact_type"] in FILE_TYPES):
                 raise BookmarkConflict
             if extended:
-                descriptor = None
                 if _visible(native):
                     descriptor, payload = transfer.resolve(db, conn, native, index=0 if index is not None else None)
                 record = capture(db, conn, workspace, native, file=descriptor)
@@ -191,7 +191,11 @@ def _read(db, conn, link, ws, *, files=False, index=None):
                 if prior:
                     record["history"] = prior
         validate_record(record, files=files)
+        if (record["v"] == 2) != extended:
+            raise BookmarkConflict
         if payload is not None:
+            if native is None or descriptor is None:
+                raise BookmarkConflict
             descriptors = originals(record["artifact"], record.get("history", []))
             if index is None:
                 for prior_file in descriptors[1:]:
@@ -201,10 +205,8 @@ def _read(db, conn, link, ws, *, files=False, index=None):
                 _, payload = transfer.resolve(
                     db, conn, {**native, "version_metadata": {"studioFile": selected}}, index=position
                 )
-        if (record["v"] == 2) != extended:
-            raise BookmarkConflict
-        if payload is not None and index is None and "studioFile" not in native["version_metadata"]:
-            transfer.pin_original(conn, db.owner_user_id, uid, native, descriptor, payload)
+            if index is None and "studioFile" not in native["version_metadata"]:
+                transfer.pin_original(conn, db.owner_user_id, uid, native, descriptor, payload)
         state = fingerprint([uid, link["native_id"], native["version"] if native else None, record])
     except (ValueError, TypeError, RecursionError) as exc:
         raise BookmarkConflict from exc
@@ -429,7 +431,7 @@ def put(
         return {**scope, **item}
 
 
-def _file_parent(db, conn, key, workspace, uid, head, index):
+def _file_parent(db, conn, key, workspace, uid, head, index) -> tuple[dict | None, bytes | None]:
     ws = parents._workspace(db, conn, workspace)
     link = conn.execute(_LINK, (db.owner_user_id, uid)).fetchone()
     if not link and head is None:

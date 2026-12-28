@@ -16,6 +16,7 @@ import pytest
 from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.endpoints import text2sql
+from tldw_Server_API.app.core.RAG.rag_service import transport as rag_transport
 from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import SQLRetriever
 from tldw_Server_API.app.core.Text2SQL import executor
 from tldw_Server_API.app.core.Text2SQL.service import Text2SQLCoreService
@@ -32,6 +33,7 @@ class _Connection:
         self.release = asyncio.Event()
         self.events: list[str] = []
         self.reads = 0
+        self.interval = 0
         self.worker: asyncio.Task[bool] | None = None
 
     async def __aenter__(self):
@@ -45,7 +47,7 @@ class _Connection:
 
     async def set_progress_handler(self, handler: Callable[[], int], interval: int):
         self.progress = handler
-        assert interval > 0  # nosec B101
+        self.interval = interval
 
     async def interrupt(self):
         self.events.append("interrupt")
@@ -102,7 +104,7 @@ async def test_timeout_interrupts_before_close_and_maps_to_504(tmp_path, monkeyp
         await asyncio.wait_for(_query(tmp_path / "read.db", "SELECT 1", timeout_ms=100), timeout=2)
     assert error.value.status_code == 504 and error.value.detail["code"] == "sql_timeout"  # nosec B101
     assert connection.events == ["query_only", "interrupt", "close"]  # nosec B101
-    assert connection.worker.done() and connection.progress()  # nosec B101
+    assert connection.interval == 1000 and connection.worker.done() and connection.progress()  # nosec B101
 
 
 @pytest.mark.asyncio
@@ -119,7 +121,7 @@ async def test_cancelled_caller_interrupts_before_cleanup(monkeypatch, stage):
         await asyncio.wait_for(task, timeout=1)
     cleanup = ["close_cursor", "close"] if stage == "fetch" else ["close"]
     assert connection.events == ["query_only", "interrupt", *cleanup]  # nosec B101
-    assert connection.worker.done() and connection.progress()  # nosec B101
+    assert connection.interval == 1000 and connection.worker.done() and connection.progress()  # nosec B101
 
 
 @pytest.mark.asyncio
@@ -148,7 +150,7 @@ async def test_rest_and_rag_preserve_unicode_and_encode_blob_prefixes(tmp_path, 
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE samples(body TEXT, data BLOB, short BLOB)")
         db.execute("INSERT INTO samples VALUES (?, ?, ?)", (text, blob, blob[:1]))
-    monkeypatch.setattr(text2sql.rag_transport, "log_rag_queries_for_org_context", AsyncMock())
+    monkeypatch.setattr(rag_transport, "log_rag_queries_for_org_context", AsyncMock())
     sql = "SELECT body AS value, data AS value, short AS value_2 FROM samples"
     response = await _query(path, sql)
     item = json.loads(response.model_dump_json())
@@ -171,7 +173,7 @@ async def test_rest_and_rag_preserve_unicode_and_encode_blob_prefixes(tmp_path, 
 async def test_sqlite_rejects_oversized_native_values(tmp_path, monkeypatch):
     path = tmp_path / "empty.db"
     sqlite3.connect(path).close()
-    monkeypatch.setattr(text2sql.rag_transport, "log_rag_queries_for_org_context", AsyncMock())
+    monkeypatch.setattr(rag_transport, "log_rag_queries_for_org_context", AsyncMock())
     with pytest.raises(HTTPException) as error:
         await _query(path, "SELECT zeroblob(8388609) AS payload")
     assert error.value.status_code == 413  # nosec B101

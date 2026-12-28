@@ -14,7 +14,7 @@ import zipfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import contextmanager, suppress
 from ctypes.util import find_library as _ctypes_find_library
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 #
 # Third-party Imports
@@ -112,6 +112,10 @@ def _capture_kokoro_repo_warning():
         yield
     finally:
         builtins.print = original_print
+
+
+if TYPE_CHECKING:
+    from ..streaming_audio_writer import AudioNormalizer
 
 
 class KokoroAdapter(TTSAdapter):
@@ -342,15 +346,16 @@ class KokoroAdapter(TTSAdapter):
         self.kokoro_pt_model = None  # KModel when using PyTorch backend
         self.kokoro_pt_pipelines = {}
         self.tokenizer = None
-        self.audio_normalizer = None
+        self.audio_normalizer: AudioNormalizer | None = None
         self._dynamic_voices: list[VoiceInfo] = []
 
-    def _ensure_audio_normalizer(self) -> None:
+    def _ensure_audio_normalizer(self) -> "AudioNormalizer":
         if self.audio_normalizer is not None:
-            return
+            return self.audio_normalizer
         from tldw_Server_API.app.core.TTS.streaming_audio_writer import AudioNormalizer
 
         self.audio_normalizer = AudioNormalizer()
+        return self.audio_normalizer
 
     def _model_is_loaded(self) -> bool:
         if self.use_onnx:
@@ -646,7 +651,7 @@ class KokoroAdapter(TTSAdapter):
                 """Load the KModel and move it to its device, on the worker thread."""
                 model = KModel(repo_id=repo_id, config=config_path, model=self.model_path).eval()
                 if dev.startswith("cuda"):
-                    with suppress(_KOKORO_NONCRITICAL_EXCEPTIONS):
+                    with suppress(*_KOKORO_NONCRITICAL_EXCEPTIONS):
                         model = model.cuda()
                     return model
                 if dev == "mps":
@@ -681,7 +686,7 @@ class KokoroAdapter(TTSAdapter):
                     model = torch.jit.load(self.model_path, map_location=self.device)
                 except _KOKORO_NONCRITICAL_EXCEPTIONS:
                     model = torch.load(self.model_path, map_location=self.device)
-                with suppress(_KOKORO_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_KOKORO_NONCRITICAL_EXCEPTIONS):
                     model.eval()
                 return model
 
@@ -988,7 +993,7 @@ class KokoroAdapter(TTSAdapter):
                 samples_chunk, sr_chunk = self._unpack_stream_item(item)
                 if samples_chunk is not None and len(samples_chunk) > 0:
                     # Heuristic de-duplication for providers that may repeat phrases
-                    with suppress(_KOKORO_NONCRITICAL_EXCEPTIONS):
+                    with suppress(*_KOKORO_NONCRITICAL_EXCEPTIONS):
                         samples_chunk = self._dedupe_repeated_audio(samples_chunk)
                     chunk_count += 1
 
@@ -1005,7 +1010,7 @@ class KokoroAdapter(TTSAdapter):
                         )
 
                     # Normalize float32 samples to int16
-                    normalized_chunk = self.audio_normalizer.normalize(
+                    normalized_chunk = self._ensure_audio_normalizer().normalize(
                         samples_chunk,
                         target_dtype=np.int16
                     )
@@ -1076,7 +1081,7 @@ class KokoroAdapter(TTSAdapter):
                 channels=1,
             )
             try:
-                normalized = self.audio_normalizer.normalize(samples, target_dtype=np.int16)  # type: ignore[arg-type]
+                normalized = self._ensure_audio_normalizer().normalize(samples, target_dtype=np.int16)
                 first = writer.write_chunk(normalized) or b""
                 final = writer.write_chunk(finalize=True) or b""
                 if request.format == AudioFormat.PCM:
@@ -1583,7 +1588,7 @@ class KokoroAdapter(TTSAdapter):
             text = text.replace('‘', "'").replace('’', "'")
 
         # Insert periodic pause tags to keep very long inputs paced
-        with suppress(_KOKORO_NONCRITICAL_EXCEPTIONS):
+        with suppress(*_KOKORO_NONCRITICAL_EXCEPTIONS):
             text = self._insert_pause_tags(text, words_between=self.pause_interval_words, pause_tag=self.pause_tag)
 
         return text

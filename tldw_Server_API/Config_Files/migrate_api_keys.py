@@ -5,8 +5,9 @@ import argparse
 import configparser
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-if __name__ == "__main__" and not __package__:
+if not TYPE_CHECKING and __name__ == "__main__" and not __package__:
     import provider_key_migration as migration
 else:
     from tldw_Server_API.Config_Files import provider_key_migration as migration

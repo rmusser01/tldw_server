@@ -77,7 +77,7 @@ async def test_streaming_endpoint_frames_core_events_as_ndjson(monkeypatch: pyte
     async def fake_log_rag_queries_for_org(*args, **kwargs):  # noqa: ANN002, ANN003, ARG001
         return None
 
-    async def fake_stream_rag_events(**kwargs):  # noqa: ARG001
+    async def fake_stream_rag_events(**kwargs):
         yield {"type": "first", "value": 1}
         yield {"type": "second", "value": 2}
 
@@ -254,7 +254,7 @@ async def test_unified_search_standard_path_maps_core_result_directly(
     def fake_build_standard_request_bundle(*args, **kwargs):  # noqa: ANN002, ANN003, ARG001
         return bundle
 
-    async def fake_unified_rag_pipeline(rcfg):  # noqa: ARG001
+    async def fake_unified_rag_pipeline(rcfg):
         return standard_result
 
     def fake_rag_result_from_unified_search_result(result):  # noqa: ANN001

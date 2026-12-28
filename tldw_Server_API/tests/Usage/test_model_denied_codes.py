@@ -9,7 +9,6 @@ import pytest
 from tldw_Server_API.app.api.v1.endpoints import (
     character_chat_sessions,
     chat,
-    chunking,
     messages,
 )
 import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
@@ -20,6 +19,7 @@ from tldw_Server_API.app.api.v1.endpoints.prompt_studio import (
     prompt_studio_prompts,
     prompt_studio_test_cases,
 )
+from tldw_Server_API.app.api.v1.utils import chunking_execution
 from tldw_Server_API.app.core.exceptions import ChatConfigurationError, ProviderCredentialTerminalError
 from tldw_Server_API.app.core.LLM_Calls.provider_results import normalize_provider_stream_error
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
@@ -57,7 +57,7 @@ _MAPPERS = {
     "chat": lambda: _http(chat._provider_credential_http_exception(_denied())),
     "messages": lambda: _http(messages._messages_credential_http_exception(_denied())),
     "character-chat": lambda: _http(character_chat_sessions._character_credential_http_exception(_denied())),
-    "chunking": lambda: _http(chunking._chunking_credential_http_exception(_denied())),
+    "chunking": lambda: _http(chunking_execution.chunking_credential_http_exception(_denied())),
     "embeddings": lambda: _http(emb_execution._embeddings_credential_http_exception(_denied())),
     "tts": lambda: _http(audio._tts_credential_http_exception(_denied())),
     "prompt-studio-evaluations": lambda: _http(prompt_studio_evaluations._prompt_studio_credential_http_exception(_denied())),

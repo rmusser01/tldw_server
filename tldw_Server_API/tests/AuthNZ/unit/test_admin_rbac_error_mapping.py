@@ -113,12 +113,18 @@ def _assert_postgres_role_query_uses_boolean_default(db: _PostgresMatrixDB) -> N
     assert "coalesce(is_system,0)" not in normalized
 
 
+@pytest.fixture
+def postgres_matrix_db(monkeypatch: pytest.MonkeyPatch) -> _PostgresMatrixDB:
+    """Use PostgreSQL boolean defaults in the matrix query contract tests."""
+    monkeypatch.setattr(admin_rbac, "_get_is_postgres_backend_fn", lambda: _fake_is_pg_true)
+    return _PostgresMatrixDB()
+
+
 @pytest.mark.asyncio
 async def test_roles_matrix_postgres_uses_boolean_is_system_default(
-    monkeypatch: pytest.MonkeyPatch,
+    postgres_matrix_db: _PostgresMatrixDB,
 ) -> None:
-    monkeypatch.setattr(admin_rbac, "_get_is_postgres_backend_fn", lambda: _fake_is_pg_true)
-    db = _PostgresMatrixDB()
+    db = postgres_matrix_db
 
     response = await admin_rbac.get_roles_matrix(db=db, **_MATRIX_DEFAULTS)
 
@@ -128,10 +134,9 @@ async def test_roles_matrix_postgres_uses_boolean_is_system_default(
 
 @pytest.mark.asyncio
 async def test_roles_boolean_matrix_postgres_uses_boolean_is_system_default(
-    monkeypatch: pytest.MonkeyPatch,
+    postgres_matrix_db: _PostgresMatrixDB,
 ) -> None:
-    monkeypatch.setattr(admin_rbac, "_get_is_postgres_backend_fn", lambda: _fake_is_pg_true)
-    db = _PostgresMatrixDB()
+    db = postgres_matrix_db
 
     response = await admin_rbac.get_roles_matrix_boolean(db=db, **_MATRIX_DEFAULTS)
 

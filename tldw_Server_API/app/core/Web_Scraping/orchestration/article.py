@@ -47,7 +47,7 @@ from tldw_Server_API.app.core.Web_Scraping.runtime import (
     RuntimeRequestContext,
 )
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import ParentStop
-from tldw_Server_API.app.core.Web_Scraping.scraper_router import DEFAULT_HANDLER, ScraperRouter
+from tldw_Server_API.app.core.Web_Scraping.scraper_router import DEFAULT_HANDLER, ScraperRouter, resolve_yaml_plan
 
 from ..contracts.execution import DiscoveryResult, PageData
 from ..runtime.controls import PageControls, ParentControls, PhysicalWork, WorkHandle, owned_to_thread, physical_work
@@ -430,6 +430,8 @@ def _log_failure(
 async def _fetch_response(dependencies: ArticleDependencies, request: FetchRequest) -> FetchResponse:
     if dependencies.parent is not None:
         dependencies.parent.check()
+        if dependencies.request_context is None:
+            raise ValueError("Missing parent request context")
         request = replace(
             request,
             timeout=dependencies.parent.cap_timeout(request.timeout),
@@ -919,16 +921,18 @@ async def _prepare_article(
         if dependencies.request_context
         else RuntimeRequestContext(source=source, stage="pre_fetch")
     )
+    options = dependencies.preflight_options(values)
     preflight_payload: dict[str, Any] | None = None
     try:
-        target = await dependencies.evaluate_target(
-            url,
-            respect_robots=plan.respect_robots,
-            user_agent=effective_user_agent,
-            request_context=request_context,
-            config=policy_config,
-            policy_checker=dependencies.policy_checker,
-        )
+        async with preflight_facade.policy_deadline(options) as deadline:
+            target = await dependencies.evaluate_target(
+                url,
+                respect_robots=plan.respect_robots,
+                user_agent=effective_user_agent,
+                request_context=request_context,
+                config=policy_config,
+                policy_checker=dependencies.policy_checker,
+            )
     except asyncio.CancelledError:
         raise
     except ParentStop:
@@ -942,7 +946,6 @@ async def _prepare_article(
             _record_counter(dependencies, "scrape_blocked_by_robots_total", {})
         return _policy_blocked_result(url, target.decision)
 
-    options = dependencies.preflight_options(values)
     preflight_result = None
     if bool(getattr(options, "enabled", False)):
         try:
@@ -950,6 +953,7 @@ async def _prepare_article(
                 target,
                 options,
                 policy_checker=dependencies.policy_checker,
+                deadline=deadline,
                 **({"parent": dependencies.parent} if dependencies.parent is not None else {}),
             )
             preflight_result = await dependencies.run_preflight(target, options, context)
@@ -1218,16 +1222,17 @@ def _build_default_dependencies(
     def resolve_plan(url: str, config: Mapping[str, Any]) -> ArticlePlan:
         values = _web_scraper_values(config)
         rules_path = values.get("custom_scrapers_yaml_path", _default_rules_path())
-        rules = ScraperRouter.load_rules_from_yaml(rules_path)
         ua_mode = str(values.get("web_scraper_ua_mode", "fixed") or "fixed")
         respect_robots = values.get("web_scraper_respect_robots", True)
         if isinstance(respect_robots, str):
             respect_robots = is_truthy(respect_robots.strip())
-        route = ScraperRouter(
-            rules,
+        route = resolve_yaml_plan(
+            ScraperRouter,
+            url,
+            rules_path,
             ua_mode=ua_mode,
             default_respect_robots=bool(respect_robots),
-        ).resolve(url)
+        )
         plan = ArticlePlan.from_routing_plan(route, config, custom_cookies)
         resolved_backend_settings[id(plan)] = _bounded_backend(getattr(route, "backend", _AUTO_BACKEND))
         return plan
@@ -1286,7 +1291,10 @@ def start_page(
     loop = asyncio.get_running_loop()
     owner = PhysicalWork()
     if transform is not None:
-        owner.drained.add_done_callback(lambda _done, callback=transform: None)
+        def retain_transform(_done: asyncio.Future[None], callback=transform) -> None:
+            """Retain the transform until the last physical operation drains."""
+
+        owner.drained.add_done_callback(retain_transform)
     parent = PageControls(controls)
     cookies = _snapshot_cookies(custom_cookies)
     configuration = _snapshot_config(configuration) if configuration is not None else None

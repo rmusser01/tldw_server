@@ -134,16 +134,15 @@ export const ADMIN_MODULES: AdminModule[] = [
   },
   {
     route: "/admin/watchlists-items",
-    label: "Watchlists Oversight",
+    label: "Feed Watchlists Oversight",
     description: "Inspect any user's watchlist feeds, items, and run health.",
     group: "Workspace"
   },
   {
     route: "/admin/watchlists-runs",
-    label: "Watchlist Runs",
-    description: "Run history and job inspection for watchlists (coming soon).",
-    group: "Workspace",
-    comingSoon: true
+    label: "Watchlist Runs Oversight",
+    description: "Run history and job inspection for feed watchlists.",
+    group: "Workspace"
   }
 ]
 

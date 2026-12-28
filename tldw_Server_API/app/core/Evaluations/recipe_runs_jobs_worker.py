@@ -967,6 +967,7 @@ def _execute_persona_dialogue_tree_robustness_recipe_run(
             persona=persona,
             character=character,
             suite=suite,
+            include_trace_artifacts=include_trace_artifacts,
         )
         payload = report.model_dump(mode="json")
         if validation["dataset_mode"] == "labeled":
@@ -986,20 +987,19 @@ def _execute_persona_dialogue_tree_robustness_recipe_run(
             # Preserve existing simple IDs. The final component can contain no raw separator.
             case_component = case_id.replace("%", "%25").replace(":", "%3A")
             artifact_id = f"{target_id}:{case_component}:trace"
-            if include_trace_artifacts:
-                trace_artifacts.append(
-                    {
-                        "artifact_id": artifact_id,
-                        "target_id": target_id,
-                        **artifact,
-                    }
-                )
-                target_trace_refs.append(
-                    {
-                        "artifact_id": artifact_id,
-                        "case_id": case_id,
-                    }
-                )
+            trace_artifacts.append(
+                {
+                    "artifact_id": artifact_id,
+                    "target_id": target_id,
+                    **artifact,
+                }
+            )
+            target_trace_refs.append(
+                {
+                    "artifact_id": artifact_id,
+                    "case_id": case_id,
+                }
+            )
 
         target_results.append(
             {

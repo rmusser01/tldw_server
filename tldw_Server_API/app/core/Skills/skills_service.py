@@ -1963,7 +1963,7 @@ class SkillsService:
                 )
 
             canonical_digest = self._skill_digest(norm_name, files)
-            has_supporting_files = any(str(rel) != "SKILL.md" for rel in files.keys())
+            has_supporting_files = any(str(rel) != "SKILL.md" for rel in files)
             if expected_canonical_digest is not None:
                 if canonical_digest != str(expected_canonical_digest).strip():
                     raise SkillConflictError(

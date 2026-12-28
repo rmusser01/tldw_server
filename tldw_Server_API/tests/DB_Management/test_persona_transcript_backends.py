@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha import persona_transcript_store as storage
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
@@ -313,12 +314,24 @@ def test_legacy_path_requires_true_absence_and_rejects_foreign_or_inactive_paren
         )
         is None
     )
-    foreign = db.create_persona_profile({"user_id": "2", "name": "Other owner"})
-    foreign_session = db.create_persona_session({"user_id": "2", "persona_id": foreign})
-    with pytest.raises(ConflictError, match="unavailable"):
-        db.persona_transcript_store.append_persona_transcript_turn(
-            session_id=foreign_session, user_id="1", persona_id=persona, turn=turn, allow_unpersisted=True
-        )
+    other = CharactersRAGDB(db.db_path, client_id="2", owner_user_id="2", backend=db.backend)
+    try:
+        foreign = other.create_persona_profile({"user_id": "2", "name": "Other owner"})
+        foreign_session = other.create_persona_session({"user_id": "2", "persona_id": foreign})
+        attempt = {
+            "session_id": foreign_session, "user_id": "1", "persona_id": persona, "turn": turn, "allow_unpersisted": True,
+        }
+        if db.backend_type == BackendType.POSTGRESQL:
+            # Row security makes another owner's session look absent, so nothing is saved or disclosed.
+            assert db.persona_transcript_store.append_persona_transcript_turn(**attempt) is None  # nosec B101
+        else:
+            with pytest.raises(ConflictError, match="unavailable"):
+                db.persona_transcript_store.append_persona_transcript_turn(**attempt)
+        assert (  # nosec B101
+            other.persona_transcript_store.get_persona_transcript(foreign_session, user_id="2") or {}
+        ).get("turns", []) == []
+    finally:
+        other.close_connection()
     db.update_persona_profile(persona_id=persona, user_id="1", update_data={"is_active": False})
     with pytest.raises(ConflictError, match="unavailable"):
         save(transcript_db, turn, allow_unpersisted=True)
@@ -330,10 +343,14 @@ def test_legacy_path_requires_true_absence_and_rejects_foreign_or_inactive_paren
         )
         is False
     )  # nosec B101
-    with pytest.raises(ConflictError, match="unavailable"):
-        db.persona_transcript_store.validate_persona_transcript_session(
-            session_id=foreign_session, user_id="1", persona_id=persona, allow_unpersisted=True
-        )
+    foreign_check = {
+        "session_id": foreign_session, "user_id": "1", "persona_id": persona, "allow_unpersisted": True,
+    }
+    if db.backend_type == BackendType.POSTGRESQL:
+        assert db.persona_transcript_store.validate_persona_transcript_session(**foreign_check) is False  # nosec B101
+    else:
+        with pytest.raises(ConflictError, match="unavailable"):
+            db.persona_transcript_store.validate_persona_transcript_session(**foreign_check)
     with pytest.raises(ConflictError, match="unavailable"):
         db.persona_transcript_store.validate_persona_transcript_session(
             session_id=session, user_id="1", persona_id=persona, allow_unpersisted=True
@@ -597,3 +614,17 @@ def test_tool_preflight_rechecks_runtime_after_owned_database_await(tmp_path, mo
             assert outcome.get("reason_code") == "SESSION_NOT_FOUND"  # nosec B101
     finally:
         release.set()
+
+
+def test_escaped_truncation_keys_round_trip_with_counts(transcript_db):
+    db, _, session = transcript_db
+    payload = {"label": "hidden", "😀" * 10000: "oversized"}
+    turn = SessionManager().prepare_turn(role="user", content="bounded", metadata=payload)
+    save(transcript_db, turn)
+    saved = db.persona_transcript_store.get_persona_transcript(session, user_id="1")["turns"][0]
+    assert saved == turn
+    summary = saved["metadata"]
+    assert summary["key_count"] == 2
+    assert summary["retained_keys"] == ["label"]
+    assert summary["_retention"]["metadata_truncated"] is True
+    assert len(json.dumps(summary, ensure_ascii=True, sort_keys=True)) <= storage.MAX_METADATA_CHARS

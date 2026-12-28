@@ -26,6 +26,7 @@ except ImportError:  # pragma: no cover - fallback for older environments
 
 from loguru import logger
 
+import tldw_Server_API.app.core.Usage.audio_quota as _audio_quota
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     RequireRole,
@@ -33,21 +34,19 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_request_user,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_cursor_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.pagination import CursorPaginationMeta
+from tldw_Server_API.app.api.v1.utils.pagination import build_cursor_pagination_meta
+from tldw_Server_API.app.core.Audio.pipeline_jobs import AUDIO_PIPELINE_JOB_TYPES
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_MAINTENANCE
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import (
-    _get_allowed_media_base_dirs,
-)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter import (
     resolve_default_transcription_model,
 )
-from tldw_Server_API.app.core.Audio.pipeline_jobs import AUDIO_PIPELINE_JOB_TYPES
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.models import is_terminal_job_status
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
@@ -57,7 +56,6 @@ from tldw_Server_API.app.core.Usage.audio_quota import (
     get_limits_for_user,
 )
 from tldw_Server_API.app.core.Utils.base64url import decode_opaque_cursor_segment
-import tldw_Server_API.app.core.Usage.audio_quota as _audio_quota
 
 router = APIRouter()
 
@@ -130,7 +128,7 @@ def _validate_audio_job_local_path(local_path: str) -> str:
     if not path.is_absolute():
         raise ValueError("local_path must be an absolute path")
     resolved = path.resolve(strict=False)
-    allowed_roots = _get_allowed_media_base_dirs()
+    allowed_roots = Audio_Transcription_Lib._get_allowed_media_base_dirs()
     if not any(_path_is_within(resolved, root) for root in allowed_roots):
         allowed_str = ", ".join(str(root) for root in allowed_roots) or "<none configured>"
         raise ValueError(f"local_path must resolve under one of the allowed base directories: {allowed_str}")
