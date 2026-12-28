@@ -22,7 +22,8 @@ are keyed by dataset, not by user.
 1. **Selection.** An erasure that selects notes, chats or media also selects `sync_history`. It can be selected alone.
 2. **Order.** `sync_history` runs first. If it fails, no content category runs, because a linked device could restore
    what those categories delete. The request is marked failed and can be run again. Every run with a category still
-   to finish repeats `sync_history`, because a device may have been linked since the earlier attempt.
+   to finish also repeats `sync_history`, notes, chats and media, because a device linked since the earlier attempt may
+   have restored them.
 3. **What goes.** Every row of a table with a `dataset_id` in the user's datasets, found from the live schema so that a
    new Sync table is covered without a code change, plus conflict, key, authorization and Personal Context link rows,
    attachment files, staged uploads, the separate chat continuity store with its files, and the user's `sync_outbox` rows.

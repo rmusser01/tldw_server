@@ -3,10 +3,12 @@
 import json
 import sqlite3
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, nullcontext
+from contextlib import closing, nullcontext, suppress
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -30,6 +32,7 @@ from tldw_Server_API.app.core.Sync.v2.models import (
     SyncEnvelopeCreate,
 )
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
 from tldw_Server_API.app.services import admin_data_subject_requests_service as service
 from tldw_Server_API.tests.Sync import test_sync_v2_retention as retention
 
@@ -392,9 +395,7 @@ async def test_older_store_keeps_a_file_the_configured_store_needs(user_dbs, mon
     assert path.read_text() == MARKER
 
 
-async def test_upload_in_progress_leaves_no_chunk_behind(sync, tmp_path):
-    _link(sync, "7")
-    files = LocalSyncBlobStore(tmp_path / "blobs")
+def _start_upload(sync):
     sync.create_blob_upload_session(
         SyncBlobUploadSessionCreate(
             upload_id="upload-1", dataset_id="home", owner_user_id="7", device_id="laptop", attachment_id="a1",
@@ -402,6 +403,33 @@ async def test_upload_in_progress_leaves_no_chunk_behind(sync, tmp_path):
             payload_hash="sha256:" + "a" * 64, chunk_size=len(MARKER), chunk_count=1, reserved_quota_bytes=len(MARKER),
         )
     )
+
+
+async def test_upload_being_cancelled_does_not_deadlock_the_erasure(sync, tmp_path, monkeypatch):
+    _link(sync, "7")
+    _start_upload(sync)
+    read_session = threading.Event()
+    lock_dataset = sync._get_dataset_row_for_update
+
+    def lock_dataset_later(*args, **kwargs):
+        read_session.set()
+        time.sleep(1)  # Lets the erasure take its first lock in between.
+        return lock_dataset(*args, **kwargs)
+
+    monkeypatch.setattr(sync, "_get_dataset_row_for_update", lock_dataset_later)
+    with ThreadPoolExecutor(1) as pool:
+        cancelling = pool.submit(sync.cancel_blob_upload_session, "upload-1", dataset_id="home")
+        assert read_session.wait(30)
+        _erase(sync, "7", LocalSyncBlobStore(tmp_path / "blobs"))
+        with suppress(SyncStoreError):  # Refused if the erasure removed its dataset first.
+            cancelling.result(timeout=30)
+    assert sync.execute("SELECT COUNT(*) AS n FROM sync_blob_upload_sessions").rows[0]["n"] == 0
+
+
+async def test_upload_in_progress_leaves_no_chunk_behind(sync, tmp_path):
+    _link(sync, "7")
+    files = LocalSyncBlobStore(tmp_path / "blobs")
+    _start_upload(sync)
     chunk = files.resolve_storage_key("_uploads/upload-1/0.part")
     writing, release = threading.Event(), threading.Event()
 
@@ -589,7 +617,7 @@ async def test_note_files_from_older_clients_count_as_held_in_sync(tmp_path, thr
     db = note_sync.store.db
     note_sync.enroll_dataset(user_id="user-1", dataset_id="notes", domains=["notes.note"])
     payload = MARKER.encode()
-    target = {"user_id": "user-1", "dataset_id": "notes", "domain": "notes.note", "attachment_id": "a1"}
+    target = {"user_id": "user-1", "dataset_id": "notes", "domain": "notes.note", "attachment_id": str(uuid4())}
     digest = retention._sha256(payload)
     if through_session:
         session = note_sync.create_blob_upload_session(
@@ -608,6 +636,16 @@ async def test_note_files_from_older_clients_count_as_held_in_sync(tmp_path, thr
             payload_ciphertext=MARKER, payload_hash=digest,
         )
     assert subject_sync.has_note_files(db, "user-1") is True
+
+    if through_session:
+        # A bound file counts by its binding alone, so one that retention released no longer blocks.
+        db.execute(
+            "INSERT INTO sync_attachment_revision_bindings (dataset_id,attachment_id,attachment_revision,blob_hash,"
+            "size_bytes,establishing_server_cursor,availability_at_acceptance,retention_released_at,created_at) "
+            "VALUES ('notes',?,1,?,?,1,'available','now','now')",
+            (target["attachment_id"], digest, len(payload)),
+        )
+        assert subject_sync.has_note_files(db, "user-1") is False
 
 
 async def test_device_linked_between_attempts_is_erased_before_completion(user_dbs, monkeypatch):
@@ -630,6 +668,29 @@ async def test_device_linked_between_attempts_is_erased_before_completion(user_d
     assert result["categories"]["sync_history"]["deleted_count"] == 2
     assert subject_sync.count_sync_history(db, "7") == 0
     assert {row["status"] for row in db.execute("SELECT status FROM sync_devices").rows} == {"revoked"}
+
+
+async def test_content_restored_between_attempts_is_erased_before_completion(user_dbs, monkeypatch):
+    """A device linked after the first attempt can upload content that attempt already deleted."""
+    notes = CharactersRAGDB(DatabasePaths.get_chacha_db_path(7), client_id="7")
+    try:
+        notes.note_store.add_note("First", MARKER)
+        monkeypatch.setitem(service._ERASURE_HANDLERS, "audit_log", AsyncMock(side_effect=[RuntimeError("temporary"), 0]))
+        requests = _Requests()
+        request = {
+            "request_id": 1, "user_id": 7, "selected_categories": ["sync_history", "notes", "audit_log"],
+            "dsr_repo": requests,
+        }
+        assert (await service.execute_dsr_erasure(**request))["status"] == "failed"
+        assert await service._count_notes(7) == 0
+        notes.note_store.add_note("Restored", MARKER)
+
+        assert (await service.execute_dsr_erasure(**request))["status"] == "completed"
+
+        assert await service._count_notes(7) == 0
+        assert requests.completed == {"sync_history": 0, "notes": 1, "audit_log": 0}
+    finally:
+        notes.close_all_connections()
 
 
 async def test_content_is_kept_until_sync_erasure_succeeds(user_dbs, monkeypatch):

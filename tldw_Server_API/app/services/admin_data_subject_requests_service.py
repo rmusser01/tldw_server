@@ -792,10 +792,10 @@ async def execute_dsr_erasure(
                     results[category] = {"deleted_count": completed[category], "status": "ok"}
                     await checkpoint("executing", completed)
 
+            # A device linked since an earlier attempt can have restored what that attempt deleted.
+            repeated = {"sync_history", *_SYNCED_CATEGORY_KEYS} if completed.keys() != set(categories) else set()
             for category in categories:
-                # A device linked since an earlier attempt could restore what is still to be deleted.
-                repeat_sync = category == "sync_history" and completed.keys() != set(categories)
-                if category in completed and not repeat_sync:
+                if category in completed and category not in repeated:
                     results[category] = {"deleted_count": completed[category], "status": "ok"}
                 else:
                     # A synchronous delete can outlive the HTTP caller. Hold the

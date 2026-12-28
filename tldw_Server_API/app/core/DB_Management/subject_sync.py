@@ -81,7 +81,8 @@ def has_note_files(db: SyncDatabase, owner: str, connection: Any = None) -> bool
             f"WHERE b.retention_released_at IS NULL AND o.status<>'deleted' AND b.{_OWNED}",  # nosec B608
             f"SELECT 1 FROM sync_attachments WHERE {of_notes} AND {_OWNED}",  # nosec B608
             "SELECT 1 FROM sync_blob_upload_sessions b JOIN sync_blob_objects o ON o.blob_id=b.blob_id "
-            f"WHERE b.{of_notes} AND o.status<>'deleted' AND b.{_OWNED}",  # nosec B608
+            f"WHERE b.{of_notes} AND o.status<>'deleted' AND b.{_OWNED} AND NOT EXISTS (SELECT 1 "  # nosec B608
+            "FROM sync_attachment_revision_bindings r WHERE r.dataset_id=b.dataset_id AND r.attachment_id=b.attachment_id)",
         )
     )
 
@@ -152,9 +153,11 @@ def erase_sync_store(
                 return db.execute(sql, params, connection=conn).rows
 
             if postgres:
-                # A write reads its dataset first, or for an upload chunk its session. This
-                # waits for writes in progress and makes later ones find those rows gone.
-                rows("LOCK TABLE sync_datasets, sync_blob_upload_sessions IN ACCESS EXCLUSIVE MODE")
+                # A write reads its dataset first, or for an upload chunk locks only its session.
+                # This waits for writes in progress and makes later ones find those rows gone.
+                # Locking the whole session table would deadlock with an upload being cancelled.
+                rows("LOCK TABLE sync_datasets IN ACCESS EXCLUSIVE MODE")
+                rows(f"SELECT 1 FROM sync_blob_upload_sessions WHERE {_OWNED} FOR UPDATE", (owner,))  # nosec B608
             else:
                 rows("PRAGMA secure_delete=ON")
             if not erase_note_files and has_note_files(db, owner, conn):
