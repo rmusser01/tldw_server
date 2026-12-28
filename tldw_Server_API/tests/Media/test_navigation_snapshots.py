@@ -192,11 +192,13 @@ async def test_sparse_pdf_preserves_native_and_generated_excerpts(database, read
 
 @pytest.mark.asyncio
 async def test_repeated_bookmark_title_cannot_select_another_pages_index(database, reader, monkeypatch):
+    from tldw_Server_API.app.api.v1.utils import cache as response_cache
+
     db, ident = database("repeated", media_type="pdf", content="First summary. Middle chapter. Final summary.")
     db.write_document_structure_index(ident, [heading("Summary", 0, len("First summary."))])
     reader.update(db=db, owner=1)
     cache = _FakeRedis()
-    monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
+    monkeypatch.setattr(response_cache, "get_cache_client", lambda: cache)
     pages = ["First summary.", "Middle chapter.", "Final summary."]
     _attach_pdf(db, ident, pages, [1, 2, 3], monkeypatch, titles={1: "Summary", 3: "Summary"})
     base = f"/api/v1/media/{ident}/navigation"
@@ -206,6 +208,47 @@ async def test_repeated_bookmark_title_cannot_select_another_pages_index(databas
             result = await client.get(f"{base}/{nodes[index]['id']}/content")
             assert result.status_code == 200
             assert result.json()["content"] == pages[index]
+
+
+@pytest.mark.asyncio
+async def test_pdf_page_prefers_source_excerpt_over_unanchored_heading_index(database, reader, monkeypatch):
+    db, ident = database("page-first", media_type="pdf", content="Stale indexed excerpt.")
+    db.write_document_structure_index(ident, [heading("Overview", 0, len("Stale indexed excerpt."))])
+    reader.update(db=db, owner=1)
+    _attach_pdf(
+        db,
+        ident,
+        ["Authoritative PDF page text.", "Second page.", "Third page."],
+        [1, 2, 3],
+        monkeypatch,
+        titles={1: "Overview", 2: "Details", 3: "Appendix"},
+    )
+    base = f"/api/v1/media/{ident}/navigation"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        nodes = (await client.get(base)).json()["nodes"]
+        assert nodes[0]["source"] == "pdf_outline"
+        result = await client.get(f"{base}/{nodes[0]['id']}/content")
+        assert result.status_code == 200
+        assert result.json()["content"] == "Authoritative PDF page text."
+
+
+def test_coerce_transcript_payload_bounds_nested_structures():
+    cyclic: dict[str, object] = {}
+    cyclic["text"] = cyclic
+    assert navigation._coerce_transcript_payload(cyclic) == ("", [])
+
+    nested: object = "leaf"
+    for _ in range(12):
+        nested = {"text": nested}
+    assert navigation._coerce_transcript_payload(nested) == ("", [])
+
+    nested_json = '{"text":' * 12 + '"ok"' + "}" * 12
+    assert navigation._coerce_transcript_payload(nested_json) == ("", [])
+
+    deeply_nested = '{"text":' * 2000 + '"ok"' + "}" * 2000
+    text, segments = navigation._coerce_transcript_payload(deeply_nested)
+    assert segments == []
+    assert text in {"", deeply_nested}
 
 
 @pytest.mark.asyncio

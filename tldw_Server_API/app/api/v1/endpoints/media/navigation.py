@@ -960,8 +960,13 @@ def _normalize_transcript_segments(segments: Any) -> tuple[str, list[dict[str, A
     return " ".join(words), normalized
 
 
-def _coerce_transcript_payload(raw_payload: Any) -> tuple[str, list[dict[str, Any]]]:
-    if raw_payload is None:
+_MAX_TRANSCRIPT_UNWRAP_DEPTH = 8
+
+
+def _coerce_transcript_payload(
+    raw_payload: Any, *, _depth: int = 0
+) -> tuple[str, list[dict[str, Any]]]:
+    if raw_payload is None or _depth >= _MAX_TRANSCRIPT_UNWRAP_DEPTH:
         return "", []
 
     if isinstance(raw_payload, str):
@@ -969,8 +974,8 @@ def _coerce_transcript_payload(raw_payload: Any) -> tuple[str, list[dict[str, An
         if stripped and stripped[0] in "[{":
             try:
                 parsed = json.loads(stripped)
-                return _coerce_transcript_payload(parsed)
-            except (TypeError, ValueError):
+                return _coerce_transcript_payload(parsed, _depth=_depth + 1)
+            except (TypeError, ValueError, RecursionError):
                 return raw_payload, []
         return raw_payload, []
 
@@ -978,7 +983,7 @@ def _coerce_transcript_payload(raw_payload: Any) -> tuple[str, list[dict[str, An
         text_val = raw_payload.get("text") or raw_payload.get("transcription") or raw_payload.get("transcript") or ""
         segments_any = raw_payload.get("segments") or raw_payload.get("Segments") or raw_payload.get("entries") or []
         if not segments_any and isinstance(text_val, (list, dict)):
-            return _coerce_transcript_payload(text_val)
+            return _coerce_transcript_payload(text_val, _depth=_depth + 1)
         words, segments = _normalize_transcript_segments(segments_any)
         text = text_val if isinstance(text_val, str) and text_val.strip() else words
         return text, segments
@@ -1593,25 +1598,29 @@ async def _navigation_excerpt(
         stored = stored_page_excerpt(content, page, stop, snapshot.page_count)
         if stored is not None:
             return stored
-
-    # A heading-only lookup cannot distinguish repeated bookmarks on different pages.
-    if page is None or snapshot.page_title_counts.get(node.title.casefold()) == 1:
-        span = _derive_content_span(node, snapshot.pages, media, db, media_id, len(content))
-        if span is not None:
-            return _slice_text(content, *span)
-    if page is None:
+        pdf_file = await _open_navigation_pdf(media_id, db, media)
+        if pdf_file is not None:
+            try:
+                with pdf_file:
+                    excerpt: str = await run_in_threadpool(
+                        read_pdf_excerpt, pdf_file, page, stop, MAX_OUTLINE_FILE_SIZE
+                    )
+                    return excerpt
+            except (ImportError, OSError, RuntimeError, ValueError, StorageError):
+                logger.warning("Navigation PDF page extraction failed")
+                return ""
+        # A heading-only lookup cannot distinguish repeated bookmarks on different pages;
+        # only use it when no PDF source file is available.
+        if snapshot.page_title_counts.get(node.title.casefold()) == 1:
+            span = _derive_content_span(node, snapshot.pages, media, db, media_id, len(content))
+            if span is not None:
+                return _slice_text(content, *span)
         return ""
 
-    pdf_file = await _open_navigation_pdf(media_id, db, media)
-    if pdf_file is None:
-        return ""
-    try:
-        with pdf_file:
-            excerpt: str = await run_in_threadpool(read_pdf_excerpt, pdf_file, page, stop, MAX_OUTLINE_FILE_SIZE)
-            return excerpt
-    except (ImportError, OSError, RuntimeError, ValueError, StorageError):
-        logger.warning("Navigation PDF page extraction failed")
-        return ""
+    span = _derive_content_span(node, snapshot.pages, media, db, media_id, len(content))
+    if span is not None:
+        return _slice_text(content, *span)
+    return ""
 
 
 def _detect_intrinsic_format(text: str) -> str:
