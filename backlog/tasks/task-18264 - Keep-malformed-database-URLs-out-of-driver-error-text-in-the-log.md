@@ -58,6 +58,13 @@ Accepted limits, where a URL reads the same either way:
 
 Sync: reading the port of a misread SYNC_V2_DATABASE_URL raised an error that quoted the password, and refused a valid URL with several hosts. Such a URL now reaches the shared check. A live run then showed Notes answering 503 for a misread URL with no cause in the log, so the Notes gate runs the check itself and names the setting. Only that gate does: raised where the setting is read, the error would count as permanent, and chats saved meanwhile would never reach Sync. A value with credentials but no usable scheme is refused as well; it used to become a SQLite file name. Notes then answer 503, as they already did for an unsupported scheme, and the log now names the setting. Chats saved while such a value is set do not reach Sync later. The Notes enrollment command prints the refusal instead of a traceback.
 
+Verification of the final code (51b4f1c80b5, with PR 6065's final commit 47db606ada2 merged in):
+- Redaction tests: 442 passed. ruff and mypy ratchets (mypy also without Pydantic, as in CI), bandit and pre-commit: nothing new.
+- The real server starts with valid URLs. In multi-user mode it refuses the misspelled `postgresq://` and exits with code 1. No file it wrote held any part of a password.
+- Live Notes requests on e0048f0e826: 200 without a Sync URL; 503 with a quoted, a misread and a `mysql://` one, and the log names the setting.
+- Suites on e0048f0e826 (redaction, Sync, Notes purge and admission, chat outbox, outbox drain, live configuration): 5,063 passed, 6 failed. 5 of them are among the 8 that fail on `dev`. The sixth, `test_signed_authority_pull_restores_clear_payload_and_retries_lookahead`, passed in four reruns. It depends on a 100 ms limit in the pull: delaying the second pull past that limit gives the same failure, and the Sync code and the test are the same as on `dev`.
+- Opus reviewed the last Sync fix in three rounds; every finding is fixed.
+
 Verification at 55835c5eebd, with PR 6035 and dev d9ac7b135ec merged in:
 - Full suites (redaction, Jobs, sandbox stores, shared config keys, Infrastructure, vector stores, database, backup scope, AuthNZ database and pool units, Sync): 10817 passed, 8 failed. The same 8 fail on dev d9ac7b135ec.
 - The real server was started 16 times, now also with two misread Sync URLs. No file it wrote held any part of a password.
