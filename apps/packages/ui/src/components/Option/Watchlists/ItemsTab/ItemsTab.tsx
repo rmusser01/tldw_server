@@ -549,6 +549,7 @@ export const ItemsTab: React.FC = () => {
   const [checkingFeeds, setCheckingFeeds] = useState(false)
   const [deletingSelected, setDeletingSelected] = useState(false)
   const [deletingItemId, setDeletingItemId] = useState<number | null>(null)
+  const deletingItemIdRef = useRef<number | null>(null)
   const [cleanupModalState, setCleanupModalState] = useState<{
     open: boolean
     preset: ItemsCleanupPreset
@@ -2345,7 +2346,8 @@ export const ItemsTab: React.FC = () => {
 
   const handleDeleteSingleItem = useCallback(
     async (item: ScrapedItem) => {
-      if (deletingItemId === item.id || deletingSelected) return
+      if (deletingItemIdRef.current !== null || deletingItemId !== null || deletingSelected) return
+      deletingItemIdRef.current = item.id
       setDeletingItemId(item.id)
       try {
         const res = await deleteScrapedItem(item.id)
@@ -2364,7 +2366,10 @@ export const ItemsTab: React.FC = () => {
         console.error("Failed to delete watchlist item:", error)
         message.error(t("watchlists:items.delete.error", "Failed to delete updates."))
       } finally {
-        setDeletingItemId(null)
+        if (deletingItemIdRef.current === item.id) {
+          deletingItemIdRef.current = null
+        }
+        setDeletingItemId((prev) => (prev === item.id ? null : prev))
       }
     },
     [

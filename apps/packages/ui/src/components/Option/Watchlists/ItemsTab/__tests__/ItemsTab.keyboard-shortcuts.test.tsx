@@ -588,4 +588,60 @@ describe("ItemsTab keyboard shortcuts", () => {
       })
     }
   })
+
+  it("ignores concurrent single-item deletes until the in-flight delete settles", async () => {
+    let resolveFirst!: (value: {
+      success: boolean
+      deleted_count: number
+      deleted_ids: number[]
+      restore_window_seconds: number
+    }) => void
+    const firstDelete = new Promise<{
+      success: boolean
+      deleted_count: number
+      deleted_ids: number[]
+      restore_window_seconds: number
+    }>((resolve) => {
+      resolveFirst = resolve
+    })
+    serviceMocks.deleteScrapedItem
+      .mockReturnValueOnce(firstDelete)
+      .mockResolvedValueOnce({
+        success: true,
+        deleted_count: 1,
+        deleted_ids: [102],
+        restore_window_seconds: 15
+      })
+
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-quick-delete-101")
+
+    const delete101 = screen.getByTestId("watchlists-item-quick-delete-101")
+    const delete102 = screen.getByTestId("watchlists-item-quick-delete-102")
+
+    fireEvent.click(delete101)
+    fireEvent.click(delete101)
+    fireEvent.click(delete102)
+
+    expect(serviceMocks.deleteScrapedItem).toHaveBeenCalledTimes(1)
+    expect(serviceMocks.deleteScrapedItem).toHaveBeenCalledWith(101)
+    expect(delete101).toBeDisabled()
+
+    resolveFirst({
+      success: true,
+      deleted_count: 1,
+      deleted_ids: [101],
+      restore_window_seconds: 15
+    })
+    await waitFor(() => {
+      expect(uiMocks.showUndoNotification).toHaveBeenCalledTimes(1)
+      expect(delete101).not.toBeDisabled()
+    })
+
+    fireEvent.click(delete102)
+    await waitFor(() => {
+      expect(serviceMocks.deleteScrapedItem).toHaveBeenCalledTimes(2)
+      expect(serviceMocks.deleteScrapedItem).toHaveBeenLastCalledWith(102)
+    })
+  })
 })
