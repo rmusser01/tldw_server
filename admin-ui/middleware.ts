@@ -5,6 +5,8 @@ import { generateRequestId } from '@/lib/correlation-id';
 const AUTH_COOKIE_NAMES = ['access_token', 'x_api_key', 'x-api-key'] as const;
 
 type AuthTokenKind = 'jwt' | 'apiKey';
+// 'unavailable' means nobody gave a verdict: never let the request in, never call it signed out.
+type AuthVerdict = 'valid' | 'rejected' | 'unavailable';
 
 const AUTH_CACHE_TTL_MS = 30_000;
 const AUTH_NEGATIVE_CACHE_TTL_MS = 5_000;
@@ -232,7 +234,7 @@ const verifyTokenWithApi = async (
   token: string,
   kind: AuthTokenKind,
   request: NextRequest,
-): Promise<boolean> => {
+): Promise<AuthVerdict> => {
   const headers = new Headers();
   if (kind === 'apiKey') {
     headers.set('X-API-KEY', token);
@@ -250,9 +252,10 @@ const verifyTokenWithApi = async (
       cache: 'no-store',
       signal: controller.signal,
     });
-    return response.ok;
+    if (response.ok) return 'valid';
+    return response.status === 401 || response.status === 403 ? 'rejected' : 'unavailable';
   } catch {
-    return false;
+    return 'unavailable';
   } finally {
     clearTimeout(timeoutId);
   }
@@ -262,52 +265,54 @@ const verifyAuthToken = async (
   token: string,
   kind: AuthTokenKind,
   request: NextRequest,
-): Promise<boolean> => {
+): Promise<AuthVerdict> => {
   const cacheKey = await buildAuthCacheKey(kind, token);
   const cached = cacheKey ? getCachedAuth(cacheKey) : null;
-  if (cached !== null) return cached;
+  if (cached !== null) return cached ? 'valid' : 'rejected';
 
-  let ok = false;
+  let verdict: AuthVerdict;
   let ttlMs = AUTH_CACHE_TTL_MS;
 
   if (kind === 'jwt') {
     const localResult = await verifyJwtLocally(token);
     if (localResult) {
-      ok = localResult.ok;
-      if (ok && typeof localResult.expMs === 'number') {
+      verdict = localResult.ok ? 'valid' : 'rejected';
+      if (localResult.ok && typeof localResult.expMs === 'number') {
         ttlMs = Math.min(
           AUTH_CACHE_TTL_MS,
           Math.max(0, localResult.expMs - Date.now() - 1000)
         );
       }
     } else {
-      ok = await verifyTokenWithApi(token, kind, request);
+      verdict = await verifyTokenWithApi(token, kind, request);
     }
   } else {
-    ok = await verifyTokenWithApi(token, kind, request);
+    verdict = await verifyTokenWithApi(token, kind, request);
   }
 
-  if (cacheKey) {
+  if (cacheKey && verdict !== 'unavailable') {
+    const ok = verdict === 'valid';
     setCachedAuth(cacheKey, ok, ok ? ttlMs : AUTH_NEGATIVE_CACHE_TTL_MS);
   }
-  return ok;
+  return verdict;
 };
 
 const validateBearerToken = async (
   token: string,
   request: NextRequest,
-): Promise<boolean> => verifyAuthToken(token, 'jwt', request);
+): Promise<AuthVerdict> => verifyAuthToken(token, 'jwt', request);
 
 const validateApiKey = async (
   apiKey: string,
   request: NextRequest,
-): Promise<boolean> => {
+): Promise<AuthVerdict> => {
   const normalized = apiKey.trim();
-  if (!normalized || !isValidApiKeyFormat(normalized)) return false;
+  if (!normalized || !isValidApiKeyFormat(normalized)) return 'rejected';
   return verifyAuthToken(normalized, 'apiKey', request);
 };
 
-const hasAuthCookie = async (request: NextRequest): Promise<boolean> => {
+const checkAuthCookies = async (request: NextRequest): Promise<AuthVerdict> => {
+  let result: AuthVerdict = 'rejected';
   for (const name of AUTH_COOKIE_NAMES) {
     const cookie = request.cookies.get(name);
     const rawValue = cookie?.value ? safeDecodeCookieValue(cookie.value) : '';
@@ -319,39 +324,79 @@ const hasAuthCookie = async (request: NextRequest): Promise<boolean> => {
     if (kind === 'apiKey' && !isValidApiKeyFormat(token)) {
       continue;
     }
-    if (await verifyAuthToken(token, kind, request)) {
-      return true;
-    }
+    const verdict = await verifyAuthToken(token, kind, request);
+    if (verdict === 'valid') return verdict;
+    if (verdict === 'unavailable') result = verdict;
   }
-  return false;
+  return result;
 };
 
-const hasAuthHeader = async (request: NextRequest): Promise<boolean> => {
+const checkAuthHeaders = async (request: NextRequest): Promise<AuthVerdict> => {
+  let result: AuthVerdict = 'rejected';
   const authorization = request.headers.get('authorization');
   if (authorization) {
     const token = parseBearerHeader(authorization);
-    if (token && (await validateBearerToken(token, request))) {
-      return true;
+    if (token) {
+      const verdict = await validateBearerToken(token, request);
+      if (verdict === 'valid') return verdict;
+      if (verdict === 'unavailable') result = verdict;
     }
   }
   const apiKey = request.headers.get('x-api-key');
-  if (apiKey && (await validateApiKey(apiKey, request))) {
-    return true;
+  if (apiKey) {
+    const verdict = await validateApiKey(apiKey, request);
+    if (verdict === 'valid') return verdict;
+    if (verdict === 'unavailable') result = verdict;
   }
-  return false;
+  return result;
 };
 
-const hasAuthSession = async (request: NextRequest): Promise<boolean> => {
-  if (await hasAuthCookie(request)) {
-    return true;
-  }
-  return await hasAuthHeader(request);
+const checkAuthSession = async (request: NextRequest): Promise<AuthVerdict> => {
+  const cookieVerdict = await checkAuthCookies(request);
+  if (cookieVerdict === 'valid') return cookieVerdict;
+  const headerVerdict = await checkAuthHeaders(request);
+  return headerVerdict === 'rejected' ? cookieVerdict : headerVerdict;
 };
+
+/**
+ * Self-contained page, served at the requested address so that Retry is a plain reload.
+ * Not a rewrite: Next.js proxies a rewrite back to itself when addressed as 127.0.0.1.
+ */
+const sessionUnavailableResponse = (loginHref: string): NextResponse =>
+  new NextResponse(
+    `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Session check unavailable | tldw Admin Panel</title>
+<style>
+:root { color-scheme: light dark; }
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; font-family: system-ui, sans-serif; }
+main { max-width: 28rem; margin: 1rem; padding: 1.5rem; border: 1px solid GrayText; border-radius: 0.5rem; }
+h1 { margin: 0; font-size: 1.125rem; }
+a { display: inline-block; margin-right: 0.5rem; padding: 0.5rem 1rem; border: 1px solid GrayText; border-radius: 0.375rem; color: inherit; text-decoration: none; }
+</style>
+</head>
+<body>
+<main>
+<h1>Unable to verify your session right now.</h1>
+<p>Check your connection and try again.</p>
+<a href="">Retry</a><a href="${loginHref.replaceAll('&', '&amp;').replaceAll('"', '&quot;')}">Sign in again</a>
+</main>
+</body>
+</html>`,
+    {
+      status: 503,
+      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+    }
+  );
 
 export async function middleware(request: NextRequest) {
   const requestId = request.headers.get('x-request-id') || generateRequestId();
 
-  if (await hasAuthSession(request)) {
+  const verdict = await checkAuthSession(request);
+  if (verdict === 'valid') {
     const response = NextResponse.next();
     response.headers.set('x-request-id', requestId);
     return response;
@@ -363,7 +408,9 @@ export async function middleware(request: NextRequest) {
     'redirectTo',
     `${request.nextUrl.pathname}${request.nextUrl.search}`
   );
-  const response = NextResponse.redirect(loginUrl);
+  const response = verdict === 'unavailable'
+    ? sessionUnavailableResponse(`${loginUrl.pathname}${loginUrl.search}`)
+    : NextResponse.redirect(loginUrl);
   response.headers.set('x-request-id', requestId);
   return response;
 }

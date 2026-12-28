@@ -62,9 +62,10 @@ Authentication uses httpOnly cookies. The flow:
 3. **Middleware** (`middleware.ts`) -- runs on every non-public route. Checks for valid auth cookies or headers:
    - For JWTs: attempts local HMAC verification using `JWT_SECRET_KEY` (avoids backend round-trip). Falls back to `/users/me` API call if local verification is unavailable.
    - For API keys: validates via `/users/me` API call.
-   - Results are cached in-memory (30s TTL for valid, 5s for invalid) with LRU eviction (max 500 entries).
+   - Results are cached in-memory (30s TTL for valid, 5s for invalid) with LRU eviction (max 500 entries). A check with no verdict is not cached.
 4. **Redirect** -- unauthenticated requests are redirected to `/login?redirectTo=...`.
-5. **Logout** -- invalidates the auth cache entry immediately, then clears the cookie.
+5. **No verdict** -- if `/users/me` times out (2s), is unreachable, or answers anything other than success, 401 or 403, the request is not let in. The middleware answers with its own 503 page at the same address, offering Retry and Sign in again.
+6. **Logout** -- invalidates the auth cache entry immediately, then clears the cookie.
 
 The middleware matcher excludes `/login`, `/api/*`, `/_next/*`, and static files.
 
