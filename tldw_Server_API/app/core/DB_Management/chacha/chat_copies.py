@@ -30,6 +30,7 @@ _OWNER_COLUMNS = {
     "generated_documents": "client_id",
     "generation_jobs": "client_id",
     "native_chat_operations": "client_id",
+    "sync_log": "client_id",
 }
 # SQLite keeps no owner on these. PostgreSQL finds a dictionary's owner through the dictionary.
 _OWNERLESS_IN_SQLITE = {"generated_documents", "generation_jobs", "dictionary_transform_activity"}
@@ -144,6 +145,22 @@ def erase_unlinked_copies(execute: Callable[..., Any], owner: str, *, postgres: 
             "WHERE c.id = COALESCE(child_conversation_id, source_conversation_id))",
             (_now(), *params),
         )
+    if _has(execute, "sync_log", postgres=postgres):
+        # Deleting a chat for good leaves its snapshots. Events without content stay, as for the chats erased now.
+        mine, params = _mine(execute, "sync_log", owner, postgres=postgres)
+        # On PostgreSQL either Media or ChaCha can have created the shared table.
+        by_uuid = postgres and not execute(
+            "SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('sync_log') AND attname = 'entity_id' "
+            "AND NOT attisdropped",
+            (),
+        ).rows
+        ref = "entity_uuid" if by_uuid else "entity_id"
+        for table in ("conversations", "messages"):
+            execute(
+                f"DELETE FROM sync_log WHERE {mine} AND entity = '{table}' AND operation IN ('create', 'update') "  # nosec B608 - fixed SQL
+                f"AND {ref} NOT IN (SELECT id FROM {table})",
+                params,
+            )
     if _has(execute, "feedback_idempotency", postgres=postgres):
         # These rows name no owner. On a shared database remove only the expired ones, as the next rating would.
         execute(

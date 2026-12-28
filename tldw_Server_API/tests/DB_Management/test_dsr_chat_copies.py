@@ -71,6 +71,12 @@ def _seed(db, owner, *, workspace=None):
     else:
         chat = db.add_conversation({"title": mark})
     message = db.add_message({"conversation_id": chat, "sender": "user", "content": mark})
+    if not workspace:
+        # The sync log keeps the text of a chat that the user deleted for good.
+        deleted = db.add_conversation({"title": mark})
+        db.add_message({"conversation_id": deleted, "sender": "user", "content": mark})
+        db.soft_delete_conversation(deleted, expected_version=db.get_conversation_by_id(deleted)["version"])
+        assert db.hard_delete_conversation(deleted)
     persona = db.create_persona_profile({"user_id": me, "name": f"Guide {tag}"})
     session = db.persona_state_store.create_persona_session({"user_id": me, "persona_id": persona})
     dictionary = f"dictionary {tag}"
@@ -130,6 +136,10 @@ def _seed(db, owner, *, workspace=None):
                     model="m", metadata='{"output_id": 5}')
             _insert(conn, "persona_memory_entries", id=f"copied-{tag}", persona_id=persona, user_id=me,
                     memory_type="legacy_semantic", content=KEPT)
+            if db.backend_type.value == "postgresql":
+                # PostgreSQL logs no chats itself, but a converted library brings its log along.
+                _insert(conn, "sync_log", entity="messages", entity_id=f"gone-{tag}", operation="create",
+                        timestamp="2026-01-01", client_id=me, version=1, payload=mark)
             if db.backend_type.value == "sqlite":
                 # The chat was renamed since, so no chat uses this cluster now. PostgreSQL cannot tell whose it was.
                 _insert(conn, "conversation_clusters", cluster_id=f"topic-old-{tag}", title=mark, size=0)
