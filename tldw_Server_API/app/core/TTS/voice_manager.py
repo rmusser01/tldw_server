@@ -311,7 +311,7 @@ class VoiceFileValidator:
         if size_bytes > max_size:
             return False, f"File size {size_bytes / 1024 / 1024:.1f}MB exceeds limit of {max_size / 1024 / 1024}MB"
 
-        if size_bytes == 0:
+        if size_bytes <= 0:
             return False, "File is empty"
 
         return True, ""
@@ -1093,9 +1093,17 @@ class VoiceManager:
         success = False
         registered = False
         try:
-            size = len(file_content) if isinstance(file_content, bytes) else getattr(file_content, "size", None)
+            raw_size = len(file_content) if isinstance(file_content, bytes) else getattr(file_content, "size", None)
+            known_size = raw_size if isinstance(raw_size, int) and not isinstance(raw_size, bool) else None
+            if known_size is not None:
+                valid_size, size_error = VoiceFileValidator.validate_file_size(known_size, request.provider)
+                if not valid_size:
+                    raise VoiceProcessingError(size_error)
+                reserved_bytes = known_size
+            else:
+                reserved_bytes = VoiceFileValidator.size_limit(request.provider)
             staging = await await_owned_worker(
-                asyncio.to_thread(admission.reserve, voice_id, size or VoiceFileValidator.MAX_FILE_SIZE)
+                asyncio.to_thread(admission.reserve, voice_id, reserved_bytes)
             )
             upload_path = VoiceFileValidator.sanitize_path(staging, f"{voice_id}_{safe_filename}")
             file_hash = await _store_voice_upload(upload_path, file_content, request.provider)
@@ -1225,7 +1233,8 @@ class VoiceManager:
         finally:
             try:
                 if registered and not success:
-                    self.get_user_voice_metadata_path(user_id, voice_id).unlink(missing_ok=True)
+                    metadata_path = self.get_user_voice_metadata_path(user_id, voice_id)
+                    await await_owned_worker(asyncio.to_thread(delete_metadata, metadata_path))
                     await self._unregister_voice_clone_generated_files(user_id=user_id, storage_path=storage_path)
             finally:
                 try:

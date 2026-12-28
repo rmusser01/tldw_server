@@ -264,14 +264,14 @@ def test_admission_scans_ignore_concurrently_vanished_files(tmp_path, monkeypatc
     marker.write_text("1", encoding="utf-8")
 
     admission = vm.VoiceUploadAdmission(root, vm.VOICE_RATE_LIMITS, vm.VoiceFileValidator.ALLOWED_EXTENSIONS)
-    orig_stat = Path.stat
+    orig_lstat = Path.lstat
 
-    def racing_stat(self: Path, *args, **kwargs):
+    def racing_lstat(self: Path, *args, **kwargs):
         if self in (upload_file, marker):
             raise FileNotFoundError(str(self))
-        return orig_stat(self, *args, **kwargs)
+        return orig_lstat(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "stat", racing_stat)
+    monkeypatch.setattr(Path, "lstat", racing_lstat)
     assert admission._recent() == 0
     assert admission._library_bytes() == 0
 
@@ -328,3 +328,68 @@ async def test_upload_rollback_unregisters_before_release_and_cleans_up_if_relea
     assert "remove_voice" in events and "delete_persisted" in events
     assert [v for v in await manager.list_user_voices(1) if v.voice_id != vm.DEFAULT_NEUTTS_VOICE_ID] == []
     _ = orig_complete
+
+
+@pytest.mark.asyncio
+async def test_upload_validates_known_size_before_admission_and_reserves_provider_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(vm, "get_storage_service", AsyncMock())
+    monkeypatch.setitem(vm.VOICE_RATE_LIMITS, "total_storage_mb", 1)
+    manager = _manager(tmp_path)
+    manager._process_for_provider = _convert
+
+    with pytest.raises(vm.VoiceProcessingError, match="empty") as empty_exc:
+        await manager.upload_voice(1, b"", "input.wav", vm.VoiceUploadRequest(name="empty", provider="higgs"))
+    assert not isinstance(empty_exc.value, vm.VoiceQuotaExceededError)
+
+    provider_limit = vm.VoiceFileValidator.size_limit("higgs")
+    oversized = type("SizedStream", (), {"size": provider_limit + 1, "read": AsyncMock(return_value=b"")})()
+    with pytest.raises(vm.VoiceProcessingError, match="exceeds limit") as big_exc:
+        await manager.upload_voice(1, oversized, "input.wav", vm.VoiceUploadRequest(name="big", provider="higgs"))
+    assert not isinstance(big_exc.value, vm.VoiceQuotaExceededError)
+
+    reserved_args: list[int] = []
+    orig_reserve = vm.VoiceUploadAdmission.reserve
+
+    def capture_reserve(self, voice_id: str, original_bytes: int):
+        reserved_args.append(original_bytes)
+        return orig_reserve(self, voice_id, original_bytes)
+
+    monkeypatch.setattr(vm.VoiceUploadAdmission, "reserve", capture_reserve)
+    monkeypatch.setitem(vm.VOICE_RATE_LIMITS, "total_storage_mb", 500)
+    chunks = iter([b"sample", b""])
+
+    class UnsizedStream:
+        async def read(self, _size: int) -> bytes:
+            return next(chunks)
+
+    await manager.upload_voice(1, UnsizedStream(), "input.wav", vm.VoiceUploadRequest(name="stream", provider="higgs"))
+    assert reserved_args == [provider_limit]
+
+
+def test_release_removes_published_files_even_when_guard_lock_fails(tmp_path, monkeypatch):
+    root = tmp_path / "voices"
+    root.mkdir()
+    admission = vm.VoiceUploadAdmission(root, vm.VOICE_RATE_LIMITS, vm.VoiceFileValidator.ALLOWED_EXTENSIONS)
+    staging = admission.reserve("voice.with.dots", 10)
+    original = staging / "voice.with.dots_input.wav"
+    output = staging / "voice.with.dots.wav"
+    original.write_bytes(b"orig")
+    output.write_bytes(b"proc")
+    published = admission.publish(original, output)
+    assert published.exists()
+    assert admission.original is not None and admission.original.exists()
+
+    class FailingGuard:
+        def __enter__(self):
+            raise TimeoutError("library.lock timeout")
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(admission, "guard", FailingGuard())
+    with pytest.raises(TimeoutError, match="library.lock timeout"):
+        admission.release(success=False)
+    assert not published.exists()
+    assert not admission.original.exists()
+    probe = vm.VoiceUploadAdmission(root, vm.VOICE_RATE_LIMITS, vm.VoiceFileValidator.ALLOWED_EXTENSIONS)
+    assert probe._pending() == {}

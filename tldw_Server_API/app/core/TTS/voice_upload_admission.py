@@ -32,7 +32,7 @@ class VoiceUploadAdmission:
         """Reclaim dead workers using OS lock ownership, never the age of a slow job."""
         pending = {}
         for directory in self.state.glob("*.pending"):
-            voice_id, size, _ = directory.name.split(".")
+            voice_id, size, _ = directory.name.rsplit(".", 2)
             probe = FileLock(directory / "lease", timeout=0)
             if probe.acquire():
                 probe.release()
@@ -44,8 +44,8 @@ class VoiceUploadAdmission:
     @staticmethod
     def _safe_stat(path: Path) -> os.stat_result | None:
         try:
-            return path.stat()
-        except FileNotFoundError:
+            return path.lstat()
+        except OSError:
             return None
 
     def _recent(self) -> int:
@@ -100,11 +100,13 @@ class VoiceUploadAdmission:
         if replacing is None and len(pending) >= self.limits["concurrent_processing"]:
             raise UploadRejected("Maximum concurrent voice processing limit reached")
         # Published pairs are already included in all three filesystem totals.
-        processed = [
-            path.stem
-            for path in (self.root / "processed").glob("*")
-            if path.suffix.lower() in self.extensions and path.is_file()
-        ]
+        processed = []
+        for path in (self.root / "processed").glob("*"):
+            if path.suffix.lower() not in self.extensions:
+                continue
+            st = self._safe_stat(path)
+            if st is not None and stat.S_ISREG(st.st_mode):
+                processed.append(path.stem)
         for voice_id in processed:
             pending.pop(voice_id, None)
         if replacing is not None:
@@ -144,8 +146,12 @@ class VoiceUploadAdmission:
         """Replace this estimate with measured sizes before exposing either file."""
         with self.guard:
             self._check(original.stat().st_size + output.stat().st_size, replacing=output.stem)
-            self.original = original.replace(self.root / "uploads" / original.name)
-            self.output = output.replace(self.root / "processed" / output.name)
+            uploads_dir = self.root / "uploads"
+            processed_dir = self.root / "processed"
+            uploads_dir.mkdir(parents=True, exist_ok=True)
+            processed_dir.mkdir(parents=True, exist_ok=True)
+            self.original = original.replace(uploads_dir / original.name)
+            self.output = output.replace(processed_dir / output.name)
             return self.output
 
     def complete(self) -> None:
@@ -156,6 +162,14 @@ class VoiceUploadAdmission:
             self._check_storage(0)
             (self.state / f"{self.output.stem}.done").touch()
 
+    def _rollback_published(self) -> None:
+        """Remove published files and any completion marker for an uncommitted upload."""
+        if self.output is not None:
+            self.output.unlink(missing_ok=True)
+            (self.state / f"{self.output.stem}.done").unlink(missing_ok=True)
+        if self.original is not None:
+            self.original.unlink(missing_ok=True)
+
     def release(self, success: bool) -> None:
         """Roll back failed publications before returning the slot to other workers."""
         if self.lease is None:
@@ -163,15 +177,16 @@ class VoiceUploadAdmission:
         try:
             with self.guard:
                 if not success:
-                    if self.output is not None:
-                        self.output.unlink(missing_ok=True)
-                        (self.state / f"{self.output.stem}.done").unlink(missing_ok=True)
-                    if self.original is not None:
-                        self.original.unlink(missing_ok=True)
+                    self._rollback_published()
                 self.lease.release()
                 shutil.rmtree(self.lease.path.parent)
         except (OSError, RuntimeError):
-            # Even a guard timeout or rollback error must not leak a live
-            # descriptor. The next scan can reclaim the abandoned directory.
-            self.lease.release()
+            # Even a guard timeout or rollback error must not leave published
+            # unbilled files exposed or leak a live descriptor. The next scan
+            # can reclaim the abandoned directory.
+            try:
+                if not success:
+                    self._rollback_published()
+            finally:
+                self.lease.release()
             raise
