@@ -216,3 +216,48 @@ async def test_repair_ack_failure_does_not_block_the_next_edit(editors, monkeypa
     result = await restarted.update_skill(NAME, content="Next edit", expected_version=version + 1)
     assert result["version"] == version + 2
     assert asset.read_bytes() == b"fixed"
+
+
+async def test_interrupt_after_repair_commit_recovers_on_restart(editors, monkeypatch):
+    """A crash right after committing a damaged-bundle repair still clears its backup on restart."""
+    service, restarted = editors
+    version = await seed(service)
+    directory = service.skills_dir / NAME
+    asset = directory / "notes.md"
+    asset.write_bytes(b"\xff")
+    commit = service.db.update_skill_registry
+
+    def commit_then_interrupt(*args, **kwargs):
+        commit(*args, **kwargs)
+        raise Interruption
+
+    monkeypatch.setattr(service.db, "update_skill_registry", commit_then_interrupt)
+    with pytest.raises(Interruption):
+        await service.update_skill(NAME, supporting_files={"notes.md": "fixed"}, expected_version=version)
+
+    assert list(service.skills_dir.glob(".replacing-*"))
+    await restarted.list_skills()
+    assert not list(restarted.skills_dir.glob(".replacing-*"))
+    result = await restarted.update_skill(NAME, content="After restart", expected_version=version + 1)
+    assert result["version"] == version + 2
+    assert asset.read_bytes() == b"fixed"
+
+
+async def test_delete_pre_commit_failure_restores_damaged_bundle(editors, monkeypatch):
+    """A pre-commit DB error during delete restores the original bundle even if a file is non-UTF-8."""
+    service, _ = editors
+    version = await seed(service)
+    directory = service.skills_dir / NAME
+    asset = directory / "notes.md"
+    asset.write_bytes(b"\xff")
+
+    def fail_before_commit(*args, **kwargs):
+        raise CharactersRAGDBError("pre-commit failure")
+
+    monkeypatch.setattr(service.db, "mark_skill_registry_deleted", fail_before_commit)
+    with pytest.raises(SkillsError):
+        await service.delete_skill(NAME, expected_version=version)
+
+    assert directory.is_dir()
+    assert asset.read_bytes() == b"\xff"
+    assert not list(service.trash_dir.glob("*"))

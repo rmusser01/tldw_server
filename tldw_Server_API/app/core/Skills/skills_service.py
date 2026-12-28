@@ -529,7 +529,7 @@ class SkillsService:
                 return legacy_row
         return None
 
-    def _reconcile_orphaned_archives(self) -> None:
+    def _reconcile_orphaned_archives(self, *, original: os.stat_result | None = None) -> None:
         """Recover interrupted pre-commit moves and queue committed stale archives."""
         try:
             trash_stat = self.trash_dir.lstat()
@@ -621,7 +621,11 @@ class SkillsService:
                         active_exists = True
 
                     if not active_exists:
-                        if not self._is_skill_bundle_valid(active_name, candidate):
+                        known_original = (
+                            original is not None
+                            and os.path.samestat(original, candidate_stat)
+                        )
+                        if not self._is_skill_bundle_valid(active_name, candidate) and not known_original:
                             logger.warning(
                                 "Preserved invalid Skills archive '{}' for skill '{}' and user {}",
                                 candidate.name,
@@ -702,6 +706,9 @@ class SkillsService:
             if copy_from is None:
                 staging_dir.mkdir(parents=False, exist_ok=False)
             else:
+                copy_stat = copy_from.lstat()
+                if not stat.S_ISDIR(copy_stat.st_mode) or stat.S_ISLNK(copy_stat.st_mode):
+                    raise OSError(f"Skill bundle is not a regular directory: {copy_from}")
                 # Patches must retain non-prompt assets too. Copy links as links so
                 # the existing bundle validator can reject them without following them.
                 shutil.copytree(copy_from, staging_dir, symlinks=True)
@@ -872,16 +879,7 @@ class SkillsService:
 
                 name = self._normalize_and_validate_skill_name(str(row.get("name") or ""))
                 registry_hash = str(row.get("file_hash") or "")
-                backup_hash = self._bundle_content_hash(name, backup_dir)
-                # A repair can replace a damaged UTF-8 file. During the same
-                # locked swap we can identify the original directory even if it
-                # cannot be parsed. Restart recovery still requires a digest.
-                known_original = (
-                    original is not None
-                    and replacement_version is not None
-                    and os.path.samestat(original, backup_stat)
-                )
-                if not registry_hash or (backup_hash is None and not known_original):
+                if not registry_hash:
                     all_resolved = False
                     logger.warning(
                         "Preserved unverifiable Skills replacement '{}' for skill '{}' and user {}",
@@ -890,6 +888,16 @@ class SkillsService:
                         self.user_id,
                     )
                     continue
+                backup_hash = self._bundle_content_hash(name, backup_dir)
+                # A repair can replace a damaged UTF-8 file. During the same
+                # locked swap we can identify the original directory even if it
+                # cannot be parsed. Restart recovery still requires a digest on
+                # rollback paths, while committed repairs clean up by version.
+                known_original = (
+                    original is not None
+                    and replacement_version is not None
+                    and os.path.samestat(original, backup_stat)
+                )
                 try:
                     registry_version = int(row.get("version") or 1)
                 except (TypeError, ValueError) as e:
@@ -902,7 +910,7 @@ class SkillsService:
                     active_stat = active_dir.lstat()
                 except FileNotFoundError:
                     if (
-                        backup_hash == registry_hash
+                        (backup_hash == registry_hash or known_original)
                         and (
                             replacement_version is None
                             or registry_version == replacement_version
@@ -964,6 +972,16 @@ class SkillsService:
                     all_resolved = False
                     logger.warning(
                         "Preserved ambiguous Skills replacement '{}' for skill '{}' and user {}",
+                        replacement_id,
+                        name,
+                        self.user_id,
+                    )
+                    continue
+
+                if backup_hash is None:
+                    all_resolved = False
+                    logger.warning(
+                        "Preserved unverifiable Skills replacement '{}' for skill '{}' and user {}",
                         replacement_id,
                         name,
                         self.user_id,
@@ -2289,6 +2307,7 @@ class SkillsService:
             ) from e
 
         try:
+            original = await asyncio.to_thread(skill_dir.lstat)
             await asyncio.to_thread(self._move_skill_dir, skill_dir, archive_dir)
         except OSError as e:
             raise SkillStorageError(
@@ -2317,7 +2336,7 @@ class SkillsService:
             # Only restore a pre-commit move. A committed tombstone still owns
             # the archive even if the client did not receive the acknowledgement.
             self._startup_maintenance_complete = False
-            self._reconcile_orphaned_archives()
+            await asyncio.to_thread(self._reconcile_orphaned_archives, original=original)
             raise SkillsError(f"Failed to delete skill '{name}' in registry: {e}") from e
 
         self._integrity_decision_cache.pop((self._skill_asset_id(name), "skill_read"), None)
