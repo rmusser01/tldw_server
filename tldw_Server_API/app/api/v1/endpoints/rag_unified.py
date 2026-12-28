@@ -2040,10 +2040,8 @@ async def resume_batch_endpoint(
         )
         if _batch_searches_notes(checkpoint.config.get("sources"), checkpoint.config.get("include_note_ids")):
             # An older checkpoint without an owner runs as the administrator who resumes it.
-            notes_owner = credential_scope[0]
-            if notes_owner is None:
-                notes_owner = _authenticated_retrieval_owner(current_user)
-            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(notes_owner))
+            notes_owner = str(credential_scope[0] or _authenticated_retrieval_owner(current_user))
+            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, notes_owner)
             if deletion_epoch != (checkpoint.metadata or {}).get("notes_deletion_epoch"):
                 raise HTTPException(status_code=409, detail="Restart Notes retrieval after permanent deletion.")
 
