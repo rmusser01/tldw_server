@@ -1,6 +1,7 @@
 """Chat text that other tables keep must go with the chat, on both databases."""
 
 import json
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -167,7 +168,7 @@ def _tables_holding(db, text):
         "SELECT table_name AS name FROM information_schema.tables WHERE table_schema=current_schema()"
         " AND table_type='BASE TABLE'" if postgres
         else "SELECT name FROM sqlite_master WHERE type='table' AND (name NOT LIKE '%\\_fts%' ESCAPE '\\'"
-        # The index keeps deleted words in its own rows until it merges them.
+        # The index keeps deleted words in its own rows.
         " OR name IN ('messages_fts_data','conversations_fts_data'))"
     ).fetchall()
     found = set()
@@ -378,3 +379,31 @@ async def test_sync_log_created_by_media_is_cleaned_too(store, tmp_path):
     await service._erase_chat_messages(7, require_existing=True)
     with scoped_context(user_id=7):
         assert not store.execute("SELECT 1 FROM sync_log WHERE payload=?", ("secretword7",)).rows
+
+
+@pytest.mark.parametrize("count", [100, 200])
+@pytest.mark.parametrize("store", ["sqlite"], indirect=True)
+async def test_the_search_index_forgets_a_long_chat(store, tmp_path, count):
+    """SQLite's own merge kept every word of chats this long, so a few short messages prove nothing."""
+    db = _open(tmp_path, 7, store)
+    # The index stores only what differs from the previous word, so look for the ends of random numbers.
+    words = [str(uuid.uuid4().int)[:16] for _ in range(count + 1)]
+    filler = " ".join(f"filler{n}" for n in range(60))
+    chat = db.add_conversation({"title": "Long"})
+    for word in words[1:]:
+        db.add_message({"conversation_id": chat, "sender": "user", "content": f"{word} {filler}"})
+    # Another owner's chat in the same file must still be found afterwards.
+    other = db.add_conversation({"title": "Keepsake"})
+    db.add_message({"conversation_id": other, "sender": "user", "content": words[0]})
+    db.execute_query("UPDATE conversations SET client_id='8' WHERE id=?", (other,), commit=True)
+    db.close_connection()
+
+    await service._erase_chat_messages(7, require_existing=True)
+
+    db = _open(tmp_path, 7, store)
+    index = str([tuple(row) for row in db.execute_query("SELECT block FROM messages_fts_data").fetchall()])
+    assert [word for word in words[1:] if word[-8:] in index] == []
+    for table, text in (("messages_fts", words[0]), ("conversations_fts", "keepsake")):
+        assert len(db.execute_query(f"SELECT rowid FROM {table} WHERE {table} MATCH ?", (text,)).fetchall()) == 1  # nosec B608
+        db.execute_query(f"INSERT INTO {table}({table}) VALUES ('integrity-check')", commit=True)  # nosec B608
+    db.close_connection()

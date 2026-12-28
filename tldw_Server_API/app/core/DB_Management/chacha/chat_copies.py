@@ -181,14 +181,23 @@ def erase_unlinked_copies(execute: Callable[..., Any], owner: str, *, postgres: 
         mine, params = _mine(execute, "persona_session_transcripts", owner, postgres=postgres)
         execute(f"{_UNLINKED_LAST}{mine}", params)
     if not postgres:
-        compact_chat_search(execute)
+        refill_chat_search(execute)
 
 
-def compact_chat_search(execute: Callable[..., Any]) -> None:
-    """Merge SQLite's chat search indexes. Until then they keep deleted words with their positions."""
-    for table in ("messages_fts", "conversations_fts"):
-        if _has(execute, table, postgres=False):
-            execute(f"INSERT INTO {table}({table}) VALUES ('optimize')", ())  # nosec B608 - fixed names
+def refill_chat_search(execute: Callable[..., Any]) -> None:
+    """Empty SQLite's chat search indexes and fill them from the chats that are left, as their triggers do.
+
+    An index keeps deleted words with their positions. Its 'optimize' command can keep them too, and 'rebuild' would
+    add chats that are in the trash.
+    """
+    for index, table, column in (("messages_fts", "messages", "content"), ("conversations_fts", "conversations", "title")):
+        if _has(execute, index, postgres=False):
+            execute(f"INSERT INTO {index}({index}) VALUES ('delete-all')", ())  # nosec B608 - fixed names
+            execute(
+                f"INSERT INTO {index}(rowid, {column}) SELECT rowid, {column} FROM {table} "  # nosec B608 - fixed names
+                f"WHERE deleted = 0 AND {column} IS NOT NULL",
+                (),
+            )
 
 
 def erase_workspace_copies(

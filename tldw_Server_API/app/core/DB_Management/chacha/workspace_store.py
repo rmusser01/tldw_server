@@ -27,9 +27,9 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha import research_quick_notes
 from tldw_Server_API.app.core.DB_Management.chacha.chat_copies import (
-    compact_chat_search,
     erase_linked_copies,
     erase_workspace_copies,
+    refill_chat_search,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_migration_records import (
     parse_workspace_migration_json,
@@ -1724,7 +1724,7 @@ class WorkspaceStore:
             self.hard_delete_workspace(workspace_id, erase=True)
         if self._ctx.backend_type == BackendType.SQLITE:
             with self._ctx.transaction() as conn:
-                compact_chat_search(conn.execute)
+                refill_chat_search(conn.execute)
         return owned
 
     def _erase_workspace_chat(self, conversation_id: str) -> None:
