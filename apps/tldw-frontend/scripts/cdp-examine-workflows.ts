@@ -780,7 +780,7 @@ async function examinePrompts(
     ])
     if (nameInput) {
       // Clear and retype
-      await page.click(nameInput, { clickCount: 3 })
+      await page.click(nameInput, { count: 3 })
       await page.type(nameInput, "CDP Test Prompt (Edited)", { delay: 20 })
     }
     const saved = await clickButtonByText(page, /save|update|submit/i)
@@ -812,7 +812,7 @@ async function examinePrompts(
     // Clear search first
     const searchInput = await page.$("[data-testid='prompts-search'], input[placeholder*='search' i]")
     if (searchInput) {
-      await searchInput.click({ clickCount: 3 })
+      await searchInput.click({ count: 3 })
       await page.keyboard.press("Backspace")
       await delay(1000)
     }
@@ -1004,7 +1004,7 @@ async function examineCharacters(
     for (const ta of textareas) {
       const val = await ta.evaluate((el: HTMLTextAreaElement) => el.value)
       if (val.includes("CDP") || val.includes("test character")) {
-        await ta.click({ clickCount: 3 })
+        await ta.click({ count: 3 })
         await ta.type("Modified by CDP examination script", { delay: 15 })
         break
       }

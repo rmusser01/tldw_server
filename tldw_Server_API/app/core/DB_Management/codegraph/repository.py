@@ -217,7 +217,7 @@ class CodeGraphRepository:
     def prepare_file_replacement(self, path: str) -> None:
         """Clear graph rows for a file before writing a replacement graph."""
         with self._connection() as conn:
-            self._prepare_file_replacement(conn, path)
+            _delete_file_rows(conn, [path], keep_inventory=True)
             conn.commit()
 
     def replace_file_graph(
@@ -232,11 +232,10 @@ class CodeGraphRepository:
         if Path(path).is_absolute():
             raise ValueError("file path must be workspace-relative")
         with self._connection() as conn:
-            self._prepare_file_replacement(conn, path)
+            _delete_file_rows(conn, [path], keep_inventory=True)
             _insert_nodes(conn, nodes)
             _insert_edges(conn, edges)
             _insert_unresolved_refs(conn, unresolved_refs)
-            _delete_dangling_edges(conn)
             conn.commit()
 
     def upsert_file_and_replace_graph(
@@ -270,7 +269,7 @@ class CodeGraphRepository:
                 errors=errors,
                 node_count=node_count,
             )
-            self._prepare_file_replacement(conn, path)
+            _delete_file_rows(conn, [path], keep_inventory=True)
             _insert_nodes(conn, nodes)
             _insert_edges(conn, edges)
             _insert_unresolved_refs(conn, unresolved_refs)
@@ -279,7 +278,6 @@ class CodeGraphRepository:
                     "INSERT INTO file_extractions(path, generation, stat_key, import_inputs) VALUES (?, ?, ?, ?)",
                     (path, cache.generation, cache.stat_key, cache.imports),
                 )
-            _delete_dangling_edges(conn)
             conn.commit()
 
     def cached_extractions(self, paths: list[str]) -> dict[str, CachedExtraction]:
@@ -766,22 +764,19 @@ class CodeGraphRepository:
             for _level in range(effective_depth):
                 if not frontier or truncated:
                     break
+                # At the exact limit, look for one more unique edge before declaring truncation.
                 remaining_rows = (effective_limit - len(relationships)) + 1
-                if remaining_rows <= 0:
-                    truncated = True
-                    break
                 rows = _select_relationships_for_nodes(
                     conn,
                     frontier,
                     direction,
                     anchor_file_path=anchor_file_path,
                     max_rows=remaining_rows,
+                    excluded_edge_ids=seen_relationship_ids,
                 )
                 next_frontier: set[str] = set()
                 for row in rows:
                     edge_id = str(row["edge_id"])
-                    if edge_id in seen_relationship_ids:
-                        continue
                     if len(relationships) >= effective_limit:
                         truncated = True
                         break
@@ -895,29 +890,33 @@ class CodeGraphRepository:
         row = conn.execute(count_sql[table]).fetchone()
         return int(row["count"])
 
-    @staticmethod
-    def _prepare_file_replacement(conn: sqlite3.Connection, path: str) -> None:
-        """Delete graph rows for a file and clear edges left without endpoints."""
-        conn.execute("DELETE FROM file_extractions WHERE path = ?", (path,))
-        conn.execute("UPDATE resolution_state SET generation=generation+1 WHERE id=1")
-        conn.execute("DELETE FROM unresolved_refs WHERE file_path = ?", (path,))
-        conn.execute("DELETE FROM edges WHERE file_path = ?", (path,))
-        conn.execute("DELETE FROM nodes WHERE file_path = ?", (path,))
-        _delete_dangling_edges(conn)
-        _clear_stale_reference_resolutions(conn)
 
-
-def _delete_file_rows(conn: sqlite3.Connection, paths: list[str]) -> None:
-    """Delete files and all graph rows that belong to the provided paths."""
+def _delete_file_rows(conn: sqlite3.Connection, paths: list[str], *, keep_inventory: bool = False) -> None:
+    """Invalidate affected resolutions before the indexed node deletes cascade to edges."""
     params = [(path,) for path in paths]
     conn.executemany("DELETE FROM file_extractions WHERE path = ?", params)
     conn.execute("UPDATE resolution_state SET generation=generation+1 WHERE id=1")
     conn.executemany("DELETE FROM unresolved_refs WHERE file_path = ?", params)
+    # Resolutions are soft references. Include edges owned by another file
+    # that will disappear through ON DELETE CASCADE on either endpoint.
+    conn.executemany(
+        """
+        UPDATE unresolved_refs
+        SET resolved_target = NULL, resolved_edge = NULL, resolution_kind = NULL, resolved_at = NULL
+        WHERE resolved_target IN (SELECT id FROM nodes WHERE file_path = ?1)
+           OR resolved_edge IN (
+               SELECT id FROM edges
+               WHERE file_path = ?1
+                  OR source IN (SELECT id FROM nodes WHERE file_path = ?1)
+                  OR target IN (SELECT id FROM nodes WHERE file_path = ?1)
+           )
+        """,
+        params,
+    )
     conn.executemany("DELETE FROM edges WHERE file_path = ?", params)
     conn.executemany("DELETE FROM nodes WHERE file_path = ?", params)
-    conn.executemany("DELETE FROM files WHERE path = ?", params)
-    _delete_dangling_edges(conn)
-    _clear_stale_reference_resolutions(conn)
+    if not keep_inventory:
+        conn.executemany("DELETE FROM files WHERE path = ?", params)
 
 
 def _ensure_schema_compat(conn: sqlite3.Connection) -> None:
@@ -932,6 +931,9 @@ def _ensure_schema_compat(conn: sqlite3.Connection) -> None:
     for column, statement in additions.items():
         if column not in columns:
             conn.execute(statement)
+    # Legacy stores gain the resolution columns in the compatibility upgrade above.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_unresolved_refs_target ON unresolved_refs(resolved_target)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_unresolved_refs_edge ON unresolved_refs(resolved_edge)")
 
 
 def _clear_stale_reference_resolutions(
@@ -975,8 +977,9 @@ def _select_relationships_for_nodes(
     *,
     anchor_file_path: str,
     max_rows: int,
+    excluded_edge_ids: set[str],
 ) -> list[sqlite3.Row]:
-    """Select joined relationships touching a set of node ids in deterministic order."""
+    """Apply the row budget to unseen relationships, preserving frontier order."""
     ids_json = json.dumps(sorted(node_ids))
 
     return conn.execute(
@@ -1009,9 +1012,11 @@ def _select_relationships_for_nodes(
         FROM edges e
         JOIN nodes source_node ON source_node.id = e.source
         JOIN nodes target_node ON target_node.id = e.target
-        WHERE
+        WHERE (
             (? IN ('incoming', 'both') AND e.target IN (SELECT value FROM json_each(?)))
             OR (? IN ('outgoing', 'both') AND e.source IN (SELECT value FROM json_each(?)))
+        )
+          AND e.id NOT IN (SELECT value FROM json_each(?))
         ORDER BY
             CASE WHEN e.file_path = ? THEN 0 ELSE 1 END,
             e.file_path,
@@ -1021,7 +1026,7 @@ def _select_relationships_for_nodes(
             e.id
         LIMIT ?
         """,
-        (direction, ids_json, direction, ids_json, anchor_file_path, max(1, int(max_rows))),
+        (direction, ids_json, direction, ids_json, json.dumps(sorted(excluded_edge_ids)), anchor_file_path, max_rows),
     ).fetchall()
 
 
@@ -1225,20 +1230,6 @@ def _insert_unresolved_refs(
 def _escape_like_literal(value: str) -> str:
     """Escape user text before using it inside a SQLite LIKE pattern."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _delete_dangling_edges(conn: sqlite3.Connection) -> None:
-    """Remove edges whose source or target node no longer exists."""
-    # Stage 1 only stores bounded foreground inventories, so this cleanup favors
-    # straightforward correctness; if graph volume grows, switch to a join/exists
-    # form or staged node-id table to avoid repeated full-node scans.
-    conn.execute(
-        """
-        DELETE FROM edges
-        WHERE source NOT IN (SELECT id FROM nodes)
-           OR (target IS NOT NULL AND target NOT IN (SELECT id FROM nodes))
-        """
-    )
 
 
 def _create_optional_fts(conn: sqlite3.Connection) -> None:
