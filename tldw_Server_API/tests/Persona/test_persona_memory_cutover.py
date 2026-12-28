@@ -7,7 +7,6 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB, Personalization_DB
 from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
-from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB, SemanticMemory, UsageEvent
 from tldw_Server_API.app.core.Persona import memory_integration as memory
@@ -28,15 +27,13 @@ def legacy(tmp_path, monkeypatch):
 def destination(request, legacy, monkeypatch):
     backend = None
     if request.param == "postgres":
-        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        backend = request.getfixturevalue("pg_restricted_backend")
     monkeypatch.setattr(ChaChaNotes_DB, "get_content_backend", lambda _config: backend)
-    db = ChaChaNotes_DB.CharactersRAGDB(DatabasePaths.get_chacha_db_path(OWNER), client_id=OWNER)
+    db = ChaChaNotes_DB.CharactersRAGDB(DatabasePaths.get_chacha_db_path(OWNER), client_id=OWNER, owner_user_id=OWNER)
     try:
         yield db
     finally:
         db.close_all_connections()
-        if backend is not None:
-            backend.get_pool().close_all()
 
 
 def backfill(**kwargs):
@@ -535,3 +532,25 @@ def test_concurrent_telemetry_replay_and_distinct_identical_turns(legacy, destin
         assert all(future.result() for future in futures)  # nosec B101
     assert memory.persist_persona_turn(**turn)  # nosec B101
     assert _turn_counts(legacy, destination) == (2, 0, ["usage_event", "usage_event"])  # nosec B101
+
+
+def test_open_chacha_db_binds_owner_client_id_and_tolerates_malformed_cutover_and_fresh_profile(tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "fresh"))
+    chacha_db, normalized = memory._open_chacha_db_for_user(OWNER)
+    try:
+        assert normalized == OWNER  # nosec B101
+        assert chacha_db.client_id == OWNER  # nosec B101
+        assert chacha_db.owner_user_id == OWNER  # nosec B101
+    finally:
+        chacha_db.close_all_connections()
+        chacha_db.close_connection()
+
+    fresh_db = PersonalizationDB.for_user("902")
+    assert fresh_db.write_persona_turn_once(
+        "fresh-rec",
+        UsageEvent("902", "persona.turn", resource_id=PERSONA),
+        SemanticMemory("902", "Fresh summary"),
+    )  # nosec B101
+    assert memory._cutover_payload({"turn_metadata": "{invalid"}) == {}  # nosec B101
+    assert memory._cutover_payload({"turn_metadata": "null"}) == {}  # nosec B101
+    assert memory._cutover_payload({"turn_metadata": json.dumps({"_persona_cutover": "bad"})}) == {}  # nosec B101

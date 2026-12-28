@@ -55,11 +55,7 @@ _UNSET = object()
 _SEALED_VISUAL_PACK_STATUSES = frozenset({"active", "archived"})
 # The previous Python fold used str.strip() on stored event fields. SQL TRIM
 # defaults to a single space on both backends, so supply Python's whitespace set.
-_SETUP_EVENT_WHITESPACE = (
-    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
-    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
-    "\u2028\u2029\u202f\u205f\u3000"
-)
+_SETUP_EVENT_WHITESPACE = _MEMORY_WHITESPACE
 _CURRENT_PERSONA_POLICY = """
     SELECT p.created_at AS profile_created_at, p.version AS profile_version,
            r.id AS rule_id, r.version AS rule_version, r.persona_id AS rule_persona_id,

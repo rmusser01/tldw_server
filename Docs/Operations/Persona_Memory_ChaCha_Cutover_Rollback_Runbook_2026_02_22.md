@@ -107,4 +107,5 @@ Immediate rollback:
 
 Lossless rollback guarantee:
 - Verify all dual writes succeeded or were reconciled before reverting. Unresolved ChaCha-only successes will be missing from legacy reads.
+- If a user edits or hard-deletes a stored summary in one store while a dual-write outage is still unreconciled, `persist_persona_turn_result` replay will report a mismatch rather than overwriting the edit or resurrecting the deleted copy; reconcile those turns through checkpointed backfill or manual review.
 - If you run `chacha_only` writes for a period, reverting to legacy-only can exclude those writes unless reverse backfill is performed.

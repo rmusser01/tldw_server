@@ -100,7 +100,10 @@ def _get_db_for_user(user_id: str) -> tuple[PersonalizationDB, str]:
 def _open_chacha_db_for_user(user_id: str) -> tuple[CharactersRAGDB, str]:
     normalized_user_id = _normalize_personalization_user_id(user_id)
     db_path = DatabasePaths.get_chacha_db_path(normalized_user_id)
-    return CharactersRAGDB(str(db_path), client_id=f"persona_memory_{normalized_user_id}"), normalized_user_id
+    return (
+        CharactersRAGDB(str(db_path), client_id=normalized_user_id, owner_user_id=normalized_user_id),
+        normalized_user_id,
+    )
 
 
 def _is_profile_opted_in(db: PersonalizationDB, normalized_user_id: str) -> bool:
@@ -340,7 +343,7 @@ def _missing_turn_entries(db: CharactersRAGDB, entries: list[dict[str, Any]]) ->
     """Accept only matching owned copies. Never overwrite edits or resurrect deleted memories."""
     missing = []
     for entry in entries:
-        existing = db.get_persona_memory_entry_by_id(
+        existing = db.persona_state_store.get_persona_memory_entry_by_id(
             entry_id=entry["id"], user_id=entry["user_id"], persona_id=entry["persona_id"], include_deleted=True
         )
         if existing is None:
@@ -458,13 +461,13 @@ def _read_chacha_memories(
                 normalized_user_id=normalized_user_id, persona_id=normalized_persona_id
             )
             if legacy_scope:
-                if not chacha_db.list_persona_memory_entries(
+                if not chacha_db.persona_state_store.list_persona_memory_entries(
                     user_id=normalized_user_id,
                     persona_id=normalized_persona_id,
                     scope_snapshot_id=legacy_scope,
                     limit=1,
                 ):
-                    chacha_db.backfill_persona_memory_scope_namespace(
+                    chacha_db.persona_state_store.backfill_persona_memory_scope_namespace(
                         user_id=normalized_user_id,
                         persona_id=normalized_persona_id,
                         scope_snapshot_id=legacy_scope,
@@ -479,7 +482,7 @@ def _read_chacha_memories(
             rows: list[dict[str, Any]] = []
             for scope, session in namespaces:
                 rows.extend(
-                    chacha_db.list_persona_memory_entries(
+                    chacha_db.persona_state_store.list_persona_memory_entries(
                         user_id=normalized_user_id,
                         persona_id=normalized_persona_id,
                         scope_snapshot_id=scope,
@@ -756,8 +759,18 @@ def persist_tool_outcome(
 
 def _cutover_payload(item: dict[str, Any]) -> dict[str, Any]:
     """Missing provenance must never turn a scoped summary into a global one."""
-    metadata = json.loads(item.get("turn_metadata") or "{}")
-    return metadata.get("_persona_cutover") or {}
+    raw = item.get("turn_metadata")
+    if isinstance(raw, dict):
+        metadata: Any = raw
+    else:
+        try:
+            metadata = json.loads(raw or "{}")
+        except (TypeError, ValueError, RecursionError):
+            return {}
+    if not isinstance(metadata, dict):
+        return {}
+    cutover = metadata.get("_persona_cutover")
+    return cutover if isinstance(cutover, dict) else {}
 
 
 def backfill_persona_memory_from_legacy(

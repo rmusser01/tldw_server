@@ -787,6 +787,7 @@ class PersonalizationDB:
                 ).fetchone()
                 return (stored[0] if stored else None) == (memory.content if memory else None)
 
+            self._ensure_profile(conn, user_id)
             conn.execute(
                 """INSERT INTO usage_events (id, user_id, timestamp, type, resource_id, tags, metadata)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
