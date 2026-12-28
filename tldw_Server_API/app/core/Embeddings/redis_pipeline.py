@@ -250,7 +250,7 @@ def enqueue_stage(
     fields.pop("_embedding_recovery_token", None)
     created_client = redis_client is None
     client = redis_client
-    if created_client:
+    if client is None:
         client = create_sync_redis_client(
             context="embeddings-redis-enqueue", fallback_to_fake=not require_redis and allow_stub(),
         )

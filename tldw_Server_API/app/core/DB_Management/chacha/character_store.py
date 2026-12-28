@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -403,7 +404,36 @@ class CharacterStore:
     # Character card listing / querying
     # ------------------------------------------------------------------
 
-    def list_character_cards(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+    def _exact_tag_predicate(self, match_all: bool) -> str:
+        """Compare decoded string values, including historical twice-encoded arrays."""
+        if self._db.backend_type == BackendType.POSTGRESQL:
+            # Tags are TEXT. A malformed historical value must not abort a whole page.
+            if self._db.get_connection()._connection.info.server_version >= 160000:
+                decoded = "CASE WHEN cc.tags IS JSON SCALAR THEN cc.tags::json #>> '{}' ELSE cc.tags END"
+                valid = f"({decoded}) IS JSON ARRAY"
+            else:
+                # Before PostgreSQL 16, guard the casts with the JSON string/array grammar.
+                string = r'"([^"\\[:cntrl:]]|\\(["\\/bfnrt]|u[[:xdigit:]]{4}))*"'
+                decoded = f"CASE WHEN cc.tags ~ '^\\s*{string}\\s*$' THEN cc.tags::json #>> '{{}}' ELSE cc.tags END"
+                valid = f"({decoded}) ~ '^\\s*\\[\\s*{string}(\\s*,\\s*{string})*\\s*\\]\\s*$'"
+            array = f"CASE WHEN {valid} THEN ({decoded})::json ELSE '[]'::json END"
+            stored = f"json_array_elements_text({array}) AS stored(value)"
+            wanted = "json_array_elements_text(CAST(? AS json)) AS wanted(value)"
+        else:
+            decoded = "CASE WHEN json_valid(cc.tags) THEN json_extract(cc.tags, '$') END"
+            array = f"CASE WHEN json_valid({decoded}) THEN CASE WHEN json_type({decoded}) = 'array' THEN {decoded} END END"
+            stored = f"json_each({array}) AS stored"
+            wanted = "json_each(?) AS wanted"
+
+        # One bound JSON parameter keeps duplicate and long tag lists out of SQL construction.
+        hit = f"EXISTS (SELECT 1 FROM {stored} WHERE stored.value = wanted.value)"  # nosec B608
+        if match_all:
+            return f"NOT EXISTS (SELECT 1 FROM {wanted} WHERE NOT {hit})"  # nosec B608
+        return f"EXISTS (SELECT 1 FROM {wanted} WHERE {hit})"  # nosec B608
+
+    def list_character_cards(
+        self, limit: int = 100, offset: int = 0, *, tags: list[str] | None = None, match_all: bool = False
+    ) -> list[dict[str, Any]]:
         """
         Lists character cards, ordered by name.
 
@@ -422,10 +452,15 @@ class CharacterStore:
         Raises:
             CharactersRAGDBError: For database errors during listing.
         """
-        owner_filter, owner_params = self._owner_filter()
-        query = "SELECT * FROM character_cards WHERE deleted = ?" + owner_filter + " ORDER BY name LIMIT ? OFFSET ?"  # nosec B608 # Fixed owner predicate; all values remain bound
+        owner_filter, owner_params = self._owner_filter(aliased=True)
+        query = "SELECT cc.* FROM character_cards cc WHERE cc.deleted = ?" + owner_filter  # nosec B608
+        params: list[Any] = [self._deleted_value(False), *owner_params]
+        if tags:
+            query += " AND " + self._exact_tag_predicate(match_all)
+            params.append(json.dumps(tags))
+        query += " ORDER BY cc.name, cc.id LIMIT ? OFFSET ?"
         try:
-            cursor = self._db.execute_query(query, (self._deleted_value(False), *owner_params, limit, offset))
+            cursor = self._db.execute_query(query, (*params, limit, offset))
             rows = cursor.fetchall()
             return [self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS) for row in rows if row]
         except CharactersRAGDBError as e:
@@ -451,6 +486,7 @@ class CharacterStore:
         sort_order: str = "asc",
         limit: int = 25,
         offset: int = 0,
+        include_image: bool = True,
     ) -> tuple[list[dict[str, Any]], int]:
         """
         Query character cards with server-side filtering, sorting, and pagination.
@@ -613,8 +649,15 @@ class CharacterStore:
             base_query += " AND " + " AND ".join(filters)
 
         total_query = f"SELECT COUNT(1) AS total {base_query}"
+        projection = "cc.*" if include_image else (
+            "cc.id, cc.name, cc.description, cc.personality, cc.scenario, cc.system_prompt, "
+            "cc.post_history_instructions, cc.first_message, cc.message_example, cc.creator_notes, "
+            "cc.alternate_greetings, cc.tags, cc.creator, cc.character_version, cc.extensions, "
+            "cc.created_at, cc.last_modified, cc.deleted, cc.client_id, cc.version, "
+            "COALESCE(length(cc.image), 0) > 0 AS image_present"
+        )
         data_query = (
-            f"SELECT cc.* {base_query} "
+            f"SELECT {projection} {base_query} "
             f"ORDER BY {sort_expr} {normalized_sort_order}, cc.id {normalized_sort_order} "
             "LIMIT ? OFFSET ?"
         )
@@ -761,16 +804,6 @@ class CharacterStore:
     # Tag normalisation helpers
     # ------------------------------------------------------------------
 
-    def _get_raw_character_tags(self, character_id: int) -> Any:
-        """Return the stored tags value without JSON deserialization."""
-        owner_filter, owner_params = self._owner_filter()
-        cursor = self._db.execute_query(
-            "SELECT tags FROM character_cards WHERE id = ?" + owner_filter,  # nosec B608 # Fixed owner predicate; all values remain bound
-            (character_id, *owner_params),
-        )
-        row = cursor.fetchone()
-        return dict(row).get("tags") if row else None
-
     @staticmethod
     def _normalize_character_tags_for_operation(tags_value: Any) -> list[str]:
         """Normalize tags and enforce a single reserved character-folder token."""
@@ -845,13 +878,34 @@ class CharacterStore:
     # Bulk tag management
     # ------------------------------------------------------------------
 
+    def _tag_candidates(self) -> Iterator[dict[str, Any]]:
+        """Walk a finite range of live IDs without fetching portraits or skipping changed tags."""
+        owner_filter, owner_params = self._owner_filter()
+        where = " WHERE deleted = ?" + owner_filter
+        params = (self._deleted_value(False), *owner_params)
+        maximum = self._db.execute_query(
+            "SELECT MAX(id) AS last_id FROM character_cards" + where, params  # nosec B608
+        ).fetchone()["last_id"]
+        after = 0
+        while maximum is not None and after < maximum:
+            rows = self._db.execute_query(
+                "SELECT id, version, tags FROM character_cards" + where  # nosec B608
+                + " AND id > ? AND id <= ? ORDER BY id LIMIT ?",
+                (*params, after, maximum, 256),
+            ).fetchall()
+            if not rows:
+                break
+            for row in rows:
+                after = row["id"]
+                yield dict(row)
+
     def manage_character_tags(
         self,
         *,
         operation: str,
         source_tag: str,
         target_tag: str | None = None,
-        limit: int = 10_000,
+        limit: int | None = None,
     ) -> dict[str, Any]:
         """
         Apply rename/merge/delete tag operations across character cards.
@@ -874,19 +928,15 @@ class CharacterStore:
         if normalized_operation in {"rename", "merge"} and not normalized_target:
             raise InputError("target_tag is required for rename and merge operations")  # noqa: TRY003
 
-        normalized_limit = max(1, int(limit))
-        candidate_cards, _ = self.query_character_cards(
-            tags=[normalized_source],
-            include_deleted=False,
-            limit=normalized_limit,
-        )
-
+        normalized_limit = max(1, int(limit)) if limit is not None else None
         matched_count = 0
         updated_character_ids: list[int] = []
         failed_character_ids: list[int] = []
 
         with self._db.transaction():
-            for card in candidate_cards:
+            for card in self._tag_candidates():
+                if normalized_limit is not None and matched_count >= normalized_limit:
+                    break
                 card_id_raw = card.get("id")
                 card_version_raw = card.get("version")
 
@@ -902,8 +952,12 @@ class CharacterStore:
                     continue
 
                 tags_value = card.get("tags")
-                if tags_value is None:
-                    tags_value = self._get_raw_character_tags(card_id)
+                if isinstance(tags_value, str):
+                    try:
+                        tags_value = json.loads(tags_value)
+                    except ValueError:
+                        # A legacy card may contain a single plain tag.
+                        tags_value = [tags_value]
                 existing_tags = self._normalize_character_tags_for_operation(tags_value)
                 if normalized_source not in existing_tags:
                     continue
@@ -2177,6 +2231,41 @@ class CharacterStore:
         except (sqlite3.Error, BackendDatabaseError) as exc:
             raise CharactersRAGDBError(f"Error deleting character exemplar '{exemplar_id}': {exc}") from exc  # noqa: TRY003
 
+    @staticmethod
+    def _exemplar_rhetorical_predicate(postgres_conn: Any | None) -> str:
+        """Require every requested tag, ignoring case, order and duplicates."""
+        if postgres_conn is None:
+            return """
+                AND NOT EXISTS (
+                    SELECT value FROM json_each(?)
+                    EXCEPT
+                    SELECT tldw_unicode_lower(TRIM(value))
+                    FROM json_each(CASE WHEN json_valid(ce.rhetorical) THEN ce.rhetorical END)
+                )
+            """
+
+        # A C-locale cluster only lowercases ASCII. Prefer Unicode casing
+        # where available, including builds without ICU on newer PostgreSQL.
+        collation = postgres_conn.execute("""
+            SELECT to_regcollation('pg_catalog.pg_unicode_fast') IS NOT NULL AS unicode_fast,
+                   to_regcollation('pg_catalog."und-x-icu"') IS NOT NULL AS icu
+        """).fetchone()
+        tag = "TRIM(tag)"
+        if collation["unicode_fast"]:
+            tag += " COLLATE pg_catalog.pg_unicode_fast"
+        elif collation["icu"]:
+            tag += ' COLLATE pg_catalog."und-x-icu"'
+        tags = "CAST(ce.rhetorical AS json)"
+        if postgres_conn._connection.info.server_version >= 160000:
+            tags = "CASE WHEN ce.rhetorical IS JSON ARRAY THEN CAST(ce.rhetorical AS json) END"
+        return f"""
+            AND NOT EXISTS (
+                SELECT json_array_elements_text(CAST(? AS json))
+                EXCEPT
+                SELECT LOWER({tag}) FROM json_array_elements_text({tags}) AS t(tag)
+            )
+        """  # nosec B608 # Fixed SQL fragments only. User values are bound.
+
     def search_character_exemplars(
         self,
         character_id: int,
@@ -2188,7 +2277,11 @@ class CharacterStore:
         limit: int = 20,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
-        """Search literal exemplar text with structured filters and owner scope."""
+        """Return an owner-scoped lexical page and its total before pagination.
+
+        Rhetorical tags match case-insensitively and require every requested
+        value. Only the requested page is fetched as full exemplar records.
+        """
         emotion_filter = None
         if emotion is not None:
             emotion_filter = self._normalize_exemplar_enum(
@@ -2213,70 +2306,70 @@ class CharacterStore:
             if isinstance(item, str) and item.strip()
         }
 
-        filter_params: list[Any] = [
-            character_id,
-            self._deleted_value(False),
-            emotion_filter,
-            emotion_filter,
-            scenario_filter,
-            scenario_filter,
-        ]
         normalized_query = (query or "").strip()
+        postgres = self._db.backend_type == BackendType.POSTGRESQL
         owner_filter, owner_params = self._exemplar_owner_filter(aliased=True)
-
-        if normalized_query and self._db.backend_type == BackendType.POSTGRESQL:
-            # Persona selection passes complete user turns and source prose,
-            # not a tsquery expression. Parse punctuation as literal text.
+        params: list[Any] = []
+        order = "m.updated_at DESC, m.id"
+        score = ""
+        if normalized_query and postgres:
+            # Persona selection passes complete user turns and source prose.
             plain_query = normalized_query[:MAX_FTS_QUERY_LENGTH]
-            sql = """
-                SELECT ce.*, ts_rank(ce.character_exemplars_fts_tsv, plainto_tsquery('english', ?)) AS rank
+            candidates = """
+                SELECT ce.id, ce.updated_at, ts_rank(ce.character_exemplars_fts_tsv, plainto_tsquery('english', ?)) AS rank
                 FROM character_exemplars ce
-                WHERE ce.character_id = ?
-                  AND ce.is_deleted = ?
-                  AND (CAST(? AS TEXT) IS NULL OR ce.emotion = ?)
-                  AND (CAST(? AS TEXT) IS NULL OR ce.scenario = ?)
-                  AND ce.character_exemplars_fts_tsv @@ plainto_tsquery('english', ?)
+                WHERE ce.character_exemplars_fts_tsv @@ plainto_tsquery('english', ?)
             """
-            sql += owner_filter
-            sql += """
-                ORDER BY rank DESC, ce.updated_at DESC, ce.id
-            """
-            query_params = [plain_query] + filter_params + [plain_query]
+            params.extend((plain_query, plain_query))
+            order = "m.rank DESC, " + order
+            score = ", m.rank"
         elif normalized_query:
-            safe_literal = normalized_query.replace('"', '""')
-            safe_fts = f'"{safe_literal}"'
-            sql = """
-                SELECT ce.*, bm25(character_exemplars_fts) AS bm25_score
+            candidates = """
+                SELECT ce.id, ce.updated_at, bm25(character_exemplars_fts) AS bm25_score
                 FROM character_exemplars_fts
                 JOIN character_exemplars ce ON character_exemplars_fts.rowid = ce.rowid
                 WHERE character_exemplars_fts MATCH ?
-                  AND ce.character_id = ?
-                  AND ce.is_deleted = ?
-                  AND (CAST(? AS TEXT) IS NULL OR ce.emotion = ?)
-                  AND (CAST(? AS TEXT) IS NULL OR ce.scenario = ?)
             """
-            sql += owner_filter
-            sql += """
-                ORDER BY bm25_score, ce.updated_at DESC, ce.id
-            """
-            query_params = [safe_fts] + filter_params
+            params.append('"' + normalized_query.replace('"', '""') + '"')
+            order = "m.bm25_score, " + order
+            score = ", m.bm25_score"
         else:
-            sql = """
-                SELECT ce.*
-                FROM character_exemplars ce
-                WHERE ce.character_id = ?
-                  AND ce.is_deleted = ?
-                  AND (CAST(? AS TEXT) IS NULL OR ce.emotion = ?)
-                  AND (CAST(? AS TEXT) IS NULL OR ce.scenario = ?)
-            """
-            sql += owner_filter
-            sql += """
-                ORDER BY ce.updated_at DESC, ce.id
-            """
-            query_params = filter_params
+            candidates = "SELECT ce.id, ce.updated_at FROM character_exemplars ce WHERE TRUE "
+
+        candidates += " AND ce.character_id = ? AND ce.is_deleted = ?" + owner_filter
+        params.extend((character_id, self._deleted_value(False), *owner_params))
+        if emotion_filter is not None:
+            candidates += " AND ce.emotion = ?"
+            params.append(emotion_filter)
+        if scenario_filter is not None:
+            candidates += " AND ce.scenario = ?"
+            params.append(scenario_filter)
+        if rhetorical_filter:
+            params.append(json.dumps(sorted(rhetorical_filter)))
+        # Both backends accept signed 64-bit page parameters. The public
+        # offset has no upper bound, so larger offsets can only yield a count.
+        if offset >= 2**63:
+            limit, offset = 0, 0
+        query_params = (*params, min(max(0, limit), 2**63 - 1), max(0, offset))
+
+        def read_page(postgres_conn: Any | None = None) -> list[sqlite3.Row | dict[str, Any]]:
+            """Count and page from one snapshot of narrow keys and lexical scores."""
+            predicate = self._exemplar_rhetorical_predicate(postgres_conn) if rhetorical_filter else ""
+            # The left join keeps the count even for an offset past the last hit.
+            sql = f"""
+                WITH matches AS ({candidates} {predicate}),
+                page AS (SELECT * FROM matches m ORDER BY {order} LIMIT ? OFFSET ?)
+                SELECT ce.*{score}, totals.match_count
+                FROM (SELECT COUNT(*) AS match_count FROM matches) totals
+                LEFT JOIN page m ON TRUE
+                LEFT JOIN character_exemplars ce ON ce.id = m.id
+                ORDER BY {order}
+            """  # nosec B608 # Fixed SQL fragments only. User values are bound.
+            page_rows: list[sqlite3.Row | dict[str, Any]] = self._db.execute_query(sql, query_params).fetchall()
+            return page_rows
 
         try:
-            if self._db.backend_type == BackendType.POSTGRESQL:
+            if postgres:
                 conn = self._db.get_connection()
                 operation_state = conn._operation_state
                 with operation_state.use() if operation_state is not None else nullcontext():
@@ -2289,11 +2382,9 @@ class CharacterStore:
                     # A savepoint protects existing caller work; an idle
                     # connection owns only this read's commit or rollback.
                     with raw_conn.transaction():
-                        cursor = self._db.execute_query(sql, (*query_params, *owner_params))
-                        rows = cursor.fetchall()
+                        rows = read_page(conn)
             else:
-                cursor = self._db.execute_query(sql, (*query_params, *owner_params))
-                rows = cursor.fetchall()
+                rows = read_page()
         except CharactersRAGDBError as exc:
             logger.error(
                 "Error searching character exemplars for character_id={} query='{}': {}",
@@ -2303,26 +2394,11 @@ class CharacterStore:
             )
             raise
 
-        results = [self._normalize_character_exemplar_row(row) for row in rows if row]
-
-        if rhetorical_filter:
-            filtered_results: list[dict[str, Any]] = []
-            for item in results:
-                values = item.get('rhetorical') or []
-                if isinstance(values, str):
-                    try:
-                        values = json.loads(values)
-                    except json.JSONDecodeError:
-                        values = []
-                normalized_values = {
-                    str(entry).strip().lower()
-                    for entry in values
-                    if str(entry).strip()
-                }
-                if rhetorical_filter.issubset(normalized_values):
-                    filtered_results.append(item)
-            results = filtered_results
-
-        total = len(results)
-        paginated = results[offset:offset + limit]
-        return paginated, total
+        results = []
+        for row in rows:
+            if row["id"] is not None:
+                item = self._normalize_character_exemplar_row(row)
+                if item is not None:
+                    item.pop("match_count")
+                    results.append(item)
+        return results, rows[0]["match_count"]

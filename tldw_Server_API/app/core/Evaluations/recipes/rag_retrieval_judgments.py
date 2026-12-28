@@ -108,7 +108,10 @@ class RetrievalJudgments:
     def grade_hit(self, identity: dict[str, Any]) -> dict[str, Any]:
         matched = []
         for kind in ("media", "note", "chunk"):
-            index = self.ids.get((kind, identity.get(f"{kind}_id")))
+            record_id = identity.get(f"{kind}_id")
+            if record_id is None:
+                continue
+            index = self.ids.get((kind, record_id))
             if index is not None:
                 matched.append(index)
         start, end = identity["start"], identity["end"]

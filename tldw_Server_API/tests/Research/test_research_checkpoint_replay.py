@@ -49,7 +49,7 @@ def approval(tmp_path, monkeypatch, request):
         research_db_path=db.db_path, outputs_dir=tmp_path / "outputs", job_manager=jobs
     )
     monkeypatch.setattr(
-        research_runs._research_wait_bridge, "resume_workflows_waiting_on_research_checkpoint", AsyncMock()
+        "tldw_Server_API.app.core.Workflows.research_wait_bridge.resume_workflows_waiting_on_research_checkpoint", AsyncMock()
     )
     url = f"/research/runs/{run.id}/checkpoints/{checkpoint.id}/patch-and-approve"
     client = httpx.AsyncClient(

@@ -15,12 +15,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from tldw_Server_API.app.core.config_sections.workspaces import (
+    pty_environment,
+    pty_max_per_user,
+    pty_max_total,
+    pty_shell,
+)
+
 try:
     import fcntl
     import pty
     import termios
 except ImportError:
-    fcntl = pty = termios = None  # type: ignore[assignment]
+    fcntl = pty = termios = None  # type: ignore[assignment]  # POSIX modules are absent on unsupported hosts.
 
 VALID_AUTHORITY_LANES = frozenset({"user_cli", "agent_shell"})
 MAX_SCROLLBACK_CHUNKS = 2000
@@ -41,17 +48,6 @@ class PTYQuotaExceededError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.message = message
-
-
-def _read_positive_int_env(name: str, default: int) -> int:
-    raw = str(os.environ.get(name) or "").strip()
-    if not raw:
-        return default
-    try:
-        parsed = int(raw)
-        return max(1, parsed)
-    except ValueError:
-        return default
 
 
 @dataclass
@@ -117,12 +113,12 @@ class PTYSessionManager:
         per_user = (
             max(1, int(self._max_sessions_per_user))
             if self._max_sessions_per_user is not None
-            else _read_positive_int_env("WORKSPACE_PTY_MAX_PER_USER", DEFAULT_MAX_PTY_PER_USER)
+            else pty_max_per_user(DEFAULT_MAX_PTY_PER_USER)
         )
         global_max = (
             max(1, int(self._max_total_sessions))
             if self._max_total_sessions is not None
-            else _read_positive_int_env("WORKSPACE_PTY_MAX_TOTAL", DEFAULT_MAX_PTY_GLOBAL)
+            else pty_max_total(DEFAULT_MAX_PTY_GLOBAL)
         )
         return per_user, global_max
 
@@ -164,30 +160,13 @@ class PTYSessionManager:
         with self._lock:
             self._enforce_quotas_locked(int(user_id))
 
-        shell_bin = shell or os.environ.get("SHELL") or "/bin/sh"
+        shell_bin = shell or pty_shell()
         if not Path(shell_bin).exists():
             shell_bin = "/bin/sh"
 
         master_fd, slave_fd = pty.openpty()
         self._apply_winsize(master_fd, cols=cols, rows=rows)
-        # Allowlist minimal non-secret terminal environment variables so server
-        # credentials (API keys, DB URLs, JWT secrets) never leak into user shells.
-        safe_env_keys = (
-            "PATH",
-            "HOME",
-            "LANG",
-            "LC_ALL",
-            "LC_CTYPE",
-            "TERM",
-            "USER",
-            "LOGNAME",
-            "TMPDIR",
-            "COLORTERM",
-        )
-        env = {k: os.environ[k] for k in safe_env_keys if k in os.environ}
-        env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
-        env.setdefault("TERM", "xterm-256color")
-        env["SHELL"] = shell_bin
+        env = pty_environment(shell_bin)
 
         try:
             proc = subprocess.Popen(  # nosec B603 - explicit shell binary list, no shell=True
@@ -229,7 +208,7 @@ class PTYSessionManager:
                 if proc.poll() is None:
                     os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
                     proc.wait(timeout=1.0)
-            except Exception:
+            except (OSError, subprocess.SubprocessError):
                 pass
             try:
                 os.close(master_fd)
@@ -460,11 +439,11 @@ class PTYSessionManager:
             try:
                 os.killpg(os.getpgid(sess.process.pid), signal.SIGTERM)
                 sess.process.wait(timeout=1.5)
-            except Exception:
+            except (OSError, subprocess.SubprocessError):
                 try:
                     os.killpg(os.getpgid(sess.process.pid), signal.SIGKILL)
                     sess.process.wait(timeout=1.0)
-                except Exception as exc:
+                except (OSError, subprocess.SubprocessError) as exc:
                     cleanup_complete = False
                     warning = f"Process cleanup incomplete: {exc}"
         reader = sess.reader_thread

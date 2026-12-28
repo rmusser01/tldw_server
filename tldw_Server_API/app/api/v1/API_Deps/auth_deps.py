@@ -403,7 +403,10 @@ async def get_password_service_dep() -> PasswordService:
 
 
 async def get_jwt_service_dep() -> JWTService:
-    """Get JWT service dependency"""
+    """Warm server keys before synchronous JWT signing or password-reset hashing."""
+    from tldw_Server_API.app.core.AuthNZ.crypto_utils import prepare_current_hmac_keys
+
+    await prepare_current_hmac_keys()
     return get_jwt_service()
 
 
@@ -1389,7 +1392,7 @@ async def get_org_policy_from_principal(
     # pattern 1: the policy read (its table check commits per statement). No transaction is open while
     # get_auth_principal writes: the API key's use (written there whether or not the RG ingress deferred it),
     # and in single-user mode a cookie session's last activity (validate_session).
-    db: Any = Depends(get_login_db_connection),  # noqa: B008
+    db: Any = Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),  # noqa: B008
 ) -> dict[str, Any]:
     """

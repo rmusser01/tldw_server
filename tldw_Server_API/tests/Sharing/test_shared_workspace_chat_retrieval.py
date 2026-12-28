@@ -755,6 +755,7 @@ async def test_retrieval_call_is_media_only_owner_scoped_and_locked() -> None:
     assert call["search_url_scraping"] is False
     assert call["fallback_on_error"] is False
     assert call["adaptive_cache"] is False
+    assert SHARED_RETRIEVAL_POLICY.reviewed_absent_kwarg_names.isdisjoint(call)
     for name, value in call.items():
         if name.startswith("enable_"):
             assert value is False, name
@@ -1001,7 +1002,7 @@ def test_hidden_pipeline_kwargs_reads_are_explicitly_reviewed_absent() -> None:
         == SHARED_RETRIEVAL_POLICY.reviewed_absent_kwarg_names
     )
     # The #4103 runtime fields reach RagRunConfig through kwargs but are never read by name.
-    entry_only = {"evaluation_fixed_base", "evaluation_corpus_index"}
+    entry_only = {"evaluation_fixed_base", "evaluation_corpus_index", "evaluation_query_embedder"}
     assert SHARED_RETRIEVAL_POLICY.reviewed_absent_kwarg_names == expected_absent | entry_only
     assert not (
         SHARED_RETRIEVAL_POLICY.reviewed_absent_kwarg_names

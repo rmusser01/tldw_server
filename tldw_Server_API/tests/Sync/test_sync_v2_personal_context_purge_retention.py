@@ -44,6 +44,7 @@ from tldw_Server_API.app.core.Personalization.personal_context_service import (
 from tldw_Server_API.app.core.Sync.v2.models import (
     SyncConflictCreate,
     SyncDatasetCreate,
+    SyncDeviceUpsert,
     SyncEnvelopeCreate,
     SyncKeyRecordCreate,
 )
@@ -342,6 +343,10 @@ def _stage_retention_canaries(runtime: AuthorityHarness) -> tuple[int, int, sqli
             server_sequence=stored_ingress.server_sequence,
             metadata={"protected_candidate": _CONFLICT_CANARY},
         )
+    )
+    # Only an active device may write recovery keys.
+    runtime.store.upsert_device(
+        SyncDeviceUpsert(device_id="device-a", user_id="user-a", display_name="Device A", client_type="test")
     )
     runtime.store.store_key_record(
         SyncKeyRecordCreate(
