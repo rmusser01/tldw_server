@@ -420,7 +420,7 @@ _PASSWORD_RESET_TOKENS_TABLE_SQL = """
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )
-    """
+    """  # nosec B105 - table definition only, no password or token value
 
 
 def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
@@ -6596,6 +6596,7 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
         Migration(114, "Keep revoked workspace shares and canonical sharing settings", migration_114_sharing_keys, foreign_keys_off=True),
+        Migration(115, "Keep prototype promotion request reasons", migration_115_prototype_promotion_request_reason),
     ]
 
 
@@ -6605,6 +6606,13 @@ def migration_114_sharing_keys(conn: sqlite3.Connection) -> None:
 
     with _rebuild_sqlite_table(conn):
         migrate_sharing_keys(conn)
+
+
+def migration_115_prototype_promotion_request_reason(conn: sqlite3.Connection) -> None:
+    """Preserve the collaborator's reason independently of reviewer notes."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(prototype_promotion_requests)")}
+    if columns and "request_reason" not in columns:
+        conn.execute("ALTER TABLE prototype_promotion_requests ADD COLUMN request_reason TEXT")
 
 
 def migration_113_mcp_permission_profile_revisions(conn: sqlite3.Connection) -> None:

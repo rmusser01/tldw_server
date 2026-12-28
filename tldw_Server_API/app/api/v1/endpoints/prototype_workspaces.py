@@ -583,6 +583,7 @@ async def create_promotion_request(
             prototype_session_id=body.prototype_session_id,
             candidate_snapshot_id=body.candidate_snapshot_id,
             requested_by_shared_actor_id=str(token_payload["shared_actor_id"]),
+            request_reason=body.request_reason,
         )
     except InactivePrototypeSharedActorError as exc:
         raise _inactive_prototype_session_error() from exc
