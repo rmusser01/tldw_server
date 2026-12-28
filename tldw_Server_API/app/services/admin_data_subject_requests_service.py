@@ -31,8 +31,8 @@ from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_privac
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
-from tldw_Server_API.app.core.Sharing.workspace_deletion_hook import on_workspace_deleted
 from tldw_Server_API.app.core.DB_Management.subject_content import subject_records
+from tldw_Server_API.app.core.Sharing.workspace_deletion_hook import on_workspace_deleted
 from tldw_Server_API.app.services import admin_scope_service
 
 if TYPE_CHECKING:
@@ -656,7 +656,10 @@ async def _end_workspace_shares(user_id: int) -> None:
 
 
 async def _erase_workspaces(user_id: int, *, require_existing: bool = False) -> int:
-    """End the subject's workspace shares, then remove the workspaces with their private reviews and comparisons."""
+    """End the subject's workspace shares, then remove the workspaces with their private reviews and comparisons.
+
+    Each workspace is removed on its own, so the count after a retry leaves out what the failed run already removed.
+    """
     # By owner and first: a repeated run can no longer name what an earlier one already deleted.
     await _end_workspace_shares(user_id)
     if not await asyncio.to_thread(_notes_content_backend_is_postgres):

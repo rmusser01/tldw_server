@@ -1646,27 +1646,37 @@ class WorkspaceStore:
             )
         return True
 
-    def hard_delete_workspace(self, workspace_id: str) -> None:
-        """Permanently delete a workspace row. FK CASCADE handles sub-resources."""
+    def hard_delete_workspace(self, workspace_id: str, *, erase: bool = False) -> None:
+        """Permanently delete a workspace row. FK CASCADE handles sub-resources.
+
+        An account erasure also removes what the sync log kept of the chats, and fails if one arrived meanwhile.
+        """
         if not self._begin_native_workspace_delete(workspace_id, expected_version=None, hard=True):
             return
         try:
-            self._cascade_and_finish_hard_workspace_delete(workspace_id)
+            self._cascade_and_finish_hard_workspace_delete(workspace_id, erase=erase)
         except Exception as exc:
             raise self._workspace_delete_incomplete(workspace_id) from exc
 
-    def _cascade_and_finish_hard_workspace_delete(self, workspace_id: str) -> None:
+    def _cascade_and_finish_hard_workspace_delete(self, workspace_id: str, *, erase: bool) -> None:
         """Purge scoped chats before deleting their workspace row."""
         conversations = self._ctx.execute_query(
             "SELECT id FROM conversations WHERE workspace_id = ? AND scope_type = ?",
             (workspace_id, "workspace"),
             read_only=True,
         ).fetchall()
+        delete_chat = self._erase_workspace_chat if erase else self._ctx.db.hard_delete_conversation
         for conversation in conversations:
             conversation_id = conversation["id"] if isinstance(conversation, dict) else conversation[0]
-            self._ctx.db.hard_delete_conversation(str(conversation_id))
+            delete_chat(str(conversation_id))
         with self._ctx.transaction() as conn:
+            # This locks the workspace row, so no further chat can join it.
             self._finish_native_workspace_delete(conn, workspace_id, expected_version=None, hard=True)
+            if erase and conn.execute(
+                "SELECT 1 FROM conversations WHERE workspace_id = ? AND scope_type = 'workspace' LIMIT 1",
+                (workspace_id,),
+            ).fetchone():
+                raise self._workspace_delete_incomplete(workspace_id)
             conn.execute("DELETE FROM workspace_resource_memberships WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspace_project_roots WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspace_artifact_versions WHERE workspace_id = ?", (workspace_id,))
@@ -1699,13 +1709,7 @@ class WorkspaceStore:
             )
         owned = self.owned_workspace_ids()
         for workspace_id in owned:
-            chats = self._ctx.execute_query(
-                "SELECT id FROM conversations WHERE workspace_id = ? AND scope_type = 'workspace'",
-                (workspace_id,), read_only=True,
-            ).fetchall()
-            for chat in chats:
-                self._erase_workspace_chat(chat["id"])
-            self.hard_delete_workspace(workspace_id)
+            self.hard_delete_workspace(workspace_id, erase=True)
         return owned
 
     def _erase_workspace_chat(self, conversation_id: str) -> None:

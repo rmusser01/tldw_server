@@ -195,3 +195,54 @@ async def test_notes_erasure_rejects_silent_partial_cleanup(user_databases):
         await service._erase_notes(7)
     assert _rows(db, "notes") == before
     assert _rows(db, "note_wikilink_edges")
+
+
+async def test_a_rated_chat_can_be_erased(user_databases) -> None:
+    for db in user_databases.values():
+        chat_id = db.add_conversation({"title": "Rated"})
+        db.execute_query(
+            "INSERT INTO conversation_feedback(id, conversation_id, user_notes) VALUES ('f', ?, 'Private note')",
+            (chat_id,), commit=True,
+        )
+    assert await service._erase_chat_messages(7) == 1
+    for owner, kept in ((7, 0), (8, 1)):
+        rows = user_databases[owner].execute_query("SELECT id FROM conversation_feedback").fetchall()
+        assert len(rows) == kept
+
+
+@pytest.mark.parametrize("categories", [["workspaces", "chat_messages"], ["chat_messages", "workspaces"]])
+async def test_a_failed_workspace_erasure_resumes_in_any_order(user_databases, monkeypatch, categories) -> None:
+    db, saved = user_databases[7], {}
+    for name in ("one", "two"):
+        db.workspace_store.upsert_workspace(name, name)
+        db.add_conversation({"title": "Private", "scope_type": "workspace", "workspace_id": name})
+    db.add_conversation({"title": "Private"})
+
+    async def checkpoint(_request_id, _status, *, completed=None, **_kwargs):
+        saved.update(completed or {})
+        return dict(saved)
+
+    repo = MagicMock()
+    repo.erasure_guard.side_effect = lambda _request_id: nullcontext()
+    repo.update_request_status = checkpoint
+    monkeypatch.setattr(service, "on_workspace_deleted", AsyncMock())
+    monkeypatch.setattr(service, "_end_workspace_shares", AsyncMock())
+    with db.transaction() as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_two BEFORE DELETE ON workspaces WHEN OLD.id = 'two' BEGIN SELECT RAISE(ABORT, 'x'); END"
+        )
+    run = {"request_id": 1, "user_id": 7, "selected_categories": categories, "dsr_repo": repo}
+
+    assert (await service.execute_dsr_erasure(**run))["status"] == "failed"
+    assert list(saved) == ["chat_messages"]
+    assert db.workspace_store.owned_workspace_ids() == ["two"]
+    with db.transaction() as conn:
+        conn.execute("DROP TRIGGER fail_two")
+    assert (await service.execute_dsr_erasure(**run))["status"] == "completed"
+
+    assert db.workspace_store.owned_workspace_ids() == []
+    assert db.execute_query("SELECT id FROM conversations").fetchall() == []
+    assert db.execute_query("SELECT payload FROM sync_log WHERE payload LIKE '%Private%'").fetchall() == [
+        row for row in db.execute_query("SELECT payload FROM sync_log WHERE entity = 'notes'").fetchall()
+        if "Private" in row["payload"]
+    ]

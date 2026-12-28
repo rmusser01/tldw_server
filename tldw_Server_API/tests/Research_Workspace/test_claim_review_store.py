@@ -477,35 +477,92 @@ def test_account_erasure_removes_every_owned_workspace_and_nobody_elses(library)
     assert native.erase_owned_workspaces() == native.owned_workspace_ids() == []
 
 
+def _add_chat(db, **scope):
+    chat_id = db.add_conversation({"title": "Private title", **scope})
+    message_id = db.add_message({"conversation_id": chat_id, "sender": "user", "content": "Private words"})
+    if key := db.workspace_store._workspace_sync_id_column():  # PostgreSQL. SQLite logs through triggers.
+        for entity, row in (("conversations", chat_id), ("messages", message_id)):
+            db.execute_query(
+                f"INSERT INTO sync_log(entity, {key}, operation, timestamp, client_id, version, payload) "  # nosec B608
+                "VALUES (?, ?, 'create', CURRENT_TIMESTAMP, ?, 1, '{\"content\": \"Private words\"}')",
+                (entity, row, db.client_id), commit=True,
+            )
+    return {chat_id, message_id}
+
+
+def _logged_chats(db):
+    key = db.workspace_store._workspace_sync_id_column() or "entity_id"
+    rows = db.execute_query(
+        f"SELECT {key} AS ref FROM sync_log WHERE entity IN ('conversations', 'messages') "  # nosec B608
+        "AND operation IN ('create', 'update')"
+    ).fetchall()
+    return {row["ref"] for row in rows}
+
+
+IN_WORKSPACE = {"scope_type": "workspace", "workspace_id": "real"}
+
+
 def test_account_erasure_leaves_no_copy_of_workspace_chats_in_the_sync_log(library):
     """Erasing workspaces deletes their chats, so a later chat erasure can no longer find what the log kept."""
-    postgres = library.backend_type == BackendType.POSTGRESQL
-    key = library.workspace_store._workspace_sync_id_column() or "entity_id"
-
-    def chat(db, scope):
-        chat_id = db.add_conversation({"title": "Private title", **scope})
-        message_id = db.add_message({"conversation_id": chat_id, "sender": "user", "content": "Private words"})
-        if postgres:  # SQLite logs through triggers.
-            for entity, row in (("conversations", chat_id), ("messages", message_id)):
-                db.execute_query(
-                    f"INSERT INTO sync_log(entity, {key}, operation, timestamp, client_id, version, payload) "  # nosec B608
-                    "VALUES (?, ?, 'create', CURRENT_TIMESTAMP, ?, 1, '{\"content\": \"Private words\"}')",
-                    (entity, row, db.client_id), commit=True,
-                )
-        return {chat_id, message_id}
-
-    def logged(db):
-        rows = db.execute_query(
-            f"SELECT {key} AS ref FROM sync_log WHERE entity IN ('conversations', 'messages') "  # nosec B608
-            "AND operation IN ('create', 'update')"
-        ).fetchall()
-        return {row["ref"] for row in rows}
-
-    inside = chat(library, {"scope_type": "workspace", "workspace_id": "real"})
-    outside = chat(library, {})
-    assert logged(library) >= inside | outside
+    inside, outside = _add_chat(library, **IN_WORKSPACE), _add_chat(library)
+    assert _logged_chats(library) == inside | outside
 
     library.workspace_store.erase_owned_workspaces()
 
-    assert logged(library) & (inside | outside) == outside
-    assert library.execute_query("SELECT id FROM conversations").fetchall()[0]["id"] in outside
+    assert _logged_chats(library) == outside
+    assert {row["id"] for row in library.execute_query("SELECT id FROM conversations").fetchall()} < outside
+
+
+def test_account_erasure_never_deletes_a_late_chat_without_its_log_copies(library, monkeypatch):
+    """Someone can still write in another tab. That run fails and can be repeated."""
+    native, late = library.workspace_store, []
+    first, erase = _add_chat(library, **IN_WORKSPACE), native._erase_workspace_chat
+
+    def erase_then_write(chat_id):
+        erase(chat_id)
+        if not late:
+            late.append(_add_chat(library, **IN_WORKSPACE))
+
+    monkeypatch.setattr(native, "_erase_workspace_chat", erase_then_write)
+    with pytest.raises(CharactersRAGDBError, match="workspace_delete_incomplete"):
+        native.erase_owned_workspaces()
+    assert _logged_chats(library) == late[0] and not late[0] & first
+    assert native.owned_workspace_ids() == ["real"]
+
+    assert native.erase_owned_workspaces() == ["real"]
+    assert _logged_chats(library) == set()
+
+
+def test_account_erasure_keeps_a_chat_whose_log_copies_could_not_be_removed(library, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha import workspace_store
+
+    chat, stage = _add_chat(library, **IN_WORKSPACE), workspace_store.stage_snapshot_cleanup
+
+    def failing(*args, **kwargs):
+        stage(*args, **kwargs)
+
+        def cleanup():
+            raise RuntimeError("log unavailable")
+
+        return cleanup
+
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace_store, "stage_snapshot_cleanup", failing)
+        with pytest.raises(CharactersRAGDBError, match="workspace_delete_incomplete"):
+            library.workspace_store.erase_owned_workspaces()
+    assert _logged_chats(library) == chat
+    assert library.execute_query("SELECT id FROM conversations").fetchone()["id"] in chat
+
+    assert library.workspace_store.erase_owned_workspaces() == ["real"]
+    assert _logged_chats(library) == set()
+
+
+def test_a_rated_chat_can_be_erased_with_its_workspace(library):
+    chat = _add_chat(library, **IN_WORKSPACE)
+    chat_id = library.execute_query("SELECT id FROM conversations").fetchone()["id"]
+    library.execute_query(
+        "INSERT INTO conversation_feedback(id, conversation_id, user_notes) VALUES ('f', ?, 'Private note')",
+        (chat_id,), commit=True,
+    )
+    assert chat_id in chat and library.workspace_store.erase_owned_workspaces() == ["real"]
+    assert library.execute_query("SELECT id FROM conversation_feedback").fetchall() == []

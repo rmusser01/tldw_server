@@ -256,12 +256,14 @@ async def test_silent_chat_delete_failure_rolls_back(tmp_path, monkeypatch, rece
 @pytest.mark.parametrize("category", ["chat_messages", "notes", "workspaces"])
 async def test_recorded_category_cannot_succeed_when_store_disappears(tmp_path, monkeypatch, category):
     path = tmp_path / "missing.db"
-    monkeypatch.setattr(service, "_end_workspace_shares", AsyncMock())
+    end_shares = AsyncMock()
+    monkeypatch.setattr(service, "_end_workspace_shares", end_shares)
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
     monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda _: path)
     with pytest.raises(RuntimeError):
         await service._ERASURE_HANDLERS[category](7)
     assert not path.exists()
+    assert end_shares.await_count == (category == "workspaces")
 
 
 async def test_sqlite_chat_receipt_precedes_another_owners_writer_label(tmp_path, monkeypatch):
