@@ -43,7 +43,7 @@ from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
 from tldw_Server_API.app.core.Scheduler.migrations import migrate
 from tldw_Server_API.app.core.security_utils import check_pg_conninfo, redact_connection_url
 from tldw_Server_API.app.core.startup_preflight import check_database_connectivity
-from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreConfigurationError
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreConfigurationError, SyncStoreError
 from tldw_Server_API.app.services import startup_core_initialization, startup_resource_governor
 
 pytestmark = pytest.mark.unit
@@ -943,13 +943,33 @@ def test_sync_storage_port_error_hides_password(tmp_path):
     assert_traceback_hidden(error, "malformed")
 
 
-def test_notes_enrollment_names_a_refused_sync_setting(monkeypatch, capsys):
-    monkeypatch.setenv("SYNC_V2_DATABASE_URL", "app_user:FAKEone@db.example/app")
+def test_unsupported_sync_scheme_still_lets_chats_reach_sync_later(tmp_path):
+    # A SyncStoreConfigurationError would keep chats saved meanwhile out of Sync for good.
+    url = "mysql://app:FAKEone@db.example/app"
+    with pytest.raises(SyncStoreError) as error:
+        parse_sync_storage_target(url, "", tmp_path / "sync.db")
+    assert not isinstance(error.value, SyncStoreConfigurationError)
+    assert_traceback_hidden(error, "Unsupported")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "app_user:FAKEone@db.example/app",
+        "mysql://app:FAKEone@db.example/app",
+        "postgresql://app:FAKEone@FAKEtwo@127.0.0.1:1/app",
+    ],
+)
+def test_notes_enrollment_names_a_refused_sync_setting(url, monkeypatch, capsys):
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.settings.is_single_user_mode", lambda: True)
+    monkeypatch.setenv("SYNC_V2_DATABASE_URL", url)
     monkeypatch.setattr("sys.argv", ["enroll", "enroll", "--owner-id", "1", "--dataset-id", "made-up"])
     with pytest.raises(SystemExit) as stop:
         _enroll_from_cli()
     assert stop.value.code == 1
-    assert_hidden(capsys.readouterr().err, "Enrollment refused. SYNC_V2_DATABASE_URL is malformed")
+    message = capsys.readouterr().err
+    assert_hidden(message, "Enrollment refused.")
+    assert "SYNC_V2_DATABASE_URL" in message
 
 
 def test_sync_storage_accepts_two_hosts(tmp_path):
