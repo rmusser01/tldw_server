@@ -38,4 +38,4 @@ rule for privacy, persistence and device access.
 
 - Erasure, Sync, Notes deletion and admin suites; ruff, mypy, Bandit, static lint suite, frontend checks; Opus review.
 
-**Status:** In Progress
+**Status:** Complete
