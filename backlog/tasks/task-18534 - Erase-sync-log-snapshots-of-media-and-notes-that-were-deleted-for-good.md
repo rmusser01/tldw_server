@@ -14,7 +14,6 @@ Account erasure removes the sync_log snapshots of media and notes that still exi
 <!-- AC:BEGIN -->
 - [ ] #1 A test shows whether erasure leaves snapshots of media and notes deleted for good earlier
 - [ ] #2 Erasure removes them on SQLite and PostgreSQL without touching another owner's rows
-- [ ] #3 The same is checked for study tables: study_packs and flashcard_citations copy messages chosen as sources, and their triggers write that text to sync_log
 <!-- AC:END -->
 
 ## Implementation Notes

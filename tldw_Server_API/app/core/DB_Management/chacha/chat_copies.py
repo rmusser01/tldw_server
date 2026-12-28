@@ -102,6 +102,8 @@ def lock_copies(execute: Callable[..., Any], owner: str) -> None:
         "SELECT 1 FROM feedback_idempotency WHERE feedback_id IN (SELECT f.id FROM conversation_feedback f "
         "JOIN conversations c ON c.id = f.conversation_id WHERE c.client_id = ?) ORDER BY dedupe_key FOR UPDATE",
         "SELECT 1 FROM buddy_turns WHERE user_id = ? ORDER BY id FOR UPDATE",
+        # A persona turn reads its transcript under this lock and writes all of it back, erased turns included.
+        "SELECT 1 FROM persona_sessions WHERE user_id = ? ORDER BY id FOR UPDATE",
     ):
         execute(query, (owner,))
 

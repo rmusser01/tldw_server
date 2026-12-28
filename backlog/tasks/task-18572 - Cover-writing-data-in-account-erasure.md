@@ -1,19 +1,19 @@
 ---
-id: TASK-18531
-title: Erase synced copies of chats during account erasure
+id: TASK-18572
+title: Cover writing data in account erasure
 status: To Do
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Chat erasure clears the chat database's sync_log but not Sync v2 envelopes, chat image blobs or the per-user Sync H4 store, which hold titles and full messages. No code removes chat envelopes today. See Docs/Design/chat-erasure-inventory.md.
+No account erasure category covers writing_sessions, writing_templates and the manuscript tables of the chat database. Found by the review of TASK-18530, by reading the code.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Chat erasure removes or blanks the subject's synced chat text, and later syncs still work
-- [ ] #2 A test puts a marker in each store, erases, and finds it in none, with another account's data untouched
+- [ ] #1 Writing sessions, templates and manuscripts are erased with the account, or have a documented reason to stay
+- [ ] #2 A test on SQLite and PostgreSQL shows this, with another account's data untouched
 <!-- AC:END -->
 
 ## Implementation Notes

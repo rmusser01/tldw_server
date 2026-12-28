@@ -20,7 +20,7 @@ Two rules for owners apply in a SQLite file. A chat is erased only when it carri
 | `buddy_turns` | Chat title | Erased when linked, also by workspace |
 | `voice_sessions` | The whole conversation. The writer never records a chat | Erased |
 | `dictionary_transform_activity` | 280-character previews | Erased |
-| `persona_memory_entries` | Facts extracted from a chat, and persona turns word for word | Erased. Memories typed by the user stay. Two remainders look the same as typed ones and stay too: facts whose chat was deleted before the erasure, and `legacy_semantic` rows copied from the personalization store (TASK-18532). Workspace erasure also removes the turns of persona sessions bound to its chats |
+| `persona_memory_entries` | Facts extracted from a chat, and persona turns word for word | Erased. Memories typed by the user stay. Two remainders look the same as typed ones and stay too: facts whose chat was deleted before the erasure, and `legacy_semantic` rows copied from the personalization store (TASK-18532). Workspace erasure also removes the turns of session-scoped personas whose session is bound to one of its chats. Without chat erasure two remainders stay: turns of persistent personas, whose memories name no session, and those of sessions whose workspace chat was deleted earlier (TASK-18532) |
 | `persona_session_transcripts` | Persona turns | Text erased, header stays so an old session cannot publish it again. Workspace erasure does this for the sessions bound to its chats |
 | `research_chat_chunks` | Pieces of files attached to workspace chats that a device never finished sending. They expire only when the owner sends another | Erased, also with the workspaces |
 | `research_studio_chunks` | None: the same for files of workspace artifacts | Kept by chat erasure, erased with the workspaces |
@@ -28,7 +28,8 @@ Two rules for owners apply in a SQLite file. A chat is erased only when it carri
 | `feedback_idempotency` | Rating notes, kept five minutes | Erased. On PostgreSQL an unfinished rating has no owner, so only expired ones go |
 | `conversation_clusters` | Topic label as title | Erased when no other chat uses the cluster. PostgreSQL rows are shared and name no owner: a topic left behind by a renamed chat stays, and a row another owner also uses can go until their next clustering writes it again |
 | `notes`, `flashcards` | Text the user chose to save | Kept: separate categories (`notes`; study data in PR 5963) |
-| `study_packs`, `flashcard_citations`, `flashcard_review_sessions` and other study tables with sources | The full text of messages the user chose as study sources, and quotes from them | Kept: study data, covered by PR 5963. Their `sync_log` snapshots stay (TASK-18534) |
+| `study_packs`, `flashcard_citations`, `flashcard_review_sessions` and other study tables with sources | The full text of messages the user chose as study sources, and quotes from them | Kept: study data. PR 5963 erases it together with its `sync_log` snapshots |
+| `writing_sessions`, `writing_templates`, `manuscript_*` | None copied by the server, but the user can paste some | Kept: no erasure category covers writing data yet (TASK-18572) |
 | `keywords` | Single words that auto-tagging takes from messages | Kept: shared with notes and other content (TASK-18532) |
 | `native_chat_asset_claims`, candidates | None, but they can keep a fork's files on disk | Kept (TASK-18532) |
 | `workspace_notes`, `workspace_artifacts` | Text saved in a workspace | Kept by chat erasure, erased with the workspace |
@@ -39,8 +40,8 @@ Two rules for owners apply in a SQLite file. A chat is erased only when it carri
 
 | Store | Chat text | Task |
 |---|---|---|
-| Sync v2 `sync_envelopes` and chat image blobs | Titles and full messages | TASK-18531 |
-| Sync H4 `sync_v2_chat_h4.db` and its blobs | Full messages | TASK-18531 |
+| Sync v2 `sync_envelopes` and chat image blobs | Titles and full messages | TASK-18571 |
+| Sync H4 `sync_v2_chat_h4.db` and its blobs | Full messages | TASK-18571 |
 | Chat workflows | Questions, answers, debate rounds | TASK-18532 |
 | Slides made from a chat | Slides and source text | TASK-18532 |
 | Saved chat videos | Prompt, title, video | TASK-18532 |

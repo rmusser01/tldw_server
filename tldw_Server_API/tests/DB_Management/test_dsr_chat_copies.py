@@ -47,10 +47,11 @@ COPY_COLUMNS_KEPT = {
     # Study data (PR 5963).
     "flashcard_citations", "flashcard_review_sessions", "osce_stations", "quiz_questions", "quizzes",
     "source_review_plans", "study_packs", "suggestion_snapshots",
-    # Workspace, note and writing content, which other categories cover, or message ids only.
-    "ingestion_sink_receipts", "manuscript_versions", "note_studio_documents", "notes_knowledge_provenance",
-    "research_quick_note_links", "research_studio_chunks", "research_studio_files", "workspace_claim_occurrences",
-    "writing_sessions", "writing_templates",
+    # Workspace and note content, which other categories cover, or message ids only.
+    "ingestion_sink_receipts", "note_studio_documents", "notes_knowledge_provenance", "research_quick_note_links",
+    "research_studio_chunks", "research_studio_files", "workspace_claim_occurrences",
+    # Writing data, which no category covers yet (TASK-18572).
+    "manuscript_versions", "writing_sessions", "writing_templates",
 }
 
 
@@ -235,6 +236,9 @@ async def test_chat_erasure_leaves_no_copy_of_the_text(store, tmp_path):
         with scoped_context(user_id=owner), chacha_operation(independent=True):
             db = _open(tmp_path, owner, store)
             _seed(db, owner)
+            with db.transaction() as conn:
+                # Pieces of workspace artifacts are not chats.
+                _stage_file(conn, "studio", str(owner), "artifact", KEPT)
             seeded[owner] = _tables_holding(db, f"secretword{owner}")
             db.close_connection()
     assert len(seeded[7]) >= 15, seeded[7]
@@ -245,6 +249,7 @@ async def test_chat_erasure_leaves_no_copy_of_the_text(store, tmp_path):
         with scoped_context(user_id=owner), chacha_operation(independent=True):
             db = _open(tmp_path, owner, store)
             assert _tables_holding(db, f"secretword{owner}") == expected
+            assert "research_studio_chunks" in _tables_holding(db, KEPT)
             for table in ("persona_memory_entries", "generated_documents"):
                 rows = db.execute_query(f"SELECT content FROM {table} WHERE content=?", (KEPT,)).fetchall()  # nosec B608
                 assert len(rows) == 2, table
@@ -292,6 +297,9 @@ async def test_workspace_erasure_removes_only_its_own_copies(store, tmp_path):
         assert db.workspace_store.erase_owned_workspaces() == ["ws-1"]
         assert _tables_holding(db, "secretword7") == outside
         assert _tables_holding(db, "workspaceword") == set()
+        # The headers of both transcripts stay, but only the one bound to the workspace chat is emptied.
+        transcripts = db.execute_query("SELECT turn_count, turns_json FROM persona_session_transcripts").fetchall()
+        assert sorted(tuple(dict(row).values()) for row in transcripts) == [(0, "[]"), (1, '["secretword7"]')]
         kept = {"generated_documents": 1, "persona_memory_entries": 2, "sync_log": None, "conversations": 1,
                 "native_chat_operations": 2, "persona_session_transcripts": 1}
         for table, count in rows.items():
@@ -417,7 +425,8 @@ async def test_copies_are_locked_before_their_chats(store, tmp_path, monkeypatch
     monkeypatch.setattr(store, "execute", record)
     await service._erase_chat_messages(7, require_existing=True)
     first_chat = next(i for i, query in enumerate(locks) if "FROM conversations c" in query and "feedback" not in query)
-    for table in ("native_chat_operations", "feedback_idempotency", "buddy_turns"):
+    # A persona turn reads its transcript under the lock on its session, then writes all of it back.
+    for table in ("native_chat_operations", "feedback_idempotency", "buddy_turns", "persona_sessions"):
         assert any(f"FROM {table}" in query for query in locks[:first_chat]), table
 
 
@@ -438,7 +447,10 @@ async def test_workspace_copies_are_locked_before_their_workspace(store, tmp_pat
         db.close_connection()
     last_workspace = max(i for i, q in enumerate(queries) if "FROM workspaces" in q and "FOR UPDATE" in q)
     for table in ("native_chat_operations", "buddy_turns"):
-        assert any(f"FROM {table}" in q and "FOR UPDATE" in q for q in queries[:last_workspace]), table
+        # Deleting a chat locks its own forks, so look for the lock on the whole workspace.
+        assert any(
+            f"FROM {table}" in q and "workspace_id = " in q and "FOR UPDATE" in q for q in queries[:last_workspace]
+        ), table
     transcript = next(i for i, q in enumerate(queries) if q.startswith("UPDATE persona_session_transcripts"))
     assert any("FROM persona_sessions" in q and "FOR UPDATE" in q for q in queries[:transcript])
 

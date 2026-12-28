@@ -15,6 +15,7 @@ Chat workflows, slides, saved videos, data tables, research and scheduled questi
 - [ ] #1 Each store is erased with chats, or given its own erasure category, or has a documented reason to stay
 - [ ] #2 A test puts a marker in each store, erases, and finds it in none, with another account's data untouched
 - [ ] #3 Remainders inside the chat database are handled or accepted: extracted facts whose chat was deleted earlier, legacy_semantic memories, words that auto-tagging took from messages, old cluster topics on PostgreSQL, and files of erased forks
+- [ ] #4 Workspace erasure without chat erasure handles or accepts two remainders of persona sessions: turns of persistent personas, whose memories name no session, and sessions whose workspace chat was deleted earlier
 <!-- AC:END -->
 
 ## Implementation Notes
