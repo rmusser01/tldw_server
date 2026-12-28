@@ -5,21 +5,25 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.data_subject_requests_repo import (
     AuthnzDataSubjectRequestsRepo,
     DataSubjectRequestConflict,
+    ErasureConflict,
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_privacy import (
+    AmbiguousChatOwnership,
     count_workspace_chat_startup_messages,
     erase_workspace_chat_startup_chats,
     has_workspace_chat_startup_receipts,
@@ -28,6 +32,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.Sharing.workspace_deletion_hook import on_workspace_deleted
+from tldw_Server_API.app.core.DB_Management.subject_content import subject_records
 from tldw_Server_API.app.services import admin_scope_service
 
 if TYPE_CHECKING:
@@ -176,14 +181,20 @@ async def _sqlite_count(path: Path, query: str, params: tuple[Any, ...] = ()) ->
     return await asyncio.to_thread(_sqlite_count_sync, path, query, params)
 
 
+async def _subject_count(user_id: int, category: str) -> int:
+    try:
+        return await asyncio.to_thread(subject_records, user_id, category)
+    except Exception as exc:
+        raise DataSubjectRequestCoverageUnavailableError("DSR subject storage unavailable") from exc
+
+
 async def _count_media_records(user_id: int) -> int:
-    return await _sqlite_count(
-        DatabasePaths.get_media_db_path(user_id),
-        "SELECT COUNT(*) FROM Media WHERE deleted = 0 AND is_trash = 0",
-    )
+    return await _subject_count(user_id, "media_records")
 
 
 async def _count_notes(user_id: int) -> int:
+    if await asyncio.to_thread(_notes_content_backend_is_postgres):
+        return await _subject_count(user_id, "notes")
     return await _sqlite_count(
         DatabasePaths.get_chacha_db_path(user_id),
         "SELECT COUNT(*) FROM notes WHERE deleted = 0",
@@ -201,13 +212,15 @@ def _has_workspace_chat_startup_receipts(path: Path) -> bool:
 
 
 async def _count_chat_messages(user_id: int) -> int:
+    if await asyncio.to_thread(_notes_content_backend_is_postgres):
+        return await _subject_count(user_id, "chat_messages")
     path = DatabasePaths.get_chacha_db_path(user_id)
     if await asyncio.to_thread(_has_workspace_chat_startup_receipts, path):
         try:
             return await asyncio.to_thread(count_workspace_chat_startup_messages, path, str(user_id))
         except FileNotFoundError as exc:
             raise DataSubjectRequestCoverageUnavailableError(f"DSR subject store missing for {path}") from exc
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, AmbiguousChatOwnership) as exc:
             raise DataSubjectRequestCoverageUnavailableError(f"DSR count query failed for {path}: {exc}") from exc
     return await _sqlite_count(
         path,
@@ -300,7 +313,7 @@ async def _count_audit_events(user_id: int) -> int:
 
 async def _count_workspaces(user_id: int) -> int:
     """Count deleted workspaces too, because they are kept with their private reviews until erased."""
-    if _notes_content_backend_is_postgres():
+    if await asyncio.to_thread(_notes_content_backend_is_postgres):
         try:
             return len(await asyncio.to_thread(_with_owner_workspaces, user_id, lambda store: store.owned_workspace_ids()))
         except Exception as exc:  # noqa: BLE001 - every store failure means the same to a preview
@@ -523,29 +536,22 @@ def _sqlite_hard_delete_sync(path: Path, statements: list[tuple[str, tuple]]) ->
 
 async def _erase_media_records(user_id: int) -> int:
     """Hard-delete all media records for a user."""
-    path = DatabasePaths.get_media_db_path(user_id)
-    return await asyncio.to_thread(
-        _sqlite_hard_delete_sync,
-        path,
-        [("DELETE FROM Media", ())],
-    )
+    return await asyncio.to_thread(subject_records, user_id, "media_records", erase=True)
 
 
-async def _erase_chat_messages(user_id: int) -> int:
+async def _erase_chat_messages(user_id: int, *, require_existing: bool = False) -> int:
     """Hard-delete all chat conversations and messages for a user."""
+    if await asyncio.to_thread(_notes_content_backend_is_postgres):
+        return await asyncio.to_thread(subject_records, user_id, "chat_messages", erase=True)
     path = DatabasePaths.get_chacha_db_path(user_id)
-    if await asyncio.to_thread(_has_workspace_chat_startup_receipts, path):
+    try:
         return await asyncio.to_thread(
-            erase_workspace_chat_startup_chats, path, str(user_id),
+            erase_workspace_chat_startup_chats, path, str(user_id), require_existing=require_existing,
         )
-    return await asyncio.to_thread(
-        _sqlite_hard_delete_sync,
-        path,
-        [
-            ("DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE client_id = ?)", (str(user_id),)),
-            ("DELETE FROM conversations WHERE client_id = ?", (str(user_id),)),
-        ],
-    )
+    except sqlite3.IntegrityError:
+        raise
+    except sqlite3.Error as exc:
+        raise DataSubjectRequestCoverageUnavailableError("DSR chat storage unavailable") from exc
 
 
 def _build_notes_semantic_erasure_coordinator(user_id: int):
@@ -590,7 +596,7 @@ def _notes_content_backend_is_postgres() -> bool:
     return settings.backend_type == BackendType.POSTGRESQL
 
 
-async def _erase_notes(user_id: int) -> int:
+async def _erase_notes(user_id: int, *, require_existing: bool = False) -> int:
     """Atomically finalize semantic state and canonical owner Notes."""
 
     from tldw_Server_API.app.core.Notes_Graph.semantic_erasure import (
@@ -598,10 +604,14 @@ async def _erase_notes(user_id: int) -> int:
     )
 
     try:
-        is_postgres = _notes_content_backend_is_postgres()
-        path = DatabasePaths.get_chacha_db_path(user_id)
-        if not is_postgres and not path.exists():
-            return 0
+        is_postgres = await asyncio.to_thread(_notes_content_backend_is_postgres)
+        if not is_postgres:
+            try:
+                DatabasePaths.get_chacha_db_path(user_id).stat()
+            except FileNotFoundError:
+                if require_existing:
+                    raise
+                return 0
         coordinator = await asyncio.to_thread(
             _build_notes_semantic_erasure_coordinator,
             user_id,
@@ -645,12 +655,17 @@ async def _end_workspace_shares(user_id: int) -> None:
             await repo.revoke_token(token["id"])
 
 
-async def _erase_workspaces(user_id: int) -> int:
+async def _erase_workspaces(user_id: int, *, require_existing: bool = False) -> int:
     """End the subject's workspace shares, then remove the workspaces with their private reviews and comparisons."""
     # By owner and first: a repeated run can no longer name what an earlier one already deleted.
     await _end_workspace_shares(user_id)
-    if not _notes_content_backend_is_postgres() and not DatabasePaths.get_chacha_db_path(user_id).exists():
-        return 0
+    if not await asyncio.to_thread(_notes_content_backend_is_postgres):
+        try:
+            DatabasePaths.get_chacha_db_path(user_id).stat()
+        except FileNotFoundError as exc:
+            if require_existing:
+                raise DataSubjectRequestCoverageUnavailableError("DSR workspace store unavailable") from exc
+            return 0
     erased = await asyncio.to_thread(_with_owner_workspaces, user_id, lambda store: store.erase_owned_workspaces())
     for workspace_id in erased:
         await on_workspace_deleted(workspace_id, user_id)
@@ -742,11 +757,13 @@ async def _erase_audit_events(user_id: int) -> int:
 
 _ERASURE_HANDLERS: dict[str, Any] = {
     "media_records": _erase_media_records,
-    "chat_messages": _erase_chat_messages,
-    "notes": _erase_notes,
+    # Recorded stores were readable during preview. Their disappearance is
+    # distinct from the older standalone helpers' absent-file no-op.
+    "chat_messages": partial(_erase_chat_messages, require_existing=True),
+    "notes": partial(_erase_notes, require_existing=True),
     "embeddings": _erase_embeddings,
     "audit_events": _erase_audit_events,
-    "workspaces": _erase_workspaces,
+    "workspaces": partial(_erase_workspaces, require_existing=True),
 }
 
 
@@ -758,52 +775,50 @@ async def execute_dsr_erasure(
     dsr_repo: AuthnzDataSubjectRequestsRepo,
     principal: AuthPrincipal | None = None,
 ) -> dict[str, Any]:
-    """Orchestrate DSR erasure across all selected categories.
+    """Resume a recorded erasure under its database-owned execution guard."""
+    categories = list(selected_categories)
+    try:
+        async with dsr_repo.erasure_guard(request_id) as connection:
+            async def checkpoint(
+                status: str, completed: dict[str, int] | None = None, errors: dict[str, str] | None = None,
+            ) -> dict[str, int]:
+                return await dsr_repo.update_request_status(
+                    request_id, status, connection=connection, user_id=user_id,
+                    categories=categories, completed=completed, errors=errors,
+                )
 
-    Updates the DSR record status to ``executing`` before running handlers, then
-    transitions to ``completed`` or ``failed`` depending on outcome. Returns a
-    summary dict with per-category results.
-    """
-    # Mark as executing
-    await dsr_repo.update_request_status(request_id, "executing")
+            completed = await checkpoint("executing")
+            logger.info(
+                "DSR erasure started: request_id={} user_id={} executed_by={}",
+                request_id, user_id, getattr(principal, "user_id", None),
+            )
+            results: dict[str, Any] = {}
+            errors: dict[str, str] = {}
 
-    executed_by = (
-        getattr(principal, "principal_id", None) or getattr(principal, "user_id", None)
-        if principal is not None
-        else None
-    )
-    logger.info(
-        "DSR erasure started: request_id={} user_id={} executed_by={} categories={}",
-        request_id, user_id, executed_by, selected_categories,
-    )
+            async def run_category(category: str) -> None:
+                try:
+                    count = await _ERASURE_HANDLERS[category](user_id)
+                except Exception:
+                    logger.error("DSR erasure failed for category '{}' user {}", category, user_id)
+                    errors[category] = "Erasure handler failed"
+                    results[category] = {"deleted_count": 0, "status": "error", "error": errors[category]}
+                else:
+                    completed[category] = count
+                    results[category] = {"deleted_count": count, "status": "ok"}
+                    await checkpoint("executing", completed)
 
-    results: dict[str, Any] = {}
-    errors: dict[str, str] = {}
+            for category in categories:
+                if category in completed:
+                    results[category] = {"deleted_count": completed[category], "status": "ok"}
+                else:
+                    # A synchronous delete can outlive the HTTP caller. Hold the
+                    # guard through its checkpoint even on repeated cancellation.
+                    await await_cancellation_safe_cleanup(run_category(category))
 
-    for category in selected_categories:
-        handler = _ERASURE_HANDLERS.get(category)
-        if handler is None:
-            errors[category] = f"No erasure handler for category '{category}'"
-            continue
-        try:
-            count = await handler(user_id)
-            results[category] = {"deleted_count": count, "status": "ok"}
-        except Exception:
-            logger.error("DSR erasure failed for category '{}' user {}", category, user_id)
-            errors[category] = "Erasure handler failed"
-            results[category] = {
-                "deleted_count": 0,
-                "status": "error",
-                "error": "Erasure handler failed",
-            }
-
-    # Determine final status
-    final_status = "completed" if not errors else "failed"
-    notes_text = None
-    if errors:
-        notes_text = f"Erasure errors: {errors}"
-
-    await dsr_repo.update_request_status(request_id, final_status, notes=notes_text)
+            final_status = "failed" if errors else "completed"
+            await checkpoint(final_status, completed, errors)
+    except ErasureConflict as exc:
+        raise HTTPException(status_code=409, detail="erasure_request_conflict") from exc
 
     return {
         "request_id": request_id,

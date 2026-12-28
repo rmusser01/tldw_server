@@ -475,3 +475,37 @@ def test_account_erasure_removes_every_owned_workspace_and_nobody_elses(library)
         assert [row["id"] for row in other.workspace_store.list_workspaces()] == (["other"] if postgres else [])
         other.close_connection()
     assert native.erase_owned_workspaces() == native.owned_workspace_ids() == []
+
+
+def test_account_erasure_leaves_no_copy_of_workspace_chats_in_the_sync_log(library):
+    """Erasing workspaces deletes their chats, so a later chat erasure can no longer find what the log kept."""
+    postgres = library.backend_type == BackendType.POSTGRESQL
+    key = library.workspace_store._workspace_sync_id_column() or "entity_id"
+
+    def chat(db, scope):
+        chat_id = db.add_conversation({"title": "Private title", **scope})
+        message_id = db.add_message({"conversation_id": chat_id, "sender": "user", "content": "Private words"})
+        if postgres:  # SQLite logs through triggers.
+            for entity, row in (("conversations", chat_id), ("messages", message_id)):
+                db.execute_query(
+                    f"INSERT INTO sync_log(entity, {key}, operation, timestamp, client_id, version, payload) "  # nosec B608
+                    "VALUES (?, ?, 'create', CURRENT_TIMESTAMP, ?, 1, '{\"content\": \"Private words\"}')",
+                    (entity, row, db.client_id), commit=True,
+                )
+        return {chat_id, message_id}
+
+    def logged(db):
+        rows = db.execute_query(
+            f"SELECT {key} AS ref FROM sync_log WHERE entity IN ('conversations', 'messages') "  # nosec B608
+            "AND operation IN ('create', 'update')"
+        ).fetchall()
+        return {row["ref"] for row in rows}
+
+    inside = chat(library, {"scope_type": "workspace", "workspace_id": "real"})
+    outside = chat(library, {})
+    assert logged(library) >= inside | outside
+
+    library.workspace_store.erase_owned_workspaces()
+
+    assert logged(library) & (inside | outside) == outside
+    assert library.execute_query("SELECT id FROM conversations").fetchall()[0]["id"] in outside

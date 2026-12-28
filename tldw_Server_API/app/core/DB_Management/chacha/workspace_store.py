@@ -54,6 +54,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+from tldw_Server_API.app.core.DB_Management.subject_replay import stage_snapshot_cleanup
 from tldw_Server_API.app.core.Flashcards.source_review import build_source_review_launch_metadata
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Workspaces.file_inventory_models import (
@@ -1698,8 +1699,28 @@ class WorkspaceStore:
             )
         owned = self.owned_workspace_ids()
         for workspace_id in owned:
+            chats = self._ctx.execute_query(
+                "SELECT id FROM conversations WHERE workspace_id = ? AND scope_type = 'workspace'",
+                (workspace_id,), read_only=True,
+            ).fetchall()
+            for chat in chats:
+                self._erase_workspace_chat(chat["id"])
             self.hard_delete_workspace(workspace_id)
         return owned
+
+    def _erase_workspace_chat(self, conversation_id: str) -> None:
+        """Delete one chat with the copies the sync log kept. Nothing can name those once the chat is gone."""
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        with self._ctx.transaction() as conn:
+            if not postgres:
+                conn.execute("CREATE TEMP TABLE dsr_chats AS SELECT ? AS id", (conversation_id,))
+            clear_snapshots = stage_snapshot_cleanup(
+                conn.execute, "chat", pg_owner=self._ctx.client_id if postgres else None, ids=[conversation_id]
+            )
+            self._ctx.db.hard_delete_conversation(conversation_id)
+            clear_snapshots()
+            if not postgres:
+                conn.execute("DROP TABLE dsr_chats")
 
     @staticmethod
     def _normalize_workspace_source_saved_view_name(name: str) -> tuple[str, str]:

@@ -1299,7 +1299,7 @@ class AuthnzOrgsTeamsRepo:
         Returns None if user is not a member.
         """
         try:
-            async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
+            async with (nullcontext(conn) if conn is not None else self._membership_acquire()) as conn:
                 if self._is_postgres(conn):
                     row = await conn.fetchrow(
                         """
@@ -1352,7 +1352,7 @@ class AuthnzOrgsTeamsRepo:
         Returns None if user is not a member.
         """
         try:
-            async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
+            async with (nullcontext(conn) if conn is not None else self._membership_acquire()) as conn:
                 if self._is_postgres(conn):
                     row = await conn.fetchrow(
                         """
