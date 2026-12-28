@@ -68,6 +68,9 @@ async def test_grouping_with_siblings_before_and_after_and_nested_groups(store, 
         assert page["total"] == len(expected)
         hits = await store.search("docs", [1.0, 0.0], filter=predicate)
         assert {hit.id for hit in hits} == expected
+    disjunctive = {"$or": [{"state": "closed", "kind": "film"}, {"state": "open", "kind": "music"}]}
+    disjunctive_page = await store.list_vectors_paginated("docs", 10, 0, filter=disjunctive)
+    assert {row["id"] for row in disjunctive_page["items"]} == {"z", "c"}
     assert await store.delete_by_filter("docs", _mixed(False)) == len(expected)
     remaining = await store.list_vectors_paginated("docs", 10, 0)
     assert {row["id"] for row in remaining["items"]} == {row[0] for row in _ROWS} - expected
@@ -78,6 +81,8 @@ async def test_invalid_groups_cannot_turn_into_broader_deletes(store):
     for predicate in (
         {"$or": []}, {"$and": [{}]}, {"kind": {}}, {"$or": [{"kind": "film"}, {}]},
         {"state": "open", "$and": [None]}, {"state": {"$unsupported": "open"}},
+        {"score": {"$lte": "NaN"}}, {"score": {"$lt": "Infinity"}},
+        {"score": float("nan")}, {"state": None},
     ):
         with pytest.raises(ValueError):
             await store.delete_by_filter("docs", predicate)

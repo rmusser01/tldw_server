@@ -9,6 +9,7 @@ Notes:
 import asyncio
 import contextlib
 import fnmatch
+import math
 import re
 from typing import Any, Optional, cast
 
@@ -498,19 +499,26 @@ class PGVectorAdapter(VectorStoreAdapter):
         # Prefer JSON containment for simple equality maps (no operators, no nested dict/list values)
         if (
             isinstance(filt, dict)
-            and len(filt) > 0
-            and all(not isinstance(v, (dict, list, tuple)) for v in filt.values())
-            and all(not str(k).startswith('$') for k in filt)
+            and filt
+            and all(
+                isinstance(k, str)
+                and not k.startswith("$")
+                and isinstance(v, (str, int, float))
+                and (not isinstance(v, float) or math.isfinite(v))
+                for k, v in filt.items()
+            )
         ):
             import json as _json
-            return ' WHERE metadata @> %s', [_json.dumps(filt)]
+            return " WHERE metadata @> %s", [_json.dumps(filt, allow_nan=False)]
 
         # Every nonempty node produces a predicate. Dropping just one invalid
         # child could silently broaden a sibling condition in a filtered delete.
         params: list[Any] = []
 
         def scalar(value: Any) -> str:
-            if not isinstance(value, (str, int, float)):
+            if not isinstance(value, (str, int, float)) or (
+                isinstance(value, float) and not math.isfinite(value)
+            ):
                 raise ValueError("Expected a scalar metadata value")
             return str(value).lower() if isinstance(value, bool) else str(value)
 
@@ -528,7 +536,12 @@ class PGVectorAdapter(VectorStoreAdapter):
             numeric = {"$gt": ">", "$gte": ">=", "$lt": "<", "$lte": "<="}
             if operator not in numeric:
                 raise ValueError("Unsupported metadata comparison")
-            params.extend((field, float(scalar(value))))
+            if isinstance(value, bool):
+                raise ValueError("Expected a numeric metadata value")
+            number = float(scalar(value))
+            if not math.isfinite(number):
+                raise ValueError("Expected a finite numeric metadata value")
+            params.extend((field, number))
             return f"(metadata->>%s)::numeric {numeric[operator]} %s"
 
         def predicate(node: Any) -> str:

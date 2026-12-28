@@ -110,6 +110,33 @@ def test_not_equal_operator_compiles():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "bad_filter",
+    [
+        {"score": {"$lte": "NaN"}},
+        {"score": {"$lt": "Infinity"}},
+        {"score": {"$gt": "-Infinity"}},
+        {"score": {"$gte": True}},
+        {"score": float("nan")},
+        {"score": float("inf")},
+        {"state": None},
+        {123: "open"},
+        {"kind": {"film"}},
+    ],
+)
+def test_non_finite_and_invalid_fast_path_filters_are_rejected(bad_filter):
+    cfg = VectorStoreConfig(
+        store_type=VectorStoreType.PGVECTOR,
+        connection_params={"dsn": "postgresql://u:p@localhost:5432/db"},
+        embedding_dim=8,
+        user_id="1",
+    )
+    adapter = PGVectorAdapter(cfg)
+    with pytest.raises(ValueError):
+        adapter._build_where_from_filter(bad_filter)
+
+
+@pytest.mark.unit
 def test_numeric_compare_on_missing_key_generates_numeric_predicate():
     cfg = VectorStoreConfig(
         store_type=VectorStoreType.PGVECTOR,
