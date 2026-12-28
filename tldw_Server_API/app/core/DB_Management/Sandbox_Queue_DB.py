@@ -50,14 +50,19 @@ class SQLiteRunQueueDB:
         con.executescript(self._INIT_SQL)
 
     def enqueue(self, run_id: str, user_id: str, priority: int = 0) -> None:
-        """Insert or replace a run in the queue."""
+        """Update priority only when both persisted owners agree."""
         with self._lock, self._conn() as con:
-            con.execute(
-                "INSERT OR REPLACE INTO run_queue"
+            cur = con.execute(
+                "INSERT INTO run_queue"
                 "(run_id, user_id, priority, enqueued_at) "
-                "VALUES (?, ?, ?, datetime('now'))",
-                (str(run_id), str(user_id), int(priority)),
+                "SELECT ?, ?, ?, datetime('now') WHERE NOT EXISTS "
+                "(SELECT 1 FROM sandbox_runs WHERE id=? AND user_id IS NOT ?) "
+                "ON CONFLICT(run_id) DO UPDATE SET priority=excluded.priority, enqueued_at=excluded.enqueued_at "
+                "WHERE run_queue.user_id=excluded.user_id",
+                (str(run_id), str(user_id), int(priority), str(run_id), str(user_id)),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox queue owner mismatch")
 
     def dequeue(self, worker_id: str) -> dict[str, Any] | None:
         """Atomically remove and return the highest-priority queued run.
@@ -128,11 +133,14 @@ class PostgresRunQueueDB:
         with self._lock, self._conn() as con, con.cursor() as cur:
             cur.execute(
                 "INSERT INTO run_queue(run_id, user_id, priority, enqueued_at) "
-                "VALUES (%s, %s, %s, NOW()) "
+                "SELECT %s, %s, %s, NOW() WHERE NOT EXISTS "
+                "(SELECT 1 FROM sandbox_runs WHERE id=%s AND user_id IS DISTINCT FROM %s) "
                 "ON CONFLICT (run_id) DO UPDATE SET priority = EXCLUDED.priority, "
-                "enqueued_at = NOW()",
-                (str(run_id), str(user_id), int(priority)),
+                "enqueued_at = NOW() WHERE run_queue.user_id=EXCLUDED.user_id",
+                (str(run_id), str(user_id), int(priority), str(run_id), str(user_id)),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox queue owner mismatch")
 
     def dequeue(self, worker_id: str) -> dict[str, Any] | None:
         """Atomically dequeue the highest-priority run using FOR UPDATE SKIP LOCKED."""
@@ -149,6 +157,13 @@ class PostgresRunQueueDB:
             row = cur.fetchone()
             if not row:
                 return None
+            if isinstance(row, dict):
+                return {
+                    "run_id": row["run_id"],
+                    "user_id": row["user_id"],
+                    "priority": int(row["priority"]),
+                    "enqueued_at": str(row["enqueued_at"]),
+                }
             return {
                 "run_id": row[0],
                 "user_id": row[1],

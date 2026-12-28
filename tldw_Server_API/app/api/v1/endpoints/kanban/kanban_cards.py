@@ -83,7 +83,7 @@ def _handle_error(e: Exception) -> HTTPException:
     description="Create a new card in a list.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.create"))]
 )
-async def create_card(
+def create_card(
     list_id: int,
     card_in: CardCreate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -132,7 +132,7 @@ async def create_card(
     description="Get all cards for a list, ordered by position.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.list"))]
 )
-async def get_cards(
+def get_cards(
     list_id: int,
     include_archived: bool = Query(False, description="Include archived cards"),
     include_deleted: bool = Query(False, description="Include soft-deleted cards"),
@@ -161,7 +161,7 @@ async def get_cards(
     description="Set the order of cards in a list.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.reorder"))]
 )
-async def reorder_cards(
+def reorder_cards(
     list_id: int,
     reorder_in: ReorderRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -192,7 +192,7 @@ async def reorder_cards(
     description="Search cards using full-text search.",
     dependencies=[Depends(kanban_rate_limit("kanban.search"))]
 )
-async def search_cards(
+def search_cards(
     search_in: CardSearchRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> CardSearchResponse:
@@ -226,7 +226,7 @@ async def search_cards(
     description="Search cards using full-text search via query parameters.",
     dependencies=[Depends(kanban_rate_limit("kanban.search"))]
 )
-async def search_cards_get(
+def search_cards_get(
     q: str = Query(..., min_length=1, max_length=500, description="Search query"),
     board_id: Optional[int] = Query(None, description="Filter by board ID"),
     limit: int = Query(50, ge=1, le=200, description="Maximum results"),
@@ -272,7 +272,7 @@ async def search_cards_get(
     description="Get a card by ID.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.get"))]
 )
-async def get_card(
+def get_card(
     card_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> CardWithDetailsResponse:
@@ -294,7 +294,7 @@ async def get_card(
     description="Update card properties.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.update"))]
 )
-async def update_card(
+def update_card(
     card_id: int,
     card_in: CardUpdate,
     x_expected_version: Optional[int] = Header(None, description="Expected version for optimistic locking"),
@@ -337,7 +337,7 @@ async def update_card(
     description="Move a card to a different list within the same board.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.move"))]
 )
-async def move_card(
+def move_card(
     card_id: int,
     move_in: CardMoveRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -365,7 +365,7 @@ async def move_card(
     description="Copy a card to a list (can be same or different list).",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.copy"))]
 )
-async def copy_card(
+def copy_card(
     card_id: int,
     copy_in: CardCopyRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -401,7 +401,7 @@ async def copy_card(
     description="Archive a card. Archived cards are hidden from default listings but can be restored.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.update"))]
 )
-async def archive_card(
+def archive_card(
     card_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> CardResponse:
@@ -419,7 +419,7 @@ async def archive_card(
     description="Restore an archived card to active status.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.update"))]
 )
-async def unarchive_card(
+def unarchive_card(
     card_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> CardResponse:
@@ -441,7 +441,7 @@ async def unarchive_card(
     description="Soft-delete a card. The card can be restored within the retention period.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.delete"))]
 )
-async def delete_card(
+def delete_card(
     card_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> DetailResponse:
@@ -464,7 +464,7 @@ async def delete_card(
     description="Restore a soft-deleted card.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.delete"))]
 )
-async def restore_card(
+def restore_card(
     card_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> CardResponse:
@@ -486,7 +486,7 @@ async def restore_card(
     description="Get activity log for a card.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.get"))]
 )
-async def get_card_activities(
+def get_card_activities(
     card_id: int,
     created_after: Optional[datetime] = Query(None, description="Filter by created_at >= timestamp"),
     created_before: Optional[datetime] = Query(None, description="Filter by created_at <= timestamp"),
@@ -534,7 +534,7 @@ async def get_card_activities(
     description="Move multiple cards to a target list.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.bulk"))]
 )
-async def bulk_move_cards(
+def bulk_move_cards(
     request: BulkMoveCardsRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> BulkMoveCardsResponse:
@@ -567,7 +567,7 @@ async def bulk_move_cards(
     description="Archive multiple cards.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.bulk"))]
 )
-async def bulk_archive_cards(
+def bulk_archive_cards(
     request: BulkArchiveCardsRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> BulkArchiveCardsResponse:
@@ -593,7 +593,7 @@ async def bulk_archive_cards(
     description="Unarchive multiple cards.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.bulk"))]
 )
-async def bulk_unarchive_cards(
+def bulk_unarchive_cards(
     request: BulkArchiveCardsRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> BulkUnarchiveCardsResponse:
@@ -619,7 +619,7 @@ async def bulk_unarchive_cards(
     description="Soft delete multiple cards.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.bulk"))]
 )
-async def bulk_delete_cards(
+def bulk_delete_cards(
     request: BulkDeleteCardsRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> BulkDeleteCardsResponse:
@@ -649,7 +649,7 @@ async def bulk_delete_cards(
     ),
     dependencies=[Depends(kanban_rate_limit("kanban.cards.bulk"))]
 )
-async def bulk_label_cards(
+def bulk_label_cards(
     request: BulkLabelCardsRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> BulkLabelCardsResponse:
@@ -685,7 +685,7 @@ async def bulk_label_cards(
     description="Get all cards in a board with optional filters.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.filter"))]
 )
-async def get_filtered_cards(
+def get_filtered_cards(
     board_id: int,
     label_ids: Optional[str] = Query(None, description="Comma-separated label IDs (cards must have ALL)"),
     priority: Optional[str] = Query(None, description="Filter by priority (low, medium, high, urgent)"),
@@ -756,7 +756,7 @@ async def get_filtered_cards(
     description="Copy a card to a list, optionally including checklists and labels.",
     dependencies=[Depends(kanban_rate_limit("kanban.cards.copy"))]
 )
-async def copy_card_with_checklists(
+def copy_card_with_checklists(
     card_id: int,
     request: CardCopyWithChecklistsRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)

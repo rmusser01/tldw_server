@@ -985,6 +985,35 @@ def test_conflict_parent_delete_failure_preserves_claim_retry_and_pair(env, monk
     assert db.note_provenance_store.get("note", include_deleted=True)["version"] == 2
 
 
+@pytest.mark.parametrize("env", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+def test_resolution_retains_reservation_after_lost_product_commit_ack(env, monkeypatch):
+    from contextlib import contextmanager
+
+    service, db = env
+    conflict_id, request = conflict_delete(env)
+    transaction = db.transaction
+    args = {"user_id": "alice", "dataset_id": "personal", "conflict_id": conflict_id, "resolved_by_device_id": "old"}
+
+    @contextmanager
+    def lost_ack(*args, **kwargs):
+        with transaction(*args, **kwargs) as connection:
+            yield connection
+        raise OSError("product commit acknowledgement was lost")
+
+    with monkeypatch.context() as fail:
+        fail.setattr(db, "transaction", lost_ack)
+        with pytest.raises(SyncStoreError):
+            service.resolve_conflict(**args, action="overwrite", resolution_envelope=request)
+    assert db.get_note_by_id("note") is None
+    assert db.note_provenance_store.get("note", include_deleted=True)["deleted"]
+    with pytest.raises(SyncStoreError):
+        service.resolve_conflict(**args, action="skip")
+    result = service.resolve_conflict(**args, action="overwrite", resolution_envelope=request)
+    assert result.status == "resolved"
+    assert head(service).operation == head(service, "notes.note").operation == "tombstone"
+    assert db.note_provenance_store.get("note", include_deleted=True)["version"] == 2
+
+
 def test_claimed_database_append_fences_unexpanded_parent_delete(env):
     service, _ = env
     conflict_id, request = conflict_delete(env)

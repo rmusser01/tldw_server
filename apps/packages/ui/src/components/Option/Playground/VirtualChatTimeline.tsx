@@ -1,5 +1,5 @@
 import React from "react"
-import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
+import { defaultRangeExtractor, observeElementOffset, useVirtualizer } from "@tanstack/react-virtual"
 import { isEditableTarget } from "@/utils/editable-target"
 
 export type ChatTimelineNavigation = {
@@ -71,6 +71,17 @@ export function VirtualChatTimeline<T>({
     count: blocks.length,
     enabled,
     getScrollElement: () => scrollParentRef?.current ?? null,
+    observeElementOffset: (instance, report) => {
+      // TanStack's debounced scroll reset can run after its listener is removed.
+      let active = true
+      const detach = observeElementOffset(instance, (offset, scrolling) => {
+        if (active) report(offset, scrolling)
+      })
+      return () => {
+        active = false
+        detach?.()
+      }
+    },
     getItemKey: getKey,
     rangeExtractor: (range) => {
       const retainedKeys = new Set(
