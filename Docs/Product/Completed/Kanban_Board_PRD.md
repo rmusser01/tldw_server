@@ -255,7 +255,9 @@ Primary value: Visual task organization that integrates with tldw_server's knowl
 - Priority: nullable enum (`low`, `medium`, `high`, `urgent`)
 - **Archive**: Hides card from default views; fully restorable
 - **Soft delete**: Marks for cleanup; preserves history until retention expires
-- Maximum 500 cards per board, 200 cards per list (configurable)
+- The defaults are 500 cards per board (`KANBAN_MAX_CARDS_PER_BOARD`) and 200 per list (`KANBAN_MAX_CARDS_PER_LIST`). Archived cards count toward both limits. Soft-deleted cards are excluded.
+- Creating or copying a card requires room on the board and in the list. Moving cards requires room only for cards entering the destination list. Reordering within a full list is allowed. A move that exceeds capacity returns HTTP 400 and leaves the whole batch unchanged.
+- If a workflow transition or approval would move a card into a full list, strict projection fails with HTTP 409 (`projection_failed`) and can be retried when space opens. With strict projection disabled the status changes and the card stays in its original list.
 
 ### 8.4 Labels
 - Fields: id, uuid, board_id, name, color, created_at, updated_at

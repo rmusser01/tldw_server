@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from tldw_Server_API.app.core.exceptions import ChatAPIError
 from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
 from tldw_Server_API.app.core.LLM_Calls.cache_intents import (
     apply_billing_prompt_cache_intent,
@@ -107,6 +108,7 @@ class AnthropicAdapter(ChatProvider):
         return {
             "supports_streaming": True,
             "supports_tools": True,
+            "response_format_types": [],
             "default_timeout_seconds": 60,
             "max_output_tokens_default": 8192,
         }
@@ -169,12 +171,42 @@ class AnthropicAdapter(ChatProvider):
         }
 
     @staticmethod
-    def _to_anthropic_messages(messages: list[dict[str, Any]], system: str | None) -> dict[str, Any]:
-        # Anthropic expects a list of {role, content}; include system separately
-        out = {"messages": messages}
-        if system:
-            out["system"] = system
-        return out
+    def _system_content(
+        explicit: str | list[dict[str, Any]] | None, roles: list[Any]
+    ) -> str | list[dict[str, Any]] | None:
+        """Put explicit instructions first, then distinct system text in conversation order.
+
+        Keep typed text blocks (including cache metadata) when a caller supplied
+        them. The native API accepts a single string for plain text instructions.
+        """
+        if not roles:
+            return explicit
+
+        blocks: list[dict[str, Any]] = []
+        positions: dict[str, int] = {}
+        structured = False
+        for content in (explicit, *roles):
+            for part in content if isinstance(content, list) else [content]:
+                if isinstance(part, str):
+                    block = {"type": "text", "text": part}
+                elif isinstance(part, dict) and part.get("type") == "text":
+                    block = part
+                else:
+                    continue
+                text = block.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    continue
+                structured |= isinstance(part, dict)
+                if text in positions:
+                    # Prefer explicit metadata, filling in fields missing from plain text.
+                    index = positions[text]
+                    blocks[index] = {**block, **blocks[index]}
+                    continue
+                positions[text] = len(blocks)
+                blocks.append(block)
+        if structured:
+            return blocks
+        return "\n\n".join(block["text"] for block in blocks)
 
     def _parse_data_url_for_multimodal(self, url: str) -> tuple[str, str] | None:
         try:
@@ -203,7 +235,7 @@ class AnthropicAdapter(ChatProvider):
 
     def _build_payload(self, request: dict[str, Any]) -> dict[str, Any]:
         raw_messages = request.get("messages") or []
-        system_message = request.get("system_message")
+        system_roles: list[Any] = []
 
         # Convert OpenAI-style messages to Anthropic messages format
         messages: list[dict[str, Any]] = []
@@ -233,6 +265,9 @@ class AnthropicAdapter(ChatProvider):
             if not isinstance(msg, dict):
                 continue
             role = msg.get("role")
+            if role == "system":
+                system_roles.append(msg.get("content"))
+                continue
             if role == "tool":
                 tool_use_id = msg.get("tool_call_id") or msg.get("tool_use_id") or msg.get("id")
                 if not tool_use_id:
@@ -305,6 +340,7 @@ class AnthropicAdapter(ChatProvider):
             "messages": messages,
             "max_tokens": request.get("max_tokens") or 1024,
         }
+        system_message = self._system_content(request.get("system_message"), system_roles)
         if system_message:
             payload["system"] = system_message
         if request.get("temperature") is not None:
@@ -373,6 +409,39 @@ class AnthropicAdapter(ChatProvider):
         return payload
 
     @staticmethod
+    def _usage_block(usage: dict[str, Any]) -> dict[str, Any]:
+        """Use the full prompt for both streaming and non-streaming completions."""
+        # Native input_tokens excludes cache reads and writes (ADR-075).
+        counts = {
+            key: value
+            for key in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            if isinstance(value := usage.get(key), int) and not isinstance(value, bool) and value >= 0
+        }
+        prompt_tokens = counts.pop("input_tokens", None)
+        completion_tokens = counts.pop("output_tokens", None)
+        if counts:
+            prompt_tokens = (prompt_tokens or 0) + sum(counts.values())
+        # Billing facts the cost uses: the 5-minute / 1-hour split of the writes (TASK-13878), fast mode and
+        # US-only inference (TASK-13885). Not token counts, so not part of prompt_tokens.
+        breakdown = {key: usage[key] for key in ("cache_creation", "speed", "inference_geo") if usage.get(key)}
+        return {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": (prompt_tokens or 0) + (completion_tokens or 0),
+            **counts,
+            **breakdown,
+        }
+
+    @staticmethod
+    def _usage_chunk(usage: dict[str, Any]) -> Iterable[str]:
+        """Emit the cumulative usage once, even when an upstream error ends the stream."""
+        if usage:
+            block = AnthropicAdapter._usage_block(usage)
+            usage.clear()
+            if block["prompt_tokens"] is not None or block["completion_tokens"] is not None:
+                yield sse_data({"choices": [], "usage": block})
+
+    @staticmethod
     def _normalize_to_openai_shape(data: dict[str, Any]) -> dict[str, Any]:
         # Best-effort shaping of Anthropic "message" into OpenAI-like chat completion
         if not (isinstance(data, dict) and data.get("type") == "message"):
@@ -419,25 +488,7 @@ class AnthropicAdapter(ChatProvider):
         }
         usage = data.get("usage") or {}
         if isinstance(usage, dict):
-            # input_tokens is only the uncached remainder; prompt_tokens is the whole prompt, as in OpenAI's usage (ADR-075).
-            cache = {
-                key: usage[key]
-                for key in ("cache_creation_input_tokens", "cache_read_input_tokens")
-                if isinstance(usage.get(key), int)
-            }
-            # Billing facts the cost uses: the 5-minute / 1-hour split of the writes (TASK-13878), fast mode and
-            # US-only inference (TASK-13885). Not token counts, so not part of prompt_tokens.
-            breakdown = {key: usage[key] for key in ("cache_creation", "speed", "inference_geo") if usage.get(key)}
-            prompt_tokens = usage.get("input_tokens")
-            if cache:
-                prompt_tokens = (prompt_tokens or 0) + sum(cache.values())
-            shaped["usage"] = {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": usage.get("output_tokens"),
-                "total_tokens": (prompt_tokens or 0) + (usage.get("output_tokens") or 0),
-                **cache,
-                **breakdown,
-            }
+            shaped["usage"] = AnthropicAdapter._usage_block(usage)
         shaped["provider_response"] = data
         return shaped
 
@@ -482,6 +533,7 @@ class AnthropicAdapter(ChatProvider):
             payload, _cache_intent_diagnostic = apply_billing_prompt_cache_intent(self.name, payload, request)
             payload = merge_extra_body(payload, request)
             headers = merge_extra_headers(headers, request)
+            usage: dict[str, Any] = {}
             try:
                 resolved_timeout = self._resolve_timeout(request, timeout)
                 with http_client_factory(timeout=resolved_timeout) as client:
@@ -519,6 +571,12 @@ class AnthropicAdapter(ChatProvider):
                             except _ANTHROPIC_NONCRITICAL_EXCEPTIONS:
                                 continue
                             ev_type = ev.get("type")
+                            if ev_type in {"message_start", "message_delta"}:
+                                # Input arrives on message_start. Deltas carry cumulative output.
+                                source = ev.get("message") if ev_type == "message_start" else ev
+                                counts = source.get("usage") if isinstance(source, dict) else None
+                                if isinstance(counts, dict):
+                                    usage.update({k: v for k, v in counts.items() if v is not None})
                             if ev_type == "content_block_start":
                                 cb = ev.get("content_block", {})
                                 if cb.get("type") == "tool_use":
@@ -556,9 +614,9 @@ class AnthropicAdapter(ChatProvider):
                                         block.name = delta["name"]
                                         yield block.chunk("", name=block.name, provider_response=ev)
                             elif ev_type == "content_block_stop":
-                                block = tool_states.pop(int(ev.get("index", 0)), None)
-                                if block is not None:
-                                    yield from block.finish(ev)
+                                completed_block = tool_states.pop(int(ev.get("index", 0)), None)
+                                if completed_block is not None:
+                                    yield from completed_block.finish(ev)
                             elif ev_type == "message_delta":
                                 stop_reason = (ev.get("delta") or {}).get("stop_reason")
                                 if stop_reason:
@@ -574,9 +632,14 @@ class AnthropicAdapter(ChatProvider):
                                     })
                         for block in tool_states.values():
                             yield from block.finish()
+                        yield from self._usage_chunk(usage)
                         yield from finalize_stream(response=resp)
                 return
+            except ChatAPIError:
+                yield from self._usage_chunk(usage)
+                raise
             except _ANTHROPIC_NONCRITICAL_EXCEPTIONS as e:
+                yield from self._usage_chunk(usage)
                 self._raise_sanitized_provider_failure(e, phase="stream")
         # If native HTTP is explicitly disabled, raise a clear error rather than
         # delegating to legacy paths to avoid recursion and mixed behaviors.

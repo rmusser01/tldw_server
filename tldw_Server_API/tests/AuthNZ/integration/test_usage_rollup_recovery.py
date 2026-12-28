@@ -169,7 +169,7 @@ async def run_phase(phase):
             return [deleted, [row["bytes"] for row in retained], (await totals())[0]]
 
         if phase == "cutoff_precision":
-            from tldw_Server_API.app.core.DB_Management.admin_retention_preview_counts import count_retention_window
+            from tldw_Server_API.app.core.AuthNZ.repos.admin_retention_preview_counts import count_retention_window
             from tldw_Server_API.app.services import authnz_scheduler
 
             cutoff = start + timedelta(hours=3, minutes=15, microseconds=123456)

@@ -1,7 +1,7 @@
 ---
 id: TASK-15637
 title: Keep queued license dispatches from being replaced
-status: In Progress
+status: Done
 labels:
 - ci
 - merge-queue
@@ -20,7 +20,7 @@ The merge queue repeatedly dispatches the license workflow while the previous re
 - [x] #1 A matching queued or in-progress trusted license dispatch suppresses a replacement even when no license commit status exists.
 - [x] #2 The dispatch identity includes the intended PR and head; other PRs/heads, wrong workflow/ref/event, and completed or cancelled runs do not suppress a necessary new dispatch. Legacy manual pr-only dispatch remains supported.
 - [x] #3 Regression tests, affected CI/workflow contracts, actionlint, scoped baseline/current static and Bandit checks, and independent actual/final-staged review are recorded without changing policy authority, admission, concurrency or retry limits.
-- [ ] #4 The fix lands through normal required CI and its actual merge/head/dev ancestry is independently verified.
+- [x] #4 The fix lands through normal required CI and its actual merge/head/dev ancestry is independently verified.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -73,19 +73,21 @@ Approved coverage split local validation: new independent-budget/result contract
 Final integration941 verification: normal rebase/autostashcc88da9f67 applied all7working hashes; unpublished1c074af03493f4f02b2b66b7cd0adf35514de5eb/tree d71e2bb859f0494041d942a6fecd29879d5bb9d2 equals independent clean preview. All4original commits rangeEqual (418bytes/SHAda64ded4b63f2a336843edf8f5361197e5f348274d7f23748c43bec7f2dd8aba), original93723byte patchSHA9e751c1a4feadd7be369915ef98709c0f6be4fe8922791ae7df15824e08247d3 exact. All57incoming paths exact pinneddev, zero owned/dirty overlap; incoming reviewCLEAR. Protected3stashes/backup individually exact. Combined completed so far: SQLite46PASS,AuthUnit94PASS,Chat/executor/rag_split323PASS+1unverifiedSKIP; frontend identity/Notes controls200PASS9modules and WebUI runtime/login/session147PASS3modules. FirstWebUIsetup failed before executing any test due installed Vitest CommonJS resolution; reused established ESM resolution, same3modules147PASS/no sourceassertionchange.31incomingPython3.12syntaxPASS; actual combined OpenAPI fingerprint+path union readonly checksPASS. Incoming exactdev31Python files scannedonce:Bandit1023inherited findings(1016Low7Medium0High),Ruff65inherited; no authored productionPython/suppression. Authored3CIbaseline blobs unchanged acrossintegration; upstream Ruff delta onlyChat facade F401 exception, no touched scope change. Actual test-quality analyze_file guard baseline=current empty enforceable flags on all3touchedmodules. Cookie/officialPG aggregate collected69 but hit600.053s outerlimit without failed-test/finish summary; NO partial passes counted. Exact69unique nodes collected once, partitioned disjoint10+10+10+10+10+10+9 using unchanged officialfixtures/params/assertions/privateJOBS_DB_PATH. No diagnostic signals/nativeinstrumentation/Docker/server starts/operatorSQL. Partition validation pending; PG15492closed at all starts so PG qualification remains unverified.
 Cookie validation limit reassessed after3budget failures: original69case aggregate600.053s, fourth10case batch600.183s and fifth10case batch600.150s, each no failed-test/finish summary and no partialpasses counted. First3disjoint10case batches30PASS (136.95/236.81/408.72pytest seconds), including the ONLY newly added incoming cookie regression, test_install_that_drops_its_cookie_replaces_only_its_own_session. Incoming diff confirmed remaining cookie change is _mint optional device header; fulllegacy55-case cookie module is not qualified as one run. Following AGENTS max3attempt rule, stopped broadlegacy-cookie retries, researched existing independent budget/process patterns and re-scoped to changed incoming tests plus passing ownership controls. One already-running5node experiment may finish, no new broadcookie retries. Finish original3login+11officialPG nodes separately, pinning fixture TEST_DB_HOST127.0.0.1/PORT15492 and Dockerautostartdisabled; no credentials read when portclosed, no operatorDB setup. Remaining legacycookiecases stay explicitlyunverified. This does not weaken authored coverage commands/floors/budgets or substitute for fresh required/admitted hostedCI. Independent review of bounded selection requested.
 Bounded combined validation complete for publication: SQLite46PASS/AuthUnit94PASS/Chat+tools323PASS1unverifiedSKIP; frontend200+147=347PASS12modules. Cookie69originalnode ledger reconciled:35unique cookie nodesPASS across3x10+already-running5experiment (the sole newly added install-isolation regression is among these),20legacycookie nodes explicitlyUNVERIFIED after three600s aggregate/batch limits; no partial passes from invalidruns, no fullcookie/aggregate/native-healthclaim. Three login casesPASS77.61s with11officialPGcapcasesSKIPPED/unverified, approved15492closed/noDocker. Independent review accepts bounded local selection for the workflow-only authored repair. Alllocaltest/readers nowclosed normally; currentPRbodyreader1983 retained. OnlyprivateWebUIESMtooling setup correction, no assertions/source/dependency links/installs/newruntime/signals. Final ownCI429PASS33.67s (45newcases subset),syntax3Python3.12PASS,Ruff0baseline=0current; Bandit22newpytestB101 and2reviewedtrusted-/bin/bash-testB603 only, no othernewcode/no suppression. Actual test-quality ratchet baseline=currentnoenforceableflags. Incoming31Python syntaxPASS, exactdevstatic1023inheritedBandit/65Ruff, actualOpenAPIfingerprint+pathsreadonlyPASS. PlanStages1–3Complete/4normalpublicationandcurrenthostedlandingInProgress. Finalstagedreview/cachedhooks/normalcommit/exactDCleasepush stillrequired; allnewpublicationhostedscopesreset andactualmergeOPEN.
+Verified the final GitHub PR #3613 head 7dda44ccc12924034025aebe24e14764a3a00611 and all seven CI contexts plus trusted/dev succeeded. The head is the second parent of merge bf5143836b9e2ead07ee1d983a12c5d303b53dee. git merge-base --is-ancestor confirmed that merge is on dev. On dev 46e5abacc51, python -m pytest -q -p pytest_asyncio.plugin tldw_Server_API/tests/CI/test_merge_queue*.py tldw_Server_API/tests/CI/test_required_checks*.py -rs passed 905 tests. One existing license dispatch test requires Bash 4+ and skipped locally on Bash 3. Record-only change, so no Python change requires a new Bandit scan. ADR required: no. ADR-063 and ADR-115 govern this queue.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+PR #3613 landed the queued license dispatch protection. Verified the required checks on the published head and the merge ancestry on dev.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
+- [x] #1 Acceptance criteria completed
 - [x] #2 Tests or verification recorded
 - [x] #3 Documentation updated when relevant
 - [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
+- [x] #5 Final summary added
 - [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

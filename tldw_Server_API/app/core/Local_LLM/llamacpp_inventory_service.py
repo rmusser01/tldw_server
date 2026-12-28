@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from tldw_Server_API.app.core.config import load_comprehensive_config, refresh_config_cache
+from tldw_Server_API.app.core.Local_LLM import handler_utils
 from tldw_Server_API.app.core.Local_LLM.llamacpp_admin_schemas import (
     LlamaCppAsset,
     LlamaCppAssetImportPreviewResponse,
@@ -18,12 +20,9 @@ from tldw_Server_API.app.core.Local_LLM.llamacpp_admin_schemas import (
     LlamaCppInventoryResponse,
     LlamaCppModelMetadata,
 )
-from tldw_Server_API.app.core.Local_LLM import handler_utils
-from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ModelNotFoundError, ServerError
 from tldw_Server_API.app.core.Local_LLM.llamacpp_config_lock import LockAcquisitionError, llamacpp_config_write_lock
+from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ModelNotFoundError, ServerError
 from tldw_Server_API.app.core.Setup import setup_manager
-from tldw_Server_API.app.core.config import load_comprehensive_config, refresh_config_cache
-
 
 _QUANT_RE = re.compile(r"(?:^|[-_.])(Q\d(?:_[A-Z0-9]+)*|F16|F32|BF16|IQ\d_[A-Z0-9_]+)(?:[-_.]|$)", re.IGNORECASE)
 _PARAM_RE = re.compile(r"(?:^|[-_.])(\d+(?:\.\d+)?[bm])(?:[-_.]|$)", re.IGNORECASE)
@@ -505,7 +504,7 @@ class _InventoryWalk:
         self.label = label
 
     def files(self, root: Path) -> Iterator[Path]:
-        """Yield GGUF paths from the examined prefix, with one entry of lookahead."""
+        """Yield GGUF paths from the examined prefix. Unreadable entries still consume the budget."""
         directories = [root]
         while directories and not self.limited:
             directory = directories.pop()
@@ -522,7 +521,12 @@ class _InventoryWalk:
                         try:
                             is_dir = entry.is_dir()
                         except OSError:
-                            is_dir = False
+                            # A failed lookup (for example, a symlink loop) is
+                            # not evidence of a file, even with a GGUF suffix.
+                            warning = f"{self.label} inventory entry could not be resolved."
+                            if warning not in self.warnings:
+                                self.warnings.append(warning)
+                            continue
                         if is_dir:
                             try:
                                 is_symlink = entry.is_symlink()
