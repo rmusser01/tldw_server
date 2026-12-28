@@ -10,7 +10,8 @@ import {
   Radio,
   Select,
   Space,
-  Switch
+  Switch,
+  Tooltip
 } from "antd"
 import { useTranslation } from "react-i18next"
 import { Alert as DesignSystemAlert } from "@/components/ui"
@@ -29,6 +30,7 @@ import {
   type WeekdayToken
 } from "../JobsTab/schedule-utils"
 import { AudioProviderNotice } from "../shared/AudioProviderNotice"
+import { useRestoreFocusOnClose } from "../shared/focus-management"
 import { buildBriefingReceiptModel } from "../shared/briefing-receipt"
 import { toPipelineJobCreatePayload } from "./pipeline-contract"
 import {
@@ -333,6 +335,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   const [currentStep, setCurrentStep] = useState(() => stepIndex(initialStep))
   const [dirty, setDirty] = useState(false)
   useWatchlistDraftGuard(open && dirty)
+  useRestoreFocusOnClose(open)
   const [feedSearch, setFeedSearch] = useState("")
   const visibleSources = useMemo(() => {
     const query = feedSearch.trim().toLowerCase()
@@ -780,7 +783,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
             : actionResult?.message || t("watchlists:overview.pipelineSetup.test.cancelled", "Test cancelled. Your draft is saved."))
       } else if (resultStatus === "running") {
         setActionMessage((!observedOutcome && actionResult?.message) ||
-          t("watchlists:overview.pipelineSetup.test.running", "Run {{runId}} is still running: {{stage}}. You can close setup and monitor it from Overview.", {
+          t("watchlists:overview.pipelineSetup.test.running", "Run {{runId}} is still running: {{stage}}. You can close setup and monitor it from Briefing.", {
             runId: observedOutcome?.runId ?? actionResult?.runId ?? "",
             stage: briefingStageLabel(observedOutcome?.stage)
           }))
@@ -1163,6 +1166,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
 
   return (
     <Modal
+      rootClassName="watchlists-portal"
       open={open}
       title={t("watchlists:overview.pipelineSetup.title", "Set up briefing")}
       onCancel={isBusy ? undefined : onCancel}
@@ -1177,7 +1181,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
         data-testid="watchlists-pipeline-scroll-region"
       >
         <nav aria-label={t("watchlists:overview.pipelineSetup.progress", "Briefing setup steps")}>
-          <ol className="flex min-w-0 gap-1 overflow-x-auto" role="list">
+          <ol className="flex min-w-0 flex-wrap gap-1 overflow-x-auto" role="list">
             {STEPS.map((step, index) => (
               <li key={step} className="min-w-max flex-1">
                 <button
@@ -1713,7 +1717,10 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                   : t("watchlists:overview.pipelineSetup.processing.noSpeech", "Text-only tests do not use text-to-speech.")}
               </p>
               <p className="mt-1 text-sm text-text-muted">
-                {t("watchlists:overview.pipelineSetup.processing.unknown", "Cost and memory use are unknown. Provider availability and local processing are unverified. Hosted providers may receive source content.")}
+                {t(
+                  "watchlists:overview.pipelineSetup.processing.guidance",
+                  "Hosted providers may receive source excerpts when generating summaries or audio. Run a test below to verify your server's configured provider."
+                )}
               </p>
             </div>
             <div className="border-y border-border py-4" data-testid="watchlists-pipeline-receipt">
@@ -1795,10 +1802,35 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                   {t("watchlists:overview.pipelineSetup.test.text", "Generate test report")}
                 </Button>
               )}
-              <Button className="min-h-11 w-full whitespace-normal" onClick={() => void runTest({ externalDelivery: true, audioSampleSeconds: draft.audioEnabled ? 60 : null })} disabled={!hasExternalDelivery || isBusy}>
-                {t("watchlists:overview.pipelineSetup.test.send", "Send test")}
-              </Button>
+              <Tooltip
+                title={
+                  !hasExternalDelivery
+                    ? t(
+                        "watchlists:overview.pipelineSetup.test.sendDisabledHint",
+                        "Enable Email or Chatbook delivery in Step 4 to send a test delivery."
+                      )
+                    : undefined
+                }
+              >
+                <span className="inline-block w-full">
+                  <Button
+                    className="min-h-11 w-full whitespace-normal"
+                    onClick={() => void runTest({ externalDelivery: true, audioSampleSeconds: draft.audioEnabled ? 60 : null })}
+                    disabled={!hasExternalDelivery || isBusy}
+                  >
+                    {t("watchlists:overview.pipelineSetup.test.send", "Send test")}
+                  </Button>
+                </span>
+              </Tooltip>
             </div>
+            {!hasExternalDelivery && (
+              <p className="m-0 text-xs text-text-muted">
+                {t(
+                  "watchlists:overview.pipelineSetup.test.sendDisabledHint",
+                  "Enable Email or Chatbook delivery in Step 4 to send a test delivery."
+                )}
+              </p>
+            )}
             {draft.audioEnabled && !audioTestPassed && (
               <div className="flex flex-wrap items-center gap-3">
                 <p className="m-0 text-sm text-text-muted" role="status">

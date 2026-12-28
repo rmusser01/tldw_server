@@ -212,3 +212,14 @@ def test_page_total_and_rows_share_one_snapshot_during_deletion(db, monkeypatch)
     assert committed
     assert (total, [row.id for row in rows]) == (1, [h.id])
     assert db.list_reading_highlights(page=1, size=20) == ([], 0)
+
+
+def test_highlight_creation_rejects_foreign_and_missing_items(client, db):
+    other = CollectionsDatabase.from_backend(2, db.backend)
+    foreign_id = item(other, "foreign", "Foreign")
+    for target in (foreign_id, 9999):
+        with pytest.raises(KeyError):
+            highlight(db, target, "denied")
+        response = client.post(f"/api/v1/reading/items/{target}/highlight", json={"item_id": target, "quote": "denied"})
+        assert response.status_code == 404
+        assert response.json() == {"detail": "content_item_not_found"}

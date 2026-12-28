@@ -402,7 +402,7 @@ def test_watchlists_postgres_briefing_occurrence_round_trip(request: pytest.Fixt
 def test_watchlists_postgres_summaries(request: pytest.FixtureRequest):
     from tldw_Server_API.tests.Watchlists.test_watchlist_summaries import expected, seed
 
-    _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
+    _client, db_name = request.getfixturevalue("isolated_test_environment")
     db = WatchlistsDatabase(user_id="1", backend=_pg_backend(db_name))
     ids = seed(db)
 
@@ -410,7 +410,7 @@ def test_watchlists_postgres_summaries(request: pytest.FixtureRequest):
 
 
 def test_watchlists_postgres_labels_paused_feeds(request: pytest.FixtureRequest):
-    _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
+    _client, db_name = request.getfixturevalue("isolated_test_environment")
     db = WatchlistsDatabase(user_id="1", backend=_pg_backend(db_name))
     source = db.create_source(
         name="Gone", url="https://example.com/gone", source_type="rss", active=True, settings_json=None, tags=[]
@@ -426,7 +426,7 @@ def test_watchlists_postgres_labels_paused_feeds(request: pytest.FixtureRequest)
 def test_watchlists_postgres_counts_articles_once(request: pytest.FixtureRequest):
     from tldw_Server_API.tests.Watchlists.test_watchlist_unread_counts import CHECKS, Feed, unread
 
-    _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
+    _client, db_name = request.getfixturevalue("isolated_test_environment")
     for user, check in enumerate(CHECKS, start=1):
         check(Feed(WatchlistsDatabase(user_id=str(user), backend=_pg_backend(db_name))))
     feed = Feed(WatchlistsDatabase(user_id="9", backend=_pg_backend(db_name)))

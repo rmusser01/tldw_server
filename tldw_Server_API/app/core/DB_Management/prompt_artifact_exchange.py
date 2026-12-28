@@ -7,7 +7,7 @@ import sqlite3
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4, uuid5
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import (
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
     BookmarkConflict,
     BookmarkEpochError,
     BookmarkSelectionError,

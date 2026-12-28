@@ -8,6 +8,9 @@ import pytest
 from starlette.requests import ClientDisconnect
 
 from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as endpoint
+from tldw_Server_API.app.api.v1.utils import embeddings_requests
+from tldw_Server_API.app.core.Infrastructure import redis_factory
+from tldw_Server_API.app.core.Streaming import streams
 
 
 @pytest.fixture
@@ -38,9 +41,9 @@ async def session(monkeypatch):
         closes.append([task.done() for task in tasks])
 
     state = SimpleNamespace(build=summary, tasks=tasks, closes=closes, acquired=acquired, started=started)
-    monkeypatch.setattr(endpoint._requests, "_get_redis_client", acquire)
-    monkeypatch.setattr(endpoint._requests, "_build_orchestrator_snapshot", snapshot)
-    monkeypatch.setattr(endpoint._redis_factory, "ensure_async_client_closed", release)
+    monkeypatch.setattr(embeddings_requests, "_get_redis_client", acquire)
+    monkeypatch.setattr(embeddings_requests, "_build_orchestrator_snapshot", snapshot)
+    monkeypatch.setattr(redis_factory, "ensure_async_client_closed", release)
     try:
         yield state
     finally:
@@ -85,7 +88,7 @@ async def test_redis_acquisition_failure_precedes_response(monkeypatch, session)
     async def unavailable():
         raise OSError("fixture Redis unavailable")
 
-    monkeypatch.setattr(endpoint._requests, "_get_redis_client", unavailable)
+    monkeypatch.setattr(embeddings_requests, "_get_redis_client", unavailable)
     with pytest.raises(OSError, match="fixture Redis unavailable"):
         await _response()
     assert not session.tasks and not session.closes
@@ -231,14 +234,14 @@ async def test_cancelled_producer_wakes_waiting_consumer(session):
 
 @pytest.fixture
 def finite_stream(monkeypatch):
-    class FiniteStream(endpoint._streams.SSEStream):
+    class FiniteStream(streams.SSEStream):
         async def iter_sse(self):
             async for line in super().iter_sse():
                 yield line
                 if line.startswith("data: "):
                     return
 
-    monkeypatch.setattr(endpoint._streams, "SSEStream", FiniteStream)
+    monkeypatch.setattr(streams, "SSEStream", FiniteStream)
 
 
 @pytest.mark.asyncio

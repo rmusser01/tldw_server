@@ -935,10 +935,17 @@ def test_version_playtest_endpoint_uses_published_snapshot(
 ) -> None:
     asset_pack_id, slot_key = _create_asset_pack(chacha_dbs[42])
     script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    draft = _program(asset_pack_id, slot_key=slot_key)
+    draft["labels"] = {
+        "start": [{"op": "jump", "target": "middle"}],
+        "middle": [{"op": "jump", "target": "ending"}],
+        "ending": draft["labels"]["start"],
+    }
     client.put(
         f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft",
-        json={"if_revision": 0, "draft": _program(asset_pack_id, slot_key=slot_key)},
+        json={"if_revision": 0, "draft": draft},
     )
+    draft_response = client.post(f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft/playtest", json={})
     publish_response = client.post(
         f"/api/v1/vn/vn-scripts/scripts/{script_id}/publish",
         json={
@@ -962,6 +969,13 @@ def test_version_playtest_endpoint_uses_published_snapshot(
     assert payload["version_id"] == version_id
     assert payload["validation_context_source"] == "published_version_snapshot"
     assert payload["runtime_ready"] is True
+    assert draft_response.status_code == 200
+    for report in (draft_response.json(), payload):
+        assert report["visited_labels"] == ["ending", "middle", "start"]
+        assert report["unvisited_labels"] == []
+        assert report["summary"]["visited_label_count"] == 3
+        assert report["summary"]["unvisited_label_count"] == 0
+        assert report["summary"]["execution_segments"] == 1
 
 
 def test_graph_preview_malformed_supplied_draft_shape_returns_vn_error(
@@ -1820,13 +1834,29 @@ def test_saved_validation_refreshes_only_the_current_revision(
     assert current["revision"] == saved["revision"] and current["diagnostics"] == response.json()
 
 
+def _pause_first_saved_validation(
+    monkeypatch: pytest.MonkeyPatch, expected: dict[str, Any],
+) -> tuple[Event, Event]:
+    """Hold the first loaded snapshot before validation while another request updates it."""
+    loaded, resume = Event(), Event()
+    validate = script_service.VNScriptService.validate_loaded_draft
+
+    def pause_after_snapshot(service, script, draft=None, **kwargs):
+        if not loaded.is_set():
+            assert draft is None and script["draft"]["draft"] == expected
+            loaded.set()
+            assert resume.wait(10)
+        return validate(service, script, draft, **kwargs)
+
+    monkeypatch.setattr(script_service.VNScriptService, "validate_loaded_draft", pause_after_snapshot)
+    return loaded, resume
+
+
 @pytest.mark.parametrize("change", ["save", "delete"])
 def test_saved_validation_interleaved_with_another_request(
     client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], current_user: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch, change: str,
 ) -> None:
-    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
-
     asset, _ = _create_asset_pack(chacha_dbs[42])
     script_id = _create_script(client, asset_pack_id=asset)
     script_url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
@@ -1836,16 +1866,7 @@ def test_saved_validation_interleaved_with_another_request(
     current_user["id"] = 7
     assert client.post(url + "/validate", json={}).status_code == 404
     current_user["id"] = 42
-    loaded, resume = Event(), Event()
-    resolve = vn_scripts._resolve_accessible_audio_refs
-
-    async def pause_after_snapshot(program, **kwargs):
-        if program == original:
-            loaded.set()
-            assert await asyncio.to_thread(resume.wait, 10)
-        return await resolve(program, **kwargs)
-
-    monkeypatch.setattr(vn_scripts, "_resolve_accessible_audio_refs", pause_after_snapshot)
+    loaded, resume = _pause_first_saved_validation(monkeypatch, original)
     with ThreadPoolExecutor(max_workers=1) as worker:
         validation = worker.submit(client.post, url + "/validate", json={})
         try:
@@ -1871,8 +1892,6 @@ def test_saved_validation_interleaved_with_another_request(
 
 @pytest.mark.parametrize("field", ["primary_asset_pack_id", "generation_profiles", "policy_profile_id", "content_rating", "title"])
 def test_saved_validation_checks_concurrent_script_metadata(client, chacha_dbs, monkeypatch, field):
-    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
-
     db = chacha_dbs[42]
     asset, _ = _create_asset_pack(db)
     script_id = _create_script(client, asset_pack_id=asset)
@@ -1893,16 +1912,7 @@ def test_saved_validation_checks_concurrent_script_metadata(client, chacha_dbs, 
             "title": "Renamed",
         }[field]
 
-    loaded, resume = Event(), Event()
-    resolve = vn_scripts._resolve_accessible_audio_refs
-
-    async def pause_first_read(program, **kwargs):
-        if not loaded.is_set():
-            loaded.set()
-            assert await asyncio.to_thread(resume.wait, 10)
-        return await resolve(program, **kwargs)
-
-    monkeypatch.setattr(vn_scripts, "_resolve_accessible_audio_refs", pause_first_read)
+    loaded, resume = _pause_first_saved_validation(monkeypatch, _program(asset))
     with ThreadPoolExecutor(max_workers=1) as worker:
         pending = worker.submit(client.post, draft_url + "/validate", json={})
         try:

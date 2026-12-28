@@ -172,7 +172,8 @@ def update_rule(
     try:
         updates = body.model_dump(exclude_unset=True)
         if updates:
-            db.update_self_monitoring_rule(rule_id, **updates)
+            if not db.update_self_monitoring_rule(rule_id, expected_rule=rule, **updates):
+                raise HTTPException(status_code=409, detail="Rule changed, reload before editing")
             svc = _get_service(db)
             svc.invalidate_cache(_user_id(user))
     except ValueError as e:
@@ -196,7 +197,11 @@ def delete_rule(
         raise HTTPException(status_code=404, detail="Rule not found")
     if rule.user_id != _user_id(user):
         raise HTTPException(status_code=403, detail="Not your rule")
-    db.delete_self_monitoring_rule(rule_id)
+    try:
+        if not db.delete_self_monitoring_rule(rule_id, expected_rule=rule):
+            raise HTTPException(status_code=409, detail="Rule changed, reload before deleting")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     svc = _get_service(db)
     svc.invalidate_cache(_user_id(user))
     return DetailResponse(detail="Rule deleted")
@@ -239,14 +244,19 @@ def approve_deactivation(
     db: GuardianDB = Depends(get_guardian_db_for_user),
 ):
     """Approve deactivation of a rule (partner_approval bypass mode)."""
+    # Old requests use the explicit owner or the current store. New requests
+    # carry the owner hint so the partner need only supply the issued token.
+    hint, separator, _ = body.token.partition(".")
+    owner = body.owner_user_id or (hint if separator else None)
     try:
-        owner_db = resolve_partner_approval_guardian_db(db, body.owner_user_id)
+        owner_db = resolve_partner_approval_guardian_db(db, owner)
     except SelfMonitoringOwnerDbResolutionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        detail = str(exc) if body.owner_user_id else "Invalid or expired approval"
+        raise HTTPException(status_code=400, detail=detail) from exc
     svc = _get_service(owner_db)
-    result = svc.approve_deactivation(rule_id, _user_id(user), body.token)
+    result = svc.approve_deactivation(rule_id, _user_id(user), body.token, owner_user_id=owner)
     if not result.get("ok"):
-        raise HTTPException(status_code=400, detail=result.get("error", "Failed"))
+        raise HTTPException(status_code=400, detail="Invalid or expired approval")
     return result
 
 

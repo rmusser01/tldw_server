@@ -489,6 +489,8 @@ test.describe("Watchlists Items Reader", () => {
     await page.goto("/watchlists?tab=items&watchlist=42")
     await waitForConnection(page)
     for (const item of items.slice(0, 12)) await page.getByTestId("watchlists-item-select-" + item.id).check()
+    await expect(page.getByTestId("watchlists-items-report-selected")).toBeInViewport()
+    await page.getByTestId("watchlists-items-report-selected").click({ trial: true })
     await page.getByTestId("watchlists-constrained-nav-trigger").click()
     await page.getByTestId("watchlists-constrained-nav-drawer").getByRole("button", { name: /^Reports\b/ }).click()
     await page.getByRole("button", { name: "Create report", exact: true }).first().click()
@@ -530,6 +532,30 @@ test.describe("Watchlists Items Reader", () => {
     expect(await option.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
     await option.click()
     await expect(form.locator("#alert-match-description").filter({ hasText: /case-sensitive/ })).toBeVisible()
+    await page.setViewportSize({ width: 320, height: 800 })
+    await expect.poll(() => form.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    const tabs = page.getByTestId("watchlists-alerts-subview-toggle")
+    await expect.poll(() => tabs.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await tabs.scrollIntoViewIfNeeded()
+    await expect(tabs.getByText("Tracked topics")).toBeInViewport({ ratio: 0.99 })
+  })
+
+  test("keeps a rule in progress when visiting Reports on mobile", async ({ authedPage: page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await setupWatchlistsItemsRoutes(page)
+    await page.goto("/watchlists?tab=alerts&watchlist=42")
+    await waitForConnection(page)
+    await page.getByRole("button", { name: "Create rule" }).click()
+    const name = page.getByRole("textbox", { name: "Rule name" })
+    const pattern = page.getByRole("textbox", { name: "Pattern", exact: true })
+    await name.fill("Cedar releases")
+    await pattern.fill("Cedar")
+    for (const tab of [/^Reports\b/, /^Alerts\b/]) {
+      await page.getByTestId("watchlists-constrained-nav-trigger").click()
+      await page.getByTestId("watchlists-constrained-nav-drawer").getByRole("button", { name: tab }).click()
+    }
+    await expect(name).toHaveValue("Cedar releases")
+    await expect(pattern).toHaveValue("Cedar")
   })
 
   test("reviews two runs and submits only the checked articles as a private report", async ({ authedPage: page }) => {
@@ -557,6 +583,9 @@ test.describe("Watchlists Items Reader", () => {
       generate_audio: false, generate_tts: false
     })
     expect(counters.outputCreates[0].item_ids?.slice().sort()).toEqual([9001, 9002])
+    await expect(page.getByRole("button", { name: /Close preview: Queued report #8001/ })).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("button", { name: "Create report", exact: true }).first()).toBeFocused()
   })
 
   test("queues an item and generates a run-specific report from queue", async ({
