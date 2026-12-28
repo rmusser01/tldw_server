@@ -773,7 +773,14 @@ const DsrTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGuardError }
                 ]}
               />
             </Form.Item>
-            <Form.Item name="categories" label={t("settings:adminDataOps.categoriesLabel", "Categories (optional)")}>
+            <Form.Item
+              name="categories"
+              label={t("settings:adminDataOps.categoriesLabel", "Categories (optional)")}
+              extra={t(
+                "settings:adminDataOps.syncErasureNote",
+                "Erasing media, chats or notes also erases Sync history and unlinks all of the user's devices. Ask the user to clear those devices first. A device that is linked again uploads what it still holds."
+              )}
+            >
               <Select
                 mode="multiple"
                 placeholder={t("settings:adminDataOps.categoriesPlaceholder", "Select categories to include")}
@@ -783,7 +790,8 @@ const DsrTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGuardError }
                   { value: "chat_messages", label: t("settings:adminDataOps.categoryChats", "Chats") },
                   { value: "notes", label: t("settings:adminDataOps.categoryNotes", "Notes") },
                   { value: "audit_events", label: t("settings:adminDataOps.datasetAudit", "Audit log") },
-                  { value: "embeddings", label: t("settings:adminDataOps.categoryEmbeddings", "Embeddings") }
+                  { value: "embeddings", label: t("settings:adminDataOps.categoryEmbeddings", "Embeddings") },
+                  { value: "sync_history", label: t("settings:adminDataOps.categorySyncHistory", "Sync history and linked devices") }
                 ]}
               />
             </Form.Item>

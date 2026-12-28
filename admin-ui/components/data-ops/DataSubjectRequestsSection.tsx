@@ -44,7 +44,10 @@ const CATEGORY_DEFS: Array<{ key: string; label: string }> = [
   { key: 'chat_messages', label: 'Chat sessions/messages' },
   { key: 'notes', label: 'Notes' },
   { key: 'audit_events', label: 'Audit log events' },
+  { key: 'sync_history', label: 'Sync history and linked devices' },
 ];
+// The server erases Sync history with any of these.
+const SYNCED_CATEGORY_KEYS = ['media_records', 'chat_messages', 'notes'];
 
 const REQUEST_TYPE_OPTIONS: Array<{ value: DataSubjectRequestType; label: string }> = [
   { value: 'export', label: 'Export' },
@@ -449,11 +452,15 @@ export const DataSubjectRequestsSection = ({ refreshSignal }: DataSubjectRequest
           <div className="space-y-3 rounded-lg border p-4" data-testid="dsr-erasure-preview">
             <p className="text-sm font-medium">Select categories to erase for {erasurePreview.subject}</p>
             <div className="grid gap-2 md:grid-cols-2">
-              {erasurePreview.summary.map((entry) => (
+              {erasurePreview.summary.map((entry) => {
+                const included = entry.key === 'sync_history'
+                  && SYNCED_CATEGORY_KEYS.some((key) => selectedErasureCategories[key]);
+                return (
                 <label key={entry.key} className="flex items-center justify-between gap-2 rounded border p-2 text-sm">
                   <span className="flex items-center gap-2">
                     <Checkbox
-                      checked={Boolean(selectedErasureCategories[entry.key])}
+                      checked={included || Boolean(selectedErasureCategories[entry.key])}
+                      disabled={included}
                       onCheckedChange={(checked) => {
                         setErasureConfirmed(false);
                         setSelectedErasureCategories((prev) => ({
@@ -466,8 +473,13 @@ export const DataSubjectRequestsSection = ({ refreshSignal }: DataSubjectRequest
                   </span>
                   <Badge variant="secondary">{entry.count}</Badge>
                 </label>
-              ))}
+                );
+              })}
             </div>
+            <p className="text-sm text-muted-foreground">
+              Erasing media, chats or notes also erases Sync history and unlinks all of the user&apos;s devices.
+              Ask the user to clear those devices first. A device that is linked again uploads what it still holds.
+            </p>
             <Alert variant="destructive">
               <AlertDescription>This action cannot be undone.</AlertDescription>
             </Alert>

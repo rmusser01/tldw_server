@@ -293,8 +293,8 @@ async def test_recorded_erasure_keeps_only_reviewed_subject_and_categories(tmp_p
         item, = listing.json()["items"]
     assert item["requester_identifier"] == "reviewed@example.test"
     assert item["resolved_user_id"] == user_id
-    assert item["selected_categories"] == ["notes"]
-    assert {row["key"]: row["count"] for row in item["preview_summary"]} == {"notes": 3}
+    assert item["selected_categories"] == ["sync_history", "notes"]
+    assert {row["key"]: row["count"] for row in item["preview_summary"]} == {"notes": 3, "sync_history": 0}
 
 
 @pytest.mark.asyncio
@@ -345,6 +345,7 @@ async def test_create_records_request_and_reuses_client_request_id(monkeypatch, 
         "notes",
         "audit_events",
         "embeddings",
+        "sync_history",
     ]
 
     summary_by_key = {
@@ -357,6 +358,7 @@ async def test_create_records_request_and_reuses_client_request_id(monkeypatch, 
         "notes": 2,
         "audit_events": 5,
         "embeddings": 0,
+        "sync_history": 0,
     }
     assert len(emitted) == 2
     assert emitted[0]["action"] == "data_subject_request.record"
@@ -606,7 +608,10 @@ async def test_execute_rechecks_admin_scope_and_prevents_replay(monkeypatch, tmp
         response = client.post(path)
         assert response.status_code == 200
         assert response.json()["status"] == "completed"
-        assert response.json()["categories"] == {"media_records": {"status": "ok", "deleted_count": 4}}
+        assert response.json()["categories"] == {
+            "sync_history": {"status": "ok", "deleted_count": 0},
+            "media_records": {"status": "ok", "deleted_count": 4},
+        }
         assert await service._count_media_records(subject) == 0
         assert await service._count_notes(subject) == 1
         retry = client.post(url, json=selection)

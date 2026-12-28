@@ -107,6 +107,29 @@ describe('DataSubjectRequestsSection', () => {
     }));
   });
 
+  it('shows that erasing notes also erases Sync history and unlinks devices', async () => {
+    apiMock.previewDataSubjectRequest.mockResolvedValueOnce({
+      summary: [
+        { key: 'notes', label: 'Notes', count: 5 },
+        { key: 'sync_history', label: 'Sync history and linked devices', count: 9 },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<DataSubjectRequestsSection refreshSignal={0} />);
+    fireEvent.change(screen.getByRole('textbox', { name: /User identifier/ }), { target: { value: '101' } });
+    await user.selectOptions(screen.getByLabelText('Request type'), 'erasure');
+    await user.click(screen.getByRole('button', { name: 'Preview user data' }));
+    const sync = await screen.findByRole<HTMLInputElement>('checkbox', { name: /Sync history and linked devices/ });
+    expect(sync.checked).toBe(false);
+    await user.click(screen.getByText('Notes'));
+    expect(sync.checked).toBe(true);
+    expect(sync.disabled).toBe(true);
+    expect(screen.getByText(/Ask the user to clear those devices first/)).toBeInTheDocument();
+    await user.click(screen.getByText('Notes'));
+    expect(sync.checked).toBe(false);
+    expect(sync.disabled).toBe(false);
+  });
+
   it('ignores a late preview even after returning to the original identifier', async () => {
     let finishPreview!: (value: unknown) => void;
     apiMock.previewDataSubjectRequest.mockImplementationOnce(() =>

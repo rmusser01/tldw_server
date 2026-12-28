@@ -133,6 +133,15 @@ describe("DSR intake contract", () => {
     expect(second.body?.request_type).toBe("access")
   }, 30000)
 
+  it("offers Sync history and explains that erasing content unlinks devices", async () => {
+    await mountDsr()
+    expect(screen.getByText(/unlinks all of the user's devices/)).toBeVisible()
+    await select("Categories (optional)", "Sync history and linked devices")
+    await preview("Erasure (Right to be Forgotten)")
+    const [request] = requests(`${BASE}/preview`)
+    expect(request.body?.categories).toEqual(["sync_history"])
+  }, 30000)
+
   it("offers only the three supported request types", async () => {
     await mountDsr()
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "Request Type" }))

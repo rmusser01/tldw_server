@@ -36,6 +36,12 @@ _CATEGORY_DEFS: tuple[dict[str, str], ...] = (
     {"key": "notes", "label": "Notes"},
     {"key": "audit_events", "label": "Audit log events"},
     {"key": "embeddings", "label": "Vector embeddings"},
+    {"key": "sync_history", "label": "Sync history and linked devices"},
+)
+# A linked device can restore these, so erasing any of them also erases Sync first (ADR-373).
+_SYNCED_CATEGORY_KEYS = {"media_records", "chat_messages", "notes"}
+_NOTE_FILES_REQUIRE_NOTES = (
+    "This user has note files stored only in Sync. Include Notes to erase them. Nothing was erased."
 )
 _SUPPORTED_CATEGORY_KEYS = {entry["key"] for entry in _CATEGORY_DEFS}
 _UNSUPPORTED_CATEGORY_KEYS: set[str] = set()
@@ -94,6 +100,8 @@ def _normalize_requested_categories(
             detail="unsupported_category",
         )
 
+    if request_type == "erasure" and seen & {*_SYNCED_CATEGORY_KEYS, "sync_history"}:
+        normalized = ["sync_history", *(value for value in normalized if value != "sync_history")]
     return normalized
 
 
@@ -302,6 +310,29 @@ async def _count_audit_events(user_id: int) -> int:
     return await _sqlite_count(path, "SELECT COUNT(*) FROM audit_events")
 
 
+async def _count_sync_history(user_id: int) -> int:
+    from tldw_Server_API.app.core.Sync.v2.subject_erasure import count_subject_sync_history
+
+    try:
+        return await asyncio.to_thread(count_subject_sync_history, user_id)
+    except Exception as exc:
+        raise DataSubjectRequestCoverageUnavailableError("DSR sync storage unavailable") from exc
+
+
+async def _require_note_files_covered(user_id: int, categories: list[str]) -> None:
+    """Refuse an erasure that would destroy the only copy of files on notes it keeps."""
+    if "sync_history" not in categories or "notes" in categories:
+        return
+    from tldw_Server_API.app.core.Sync.v2.subject_erasure import subject_has_note_files_only_in_sync
+
+    try:
+        blocked = await asyncio.to_thread(subject_has_note_files_only_in_sync, user_id)
+    except Exception as exc:
+        raise DataSubjectRequestCoverageUnavailableError("DSR sync storage unavailable") from exc
+    if blocked:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_NOTE_FILES_REQUIRE_NOTES)
+
+
 async def _build_summary_for_user(
     *,
     user_id: int,
@@ -313,6 +344,7 @@ async def _build_summary_for_user(
         "notes": _count_notes,
         "audit_events": _count_audit_events,
         "embeddings": _count_embeddings,
+        "sync_history": _count_sync_history,
     }
     selected_entries = [entry for entry in _CATEGORY_DEFS if entry["key"] in selected_categories]
     counts = await asyncio.gather(*(counters[entry["key"]](user_id) for entry in selected_entries))
@@ -369,6 +401,8 @@ async def preview_data_subject_request(
         categories=categories,
     )
     try:
+        if request_type == "erasure":
+            await _require_note_files_covered(int(user["id"]), selected_categories)
         summary = await _build_summary_for_user(
             user_id=int(user["id"]),
             selected_categories=selected_categories,
@@ -685,7 +719,15 @@ async def _erase_audit_events(user_id: int) -> int:
     )
 
 
+async def _erase_sync_history(user_id: int) -> int:
+    """Unlink every device and delete the user's Sync history."""
+    from tldw_Server_API.app.core.Sync.v2.subject_erasure import erase_subject_sync_history
+
+    return await asyncio.to_thread(erase_subject_sync_history, user_id)
+
+
 _ERASURE_HANDLERS: dict[str, Any] = {
+    "sync_history": _erase_sync_history,
     "media_records": _erase_media_records,
     # Recorded stores were readable during preview. Their disappearance is
     # distinct from the older standalone helpers' absent-file no-op.
@@ -706,6 +748,12 @@ async def execute_dsr_erasure(
 ) -> dict[str, Any]:
     """Resume a recorded erasure under its database-owned execution guard."""
     categories = list(selected_categories)
+    try:
+        await _require_note_files_covered(user_id, categories)
+    except DataSubjectRequestCoverageUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="requester_data_unavailable"
+        ) from exc
     try:
         async with dsr_repo.erasure_guard(request_id) as connection:
             async def checkpoint(
@@ -743,6 +791,9 @@ async def execute_dsr_erasure(
                     # A synchronous delete can outlive the HTTP caller. Hold the
                     # guard through its checkpoint even on repeated cancellation.
                     await await_cancellation_safe_cleanup(run_category(category))
+                if category == "sync_history" and category in errors:
+                    # A device that is still linked could restore what the rest deletes.
+                    break
 
             final_status = "failed" if errors else "completed"
             await checkpoint(final_status, completed, errors)

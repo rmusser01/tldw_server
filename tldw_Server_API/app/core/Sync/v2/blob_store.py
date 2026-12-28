@@ -9,8 +9,8 @@ import stat
 import tempfile
 import time
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -515,6 +515,60 @@ class LocalSyncBlobStore:
             self.resolve_storage_key(f"_uploads/{upload_segment}"),
             ignore_errors=True,
         )
+
+    def delete_namespace(self, storage_namespace_id: str) -> None:
+        """Delete every blob of one dataset, including files no row records."""
+
+        self._delete_tree(f"blobs/v2/{_storage_namespace_id(storage_namespace_id)}")
+
+    def delete_upload(self, upload_id: str) -> None:
+        """Delete an upload's staged chunks and fail if any remain."""
+
+        self._delete_tree(f"_uploads/{_safe_segment(upload_id, field_name='upload_id')}")
+
+    def _delete_tree(self, storage_key: str) -> None:
+        # lgtm[py/path-injection]: callers validate the segment and resolve_storage_key enforces root containment.
+        try:
+            shutil.rmtree(self.resolve_storage_key(storage_key))
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise SyncBlobStoreError("Sync blob directory could not be deleted") from exc
+
+    def delete_shared_blobs(self, storage_keys: set[str], used: Callable[[set[str]], set[str]]) -> None:
+        """Delete content-addressed files that ``used`` reports nobody else needs.
+
+        Identical files of different users share one path. An upload that finds the
+        file already there records it only when it commits, so each file is set aside
+        before the deciding check: later uploads then write their own copy. A file
+        still in use returns to its path. The next run first returns files that an
+        interruption left aside.
+        """
+
+        aside = {
+            key: self.resolve_storage_key(f"_erasing/{hashlib.sha256(key.encode()).hexdigest()}") for key in storage_keys
+        }
+        for key in storage_keys:
+            self._put_back(key, aside[key])
+        idle = storage_keys - used(storage_keys)
+        needed = idle
+        try:
+            for key in idle:
+                aside[key].parent.mkdir(parents=True, exist_ok=True)
+                with suppress(FileNotFoundError):
+                    self.resolve_storage_key(key).replace(aside[key])
+            needed = used(idle)
+        finally:
+            for key in idle:
+                if key in needed:
+                    self._put_back(key, aside[key])
+                aside[key].unlink(missing_ok=True)
+
+    def _put_back(self, storage_key: str, parked: Path) -> None:
+        if parked.exists():
+            with suppress(FileExistsError):
+                os.link(parked, self.resolve_storage_key(storage_key))
+            parked.unlink()
 
     def resolve_storage_key(self, storage_key: str) -> Path:
         """Return a contained filesystem path for a relative storage key."""
