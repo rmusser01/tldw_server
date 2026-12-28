@@ -318,17 +318,45 @@ def test_concurrent_source_removal_does_not_shift_the_next_page(library, monkeyp
     assert len(rows(manager, SOURCE)) == 4  # nosec B101
 
 
-@pytest.mark.parametrize("operation", ["delete", "regenerate"])
-def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(library, monkeypatch, operation):
+def _assert_progress_readable_during_blocked_operation(
+    library,
+    *,
+    paused,
+    deleting,
+    resume,
+    submit_operation,
+):
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
 
     client, manager, mid, dest = library
-    store_worker_chunks(mid, 5)
     expected = rows(manager, SOURCE)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        copying = pool.submit(import_existing, client, dest, media_ids=[mid])
+        try:
+            assert paused.wait(5)  # nosec B101
+            (batch,) = routes._vector_store_batches_db.list_batches("1", status="processing")
+            removal = submit_operation(pool, client, mid)
+            assert deleting.wait(5)  # nosec B101
+            progress = pool.submit(client.get, f"{PREFIX}/{dest}/vectors/batches/{batch['id']}").result(timeout=2)
+            assert (progress.json()["status"], progress.json()["upserted"]) == ("processing", 2)  # nosec B101
+            assert not removal.done()  # nosec B101
+        finally:
+            resume.set()
+        assert copying.result(timeout=5).json()["upserted"] == 5  # nosec B101
+        assert removal.result(timeout=5).status_code == 200  # nosec B101
+    assert rows(manager, dest) == expected  # nosec B101
+    return expected
+
+
+def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(library, monkeypatch):
+    from threading import Event
+    from tldw_Server_API.app.core.Embeddings import media_embeddings as core_media_embeddings
+
+    _, manager, mid, _ = library
+    store_worker_chunks(mid, 5)
     paused, deleting, resume = Event(), Event(), Event()
     get = Collection.get
-    config = media_embeddings._media_embeddings._user_embedding_config
+    config = core_media_embeddings._user_embedding_config
 
     def pause_second_page(self, *args, **kwargs):
         if self.name == SOURCE and kwargs.get("offset") == 2 and not paused.is_set():
@@ -340,7 +368,35 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
         deleting.set()
         return config()
 
-    publish_off_loop = media_embeddings._media_embeddings._publish_off_loop
+    monkeypatch.setattr(Collection, "get", pause_second_page)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.media_embeddings._user_embedding_config", deletion_config)
+    _assert_progress_readable_during_blocked_operation(
+        library,
+        paused=paused,
+        deleting=deleting,
+        resume=resume,
+        submit_operation=lambda pool, client, media_id: pool.submit(
+            client.delete, f"/api/v1/media/{media_id}/embeddings"
+        ),
+    )
+    assert manager.get_collection(SOURCE).count() == 0  # nosec B101
+
+
+def test_progress_remains_readable_while_a_media_regenerate_waits_for_the_copy(library, monkeypatch):
+    from threading import Event
+    from tldw_Server_API.app.core.Embeddings import media_embeddings as core_media_embeddings
+
+    _, manager, mid, _ = library
+    store_worker_chunks(mid, 5)
+    paused, deleting, resume = Event(), Event(), Event()
+    get = Collection.get
+    publish_off_loop = core_media_embeddings._publish_off_loop
+
+    def pause_second_page(self, *args, **kwargs):
+        if self.name == SOURCE and kwargs.get("offset") == 2 and not paused.is_set():
+            paused.set()
+            assert resume.wait(10)  # nosec B101
+        return get(self, *args, **kwargs)
 
     async def publishing(operation, **kwargs):
         deleting.set()
@@ -349,47 +405,30 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
     async def fake_vectors(*, texts, **kwargs):
         return [[0.5, 0.25] for _ in texts]
 
+    # Reprocessing preserves the old rows until the real generation writer publishes.
     monkeypatch.setattr(Collection, "get", pause_second_page)
-    if operation == "delete":
-        monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.media_embeddings._user_embedding_config", deletion_config)
-    else:
-        # Reprocessing preserves the old rows until the real generation writer publishes.
-        monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.media_embeddings._publish_off_loop", publishing)
-        monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async", fake_vectors)
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        copying = pool.submit(import_existing, client, dest, media_ids=[mid])
-        try:
-            assert paused.wait(5)  # nosec B101
-            (batch,) = routes._vector_store_batches_db.list_batches("1", status="processing")
-            if operation == "delete":
-                removal = pool.submit(client.delete, f"/api/v1/media/{mid}/embeddings")
-            else:
-                removal = pool.submit(
-                    client.post,
-                    f"/api/v1/media/{mid}/reprocess",
-                    json={
-                        "perform_chunking": False,
-                        "generate_embeddings": True,
-                        "force_regenerate_embeddings": True,
-                        "embedding_model": "local/supplied-model",
-                        "embedding_provider": "huggingface",
-                    },
-                )
-            assert deleting.wait(5)  # nosec B101
-            progress = pool.submit(client.get, f"{PREFIX}/{dest}/vectors/batches/{batch['id']}").result(timeout=2)
-            assert (progress.json()["status"], progress.json()["upserted"]) == ("processing", 2)  # nosec B101
-            assert not removal.done()  # nosec B101
-        finally:
-            resume.set()
-        assert copying.result(timeout=5).json()["upserted"] == 5  # nosec B101
-        assert removal.result(timeout=5).status_code == 200  # nosec B101
-    assert rows(manager, dest) == expected  # nosec B101
-    if operation == "delete":
-        assert manager.get_collection(SOURCE).count() == 0  # nosec B101
-    else:
-        replacement = rows(manager, SOURCE)
-        assert list(replacement) == [f"media_{mid}_chunk_0"]  # nosec B101
-        assert replacement != expected  # nosec B101
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.media_embeddings._publish_off_loop", publishing)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async", fake_vectors)
+    expected = _assert_progress_readable_during_blocked_operation(
+        library,
+        paused=paused,
+        deleting=deleting,
+        resume=resume,
+        submit_operation=lambda pool, client, media_id: pool.submit(
+            client.post,
+            f"/api/v1/media/{media_id}/reprocess",
+            json={
+                "perform_chunking": False,
+                "generate_embeddings": True,
+                "force_regenerate_embeddings": True,
+                "embedding_model": "local/supplied-model",
+                "embedding_provider": "huggingface",
+            },
+        ),
+    )
+    replacement = rows(manager, SOURCE)
+    assert list(replacement) == [f"media_{mid}_chunk_0"]  # nosec B101
+    assert replacement != expected  # nosec B101
 
 
 def test_new_destination_and_nullable_historical_documents(library):
