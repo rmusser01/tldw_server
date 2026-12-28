@@ -6,7 +6,7 @@ export function NotesMarkdownHelp({ hint }: { hint: string }) {
   const { t } = useTranslation('option')
   const [open, setOpen] = React.useState(false)
   const button = React.useRef<HTMLButtonElement>(null)
-  const panel = React.useRef<HTMLDivElement>(null)
+  const panel = React.useRef<HTMLDivElement | null>(null)
   const id = React.useId()
   const title = t('notesSearch.markdownHelp.title', { defaultValue: 'Markdown and LaTeX examples' })
   const item = t('notesSearch.markdownHelp.item', { defaultValue: 'Item' })
