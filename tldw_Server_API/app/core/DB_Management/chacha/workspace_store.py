@@ -28,7 +28,10 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError a
 from tldw_Server_API.app.core.DB_Management.chacha import research_quick_notes
 from tldw_Server_API.app.core.DB_Management.chacha.chat_copies import (
     erase_linked_copies,
+    erase_persona_turns,
+    erase_staged_files,
     erase_workspace_copies,
+    lock_workspace_copies,
     refill_chat_search,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_migration_records import (
@@ -1674,7 +1677,10 @@ class WorkspaceStore:
         for conversation in conversations:
             conversation_id = conversation["id"] if isinstance(conversation, dict) else conversation[0]
             delete_chat(str(conversation_id))
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
         with self._ctx.transaction() as conn:
+            if erase and postgres:
+                lock_workspace_copies(conn.execute, self._ctx.client_id, workspace_id)
             # This locks the workspace row, so no further chat can join it.
             self._finish_native_workspace_delete(conn, workspace_id, expected_version=None, hard=True)
             if erase and conn.execute(
@@ -1683,12 +1689,7 @@ class WorkspaceStore:
             ).fetchone():
                 raise self._workspace_delete_incomplete(workspace_id)
             if erase:
-                erase_workspace_copies(
-                    conn.execute,
-                    self._ctx.client_id,
-                    workspace_id,
-                    postgres=self._ctx.backend_type == BackendType.POSTGRESQL,
-                )
+                erase_workspace_copies(conn.execute, self._ctx.client_id, workspace_id, postgres=postgres)
             conn.execute("DELETE FROM workspace_resource_memberships WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspace_project_roots WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspace_artifact_versions WHERE workspace_id = ?", (workspace_id,))
@@ -1722,8 +1723,10 @@ class WorkspaceStore:
         owned = self.owned_workspace_ids()
         for workspace_id in owned:
             self.hard_delete_workspace(workspace_id, erase=True)
-        if self._ctx.backend_type == BackendType.SQLITE:
-            with self._ctx.transaction() as conn:
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        with self._ctx.transaction() as conn:
+            erase_staged_files(conn.execute, self._ctx.client_id, studio=True, postgres=postgres)
+            if not postgres:
                 refill_chat_search(conn.execute)
         return owned
 
@@ -1736,6 +1739,7 @@ class WorkspaceStore:
             owner = self._ctx.client_id if postgres else None
             clear_snapshots = stage_snapshot_cleanup(conn.execute, "chat", pg_owner=owner, ids=[conversation_id])
             erase_linked_copies(conn.execute, self._ctx.client_id, postgres=postgres, ids=[conversation_id])
+            erase_persona_turns(conn.execute, self._ctx.client_id, conversation_id, postgres=postgres)
             self._ctx.db.hard_delete_conversation(conversation_id)
             clear_snapshots()
             if not postgres:

@@ -9,6 +9,8 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
+# Only persona sessions write these types. Other memories without a chat can be typed by the user.
+_PERSONA_TURNS = "memory_type IN ('summary','usage_event')"
 # Table, column naming the chat, and the rows an account erasure also removes when no chat is named.
 _COPIES = (
     # An import can store a chat's document without the chat. Watchlist briefings name no chat and stay.
@@ -23,13 +25,14 @@ _COPIES = (
     ("buddy_turns", "conversation_id", None),
     ("voice_sessions", "conversation_id", "conversation_id IS NULL"),
     ("dictionary_transform_activity", "chat_id", "chat_id IS NULL"),
-    # Only persona sessions write these types. Other memories without a chat can be typed by the user.
-    ("persona_memory_entries", "source_conversation_id", "memory_type IN ('summary','usage_event')"),
+    ("persona_memory_entries", "source_conversation_id", _PERSONA_TURNS),
 )
 _OWNER_COLUMNS = {
     "generated_documents": "client_id",
     "generation_jobs": "client_id",
     "native_chat_operations": "client_id",
+    "research_chat_chunks": "owner_id",
+    "research_studio_chunks": "owner_id",
     "sync_log": "client_id",
 }
 # SQLite keeps no owner on these. PostgreSQL finds a dictionary's owner through the dictionary.
@@ -77,6 +80,16 @@ def _mine(execute: Callable[..., Any], table: str, owner: str, *, postgres: bool
         f"{column} NOT IN (SELECT owner_user_id FROM workspace_chat_startup_receipts WHERE owner_user_id <> ?)",  # nosec B608 - fixed SQL
         (owner,),
     )
+
+
+def lock_workspace_copies(execute: Callable[..., Any], owner: str, workspace_id: str) -> None:
+    """On PostgreSQL lock these rows before their workspace, in the order that a retried fork and a Buddy turn use."""
+    for query in (
+        "SELECT 1 FROM native_chat_operations WHERE client_id = ? AND workspace_id = ? "
+        "ORDER BY operation_kind, operation_id FOR UPDATE",
+        "SELECT 1 FROM buddy_turns WHERE user_id = ? AND workspace_id = ? ORDER BY id FOR UPDATE",
+    ):
+        execute(query, (owner, workspace_id))
 
 
 def lock_copies(execute: Callable[..., Any], owner: str) -> None:
@@ -127,6 +140,34 @@ def erase_linked_copies(
             f"AND c.id NOT IN ({chats}))",
             (*chat_params, *chat_params),
         )
+
+
+def erase_persona_turns(execute: Callable[..., Any], owner: str, chat_id: str, *, postgres: bool = False) -> None:
+    """Remove what the persona sessions of one chat kept. Those rows name the session, and it forgets the chat."""
+    sessions = "SELECT id FROM persona_sessions WHERE conversation_id = ?"
+    if postgres:
+        # A persona turn locks its session before it writes the transcript.
+        execute(f"{sessions} ORDER BY id FOR UPDATE", (chat_id,))
+    for table, erase in (
+        ("persona_memory_entries", f"DELETE FROM persona_memory_entries WHERE {_PERSONA_TURNS} AND "),  # nosec B608 - fixed SQL
+        ("persona_session_transcripts", _UNLINKED_LAST),
+    ):
+        if _has(execute, table, postgres=postgres):
+            mine, params = _mine(execute, table, owner, postgres=postgres) if postgres else ("1 = 1", ())
+            execute(f"{erase}{mine} AND session_id IN ({sessions})", (*params, chat_id))
+
+
+def erase_staged_files(
+    execute: Callable[..., Any], owner: str, *, studio: bool = False, postgres: bool = False
+) -> None:
+    """Remove pieces of files that a device never finished sending. They expire only when the owner sends another.
+
+    They name no workspace, but only workspace chats and, with studio, workspace artifacts have them.
+    """
+    for table in ("research_chat_chunks", *(("research_studio_chunks",) if studio else ())):
+        if _has(execute, table, postgres=postgres):
+            mine, params = _mine(execute, table, owner, postgres=postgres)
+            execute(f"DELETE FROM {table} WHERE {mine}", params)  # nosec B608 - fixed SQL
 
 
 def erase_unlinked_copies(execute: Callable[..., Any], owner: str, *, postgres: bool = False) -> None:
@@ -180,6 +221,7 @@ def erase_unlinked_copies(execute: Callable[..., Any], owner: str, *, postgres: 
     if _has(execute, "persona_session_transcripts", postgres=postgres):
         mine, params = _mine(execute, "persona_session_transcripts", owner, postgres=postgres)
         execute(f"{_UNLINKED_LAST}{mine}", params)
+    erase_staged_files(execute, owner, postgres=postgres)
     if not postgres:
         refill_chat_search(execute)
 
@@ -189,6 +231,10 @@ def refill_chat_search(execute: Callable[..., Any]) -> None:
 
     An index keeps deleted words with their positions. Its 'optimize' command can keep them too, and 'rebuild' would
     add chats that are in the trash.
+
+    This reads every chat that is left in one transaction, so other writers to the file wait meanwhile: 100,000 messages
+    of 80 words took 42 seconds on a busy machine. It runs even if nothing was erased, because an earlier run can have
+    stopped before it.
     """
     for index, table, column, also in (
         # The triggers count a message without text too. Leaving it out would make its later deletion fail.

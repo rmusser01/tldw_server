@@ -30,10 +30,27 @@ ERASED = {
     "generation_jobs", "native_chat_operations", "persona_memory_entries", "persona_session_transcripts",
     "voice_sessions",
 }
+ERASED_WITHOUT_A_LINK = {
+    "chat_macro_run_branches", "conversation_clusters", "feedback_idempotency", "research_chat_chunks", "sync_log",
+}
 NO_TEXT_OR_SEPARATE = {
     "flashcards", "native_chat_asset_claims", "native_chat_asset_references", "notes", "persona_live_voice_events",
     "persona_live_voice_session_summaries", "persona_sessions", "research_chat_items", "sync_outbox",
     "voice_command_events", "workspace_chat_startup_receipts",
+}
+# Copies that name no chat are found by the names of columns that hold copied text or files.
+COPY_COLUMNS = {
+    "citation_text", "cluster_id", "data", "evidence_json", "feedback_id", "messages_json", "output_text", "payload",
+    "payload_json", "source_bundle_json", "source_citations_json",
+}
+COPY_COLUMNS_KEPT = {
+    # Study data (PR 5963).
+    "flashcard_citations", "flashcard_review_sessions", "osce_stations", "quiz_questions", "quizzes",
+    "source_review_plans", "study_packs", "suggestion_snapshots",
+    # Workspace, note and writing content, which other categories cover, or message ids only.
+    "ingestion_sink_receipts", "manuscript_versions", "note_studio_documents", "notes_knowledge_provenance",
+    "research_quick_note_links", "research_studio_chunks", "research_studio_files", "workspace_claim_occurrences",
+    "writing_sessions", "writing_templates",
 }
 
 
@@ -60,6 +77,21 @@ def _insert(conn, table, **values):
         f"INSERT INTO {table}({','.join(values)}) VALUES ({','.join('?' * len(values))})",  # nosec B608
         tuple(values.values()),
     )
+
+
+def _stage_file(conn, kind, owner, tag, data):
+    """Leave one piece of a file that a device never finished sending. It expires only when the owner sends another."""
+    device = {"owner_id": owner, "dataset_id": tag, "device_id": "d"}
+    parents = {
+        "chat": ("research_chat_devices", "research_chat_detail_devices"),
+        "studio": ("research_studio_devices", "research_studio_file_devices"),
+    }[kind]
+    if not conn.execute("SELECT 1 FROM owned_workspace_devices WHERE owner_id=? AND dataset_id=?", (owner, tag)).fetchone():
+        _insert(conn, "owned_workspace_devices", **device)
+    for table in parents:
+        _insert(conn, table, **device)
+    _insert(conn, f"research_{kind}_chunks", **device, mutation_id="m", binding="b", chunk_index=0, expires_at=1,
+            data=data.encode())
 
 
 def _seed(db, owner, *, workspace=None):
@@ -117,6 +149,7 @@ def _seed(db, owner, *, workspace=None):
                 model="watchlists")
         _insert(conn, "voice_sessions", session_id=f"linked-{tag}", user_id=owner, conversation_id=chat,
                 conversation_history=mark)
+        _stage_file(conn, "chat", me, tag, mark)
         if not workspace:
             # An imported chatbook can hold a chat's document without the chat.
             _insert(conn, "generated_documents", document_type="summary", title=mark, content=mark, provider="openai",
@@ -158,7 +191,20 @@ def _seed(db, owner, *, workspace=None):
         else:
             _insert(conn, "chat_macro_runs", run_id=f"loose-{tag}", user_id=me, macro_name="n", macro_command="c",
                     workspace_id=workspace, normalized_args=mark)
+            _stage_file(conn, "studio", me, tag, mark)
+            # A persona session can be bound to a chat. What it keeps names only the session.
+            conn.execute("UPDATE persona_sessions SET conversation_id=? WHERE id=?", (chat, session))
+            _insert(conn, "persona_memory_entries", id=f"turn-{tag}", persona_id=persona, user_id=me,
+                    memory_type="summary", content=mark, session_id=session)
+            _insert(conn, "persona_memory_entries", id=f"noted-{tag}", persona_id=persona, user_id=me,
+                    memory_type="manual", content=KEPT, session_id=session)
+            _insert(conn, "persona_session_transcripts", session_id=session, user_id=me, persona_id=persona,
+                    revision=1, last_activity="2026-01-01", turn_count=1, turns_json=f'["{mark}"]')
     return chat, message
+
+
+def _readable(value):
+    return bytes(value) if isinstance(value, memoryview) else value
 
 
 def _tables_holding(db, text):
@@ -173,7 +219,8 @@ def _tables_holding(db, text):
     ).fetchall()
     found = set()
     for name in (row["name"] for row in names):
-        if any(text in str(tuple(dict(row).values())) for row in db.execute_query(f'SELECT * FROM "{name}"').fetchall()):  # nosec B608
+        rows = db.execute_query(f'SELECT * FROM "{name}"').fetchall()  # nosec B608
+        if any(text in str([_readable(value) for value in dict(row).values()]) for row in rows):
             found.add(name)
     if not postgres:
         for index in ("messages_fts", "conversations_fts"):
@@ -230,7 +277,8 @@ async def test_workspace_erasure_removes_only_its_own_copies(store, tmp_path):
     with scoped_context(user_id=7), chacha_operation(independent=True):
         db = _open(tmp_path, 7, store)
         _seed(db, 7)
-        outside = _tables_holding(db, "secretword7")
+        # An unfinished file names no workspace, but only workspace chats have them.
+        outside = _tables_holding(db, "secretword7") - {"research_chat_chunks"}
         rows = {t: len(db.execute_query(f"SELECT * FROM {t}").fetchall()) for t in outside if "_fts" not in t}  # nosec B608
         chat, _ = _seed(db, 7, workspace="ws-1")
         db.add_message({"conversation_id": chat, "sender": "user", "content": "workspaceword"})
@@ -244,8 +292,8 @@ async def test_workspace_erasure_removes_only_its_own_copies(store, tmp_path):
         assert db.workspace_store.erase_owned_workspaces() == ["ws-1"]
         assert _tables_holding(db, "secretword7") == outside
         assert _tables_holding(db, "workspaceword") == set()
-        kept = {"generated_documents": 1, "persona_memory_entries": 1, "sync_log": None, "conversations": 1,
-                "native_chat_operations": 2}
+        kept = {"generated_documents": 1, "persona_memory_entries": 2, "sync_log": None, "conversations": 1,
+                "native_chat_operations": 2, "persona_session_transcripts": 1}
         for table, count in rows.items():
             now = db.execute_query(f"SELECT * FROM {table}").fetchall()  # nosec B608
             if kept.get(table, 0) is not None:
@@ -313,7 +361,7 @@ async def test_another_owners_rows_in_the_same_file_stay(store, tmp_path):
     before = {
         table: db.execute_query(f"SELECT * FROM {table}").fetchall()  # nosec B608
         for table in ("voice_sessions", "chat_macro_runs", "buddy_turns", "persona_memory_entries",
-                      "persona_session_transcripts", "native_chat_operations", "sync_log")
+                      "persona_session_transcripts", "native_chat_operations", "sync_log", "research_chat_chunks")
     }
     db.close_connection()
 
@@ -331,18 +379,25 @@ async def test_another_owners_rows_in_the_same_file_stay(store, tmp_path):
 
 @pytest.mark.parametrize("store", ["sqlite"], indirect=True)
 async def test_every_table_that_names_a_chat_has_a_decision(store, tmp_path):
-    """A new table that names a chat must be added to the inventory, and to the erasure if it keeps text."""
+    """A new table that names a chat, or has a column known to hold copies, needs a decision in the inventory.
+
+    It cannot notice a copy in a column with another name.
+    """
     db = _open(tmp_path, 7, store)
     ChatDictionaryService(db)
     names = [row["name"] for row in db.execute_query("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-    naming = set()
+    naming, copying = set(), set()
     for name in names:
         columns = {row["name"] for row in db.execute_query(f'PRAGMA table_info("{name}")').fetchall()}
         if any(c.endswith(("conversation_id", "chat_id", "message_id")) or c == "session_id" for c in columns):
             naming.add(name)
+        elif columns & COPY_COLUMNS and "_fts" not in name:
+            copying.add(name)
     db.close_connection()
     assert naming - {"conversations"} - CASCADES - ERASED - NO_TEXT_OR_SEPARATE == set()
     assert naming >= ERASED
+    assert copying - ERASED_WITHOUT_A_LINK - COPY_COLUMNS_KEPT == set()
+    assert copying >= ERASED_WITHOUT_A_LINK
 
 
 @pytest.mark.parametrize("store", ["postgresql"], indirect=True)
@@ -364,6 +419,28 @@ async def test_copies_are_locked_before_their_chats(store, tmp_path, monkeypatch
     first_chat = next(i for i, query in enumerate(locks) if "FROM conversations c" in query and "feedback" not in query)
     for table in ("native_chat_operations", "feedback_idempotency", "buddy_turns"):
         assert any(f"FROM {table}" in query for query in locks[:first_chat]), table
+
+
+@pytest.mark.parametrize("store", ["postgresql"], indirect=True)
+async def test_workspace_copies_are_locked_before_their_workspace(store, tmp_path, monkeypatch):
+    """A retried fork and a Buddy turn lock their own row and then the workspace. A persona turn locks its session."""
+    with scoped_context(user_id=7), chacha_operation(independent=True):
+        db = _open(tmp_path, 7, store)
+        _seed(db, 7, workspace="ws-1")
+        queries, execute = [], store.execute
+
+        def record(query, *args, **kwargs):
+            queries.append(query)
+            return execute(query, *args, **kwargs)
+
+        monkeypatch.setattr(store, "execute", record)
+        db.workspace_store.erase_owned_workspaces()
+        db.close_connection()
+    last_workspace = max(i for i, q in enumerate(queries) if "FROM workspaces" in q and "FOR UPDATE" in q)
+    for table in ("native_chat_operations", "buddy_turns"):
+        assert any(f"FROM {table}" in q and "FOR UPDATE" in q for q in queries[:last_workspace]), table
+    transcript = next(i for i, q in enumerate(queries) if q.startswith("UPDATE persona_session_transcripts"))
+    assert any("FROM persona_sessions" in q and "FOR UPDATE" in q for q in queries[:transcript])
 
 
 @pytest.mark.parametrize("store", ["postgresql"], indirect=True)

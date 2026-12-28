@@ -21,6 +21,7 @@ Account erasure leaves three kinds of data behind. All three are older than the 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+2026-12-28 (TASK-18530): chat erasure now also removes sync_log snapshots of chats and messages deleted for good earlier, so item 2 is done except for PostgreSQL rows of a converted library that carry an old device label. Item 3 is open and needs the owner's decision: test_chat_erasure_keeps_unbound_receipt_tombstone and test_chat_erasure_preserves_pre_receipt_database_support require that a chat with another label and no receipt stays. Erasing it would reverse that rule, and the deletion cannot be undone. Copies of chat text in the same file follow the other rule: they go unless a receipt proves another owner.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
