@@ -251,10 +251,11 @@ class AuthnzDataSubjectRequestsRepo:
 
         db_path = self.db_pool._sqlite_fs_path
         memory = not db_path or db_path == ":memory:"
+        resolved_db = None if memory else Path(str(db_path)).resolve()
         name = (
             f"file:dsr-{request_id}?mode=memory&cache=shared"
-            if memory
-            else f"{Path(str(db_path)).resolve()}.dsr-{request_id}.lock"
+            if resolved_db is None
+            else str(resolved_db.with_name(f".{resolved_db.name}.dsr-{request_id}.lock"))
         )
         async with aiosqlite.connect(name, uri=memory, timeout=0) as guard:
             try:

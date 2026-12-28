@@ -174,7 +174,11 @@ def subject_records(user_id: int, category: str, *, erase: bool = False) -> int:
         raise RuntimeError("PostgreSQL content store unavailable")
 
     role = getattr(get_scope(), "session_role", None)
-    with scoped_context(user_id=user_id, session_role=role), backend.transaction() as conn:
+    # Media and chat erasure run under explicit owner predicates while needing
+    # admin visibility for soft-deleted/team/org Media rows and cross-writer
+    # sync_log conflict checks under PostgreSQL FORCE ROW LEVEL SECURITY.
+    is_admin = category in ("media_records", "chat_messages")
+    with scoped_context(user_id=user_id, is_admin=is_admin, session_role=role), backend.transaction() as conn:
 
         def execute(query: str, params: tuple[Any, ...]) -> Any:
             return backend.execute(query, params, connection=conn)
