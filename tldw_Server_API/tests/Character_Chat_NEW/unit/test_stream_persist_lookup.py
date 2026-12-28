@@ -5,19 +5,19 @@ from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as sess
 
 class _BatchMetadataDB:
     def __init__(self) -> None:
+        self.message_store = self
         self.batch_calls: list[list[str]] = []
         self.single_calls: list[str] = []
 
-    def get_messages_for_conversation(
+    def get_messages_for_conversation_by_parent_ids(
         self,
         conversation_id: str,
-        limit: int = 100,
-        offset: int = 0,
+        parent_ids: list[str],
+        *,
         order_by_timestamp: str = "DESC",
     ) -> list[dict[str, object]]:
         assert conversation_id == "chat-1"
-        assert limit == 100
-        assert offset == 0
+        assert parent_ids == ["parent"]
         assert order_by_timestamp == "DESC"
         return [
             {"id": "assistant-1", "sender": "Alpha", "deleted": False},
@@ -42,18 +42,18 @@ class _BatchMetadataDB:
 
 class _LegacyMetadataDB:
     def __init__(self) -> None:
+        self.message_store = self
         self.single_calls: list[str] = []
 
-    def get_messages_for_conversation(
+    def get_messages_for_conversation_by_parent_ids(
         self,
         conversation_id: str,
-        limit: int = 100,
-        offset: int = 0,
+        parent_ids: list[str],
+        *,
         order_by_timestamp: str = "DESC",
     ) -> list[dict[str, object]]:
         assert conversation_id == "chat-1"
-        assert limit == 100
-        assert offset == 0
+        assert parent_ids == ["parent"]
         assert order_by_timestamp == "DESC"
         return [
             {"id": "assistant-1", "sender": "Alpha", "deleted": False},
@@ -75,6 +75,7 @@ def test_find_existing_stream_persist_message_uses_batch_metadata_lookup() -> No
         db,
         "chat-1",
         "fingerprint-1",
+        parent_message_id="parent",
     )
 
     assert result == (
@@ -96,6 +97,7 @@ def test_find_existing_stream_persist_message_falls_back_to_single_message_looku
         db,
         "chat-1",
         "fingerprint-2",
+        parent_message_id="parent",
     )
 
     assert result == (
@@ -123,3 +125,13 @@ def test_build_stream_persist_fingerprint_distinguishes_ranked_variants() -> Non
     )
 
     assert first != second
+
+
+@pytest.mark.unit
+def test_stream_persist_identity_is_scoped_to_the_resolved_turn() -> None:
+    fingerprint = sessions._build_stream_persist_fingerprint
+    original = fingerprint("chat-1", "same text", "user-1", 123, 1)
+    assert original == fingerprint("chat-1", " same text ", "user-1", 123, 1)
+    assert original != fingerprint("chat-2", "same text", "user-1", 123, 1)
+    assert original != fingerprint("chat-1", "same text", "user-2", 123, 1)
+    assert original != fingerprint("chat-1", "same text", "user-1", 456, 1)

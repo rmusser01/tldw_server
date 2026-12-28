@@ -166,6 +166,13 @@ def test_main_has_no_duplicate_method_path_pairs_in_full_startup(monkeypatch):
     assert not duplicates
 
 
+def _install_eval_runtime(monkeypatch, runtime_factory, *, webhook_factory=None):
+    """Install the requested runtime lifecycle and an optional isolated webhook sink."""
+    monkeypatch.setattr(eval_unified, "_build_eval_credential_runtime", lambda **_kwargs: runtime_factory())
+    if webhook_factory is not None:
+        monkeypatch.setattr(eval_unified, "_get_webhook_manager_for_user", lambda _uid: webhook_factory())
+
+
 def test_geval_capacity_exhaustion_returns_detached_503_and_closes_runtime(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -244,9 +251,8 @@ def test_geval_capacity_exhaustion_returns_detached_503_and_closes_runtime(
     monkeypatch.setattr(service, "_store_evaluation_result", _forbidden_store)
     monkeypatch.setattr(service_module, "SYNC_ADAPTER_CALL_POOL", pool, raising=False)
     monkeypatch.setattr(ms_g_eval, "run_geval", _forbidden_geval)
-    monkeypatch.setattr(eval_unified, "_build_eval_credential_runtime", lambda **_kwargs: runtime)
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user", lambda _uid: _AllowLimiter())
-    monkeypatch.setattr(eval_unified, "_get_webhook_manager_for_user", lambda _uid: _WebhookManager())
+    _install_eval_runtime(monkeypatch, lambda: runtime, webhook_factory=_WebhookManager)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
         lambda _uid: service,
@@ -439,9 +445,8 @@ def test_sync_evaluation_capacity_exhaustion_is_detached_503(
     monkeypatch.setattr(response_quality_evaluator, "SYNC_ADAPTER_CALL_POOL", pool, raising=False)
     monkeypatch.setattr(rag_evaluator, "analyze", forbidden_analyze)
     monkeypatch.setattr(response_quality_evaluator, "analyze", forbidden_analyze)
-    monkeypatch.setattr(eval_unified, "_build_eval_credential_runtime", lambda **_kwargs: runtime)
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user", lambda _uid: AllowLimiter())
-    monkeypatch.setattr(eval_unified, "_get_webhook_manager_for_user", lambda _uid: WebhookManager())
+    _install_eval_runtime(monkeypatch, lambda: runtime, webhook_factory=WebhookManager)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
         lambda _uid: service,
@@ -596,9 +601,8 @@ def test_response_quality_capacity_failure_drains_admitted_siblings_before_runti
     monkeypatch.setattr(service, "_store_evaluation_result", forbidden_store)
     monkeypatch.setattr(response_quality_evaluator, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(response_quality_evaluator, "analyze", blocking_analyze)
-    monkeypatch.setattr(eval_unified, "_build_eval_credential_runtime", lambda **_kwargs: runtime)
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user", lambda _uid: AllowLimiter())
-    monkeypatch.setattr(eval_unified, "_get_webhook_manager_for_user", lambda _uid: WebhookManager())
+    _install_eval_runtime(monkeypatch, lambda: runtime, webhook_factory=WebhookManager)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
         lambda _uid: service,
@@ -934,11 +938,7 @@ def test_batch_geval_uses_stable_and_webhook_user_identity(monkeypatch):
                 "results": {"metrics": {"coherence": 0.9}},
             }
 
-    monkeypatch.setattr(
-        eval_unified,
-        "_build_eval_credential_runtime",
-        lambda **_kwargs: _DummyCredentialRuntime(),
-    )
+    _install_eval_runtime(monkeypatch, _DummyCredentialRuntime)
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user", lambda _uid: _AllowLimiter())
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
@@ -1180,11 +1180,7 @@ def test_batch_client_teardown_poison_isolated_before_next_credential_resolution
             }
 
     monkeypatch.setattr(llm_provider_overrides, "get_db_pool", _blocking_get_db_pool)
-    monkeypatch.setattr(
-        eval_unified,
-        "_build_eval_credential_runtime",
-        lambda **_kwargs: _CredentialRuntime(),
-    )
+    _install_eval_runtime(monkeypatch, _CredentialRuntime)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user",
         lambda _uid: _AllowLimiter(),

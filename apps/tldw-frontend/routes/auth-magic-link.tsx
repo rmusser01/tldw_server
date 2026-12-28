@@ -163,6 +163,10 @@ const MagicLinkLanding = ({ ready, token, replacementPending, setRequestPending 
   // Only `replace` is used: it calls the live router, so it still works after an unmount.
   const router = useRouter()
   const mounted = React.useRef(false)
+  const replaced = React.useRef(false)
+  if (replacementPending || ("token" in router.query && router.query.token !== token)) {
+    replaced.current = true
+  }
   React.useEffect(() => {
     mounted.current = true
     return () => {
@@ -242,8 +246,13 @@ const MagicLinkLanding = ({ ready, token, replacementPending, setRequestPending 
         : tldwAuth.verifyMagicLink(token, connection))
       // Signing in to another account remounts the app, so this page may be gone: land from here.
       if (!mounted.current) {
-        if (isUnlock) noteUnlockLanding(claims.restore_email === true ? "taken_back" : "unlocked")
-        void router.replace(isUnlock ? "/settings/sessions" : "/").catch(() => undefined)
+        const queryReplaced = "token" in router.query && router.query.token !== token
+        const leftPage =
+          typeof router.pathname === "string" && router.pathname !== "" && router.pathname !== PAGE_PATH
+        if (!replaced.current && !queryReplaced && !leftPage) {
+          if (isUnlock) noteUnlockLanding(claims.restore_email === true ? "taken_back" : "unlocked")
+          void router.replace(isUnlock ? "/settings/sessions" : "/").catch(() => undefined)
+        }
         return
       }
       setCode("")

@@ -10,19 +10,24 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, StorageError
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
-    FILE_CATEGORY_TTS_AUDIO,
     FILE_CATEGORY_VOICE_CLONE,
     AuthnzGeneratedFilesRepo,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.services.storage_quota_service import get_storage_service
+from tldw_Server_API.app.services.storage_quota_service import (
+    StorageQuotaService,
+    _run_blocking_with_lock,
+    get_storage_service,
+)
 
 try:  # pragma: no cover - optional dependency guard for static tooling
     import asyncpg as _asyncpg
@@ -53,27 +58,70 @@ if _ASYNC_DB_EXCEPTIONS:
     _STORAGE_CLEANUP_EXCEPTIONS = _STORAGE_CLEANUP_EXCEPTIONS + _ASYNC_DB_EXCEPTIONS
 
 
+def _stored_in_voices(category: str | None, path: Path) -> bool:
+    """Voice Studio helper exports live under outputs/voice_clones, manager files under voices."""
+    return category == FILE_CATEGORY_VOICE_CLONE and path.parts[:1] != ("voice_clones",)
+
+
 def _safe_resolve_user_path(
     user_id: int | None,
     storage_path: str,
     file_category: str | None = None,
 ) -> Path | None:
-    """Resolve a stored path and ensure it stays within the user's allowed directory."""
+    """Accept only canonical relative paths without redirects under the owner's storage root."""
     if not user_id or not storage_path:
         return None
-
-    if file_category == FILE_CATEGORY_VOICE_CLONE:
+    relative = Path(storage_path)
+    if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+        return None
+    if _stored_in_voices(file_category, relative):
         base_dir = DatabasePaths.get_user_voices_dir(user_id)
     else:
         base_dir = DatabasePaths.get_user_outputs_dir(user_id)
-    full_path = base_dir / storage_path
-    try:
-        resolved_path = full_path.resolve()
-        if resolved_path.is_relative_to(base_dir.resolve()):
-            return resolved_path
-    except ValueError:
+    root = base_dir.resolve()
+    candidate = root / relative
+    if candidate.resolve() != candidate or not candidate.is_relative_to(root):
         return None
-    return None
+    return candidate
+
+
+async def remove_unshared_file_bytes(repo: AuthnzGeneratedFilesRepo, record: dict) -> None:
+    """Remove only the final reference to an owner-relative file, including trash references."""
+    user_id, path, category = record["user_id"], record["storage_path"], record["file_category"]
+    relative = Path(path)
+    voice_root = _stored_in_voices(category, relative)
+    folded = unicodedata.normalize("NFD", str(relative).casefold())
+
+    def same_file(other_path: str, other_category: str) -> bool:
+        """Ask the filesystem when names differ only by case or Unicode composition."""
+        target = _safe_resolve_user_path(user_id, path, category)
+        sibling = _safe_resolve_user_path(user_id, other_path, other_category)
+        if target is None or sibling is None:
+            return False
+        try:
+            return target.samefile(sibling)
+        except FileNotFoundError:
+            return False
+
+    async for other_path, other_category in repo.iter_other_file_paths(user_id, record["id"]):
+        # Use the same Path semantics as unlink for redundant separators
+        # and dot components. Distinct storage roots remain independent.
+        other = Path(other_path)
+        if _stored_in_voices(other_category, other) != voice_root:
+            continue
+        if str(other) == str(relative):
+            return
+        if unicodedata.normalize("NFD", str(other).casefold()) == folded:
+            if await asyncio.to_thread(same_file, other_path, other_category):
+                return
+
+    def unlink() -> None:
+        target = _safe_resolve_user_path(user_id, path, category)
+        if target is None:
+            raise ValueError("Invalid generated file path")
+        target.unlink(missing_ok=True)
+
+    await _run_blocking_with_lock(unlink)
 
 
 def _mark_tts_history_artifact_deleted(user_id: int | None, file_id: int | None) -> None:
@@ -90,7 +138,7 @@ def _mark_tts_history_artifact_deleted(user_id: int | None, file_id: int | None)
                 user_id=str(user_id),
                 file_id=int(file_id),
             )
-    except _STORAGE_CLEANUP_EXCEPTIONS as exc:
+    except Exception as exc:  # noqa: BLE001 - the file is already gone; the media store has its own error types
         logger.debug(f"storage_cleanup: failed to update tts_history for file {file_id}: {exc}")
 
 
@@ -102,7 +150,10 @@ async def cleanup_expired_files(
     """
     Delete files that have passed their expiration date.
 
+    Bytes that another registration still uses are kept.
+
     Args:
+        storage_service: Service that retires the registrations and their usage
         files_repo: Generated files repository
         batch_size: Maximum files to process per batch
 
@@ -112,32 +163,10 @@ async def cleanup_expired_files(
     total_deleted = 0
 
     try:
-        expired_files = await files_repo.get_expired_files(limit=batch_size)
-
-        for file_record in expired_files:
-            file_id = file_record.get("id")
-            user_id = file_record.get("user_id")
-            storage_path = file_record.get("storage_path", "")
-            file_category = file_record.get("file_category")
-
+        for file_record in await files_repo.get_expired_files(limit=batch_size):
             try:
-                # Update usage counters and hard-delete record first
-                deleted = False
-                if file_id:
-                    deleted = await storage_service.unregister_generated_file(file_id, hard_delete=True)
-                    if deleted:
-                        total_deleted += 1
-
-                if deleted and file_category == FILE_CATEGORY_TTS_AUDIO:
-                    _mark_tts_history_artifact_deleted(user_id, file_id)
-
-                # Delete physical file if it exists (with path validation)
-                resolved_path = _safe_resolve_user_path(user_id, storage_path, file_category=file_category)
-                if deleted and resolved_path and resolved_path.exists():
-                    resolved_path.unlink()
-                    logger.debug(f"Deleted expired file: {resolved_path}")
-
-            except _STORAGE_CLEANUP_EXCEPTIONS as exc:
+                total_deleted += await storage_service.purge_generated_files([file_record], expired_only=True)
+            except _STORAGE_CLEANUP_EXCEPTIONS + (DatabaseError, StorageError) as exc:
                 logger.bind(error_type=type(exc).__name__).warning("Failed to cleanup expired file")
 
     except _STORAGE_CLEANUP_EXCEPTIONS as exc:
@@ -170,28 +199,12 @@ async def purge_old_trashed_files(
             limit=batch_size,
         )
 
+        service = StorageQuotaService(db_pool=files_repo.db_pool)
         for file_record in old_files:
-            file_id = file_record.get("id")
-            user_id = file_record.get("user_id")
-            storage_path = file_record.get("storage_path", "")
-            file_category = file_record.get("file_category")
-
             try:
-                # Delete physical file if it exists (with path validation)
-                resolved_path = _safe_resolve_user_path(user_id, storage_path, file_category=file_category)
-                if resolved_path and resolved_path.exists():
-                    resolved_path.unlink()
-                    logger.debug(f"Purged trashed file: {resolved_path}")
-
-                # Hard delete the database record
-                await files_repo.hard_delete_file(file_id)
-                total_purged += 1
-
-                if file_category == FILE_CATEGORY_TTS_AUDIO:
-                    _mark_tts_history_artifact_deleted(user_id, file_id)
-
-            except _STORAGE_CLEANUP_EXCEPTIONS as exc:
-                logger.warning(f"Failed to purge trashed file {file_id}: {exc}")
+                total_purged += await service.purge_generated_files([file_record], trash_only=True)
+            except _STORAGE_CLEANUP_EXCEPTIONS + (DatabaseError, StorageError) as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Failed to purge trashed file")
 
     except _STORAGE_CLEANUP_EXCEPTIONS as exc:
         logger.error(f"purge_old_trashed_files failed: {exc}")

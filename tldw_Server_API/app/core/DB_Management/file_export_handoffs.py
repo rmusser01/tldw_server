@@ -97,7 +97,7 @@ class FileExportHandoffs:
                 (db.user_id, request_key),
                 connection=conn,
             ).first
-            if row["request_digest"] != request_digest or (row["file_id"] is None and not inserted.rowcount):
+            if row is None or row["request_digest"] != request_digest or (row["file_id"] is None and not inserted.rowcount):
                 raise FileArtifactsError("export_request_conflict")
             file_id = row["file_id"]
             if file_id is None:

@@ -428,6 +428,40 @@ describe("/auth/magic-link", () => {
       .toEqual(kind ? { kind, at: expect.any(Number) } : null)
   })
 
+  it("does not overwrite a replacement link if the prior sign-in remounts the page", async () => {
+    const firstToken = link({ email: "alice@example.com", user_id: 7 })
+    const replacementToken = link({ email: "bob@example.com", user_id: 8 })
+    routerMock.query = { token: firstToken }
+    let view!: ReturnType<typeof render>
+    authMock.verifyMagicLink.mockImplementation(async () => {
+      routerMock.query = { token: replacementToken }
+      view.unmount()
+      return { access_token: "a", token_type: "bearer" }
+    })
+    view = render(<MagicLinkPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
+    await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenCalledOnce())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(routerMock.replace).not.toHaveBeenCalledWith("/")
+  })
+
+  it("does not hijack navigation if the user leaves the magic-link route before completion", async () => {
+    routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
+    let view!: ReturnType<typeof render>
+    authMock.verifyMagicLink.mockImplementation(async () => {
+      routerMock.pathname = "/settings"
+      routerMock.query = {}
+      view.unmount()
+      return { access_token: "a", token_type: "bearer" }
+    })
+    view = render(<MagicLinkPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
+    await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenCalledOnce())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(routerMock.replace).not.toHaveBeenCalledWith("/")
+    routerMock.pathname = "/auth/magic-link"
+  })
+
   it("keeps the session line when the access token has expired and the refresh token has not", async () => {
     // The usual state of a browser left alone for half an hour: the next request renews the access token.
     clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user",

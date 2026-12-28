@@ -124,8 +124,10 @@ const hadNoAccount = (previous: Partial<TldwConfig>, stored: Partial<TldwConfig>
   !isHostedTldwDeployment() &&
   !getRuntimeSingleUserApiKeyOverride() &&
   previous.authSource !== "cookie-session" &&
+  stored?.authSource !== "cookie-session" &&
+  stored?.credentialSource !== "manual" &&
   ![previous.accessToken, previous.refreshToken, previous.apiKey, previous.apiBearer,
-    stored?.accessToken, stored?.refreshToken].some(Boolean) &&
+    stored?.accessToken, stored?.refreshToken, stored?.apiKey, stored?.apiBearer].some(Boolean) &&
   !hasCredentialOutsideConfig()
 
 export class TldwConfigService {

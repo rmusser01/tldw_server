@@ -19,8 +19,8 @@ from tldw_Server_API.tests.Chat.integration.test_persona_backed_chat_conversatio
 from tldw_Server_API.tests.Chat.integration.test_persona_backed_chat_conversations import (
     persona_chat_db as persona_chat_db,
 )
-from tldw_Server_API.tests.Moderation.conftest import make_service as make_service  # noqa: F401
-from tldw_Server_API.tests.Moderation.conftest import reply  # noqa: F401
+from tldw_Server_API.tests.Moderation.conftest import make_service as make_service  # noqa: F401 -- pytest discovers the imported fixtures in this module
+from tldw_Server_API.tests.Moderation.conftest import reply  # noqa: F401 -- pytest discovers the imported fixtures in this module
 from tldw_Server_API.tests.Moderation.conftest import stub_llm_registry as stub_llm_registry
 
 pytest_plugins = ("tldw_Server_API.tests.Chat.credential_runtime_fixtures",)

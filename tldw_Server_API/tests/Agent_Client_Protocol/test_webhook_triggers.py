@@ -16,7 +16,9 @@ import base64
 import hashlib
 import hmac
 import json
+import secrets
 import time
+from contextlib import closing
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -28,6 +30,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.triggers import (
     TriggerSecretManager,
     WebhookVerifier,
 )
+from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 
 pytestmark = pytest.mark.unit
 
@@ -69,37 +72,6 @@ def _make_generic_signature(payload: bytes, secret: str, timestamp: str | None =
     ).hexdigest()
 
 
-class FakeDB:
-    """In-memory stand-in for ACPSessionsDB webhook trigger methods."""
-
-    def __init__(self) -> None:
-        self._triggers: dict[str, dict[str, Any]] = {}
-
-    def create_webhook_trigger(self, **kwargs: Any) -> None:
-        self._triggers[kwargs["trigger_id"]] = kwargs
-
-    def list_webhook_triggers(self, owner_user_id: int) -> list[dict[str, Any]]:
-        return [
-            dict(t) for t in self._triggers.values()
-            if t["owner_user_id"] == owner_user_id
-        ]
-
-    def get_webhook_trigger(self, trigger_id: str) -> dict[str, Any] | None:
-        return dict(self._triggers[trigger_id]) if trigger_id in self._triggers else None
-
-    def update_webhook_trigger(self, trigger_id: str, updates: dict[str, Any]) -> bool:
-        if trigger_id not in self._triggers:
-            return False
-        self._triggers[trigger_id].update(updates)
-        return True
-
-    def delete_webhook_trigger(self, trigger_id: str) -> bool:
-        if trigger_id in self._triggers:
-            del self._triggers[trigger_id]
-            return True
-        return False
-
-
 @pytest.fixture()
 def secret_mgr() -> TriggerSecretManager:
     """A TriggerSecretManager with a fixed key for deterministic tests."""
@@ -107,12 +79,14 @@ def secret_mgr() -> TriggerSecretManager:
 
 
 @pytest.fixture()
-def db() -> FakeDB:
-    return FakeDB()
+def db(tmp_path):
+    """Use the shared admission store for manager-level tests."""
+    with closing(ACPSessionsDB(str(tmp_path / "triggers.db"))) as store:
+        yield store
 
 
 @pytest.fixture()
-def mgr(db: FakeDB, secret_mgr: TriggerSecretManager) -> ACPTriggerManager:
+def mgr(db: ACPSessionsDB, secret_mgr: TriggerSecretManager) -> ACPTriggerManager:
     return ACPTriggerManager(db=db, secret_manager=secret_mgr)
 
 
@@ -202,30 +176,19 @@ def test_verify_slack_invalid_timestamp():
 # ---------------------------------------------------------------------------
 
 
-def test_rate_limit_blocks_after_max(mgr: ACPTriggerManager):
-    trigger_id = "rate-test-1"
-    max_per_minute = 5
-
-    # First 5 should pass
-    for i in range(max_per_minute):
-        assert mgr.check_rate_limit(trigger_id, max_per_minute=max_per_minute) is True, \
-            f"Request {i+1} should be within limit"
-
-    # 6th should be blocked
-    assert mgr.check_rate_limit(trigger_id, max_per_minute=max_per_minute) is False
+def test_rate_limit_blocks_after_max(mgr: ACPTriggerManager, db: ACPSessionsDB):
+    trigger_id = mgr.create_trigger(name="limit", source_type="generic", secret=secrets.token_hex(), owner_user_id=1)
+    for i in range(5):
+        claim = db.claim_webhook_delivery(trigger_id, str(i), max_per_minute=5)
+        assert claim.status == "claimed"
+    assert db.claim_webhook_delivery(trigger_id, "extra", max_per_minute=5).status == "limited"
 
 
-def test_rate_limit_resets_after_window(mgr: ACPTriggerManager):
-    """Timestamps older than 60s are pruned, freeing up capacity."""
-    trigger_id = "rate-test-2"
-    max_per_minute = 2
-
-    # Manually inject old timestamps
-    old_time = time.time() - 61
-    mgr._rate_limits[trigger_id] = [old_time, old_time]
-
-    # Should still pass because old entries get pruned
-    assert mgr.check_rate_limit(trigger_id, max_per_minute=max_per_minute) is True
+def test_rate_limit_resets_after_window(mgr: ACPTriggerManager, db: ACPSessionsDB):
+    trigger_id = mgr.create_trigger(name="expiry", source_type="generic", secret=secrets.token_hex(), owner_user_id=1)
+    assert db.claim_webhook_delivery(trigger_id, "a", max_per_minute=1, now=0).status == "claimed"
+    assert db.claim_webhook_delivery(trigger_id, "b", max_per_minute=1, now=59).status == "limited"
+    assert db.claim_webhook_delivery(trigger_id, "b", max_per_minute=1, now=60).status == "claimed"
 
 
 # ---------------------------------------------------------------------------

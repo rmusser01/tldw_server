@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.AuthNZ.api_key_crypto import (
     parse_api_key,
     verify_kdf_hash,
 )
+from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key_candidates
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
@@ -50,6 +51,14 @@ def _compute_legacy_hmac_digests(api_key: str, key_materials: list[bytes]) -> li
         except Exception as exc:
             logger.debug("resolve_api_key_by_hash: legacy HMAC derive failed: {}", exc)
     return digests
+
+
+async def _legacy_key_materials(settings: Any) -> tuple[bytes, ...]:
+    """Prepare legacy lookup material without offloading the inexpensive warm path."""
+    from tldw_Server_API.app.core.AuthNZ.crypto_utils import prepare_hmac_keys
+
+    await prepare_hmac_keys(settings)
+    return tuple(derive_hmac_key_candidates(settings))
 
 
 async def resolve_api_key_by_hash(api_key: str, *, settings=None) -> dict[str, Any] | None:
@@ -90,13 +99,13 @@ async def resolve_api_key_by_hash(api_key: str, *, settings=None) -> dict[str, A
 
         stored_hash = row.get("key_hash")
         if stored_hash and is_kdf_hash(stored_hash):
-            if not verify_kdf_hash(api_key, stored_hash):
+            if not await run_api_key_kdf(verify_kdf_hash, api_key, stored_hash):
                 return None
             return {"id": row.get("id"), "user_id": row.get("user_id")}
 
         # Legacy hash stored with key_id: verify directly against HMAC candidates.
         try:
-            key_materials = tuple(derive_hmac_key_candidates(s))
+            key_materials = await _legacy_key_materials(s)
         except Exception as e:
             logger.warning(
                 "resolve_api_key_by_hash: failed to derive HMAC materials; legacy lookup disabled: {}",
@@ -110,7 +119,7 @@ async def resolve_api_key_by_hash(api_key: str, *, settings=None) -> dict[str, A
         return None
 
     try:
-        key_materials = tuple(derive_hmac_key_candidates(s))
+        key_materials = await _legacy_key_materials(s)
         if env_flag_enabled("BUDGET_MW_DEBUG") or os.getenv("PYTEST_CURRENT_TEST"):
             try:
                 logger.debug(f"resolve_api_key_by_hash: key_materials={len(key_materials)}")

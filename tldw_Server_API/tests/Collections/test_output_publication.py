@@ -67,11 +67,11 @@ def client(store, monkeypatch):
         yield http
 
 
-def _item(db, text: str):
+def _item(db, text: str, url: str = "https://example.org/notes"):
     return db.upsert_content_item(
         origin="reading",
-        url="https://example.org/notes",
-        canonical_url="https://example.org/notes",
+        url=url,
+        canonical_url=url,
         domain="example.org",
         title="Field notes",
         summary=text,
@@ -349,13 +349,11 @@ async def test_cancelled_audio_variant_discards_primary_and_partial_audio(store,
     assert db.list_output_artifacts()[1] == 0
 
 
-@pytest.mark.asyncio
-async def test_digest_jobs_keep_separate_publications_for_same_second(store, monkeypatch):
-    from tldw_Server_API.app.core.Collections import reading_digest_jobs as digest
-
-    db, directory = store
+@pytest.fixture
+def digest_job(store, monkeypatch):
+    """Bind both the handler and ReadingService to the isolated owner."""
+    db, _ = store
     monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, user_id: db))
-    monkeypatch.setattr(digest, "datetime", FrozenDatetime)
     schedule = db.create_reading_digest_schedule(
         id="field-digest",
         tenant_id="1",
@@ -370,12 +368,19 @@ async def test_digest_jobs_keep_separate_publications_for_same_second(store, mon
         format="md",
         retention_days=None,
     )
+    return {"id": 41, "owner_user_id": "1", "payload": {"schedule_id": schedule.id, "user_id": 1}}
+
+
+@pytest.mark.asyncio
+async def test_digest_jobs_keep_separate_publications_for_same_second(store, digest_job, monkeypatch):
+    from tldw_Server_API.app.core.Collections import reading_digest_jobs as digest
+
+    db, directory = store
+    monkeypatch.setattr(digest, "datetime", FrozenDatetime)
     captures = []
     for job_id, text in enumerate(("First observation", "Second observation"), 2):
         _item(db, text)
-        result = await digest.handle_reading_digest_job(
-            {"id": job_id, "owner_user_id": "1", "payload": {"schedule_id": schedule.id, "user_id": 1}}
-        )
+        result = await digest.handle_reading_digest_job({**digest_job, "id": job_id})
         assert result["status"] == "succeeded"
         row = db.get_output_artifact(result["output_id"])
         captures.append((directory / row.storage_path, (directory / row.storage_path).read_bytes()))
@@ -383,6 +388,144 @@ async def test_digest_jobs_keep_separate_publications_for_same_second(store, mon
     assert b"Second observation" in captures[1][1]
     assert captures[0][0] != captures[1][0]
     assert all(path.read_bytes() == initial for path, initial in captures)
+
+
+@pytest.mark.asyncio
+async def test_digest_replay_after_interrupted_publication_restores_history(store, digest_job, monkeypatch):
+    from tldw_Server_API.app.core.Collections import reading_digest_jobs as digest
+
+    db, directory = store
+    schedule_id = digest_job["payload"]["schedule_id"]
+    _item(db, "Original")
+    publish = digest.publish_output_text
+
+    def interrupted(*args, **kwargs):
+        publish(*args, **kwargs)
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(digest, "publish_output_text", interrupted)
+        with pytest.raises(asyncio.CancelledError):
+            await digest.handle_reading_digest_job(digest_job)
+
+    (original,), _ = db.list_output_artifacts()
+    path = directory / original.storage_path
+    snapshot = path.read_bytes()
+    assert b"Original" in snapshot
+    assert db.get_reading_digest_schedule(schedule_id).last_status == "running"
+    _item(db, "Replacement")
+    _item(db, "New article", "https://example.org/new")
+    result = await digest.handle_reading_digest_job(digest_job)
+    assert result == {"status": "succeeded", "output_id": original.id, "item_count": 1}
+    assert db.get_reading_digest_schedule(schedule_id).last_status == "succeeded"
+
+    # An old delivery must not complete a later run or require a surviving schedule.
+    db.set_reading_digest_history(schedule_id, last_run_at="2099-01-01T00:00:00+00:00", last_status="running")
+    assert await digest.handle_reading_digest_job(digest_job) == result
+    assert db.get_reading_digest_schedule(schedule_id).last_status == "running"
+    db.delete_reading_digest_schedule(schedule_id)
+    assert await digest.handle_reading_digest_job(digest_job) == result
+    assert db.list_output_artifacts()[1] == 1
+    assert list(directory.iterdir()) == [path]
+    assert path.read_bytes() == snapshot
+
+
+@pytest.mark.asyncio
+async def test_concurrent_digest_candidates_return_winning_item_count_and_file(store, digest_job, monkeypatch):
+    from threading import Barrier, Event
+
+    from tldw_Server_API.app.core.Collections import reading_digest_jobs as digest
+
+    db, directory = store
+    _item(db, "Original")
+    first_ready, candidates = Event(), Barrier(2)
+    insert = db.create_output_artifact
+
+    def register(**kwargs):
+        first_ready.set()
+        candidates.wait(timeout=10)
+        return insert(**kwargs)
+
+    monkeypatch.setattr(db, "create_output_artifact", register)
+    first = asyncio.create_task(digest.handle_reading_digest_job(digest_job))
+    assert await asyncio.to_thread(first_ready.wait, 10)
+    _item(db, "New article", "https://example.org/new")
+    a, b = await asyncio.gather(first, digest.handle_reading_digest_job(digest_job))
+    assert a == b
+    (winner,), _ = db.list_output_artifacts()
+    assert winner.id == a["output_id"]
+    assert json.loads(winner.metadata_json)["item_count"] == a["item_count"]
+    path = directory / winner.storage_path
+    assert list(directory.iterdir()) == [path]
+    assert ("New article" in path.read_text()) == (a["item_count"] == 2)
+
+
+@pytest.mark.asyncio
+async def test_digest_replay_finds_unkeyed_publication_for_same_owner_and_type(store, digest_job):
+    from tldw_Server_API.app.core.Collections import reading_digest_jobs as digest
+
+    db, directory = store
+    other = CollectionsDatabase.from_backend(2, db.backend)
+    for owner, kind, name in (
+        (other, "reading_digest", "other"),
+        (db, "archive", "archive"),
+        (db, "reading_digest", "old"),
+    ):
+        path = directory / f"{name}.md"
+        path.write_text(name)
+        row = owner.create_output_artifact(
+            type_=kind,
+            title=name,
+            job_id=digest_job["id"],
+            format_="md",
+            storage_path=path.name,
+            metadata_json=json.dumps({"schedule_id": digest_job["payload"]["schedule_id"], "item_count": 7}),
+        )
+    result = await digest.handle_reading_digest_job(digest_job)
+    assert result == {"status": "succeeded", "output_id": row.id, "item_count": 7}
+    assert db.list_output_artifacts()[1] == 2
+    assert len(list(directory.iterdir())) == 3
+
+
+@pytest.mark.asyncio
+async def test_digest_lost_insert_reply_preserves_committed_file(store, digest_job, monkeypatch):
+    from tldw_Server_API.app.core.Collections import reading_digest_jobs as digest
+
+    db, directory = store
+    _item(db, "Original")
+    insert = db.create_output_artifact
+
+    def lost_reply(**kwargs):
+        insert(**kwargs)
+        raise DatabaseError("lost reply after commit")
+
+    monkeypatch.setattr(db, "create_output_artifact", lost_reply)
+    result = await digest.handle_reading_digest_job(digest_job)
+    assert await digest.handle_reading_digest_job(digest_job) == result
+    (row,), _ = db.list_output_artifacts()
+    assert row.id == result["output_id"]
+    assert "Original" in (directory / row.storage_path).read_text()
+
+
+@pytest.mark.asyncio
+async def test_digest_failed_registration_can_retry_without_orphaned_files(store, digest_job, monkeypatch):
+    from tldw_Server_API.app.core.Collections import reading_digest_jobs as digest
+
+    db, directory = store
+
+    def reject(**kwargs):
+        raise DatabaseError("interrupted insert")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "create_output_artifact", reject)
+        with pytest.raises(digest.ReadingDigestJobError, match="reading_digest_db_insert_failed"):
+            await digest.handle_reading_digest_job(digest_job)
+
+    assert list(directory.iterdir()) == []
+    assert db.get_reading_digest_schedule(digest_job["payload"]["schedule_id"]).last_status == "error"
+    result = await digest.handle_reading_digest_job(digest_job)
+    assert await digest.handle_reading_digest_job({**digest_job, "id": str(digest_job["id"])}) == result
+    assert db.list_output_artifacts()[1] == len(list(directory.iterdir())) == 1
 
 
 @pytest.mark.asyncio

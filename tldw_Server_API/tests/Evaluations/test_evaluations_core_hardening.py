@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import Unif
 from tldw_Server_API.app.core.Evaluations.user_rate_limiter import UserRateLimiter
 from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookPayload, WebhookManager
 from tldw_Server_API.app.core.Evaluations.webhook_security import WebhookSecurityValidator
+from tldw_Server_API.app.core.Evaluations.webhook_transport import WebhookResponse
 
 
 @pytest.mark.asyncio
@@ -159,7 +160,7 @@ async def test_runner_direct_webhook_rejects_private_targets_without_posting(tem
     runner = EvaluationRunner(str(temp_db_path), max_concurrent_evals=1, eval_timeout=5)
 
     with patch(
-        "tldw_Server_API.app.core.Evaluations.eval_runner.afetch",
+        "tldw_Server_API.app.core.Evaluations.eval_runner.send_webhook_request",
         new_callable=AsyncMock,
     ) as mock_fetch:
         mock_fetch.return_value = SimpleNamespace(status_code=200, text="ok")
@@ -177,6 +178,7 @@ async def test_runner_direct_webhook_rejects_private_targets_without_posting(tem
 @pytest.mark.asyncio
 async def test_registered_webhook_delivery_uses_resolved_safe_target(temp_db_path, monkeypatch) -> None:
     manager = WebhookManager(str(temp_db_path))
+    monkeypatch.setenv("WORKFLOWS_WEBHOOK_ALLOWLIST", "attacker.test,example.test")
     original_url = "http://attacker.test/webhook"
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     webhook = {
@@ -193,8 +195,8 @@ async def test_registered_webhook_delivery_uses_resolved_safe_target(temp_db_pat
         data={"score": 1.0},
     )
 
-    async def _ok_fetch(**kwargs):
-        return SimpleNamespace(status_code=200, text="ok")
+    async def _ok_fetch(target, **kwargs):
+        return WebhookResponse(200, "ok")
 
     with (
         patch.object(manager, "_create_delivery_record", return_value=1),
@@ -206,21 +208,22 @@ async def test_registered_webhook_delivery_uses_resolved_safe_target(temp_db_pat
             return_value=[(None, None, None, None, ("93.184.216.34", 80))],
         ),
         patch(
-            "tldw_Server_API.app.core.Evaluations.webhook_manager.afetch",
+            "tldw_Server_API.app.core.Evaluations.webhook_manager.send_webhook_request",
             new=AsyncMock(side_effect=_ok_fetch),
         ) as mock_fetch,
     ):
         await manager._deliver_webhook(webhook, payload)
 
     mock_fetch.assert_awaited_once()
-    _, kwargs = mock_fetch.await_args
-    assert kwargs["url"] == "http://93.184.216.34/webhook"  # nosec B101
-    assert kwargs["headers"]["Host"] == "attacker.test"  # nosec B101
+    target = mock_fetch.await_args.args[0]
+    assert target.url == original_url  # nosec B101
+    assert target.addresses == ("93.184.216.34",)  # nosec B101
 
 
 @pytest.mark.asyncio
 async def test_registered_webhook_delivery_resolves_the_target_under_pytest(temp_db_path, monkeypatch) -> None:
     manager = WebhookManager(str(temp_db_path))
+    monkeypatch.setenv("WORKFLOWS_WEBHOOK_ALLOWLIST", "attacker.test,example.test")
     original_url = "http://attacker.test/webhook"
     monkeypatch.setenv("TESTING", "1")
     monkeypatch.setenv("TLDW_TEST_MODE", "y")
@@ -238,8 +241,8 @@ async def test_registered_webhook_delivery_resolves_the_target_under_pytest(temp
         data={"score": 1.0},
     )
 
-    async def _ok_fetch(**kwargs):
-        return SimpleNamespace(status_code=200, text="ok")
+    async def _ok_fetch(target, **kwargs):
+        return WebhookResponse(200, "ok")
 
     with (
         patch.object(manager, "_create_delivery_record", return_value=1),
@@ -250,21 +253,22 @@ async def test_registered_webhook_delivery_resolves_the_target_under_pytest(temp
             return_value=[(None, None, None, None, ("93.184.216.34", 80))],
         ),
         patch(
-            "tldw_Server_API.app.core.Evaluations.webhook_manager.afetch",
+            "tldw_Server_API.app.core.Evaluations.webhook_manager.send_webhook_request",
             new=AsyncMock(side_effect=_ok_fetch),
         ) as mock_fetch,
     ):
         await manager._deliver_webhook(webhook, payload)
 
     mock_fetch.assert_awaited_once()
-    _, kwargs = mock_fetch.await_args
-    assert kwargs["url"] == "http://93.184.216.34/webhook"  # nosec B101
-    assert kwargs["headers"]["Host"] == "attacker.test"  # nosec B101
+    target = mock_fetch.await_args.args[0]
+    assert target.url == original_url  # nosec B101
+    assert target.addresses == ("93.184.216.34",)  # nosec B101
 
 
 @pytest.mark.asyncio
 async def test_registered_https_webhook_delivery_preserves_hostname_for_tls(temp_db_path, monkeypatch) -> None:
     manager = WebhookManager(str(temp_db_path))
+    monkeypatch.setenv("WORKFLOWS_WEBHOOK_ALLOWLIST", "attacker.test,example.test")
     original_url = "https://example.test/webhook"
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     webhook = {
@@ -281,8 +285,8 @@ async def test_registered_https_webhook_delivery_preserves_hostname_for_tls(temp
         data={"score": 1.0},
     )
 
-    async def _ok_fetch(**kwargs):
-        return SimpleNamespace(status_code=200, text="ok")
+    async def _ok_fetch(target, **kwargs):
+        return WebhookResponse(200, "ok")
 
     with (
         patch.object(manager, "_create_delivery_record", return_value=1),
@@ -294,21 +298,22 @@ async def test_registered_https_webhook_delivery_preserves_hostname_for_tls(temp
             return_value=[(None, None, None, None, ("93.184.216.34", 443))],
         ),
         patch(
-            "tldw_Server_API.app.core.Evaluations.webhook_manager.afetch",
+            "tldw_Server_API.app.core.Evaluations.webhook_manager.send_webhook_request",
             new=AsyncMock(side_effect=_ok_fetch),
         ) as mock_fetch,
     ):
         await manager._deliver_webhook(webhook, payload)
 
     mock_fetch.assert_awaited_once()
-    _, kwargs = mock_fetch.await_args
-    assert kwargs["url"] == original_url  # nosec B101
-    assert "Host" not in kwargs["headers"]  # nosec B101
+    target = mock_fetch.await_args.args[0]
+    assert target.url == original_url  # nosec B101
+    assert target.addresses == ("93.184.216.34",)  # nosec B101
 
 
 @pytest.mark.asyncio
 async def test_webhook_domain_filters_match_label_boundaries(monkeypatch) -> None:
     validator = WebhookSecurityValidator()
+    monkeypatch.setenv("WORKFLOWS_WEBHOOK_ALLOWLIST", "example.com,badexample.com")
     monkeypatch.setattr(
         "socket.getaddrinfo",
         lambda *_args, **_kwargs: [(None, None, None, None, ("93.184.216.34", 80))],

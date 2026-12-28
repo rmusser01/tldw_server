@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any
 
 from loguru import logger
 from mcp_unified.federation.resource_payloads import (
@@ -36,7 +37,7 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
     def __init__(
         self,
         server_config: ExternalMCPServerConfig,
-        ws_connector: Optional[Callable[..., Awaitable[Any]]] = None,
+        ws_connector: Callable[..., Awaitable[Any]] | None = None,
     ) -> None:
         super().__init__(server_id=server_config.id)
         self.server_config = server_config
@@ -151,7 +152,7 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
     async def read_resource(
         self,
         uri: str,
-        context: Optional[Any] = None,
+        context: Any | None = None,
     ) -> dict[str, Any]:
         """Read one external resource."""
         del context
@@ -170,7 +171,7 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
         self,
         tool_name: str,
         arguments: dict[str, Any],
-        context: Optional[Any] = None,
+        context: Any | None = None,
         runtime_auth: BrokeredExternalCredential | None = None,
     ) -> ExternalToolCallResult:
         del context  # context is reserved for future adapter-aware policy hooks
@@ -276,9 +277,9 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
     async def _reader_loop(self) -> None:
         """Receive websocket messages and dispatch JSON-RPC responses by id."""
 
-        ws = self._ws
-        if ws is None:
+        if self._ws is None:
             return
+        ws = self._ws
 
         failure: Exception | None = None
         try:
@@ -364,7 +365,9 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
                 f"External MCP request timed out for server '{self.server_id}' method '{method}'"
             ) from exc
         finally:
-            self._pending.pop(key, None)
+            if self._pending.get(key) is future:
+                del self._pending[key]
+                future.cancel()
 
     def _fail_pending(self, exc: Exception) -> None:
         pending = list(self._pending.values())

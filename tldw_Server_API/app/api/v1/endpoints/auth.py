@@ -27,19 +27,19 @@ from fastapi.security import OAuth2PasswordRequestForm
 from loguru import logger
 from pydantic import BaseModel, EmailStr, Field, SecretStr
 
+import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
+import tldw_Server_API.app.core.AuthNZ.auth_governor as _auth_governor
+import tldw_Server_API.app.core.AuthNZ.identity_write_limits as _identity_write_limits
+import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
+import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
+import tldw_Server_API.app.core.AuthNZ.password_service as _password_service
+import tldw_Server_API.app.core.AuthNZ.settings as __settings
+import tldw_Server_API.app.core.AuthNZ.single_user_session as _single_user_session
+import tldw_Server_API.app.core.AuthNZ.token_blacklist as _token_blacklist
+import tldw_Server_API.app.core.testing as _testing
+import tldw_Server_API.app.services.auth_service as _auth_service
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
-)
-from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
-    get_current_session_id,
-    require_interactive_session,
-)
-from tldw_Server_API.app.core.AuthNZ.device_label import device_label
-from tldw_Server_API.app.core.AuthNZ.interactive_session import (
-    InteractiveSession,
-    install_id_or_none,
-    interactive_required_http_exception,
-    resolve_current_session_id,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
@@ -61,13 +61,17 @@ from tldw_Server_API.app.api.v1.API_Deps.federation_deps import (
     get_oidc_federation_service_dep,
     require_enterprise_federation,
 )
+from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
+    get_current_session_id,
+    require_interactive_session,
+)
 
 #
 # Local imports
 from tldw_Server_API.app.api.v1.schemas.auth_schemas import (
     AccountLockResponse,
-    LockAvailabilityResponse,
     DeprecatedUserResponse,
+    LockAvailabilityResponse,
     MagicLinkRequest,
     MagicLinkVerifyRequest,
     MessageResponse,
@@ -81,7 +85,6 @@ from tldw_Server_API.app.api.v1.schemas.auth_schemas import (
     TokenResponse,
 )
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
-from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditContext,
     AuditEventType,
@@ -90,14 +93,14 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
 from tldw_Server_API.app.core.AuthNZ.account_lock import (
     UNLOCK_PURPOSE,
     AccountSecurityLockedError,
-    lock_account,
-    lock_availability_for_user,
     StaleCredentialError,
     TakeBackUnavailableError,
     assert_account_not_locked,
     assert_identity_write_allowed,
     find_locked_user_by_previous_address,
     is_security_locked,
+    lock_account,
+    lock_availability_for_user,
     magic_link_email_allowed,
     magic_link_email_current,
     redeem_unlock,
@@ -109,6 +112,7 @@ from tldw_Server_API.app.core.AuthNZ.csrf_protection import (
     resolve_effective_csrf_enabled,
 )
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, is_postgres_backend
+from tldw_Server_API.app.core.AuthNZ.device_label import device_label
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
@@ -130,6 +134,12 @@ from tldw_Server_API.app.core.AuthNZ.federation.claim_mapping import preview_cla
 from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
 from tldw_Server_API.app.core.AuthNZ.federation.state_repo import FederationStateRepo
 from tldw_Server_API.app.core.AuthNZ.input_validation import get_input_validator
+from tldw_Server_API.app.core.AuthNZ.interactive_session import (
+    InteractiveSession,
+    install_id_or_none,
+    interactive_required_http_exception,
+    resolve_current_session_id,
+)
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
     is_single_user_ip_allowed,
     resolve_client_ip,
@@ -157,6 +167,8 @@ from tldw_Server_API.app.core.AuthNZ.single_user_session import (
 )
 from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import get_authnz_transaction_policy
+from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
+from tldw_Server_API.app.core.exceptions import FederatedIdentityConflict
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor, RGRequest
 from tldw_Server_API.app.core.Resource_Governance.policy_loader import default_policy_loader
@@ -174,10 +186,6 @@ from tldw_Server_API.app.services.auth_service import (
     apply_password_reset as _svc_apply_password_reset,
 )
 from tldw_Server_API.app.services.auth_service import (
-    consume_magic_link,
-    update_user_password_hash,
-)
-from tldw_Server_API.app.services.auth_service import (
     fetch_password_reset_token_record as _svc_fetch_password_reset_token_record,
 )
 from tldw_Server_API.app.services.auth_service import (
@@ -187,27 +195,16 @@ from tldw_Server_API.app.services.auth_service import (
     fetch_user_by_email_for_verification as _svc_fetch_user_by_email_for_verification,
 )
 from tldw_Server_API.app.services.auth_service import (
-    mark_user_verified as _svc_mark_user_verified,
+    store_password_reset_token as _svc_store_password_reset_token,
 )
 from tldw_Server_API.app.services.auth_service import (
-    store_password_reset_token as _svc_store_password_reset_token,
+    update_user_password_hash,
 )
 from tldw_Server_API.app.services.auth_service import (
     verify_user_email_once as _svc_verify_user_email_once,
 )
 from tldw_Server_API.app.services.registration_service import RegistrationService
 from tldw_Server_API.app.services.storage_quota_service import resolved_storage_quota_mb
-import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
-import tldw_Server_API.app.core.AuthNZ.auth_governor as _auth_governor
-import tldw_Server_API.app.core.AuthNZ.identity_write_limits as _identity_write_limits
-import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
-import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
-import tldw_Server_API.app.core.AuthNZ.password_service as _password_service
-import tldw_Server_API.app.core.AuthNZ.settings as __settings
-import tldw_Server_API.app.core.AuthNZ.single_user_session as _single_user_session
-import tldw_Server_API.app.core.AuthNZ.token_blacklist as _token_blacklist
-import tldw_Server_API.app.core.testing as _testing
-import tldw_Server_API.app.services.auth_service as _auth_service
 
 _AUTH_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -520,7 +517,7 @@ async def _issue_multi_user_tokens(
             access_token=access_token,
             refresh_token=refresh_token,
         )
-        await _auth_service.update_user_last_login(db, user_id, datetime.utcnow())
+        await _auth_service.update_user_last_login(db, user_id)
     await _safe_audit_log_login_event(
         user_id=user_id,
         username=username,
@@ -722,13 +719,16 @@ async def federation_callback(
 
     db_pool = provisioning_service.db_pool
     credential_checked_at = int(time.time())  # before the read: a take-back after it refuses the session
-    user = await provisioning_service.resolve_user_for_login(
-        provider=provider,
-        mapped_claims=mapped_claims,
-    )
+    try:
+        user = await provisioning_service.resolve_user_for_login(
+            provider=provider,
+            mapped_claims=mapped_claims,
+        )
+    except FederatedIdentityConflict:
+        raise HTTPException(status_code=403, detail="Federated account unavailable") from None
     if not user:
         policy = provider.get("provisioning_policy") or {}
-        if not bool(policy.get("jit_create")):
+        if policy.get("jit_create") is not True:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Federated account is not linked to a local user",
@@ -773,6 +773,11 @@ async def federation_callback(
                 settings=settings,
                 credential_checked_at=credential_checked_at,
             )
+    except FederatedIdentityConflict:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Federated account link conflict",
+        ) from None
     except StaleCredentialError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -880,8 +885,7 @@ async def _apply_password_reset(
     token_record_id: int,
     now_utc: datetime,
 ) -> bool:
-    """Spend the token (compare-and-set on `used_at`), then set the password; False, with nothing written, when the
-    token was already spent."""
+    """Spend the token, set the password and sign out sessions. Return False for an already spent token."""
     return await _svc_apply_password_reset(
         db,
         user_id=user_id,
@@ -986,6 +990,9 @@ async def _provision_federated_user(
             detail="OIDC claims did not resolve an email for JIT provisioning",
         )
 
+    if mapped_claims.get("email_verified") is not True:
+        raise HTTPException(status_code=403, detail="Federated provisioning requires a verified email")
+
     username_base = _derive_username_from_claims(mapped_claims)
     password = registration_service.password_service.generate_secure_password(
         username=username_base,
@@ -1039,7 +1046,7 @@ async def _provision_federated_user(
 async def _ensure_user_org_membership(user_id: int, username: Optional[str] = None) -> None:
     """Ensure a user has at least one org membership; create a personal org if not."""
     try:
-        if await _orgs_teams.list_memberships_for_user(int(user_id)):
+        if await _orgs_teams.list_active_scope_memberships_for_user(int(user_id)):
             return
         base_name = f"{username or 'Personal'} Workspace".strip() or "Personal Workspace"
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -1120,7 +1127,8 @@ def _log_auth_rg_diagnostics_only_shim(
     )
 
 
-def _auth_rg_policy_defined(request: Request, policy_id: str, governor: Any) -> bool:
+def _auth_rg_policy_defined(request: Request, policy_id: str, governor: Any, fail_open: bool = True) -> bool:
+    """Strict reservations require a usable entity bucket, even when ingress already charged."""
     if not policy_id:
         return False
     loader = None
@@ -1131,11 +1139,22 @@ def _auth_rg_policy_defined(request: Request, policy_id: str, governor: Any) -> 
     if loader is None:
         loader = getattr(governor, "_policy_loader", None)
     if loader is None:
-        return True
+        return fail_open
     try:
         policy = loader.get_policy(policy_id)
+        if not fail_open:
+            if not policy:
+                return False
+            scopes = policy.get("scopes", ())
+            request_policy = policy.get("requests", {})
+            return (
+                "entity" in scopes
+                and (policy_id != "authnz.resend_verification" or "global" in scopes)
+                and float(request_policy.get("rpm", 0)) > 0
+                and request_policy.get("fail_mode", policy.get("fail_mode")) == "fail_closed"
+            )
     except _AUTH_NONCRITICAL_EXCEPTIONS:
-        return True
+        return fail_open
     return bool(policy)
 
 
@@ -1192,7 +1211,12 @@ async def _reserve_auth_rg_requests(
     tags: Optional[dict[str, str]] = None,
     fail_open: bool = True,
 ) -> tuple[bool, Optional[int]]:
-    _ = fail_open  # Compatibility parameter; legacy fallback limiter is retired.
+    def unavailable(reason: str) -> tuple[bool, None]:
+        if fail_open:
+            _log_auth_rg_diagnostics_only_shim(reason=reason, policy_id=policy_id)
+        else:
+            logger.warning("Auth throttle unavailable for {} ({}), request suppressed", policy_id, reason)
+        return fail_open, None
 
     rg_entity = entity or f"ip:{_auth_request_client_ip(request)}"
 
@@ -1207,16 +1231,22 @@ async def _reserve_auth_rg_requests(
     # limit when ingress charged the IP) still apply.
     state = getattr(request, "state", None)
     ingress_entity = getattr(state, "rg_ingress_entity", None)
-    if getattr(state, "rg_policy_id", None) == policy_id and ingress_entity and rg_entity == ingress_entity:
+    charged = getattr(state, "rg_policy_id", None) == policy_id and ingress_entity == rg_entity
+    if charged and fail_open:
         return True, None
 
     governor = await _get_auth_endpoint_rg_governor(request)
     if governor is None:
-        _log_auth_rg_diagnostics_only_shim(reason="governor_unavailable", policy_id=policy_id)
-        return True, None
-
-    if not _auth_rg_policy_defined(request, policy_id, governor):
-        _log_auth_rg_diagnostics_only_shim(reason="policy_missing", policy_id=policy_id)
+        return unavailable("governor_unavailable")
+    if (
+        not fail_open
+        and _testing.is_production_like_env()
+        and governor is getattr(request.app.state, "auth_endpoint_rg_governor", None)
+    ):
+        return unavailable("local_fallback")
+    if not _auth_rg_policy_defined(request, policy_id, governor, fail_open):
+        return unavailable("policy_missing")
+    if charged:
         return True, None
 
     op_id = f"auth-rg-{policy_id}-{time.time_ns()}"
@@ -1237,15 +1267,13 @@ async def _reserve_auth_rg_requests(
             ),
             op_id=op_id,
         )
+        if not decision.allowed:
+            return False, int(decision.retry_after or 1)
         if handle_id:
-            with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
-                await governor.commit(handle_id, actuals={"requests": 1}, op_id=op_id)
-        if decision.allowed:
-            return True, None
-        return False, int(decision.retry_after or 1)
-    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
-        _log_auth_rg_diagnostics_only_shim(reason="rg_reserve_failed", policy_id=policy_id, exc=exc)
+            await governor.commit(handle_id, actuals={"requests": 1}, op_id=op_id)
         return True, None
+    except _AUTH_NONCRITICAL_EXCEPTIONS:
+        return unavailable("rg_reserve_failed")
 
 
 def _auth_rg_before_transaction(
@@ -1288,12 +1316,9 @@ async def _ensure_mfa_cache_available(session_manager: SessionManager, settings:
     try:
         if not getattr(session_manager, "_initialized", False):
             await session_manager.initialize()
-    except _AUTH_NONCRITICAL_EXCEPTIONS:
-        # If initialization fails, we'll fall through to the redis_client check below.
-        logger.debug(
-            "MFA cache init: session_manager.initialize() failed (redis_url={}); continuing to redis_client check.",
-            settings.REDIS_URL,
-            exc_info=True,
+    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+        logger.bind(exception_type=type(exc).__name__).debug(
+            "MFA cache initialization failed. Checking for an existing Redis client."
         )
     if getattr(session_manager, "redis_client", None) is None:
         if test_context and _supports_ephemeral_stub(session_manager):
@@ -1451,6 +1476,7 @@ async def delete_single_user_cookie_session(
             await session_manager.revoke_session(
                 session_id=identity.session_id,
                 revoked_by=identity.user_id,
+                expected_user_id=identity.user_id,
                 reason="Single-user cookie logout",
             )
     except SessionError as exc:
@@ -1471,7 +1497,7 @@ async def delete_single_user_cookie_session(
 
 async def _build_scope_claims(user_id: int) -> dict[str, Any]:
     try:
-        memberships = await _orgs_teams.list_memberships_for_user(int(user_id))
+        memberships = await _orgs_teams.list_active_scope_memberships_for_user(int(user_id))
     except asyncio.CancelledError:
         raise
     except _AUTH_NONCRITICAL_EXCEPTIONS:
@@ -2211,6 +2237,7 @@ async def logout(
                 await session_manager.revoke_session(
                     session_id=session_id,
                     revoked_by=user_id,
+                    expected_user_id=user_id,
                     reason="User logout",
                 )
             except _AUTH_NONCRITICAL_EXCEPTIONS as cleanup_exc:
@@ -2791,8 +2818,8 @@ async def forgot_password(
         # Always return success for security
         return {"message": "If the email exists, a reset link has been sent"}
 
-    except _AUTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Password reset error: {e}")
+    except _AUTH_NONCRITICAL_EXCEPTIONS:
+        logger.error("Password reset failed")
         # Still return success for security
         return {"message": "If the email exists, a reset link has been sent"}
 
@@ -2890,7 +2917,8 @@ async def reset_password(
                 detail=str(e),
             ) from e
 
-        # Hash new password
+        if not await password_service.check_password_history(user_id, data.new_password, db, is_postgres=is_pg):
+            raise HTTPException(status_code=400, detail="Choose a password different from recent passwords")
         new_password_hash = password_service.hash_password(data.new_password)
 
         now_utc = datetime.utcnow()
@@ -2907,9 +2935,6 @@ async def reset_password(
                 detail="This reset token has already been used",
             )
 
-        # Sign every session out on the request's connection: a failure rolls the reset back (TASK-15682).
-        await _token_blacklist.get_token_blacklist().revoke_all_user_tokens(user_id, "Password reset", conn=db)
-
         if __settings.get_settings().PII_REDACT_LOGS:
             logger.info("Password reset completed for authenticated user (details redacted)")
         else:
@@ -2918,8 +2943,10 @@ async def reset_password(
 
     except HTTPException:
         raise
+    except _auth_service.InvalidPasswordReset:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset token") from None
     except _AUTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Password reset error: {e}")
+        logger.bind(error_type=type(e).__name__).error("Password reset failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to reset password",
@@ -3004,14 +3031,24 @@ async def resend_verification(
     Sends a new verification email if the account exists and is not verified.
     """
     try:
-        # Per-IP throttling to mitigate verification email abuse.
+        # Charge by IP first so an IP denial cannot exhaust the recipient bucket.
         client_ip = _auth_request_client_ip(request)
         allowed, _retry_after = await _reserve_auth_rg_requests(
             request,
             policy_id="authnz.resend_verification",
             entity=f"ip:{client_ip}",
             tags={"auth_endpoint": "resend_verification"},
+            fail_open=False,
         )
+        if allowed:
+            recipient = hash_entity(_normalize_magic_email(data.email))
+            allowed, _retry_after = await _reserve_auth_rg_requests(
+                request,
+                policy_id="authnz.resend_verification.email",
+                entity=f"email:{recipient}",
+                tags={"auth_endpoint": "resend_verification"},
+                fail_open=False,
+            )
         if not allowed:
             return {"message": "If the account exists and needs verification, an email has been sent"}
         # Check if user exists and needs verification
@@ -3038,8 +3075,8 @@ async def resend_verification(
         # Always return success for security
         return {"message": "If the account exists and needs verification, an email has been sent"}
 
-    except _AUTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Resend verification error: {e}")
+    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error("Resend verification failed ({})", type(exc).__name__)
         return {"message": "If the account exists and needs verification, an email has been sent"}
 
 
@@ -3745,13 +3782,13 @@ async def verify_mfa_setup(
         ) from e
 
 
-@router.post("/mfa/disable", status_code=status.HTTP_200_OK)
+@router.post("/mfa/disable", status_code=status.HTTP_200_OK, response_model=dict[str, str])
 async def disable_mfa(
     current_user: AuthPrincipal = Depends(get_auth_principal),
     password: str = Form(..., description="Current password for verification"),
     db=Depends(get_db_transaction),
     password_service: PasswordService = Depends(get_password_service_dep),
-) -> dict[str, str]:
+) -> dict[str, str] | JSONResponse:
     """
     Disable MFA for current user.
 

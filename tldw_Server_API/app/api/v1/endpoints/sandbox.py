@@ -10,7 +10,7 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from functools import lru_cache
 from typing import Any
 
@@ -18,6 +18,7 @@ from fastapi import (
     APIRouter,
     Body,
     Depends,
+    FastAPI,
     File,
     Header,
     HTTPException,
@@ -33,11 +34,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
 from loguru import logger
 
+import tldw_Server_API.app.core.Metrics as _Metrics
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_request_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
-from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
-from tldw_Server_API.app.core.Sandbox import streams as sandbox_streams
 from tldw_Server_API.app.api.v1.schemas.sandbox_schemas import (
     ArtifactListResponse,
     CancelResponse,
@@ -71,6 +70,7 @@ from tldw_Server_API.app.api.v1.schemas.sandbox_schemas import (
     SnapshotRestoreRequest,
     SnapshotRestoreResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditContext,
     AuditEventCategory,
@@ -85,6 +85,8 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 )
 from tldw_Server_API.app.core.config import settings as app_settings
 from tldw_Server_API.app.core.Metrics import observe_histogram
+from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
+from tldw_Server_API.app.core.Sandbox import streams as sandbox_streams
 from tldw_Server_API.app.core.Sandbox.audit_metadata import build_run_completion_audit_metadata
 from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunSpec, SessionSpec
 from tldw_Server_API.app.core.Sandbox.models import RuntimeType as CoreRuntimeType
@@ -111,7 +113,6 @@ from tldw_Server_API.app.core.testing import (
     is_truthy,
 )
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
-import tldw_Server_API.app.core.Metrics as _Metrics
 
 _SANDBOX_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -178,7 +179,33 @@ class SandboxArtifactGuardRoute(APIRoute):
         return custom_handler
 
 
-router = APIRouter(prefix="/sandbox", tags=["sandbox"], route_class=SandboxArtifactGuardRoute)
+async def _sandbox_startup() -> None:
+    get_hub().start_redis_fanout()
+    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+        _sandbox_default.sandbox_service.start_background_tasks()
+
+
+async def _sandbox_shutdown() -> None:
+    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+        _sandbox_default.sandbox_service.shutdown()
+    hub = get_hub()
+    if hub.get_redis_status()["enabled"]:
+        await asyncio.to_thread(hub.stop_redis_fanout)
+
+
+@contextlib.asynccontextmanager
+async def _sandbox_lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Run the sandbox background service and Redis fan-out for the router's lifetime."""
+    await _sandbox_startup()
+    try:
+        yield
+    finally:
+        await _sandbox_shutdown()
+
+
+router = APIRouter(
+    prefix="/sandbox", tags=["sandbox"], route_class=SandboxArtifactGuardRoute, lifespan=_sandbox_lifespan
+)
 
 
 def _status_reason_code(
@@ -212,21 +239,6 @@ def _status_reason_details(
 
     return _cached_status_reason_details(str(code or "unknown").strip())
 
-
-@router.on_event("startup")
-async def _sandbox_startup() -> None:
-    get_hub().start_redis_fanout()
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-        _sandbox_default.sandbox_service.start_background_tasks()
-
-
-@router.on_event("shutdown")
-async def _sandbox_shutdown() -> None:
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-        _sandbox_default.sandbox_service.shutdown()
-    hub = get_hub()
-    if hub.get_redis_status()["enabled"]:
-        await asyncio.to_thread(hub.stop_redis_fanout)
 
 _SANDBOX_WS_QUOTA_LOCK = threading.Lock()
 _SANDBOX_WS_ACTIVE_TOTAL = 0
@@ -343,7 +355,7 @@ def _is_admin_user(user: User) -> bool:
 
 
 def _require_run_owner(run_id: str, current_user: User) -> str:
-    owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]
+    owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     if owner is None:
         raise HTTPException(status_code=404, detail="run_not_found")
     if not _is_admin_user(current_user) and str(owner) != str(current_user.id):
@@ -352,7 +364,7 @@ def _require_run_owner(run_id: str, current_user: User) -> str:
 
 
 def _require_session_owner(session_id: str, current_user: User) -> str:
-    owner = _sandbox_default.sandbox_service._orch.get_session_owner(session_id)  # type: ignore[attr-defined]
+    owner = _sandbox_default.sandbox_service._orch.get_session_owner(session_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     if owner is None:
         raise HTTPException(status_code=404, detail="session_not_found")
     if not _is_admin_user(current_user) and str(owner) != str(current_user.id):
@@ -557,37 +569,29 @@ async def get_runtimes(current_user: User = Depends(get_request_user)) -> Sandbo
     return SandboxRuntimesResponse(runtimes=info)  # type: ignore[arg-type]
 
 
+async def _sandbox_store_health() -> tuple[dict, dict]:
+    """Check the store used for dispatch, without creating another store on probe."""
+    active = _sandbox_default.sandbox_service._orch._store
+    timings = {}
+    try:
+        if active.mode != "memory":
+            started = time.perf_counter()
+            await asyncio.to_thread(active.check_health)
+            timings["store_ms"] = (time.perf_counter() - started) * 1000.0
+    except Exception as exc:  # noqa: BLE001 - drivers have distinct errors and may include secrets.
+        logger.warning("Sandbox store probe failed ({})", type(exc).__name__)
+        return {"mode": active.mode, "healthy": False, "code": "internal_error"}, timings
+    return {"mode": active.mode, "healthy": True}, timings
+
+
 @router.get("/health", summary="Sandbox health and readiness probe")
 async def sandbox_health(current_user: User = Depends(get_request_user)) -> dict:
     """Report sandbox store and Redis fan-out health.
 
-    - Store: reports effective `store_mode` and a basic connectivity check in cluster mode.
+    - Store: reports effective `store_mode` and connectivity for durable stores.
     - Redis: reports whether WS fan-out is enabled and connected.
     """
-    import time as _time
-
-    from tldw_Server_API.app.core.Sandbox.store import get_store, get_store_mode
-    store_info: dict = {"mode": None, "healthy": True}
-    timings: dict = {}
-    try:
-        mode = str(get_store_mode())
-        store_info["mode"] = mode
-        if mode == "cluster":
-            try:
-                st = get_store()
-                t0 = _time.perf_counter()
-                # Minimal smoke call to exercise connectivity
-                _ = int(st.count_runs())
-                timings["store_ms"] = float((_time.perf_counter() - t0) * 1000.0)
-                store_info["healthy"] = True
-            except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-                logger.exception("Sandbox health: store connectivity check failed")
-                store_info["healthy"] = False
-                store_info["code"] = "internal_error"
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Sandbox health: store mode detection failed")
-        store_info["healthy"] = False
-        store_info["code"] = "internal_error"
+    store_info, timings = await _sandbox_store_health()
     # Redis status via hub
     redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
     ok = bool(store_info.get("healthy", True)) and redis_ok
@@ -601,31 +605,7 @@ async def sandbox_health_public() -> dict:
     Reports the same payload as /sandbox/health, including store mode, connectivity,
     Redis fan-out status and ping timings when available.
     """
-    import time as _time
-
-    from tldw_Server_API.app.core.Sandbox.store import get_store, get_store_mode
-    store_info: dict = {"mode": None, "healthy": True}
-    timings: dict = {}
-    try:
-        mode = str(get_store_mode())
-        store_info["mode"] = mode
-        if mode == "cluster":
-            try:
-                st = get_store()
-                t0 = _time.perf_counter()
-                _ = int(st.count_runs())
-                timings["store_ms"] = float((_time.perf_counter() - t0) * 1000.0)
-                store_info["healthy"] = True
-            except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-                # Do not leak exception details publicly; log with traceback server-side
-                logger.exception("Sandbox public health: store connectivity check failed")
-                store_info["healthy"] = False
-                store_info["code"] = "internal_error"
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        # Do not leak exception details publicly; log with traceback server-side
-        logger.exception("Sandbox public health: store mode detection failed")
-        store_info["healthy"] = False
-        store_info["code"] = "internal_error"
+    store_info, timings = await _sandbox_store_health()
     # Redis status via hub (no auth required)
     redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
     ok = bool(store_info.get("healthy", True)) and redis_ok
@@ -791,7 +771,7 @@ async def create_session(
     # Compute canonical policy hash for reproducibility
     try:
         from tldw_Server_API.app.core.Sandbox.policy import compute_policy_hash
-        cfg = _sandbox_default.sandbox_service.policy.cfg  # type: ignore[attr-defined]
+        cfg = _sandbox_default.sandbox_service.policy.cfg  # type: ignore[attr-defined]  # the policy implementation supplies runtime configuration
         ph = compute_policy_hash(cfg)
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         ph = None
@@ -1655,7 +1635,7 @@ async def list_artifacts(
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         # If guard fails, continue with normal listing
         pass
-    sizes = _sandbox_default.sandbox_service._orch.list_artifacts(run_id)  # type: ignore[attr-defined]
+    sizes = _sandbox_default.sandbox_service._orch.list_artifacts(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     items = []
     for p, sz in sizes.items():
         items.append({
@@ -1729,7 +1709,7 @@ async def download_artifact(
     if _invalid_artifact_path(path):
         raise HTTPException(status_code=400, detail="invalid_path")
 
-    artifact_path = _sandbox_default.sandbox_service._orch.get_artifact_path(run_id, path)  # type: ignore[attr-defined]
+    artifact_path = _sandbox_default.sandbox_service._orch.get_artifact_path(run_id, path)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     data = None
     if artifact_path is not None:
         try:
@@ -1737,7 +1717,7 @@ async def download_artifact(
         except _SANDBOX_NONCRITICAL_EXCEPTIONS:
             raise HTTPException(status_code=404, detail="artifact_not_found") from None
     else:
-        data = _sandbox_default.sandbox_service._orch.get_artifact(run_id, path)  # type: ignore[attr-defined]
+        data = _sandbox_default.sandbox_service._orch.get_artifact(run_id, path)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         if data is None:
             raise HTTPException(status_code=404, detail="artifact_not_found")
         size = len(data)
@@ -1864,7 +1844,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
             return  # noqa: B012
     # Ownership check before streaming
     try:
-        owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]
+        owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         owner = None
     if owner is None:
@@ -1967,8 +1947,8 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         hub.set_loop(asyncio.get_running_loop())
         # Optional resume from specific sequence
         try:
-            qp = websocket.query_params  # type: ignore[attr-defined]
-            from_seq_raw = qp.get("from_seq") if qp else None  # type: ignore[assignment]
+            qp = websocket.query_params
+            from_seq_raw = qp.get("from_seq") if qp else None
             from_seq = int(str(from_seq_raw)) if from_seq_raw is not None else 0
         except _SANDBOX_NONCRITICAL_EXCEPTIONS:
             from_seq = 0
@@ -2363,7 +2343,7 @@ async def admin_list_runs(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminRunListResponse:
-    items_raw = _sandbox_default.sandbox_service._orch.list_runs(  # type: ignore[attr-defined]
+    items_raw = _sandbox_default.sandbox_service._orch.list_runs(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         image_digest=image_digest,
         user_id=user_id,
         workspace_id=workspace_id,
@@ -2376,7 +2356,7 @@ async def admin_list_runs(
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch.count_runs(  # type: ignore[attr-defined]
+    total = _sandbox_default.sandbox_service._orch.count_runs(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         image_digest=image_digest,
         user_id=user_id,
         workspace_id=workspace_id,
@@ -2449,7 +2429,7 @@ async def admin_get_run_details(
     if not st:
         raise HTTPException(status_code=404, detail="run_not_found")
     try:
-        owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]
+        owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         owner = None
     status_reason_code = _status_reason_code(
@@ -2553,7 +2533,7 @@ async def admin_list_idempotency(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminIdempotencyListResponse:
-    items_raw = _sandbox_default.sandbox_service._orch._store.list_idempotency(  # type: ignore[attr-defined]
+    items_raw = _sandbox_default.sandbox_service._orch._store.list_idempotency(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         endpoint=endpoint,
         user_id=user_id,
         key=key,
@@ -2563,7 +2543,7 @@ async def admin_list_idempotency(
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch._store.count_idempotency(  # type: ignore[attr-defined]
+    total = _sandbox_default.sandbox_service._orch._store.count_idempotency(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         endpoint=endpoint,
         user_id=user_id,
         key=key,
@@ -2612,13 +2592,13 @@ async def admin_usage(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminUsageResponse:
-    items_raw = _sandbox_default.sandbox_service._orch._store.list_usage(  # type: ignore[attr-defined]
+    items_raw = _sandbox_default.sandbox_service._orch._store.list_usage(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         user_id=user_id,
         limit=limit,
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch._store.count_usage(user_id=user_id)  # type: ignore[attr-defined]
+    total = _sandbox_default.sandbox_service._orch._store.count_usage(user_id=user_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     items: list[SandboxAdminUsageItem] = []
     for r in items_raw:
         items.append(

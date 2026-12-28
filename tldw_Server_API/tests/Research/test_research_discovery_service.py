@@ -828,3 +828,44 @@ def test_default_service_wires_first_slice_adapter_registry():
         "figshare",
         "osf",
     }.issubset(service.adapter_names)
+
+
+@pytest.mark.asyncio
+async def test_provider_publication_dates_survive_search_and_snapshot(tmp_path, monkeypatch):
+    """Use the production record shapes and the real adapter, merge and snapshot paths."""
+    from tldw_Server_API.app.core.Research.discovery import adapters
+    from tldw_Server_API.app.core.Third_Party import OSF, Crossref, Figshare, OpenAlex, PubMed, Zenodo
+
+    records = {
+        "openalex": OpenAlex._normalize_openalex_work({"title": "Graph", "publication_year": 2018}),
+        "crossref": Crossref._normalize_item({"title": ["Journal"], "issued": {"date-parts": [[2019, 3]]}}),
+        "pubmed": PubMed._normalize_item("123", {"title": "Medicine", "pubdate": "2020 Spring"}),
+        "zenodo": Zenodo._normalize_record({"metadata": {"title": "Archive", "publication_date": "2021-05-06"}}),
+        "figshare": Figshare._normalize_article({"title": "Figure", "timeline": {"firstOnline": "2022-06-07"}}),
+        "osf": OSF._normalize_item(
+            {"id": "abc", "attributes": {"title": "Protocol", "date_published": "2023-08-09T10:11:12Z"}}
+        ),
+        "arxiv": {"title": "Preprint", "published_date": "2024-09-10"},
+        "semantic_scholar": {"title": "Citation", "publicationDate": "2025-10-11", "year": 2025},
+    }
+    for provider, record in records.items():
+        monkeypatch.setattr(
+            adapters, f"_default_{provider}_search", lambda *args, item=record, **kwargs: ([item], 1, None)
+        )
+    service, db = service_with_db(tmp_path)
+    response = await service.search(
+        owner_user_id="user-1", query="papers", source_ids=list(records), total_limit=len(records)
+    )
+    snapshot = db.get_discovery_snapshot(response.discovery_id, owner_user_id="user-1")
+    expected = {
+        "openalex": "2018",
+        "crossref": "2019-03",
+        "pubmed": "2020 Spring",
+        "zenodo": "2021-05-06",
+        "figshare": "2022-06-07",
+        "osf": "2023-08-09T10:11:12Z",
+        "arxiv": "2024-09-10",
+        "semantic_scholar": "2025-10-11",
+    }
+    assert {result.primary_provider: result.published_at for result in response.results} == expected
+    assert {row["primary_provider"]: row["published_at"] for row in snapshot.response_json["results"]} == expected

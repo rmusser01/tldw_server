@@ -224,6 +224,50 @@ class TestAntiContextRetrieverQueryGeneration:
         assert len(contrary_queries) >= 1
 
 
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "values", "expected"),
+    [
+        (ClaimType.STATISTIC, {"topic": "enrollment"}, "different statistics for enrollment"),
+        (ClaimType.CAUSAL, {"cause": "rain", "effect": "flooding"}, "alternative causes of flooding"),
+        (ClaimType.COMPARATIVE, {"item_a": "A", "item_b": "B"}, "B better than A"),
+        (ClaimType.RANKING, {"subject": "schools"}, "alternatives to schools ranking"),
+        (ClaimType.TEMPORAL, {"event": "opening"}, "different timeline for opening"),
+    ],
+)
+async def test_typed_claim_dispatches_both_strategies_within_default_budget(kind, values, expected) -> None:
+    backend = MockRetriever()
+    claim = MockClaim("c", "example", kind, values)
+    await AntiContextRetriever(backend).retrieve_anti_context(claim, set())
+    assert [call["query"] for call in backend.retrieve_calls] == [
+        "evidence against example", expected, "contradicts example",
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "limit", "negate", "contrary", "expected"),
+    [
+        (ClaimType.CAUSAL, 0, True, True, []),
+        (ClaimType.CAUSAL, -1, True, True, []),
+        (ClaimType.CAUSAL, 1, True, True, ["evidence against example"]),
+        (ClaimType.CAUSAL, 2, True, True, ["evidence against example", "alternative causes of example"]),
+        (ClaimType.CAUSAL, 1, False, True, ["alternative causes of example"]),
+        (ClaimType.CAUSAL, 2, True, False, ["evidence against example", "contradicts example"]),
+        (ClaimType.CAUSAL, 2, False, False, []),
+        (ClaimType.GENERAL, 3, True, True, ["evidence against example", "contradicts example", "disproves example"]),
+        (ClaimType.QUOTE, 3, False, True, []),
+    ],
+)
+async def test_query_limit_applies_at_dispatch(kind, limit, negate, contrary, expected) -> None:
+    backend = MockRetriever()
+    config = AntiContextConfig(max_queries=limit, use_negation_templates=negate, use_contrary_templates=contrary)
+    await AntiContextRetriever(backend, config).retrieve_anti_context(MockClaim("c", "example", kind), set())
+    assert [call["query"] for call in backend.retrieve_calls] == expected
+
+
 class TestAntiContextRetrieverDiversification:
     """Tests for source diversity logic."""
 
