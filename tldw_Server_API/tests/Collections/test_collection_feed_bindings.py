@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException
@@ -35,13 +35,18 @@ def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[WatchlistsDat
         backend.get_pool().close_all()
 
 
-@pytest.mark.asyncio
-async def test_binding_failure_rolls_back_and_retry_commits_once(db, monkeypatch):
-    """Even a failure after the binding write must undo the source, job and tags."""
+@pytest.fixture
+def register_schedule(monkeypatch):
     schedule = Mock()
+    monkeypatch.setattr("tldw_Server_API.app.services.workflows_scheduler.register_watchlist_schedule", schedule)
+    return schedule
+
+
+@pytest.mark.asyncio
+async def test_binding_failure_rolls_back_and_retry_commits_once(db, monkeypatch, register_schedule):
+    """Even a failure after the binding write must undo the source, job and tags."""
     recorded = Mock()
-    monkeypatch.setattr(feeds, "_register_schedule", schedule)
-    monkeypatch.setattr(feeds._Personalization, "record_watchlist_source_created", recorded)
+    monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_created", recorded)
     monkeypatch.setattr(feeds, "record_watchlist_source_deleted", Mock())
     background = BackgroundTasks()
     request = feeds.CollectionsFeedCreateRequest(url="https://example.org/news.xml", tags=["News"])
@@ -60,14 +65,14 @@ async def test_binding_failure_rolls_back_and_retry_commits_once(db, monkeypatch
     assert fresh.list_sources(None, None, 10, 0)[1] == 0  # nosec B101
     assert fresh.list_jobs(None, 10, 0)[1] == 0  # nosec B101
     assert fresh.list_tags(None, 10, 0)[1] == 0  # nosec B101
-    schedule.assert_not_called()
+    register_schedule.assert_not_called()
     recorded.assert_not_called()
     assert not background.tasks  # nosec B101
 
     created = await feeds.create_feed_subscription(request, background, USER, fresh)
     retry = await feeds.create_feed_subscription(request, background, USER, fresh)
     assert (retry.id, retry.job_id) == (created.id, created.job_id)  # nosec B101
-    schedule.assert_called_once()
+    register_schedule.assert_called_once()
     recorded.assert_called_once()
     assert len(background.tasks) == 1  # nosec B101
     other = WatchlistsDatabase(USER.id, backend=db.backend)
@@ -78,11 +83,15 @@ async def test_binding_failure_rolls_back_and_retry_commits_once(db, monkeypatch
     job = other.get_job(created.job_id)
     assert json.loads(job.scope_json) == {"sources": [created.id]}  # nosec B101
     assert json.loads(job.output_prefs_json)["collections_schedule"]["mode"] == "hourly_then_daily"  # nosec B101
-    monkeypatch.setattr(feeds, "_sync_job_schedule", Mock())
+    register_schedule.reset_mock()
+    activity_updated = Mock()
+    monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_updated", activity_updated)
     updated = await feeds.update_feed_subscription(
         created.id, feeds.CollectionsFeedUpdateRequest(active=False, settings={"custom": 1}), USER, other
     )
     assert updated.job_id == loaded.job_id and not updated.job_active  # nosec B101
+    register_schedule.assert_called_once_with(other, ANY, tenant_id=ANY, timezone=ANY, force=True)
+    activity_updated.assert_called_once()
     await feeds.delete_feed_subscription(created.id, USER, other)
     with pytest.raises(KeyError):
         db.get_job(created.job_id)
@@ -91,10 +100,8 @@ async def test_binding_failure_rolls_back_and_retry_commits_once(db, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_duplicate_url_leaves_regular_watchlist_source_untouched(db, monkeypatch):
+async def test_duplicate_url_leaves_regular_watchlist_source_untouched(db, register_schedule):
     """A regular RSS source has no subscription to return or replace."""
-    schedule = Mock()
-    monkeypatch.setattr(feeds, "_register_schedule", schedule)
     original = db.create_source(
         name="Regular",
         url="https://example.org/shared.xml",
@@ -109,14 +116,14 @@ async def test_duplicate_url_leaves_regular_watchlist_source_untouched(db, monke
     unchanged = db.get_source(original.id)
     assert unchanged.settings_json == original.settings_json and unchanged.tags == original.tags  # nosec B101
     assert db.list_jobs(None, 10, 0)[1] == 0  # nosec B101
-    schedule.assert_not_called()
+    register_schedule.assert_not_called()
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("register_schedule")
 async def test_disabled_subscription_does_not_start_a_first_run(db, monkeypatch):
     """Explicit schedules survive while inactive subscriptions stay idle."""
-    monkeypatch.setattr(feeds, "_register_schedule", Mock())
-    monkeypatch.setattr(feeds._Personalization, "record_watchlist_source_created", Mock())
+    monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_created", Mock())
     background = BackgroundTasks()
     payload = feeds.CollectionsFeedCreateRequest(
         url="https://example.org/inactive.xml", active=False, schedule_expr="0 5 * * *"

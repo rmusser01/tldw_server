@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
-from tldw_Server_API.app.core.config_sections.acp import acp_webhook_max_body_bytes
+from tldw_Server_API.app.core.config_sections.acp_webhooks import acp_webhook_max_body_bytes
 
 
 router = APIRouter(prefix="/acp/triggers", tags=["acp-triggers"])

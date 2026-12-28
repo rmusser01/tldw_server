@@ -7,6 +7,7 @@ import pytest
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio import quota_config
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.quota_config import (
     apply_prompt_studio_quota_defaults,
 )
@@ -51,6 +52,41 @@ def test_prompt_studio_inflight_quota_blocks_second_acquire(tmp_path, monkeypatc
         owner_user_id="user-1",
     )
     assert second is None
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.asyncio
+async def test_profile_removal_reinstates_operator_limit_for_real_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, backend: str
+) -> None:
+    """The per-user limit takes precedence over a looser domain fallback again."""
+    monkeypatch.setenv("TEST_MODE", "false")
+    monkeypatch.setenv("JOBS_QUOTA_MAX_INFLIGHT_PROMPT_STUDIO", "10")
+    monkeypatch.setenv("JOBS_QUOTA_MAX_INFLIGHT_PROMPT_STUDIO_USER_34", "1")
+    monkeypatch.delenv("JOBS_QUOTA_MAX_INFLIGHT_USER_34", raising=False)
+    profile = {"limits.prompt_studio_max_concurrent_jobs": 2}
+
+    async def load(_user_id: int) -> dict[str, int]:
+        return profile
+
+    monkeypatch.setattr(quota_config, "_load_effective_config", load)
+    monkeypatch.setattr(quota_config, "_APPLIED_USER_QUOTAS", {})
+    if backend == "postgres":
+        dsn = request.getfixturevalue("pg_temp_db")["dsn"]
+        manager = JobManager(backend="postgres", db_url=dsn)
+    else:
+        manager = JobManager(backend="sqlite", db_path=tmp_path / "profile.db")
+    scope = {"domain": "prompt_studio", "queue": "default", "owner_user_id": "34"}
+    for _ in range(3):
+        manager.create_job(**scope, job_type="optimization", payload={})
+
+    await quota_config.apply_prompt_studio_quota_policy("34")
+    for worker in ("one", "two"):
+        assert manager.acquire_next_job(**scope, lease_seconds=60, worker_id=worker) is not None
+
+    profile.clear()
+    await quota_config.apply_prompt_studio_quota_policy("34")
+    assert manager.acquire_next_job(**scope, lease_seconds=60, worker_id="three") is None
 
 
 @pytest.mark.asyncio

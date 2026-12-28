@@ -24,8 +24,14 @@ from tldw_Server_API.app.core.Chat.chat_exceptions import ChatErrorCode, ChatMod
 from tldw_Server_API.app.core.Chat.completion_admission import _mandatory_audit_unavailable_detail
 from tldw_Server_API.app.core.Chat.completion_errors import (
     _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
+)
+from tldw_Server_API.app.core.Chat.completion_errors import (
     _provider_credential_error_code as _provider_credential_error_code,
+)
+from tldw_Server_API.app.core.Chat.completion_errors import (
     _provider_credential_http_exception as _provider_credential_http_exception,
+)
+from tldw_Server_API.app.core.Chat.completion_errors import (
     _provider_credential_http_exception_for_code as _provider_credential_http_exception_for_code,
 )
 from tldw_Server_API.app.core.Chat.streaming_utils import (

@@ -68,6 +68,12 @@ Jobs and filters:
 - `PATCH /jobs/{job_id}/filters` (replace)
 - `POST /jobs/{job_id}/filters:add` (append)
 
+The append endpoint adds each batch in request order and keeps duplicates.
+Concurrent appends keep both batches. Each response returns the stored filters
+at the time its batch was applied. An empty batch reads the current filters
+without changing the job. Appending preserves the job's `require_include`
+setting. Use `PATCH /jobs/{job_id}/filters` to replace the rules and settings.
+
 Runs:
 - `POST /jobs/{job_id}/run`
 - `GET /jobs/{job_id}/runs`
@@ -480,7 +486,9 @@ Sharing policy is controlled by `WATCHLIST_SHARING_MODE`:
 
 Watchlist content alerts are user-facing notifications created when newly collected Watchlist items match user-defined descriptors, classifications, entities, keywords, CVEs, IOCs, or source constraints. Alert records preserve matched evidence, item/run/job/source IDs, snippets, and review state.
 
-Existing run-stat alert rules remain pipeline health behavior. Conditions such as no items, high error rate, item thresholds, or run failure should be shown as health issues, not unqualified content alerts. Topic Monitoring remains an internal dependency/reference for matching and notification patterns; product Watchlists do not store user-facing rules in the separate `monitoring_watchlists` model.
+Each run takes a snapshot of all enabled content rules when it first evaluates an ingested item for that Watchlist. Source refreshes resolve memberships once per source. New or edited rules take effect in the next snapshot; until then an edited rule keeps matching as it was. Before recording a match, the server checks that the rule still exists and remains enabled, so a deleted or disabled rule stops producing alerts at once. Concurrent matches for the same Watchlist, rule and item produce one stored alert and only the creator dispatches a notification.
+
+Run health is available through overview counts, run status and source outcomes. The legacy run-stat rule store and router were retired under ADR-141. Product Watchlists use the Watchlists content rules and notifications, independent of Topic Monitoring.
 
 ## Updates triage
 

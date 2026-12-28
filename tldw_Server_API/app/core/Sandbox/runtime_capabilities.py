@@ -8,6 +8,7 @@ from typing import Any, Literal, get_args
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.config_sections.sandbox import firecracker_fake_execution
 from tldw_Server_API.app.core.testing import is_truthy
 
 from .exceptions import SANDBOX_CONFIG_NONCRITICAL_EXCEPTIONS
@@ -835,9 +836,7 @@ def collect_runtime_preflights(
     docker_ok = bool(docker_available())
     firecracker_ok = bool(firecracker_available())
     firecracker_reasons: list[str] = []
-    firecracker_real = firecracker_real_enabled() and not is_truthy(
-        os.getenv("TLDW_SANDBOX_FIRECRACKER_FAKE_EXEC")
-    )
+    firecracker_real = firecracker_real_enabled() and not firecracker_fake_execution()
     if firecracker_real:
         firecracker_reasons = firecracker_preflight_errors()
         firecracker_ok = firecracker_ok and not firecracker_reasons

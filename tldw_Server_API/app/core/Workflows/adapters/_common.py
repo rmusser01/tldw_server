@@ -131,7 +131,8 @@ def resolve_context_user_id(context: dict[str, Any]) -> str | None:
 def resolve_context_user_int(context: dict[str, Any]) -> int | None:
     """Workflow context user as an int, or None when absent or non-numeric."""
     try:
-        return int(resolve_context_user_id(context))
+        user_id = resolve_context_user_id(context)
+        return int(user_id) if user_id is not None else None
     except (TypeError, ValueError):
         return None
 

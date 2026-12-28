@@ -3,8 +3,8 @@
 from collections.abc import Callable
 from typing import Any
 
-from ..Sync_Contracts.research_studio import translate, validate_artifact, validate_record
-from ..Sync_Contracts.research_studio_files import FILE_TYPES, validate_file
+from ..Utils.sync_wire.research_studio import translate, validate_artifact, validate_record
+from ..Utils.sync_wire.research_studio_files import FILE_TYPES, validate_file
 from .research_chat_citations import _links
 from .research_source_exchange import _workspace
 from .research_studio_native import native_file as native_file
@@ -218,7 +218,8 @@ def restore(db: Any, conn: Any, record: dict, *, native_id: str, previous: dict 
     """Build a native create or update. The caller owns the version check and transaction."""
     validate_record(record, files=True)
     if record["deleted"]:
-        _require(previous is not None)
+        if previous is None:
+            raise ValueError("Unsupported native Studio snapshot")
         _require((record["v"] == 2) == (previous["artifact_type"] in FILE_TYPES))
         client = {"schemaVersion": 1, "id": native_id, **_client(previous), "removedFromStudio": True}
         version = {**previous.get("version_metadata", {}), "workspaceClient": client}

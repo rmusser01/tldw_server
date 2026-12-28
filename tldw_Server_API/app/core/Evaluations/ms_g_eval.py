@@ -372,7 +372,7 @@ def run_geval(
             score = geval_summarization(
                 full_prompt,
                 max_score,
-                api_name,
+                api_name if api_name is not None else provider,
                 api_key,
                 user_identifier=user_identifier,
                 model=model,

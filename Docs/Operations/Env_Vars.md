@@ -22,8 +22,13 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 - `TLDW_CONFIG_DIR`: Explicit directory containing `config.txt` and related config assets. Checked after `TLDW_CONFIG_PATH`.
 - `ENABLE_SECURITY_HEADERS`: Enable security headers middleware (defaults to true in production).
 - `UVICORN_WORKERS`: Uvicorn worker count (default 4 in Docker).
-- `LOG_LEVEL`: Application log level (`DEBUG|INFO|WARNING|ERROR`).
+- `LOG_LEVEL` sets the minimum level for server logs including the optional JSON sink. The process environment takes precedence over the selected dotenv file, then `[Logging] log_level` in `config.txt`. Supported levels are `TRACE`, `DEBUG`, `INFO`, `SUCCESS`, `WARNING`, `ERROR` and `CRITICAL`. Unrecognized or missing levels default to `INFO`. Restart the server after changes. Individual logger settings can further limit output.
 - `MAGIC_FILE_PATH`: Path to `magic.mgc` for `python-magic` if needed.
+
+## ACP webhook delivery
+
+- `ACP_WEBHOOK_MAX_PER_MINUTE` limits distinct webhook deliveries per trigger in a sliding 60-second window. Set the same positive integer on every replica. Missing or invalid values default to 60. New deliveries above the limit receive HTTP 429.
+- `ACP_WEBHOOK_MAX_BODY_BYTES` bounds inbound ACP webhook request bodies (both declared `Content-Length` and streamed bytes) before trigger lookup or scheduler dispatch. Missing, non-integer, or non-positive values default to `1048576` (1 MiB). Oversized payloads receive HTTP 413.
 
 ## Storage
 - `USER_DB_BASE_DIR`: Base directory for per-user DBs and assets (defined in `tldw_Server_API.app.core.config`). Defaults to `Databases/user_databases` under the repo root; relative paths resolve from repo root and `~` expands. Override via environment variable or `Config_Files/config.txt` as needed.
@@ -258,6 +263,14 @@ These settings are environment-only (including values supplied through `.env`); 
 - `EMBEDDINGS_JOBS_RETRY_BACKOFF_SECONDS`: Backoff for retryable errors (default `10`).
 - `EMBEDDINGS_JOBS_EXPOSE_PROGRESS`: Include `progress_percent`/`total_chunks` in public jobs responses (`true|false`, default `false`).
 
+## CodeGraph Jobs
+
+The worker reads these positive integers locally for queued indexing and sync. An explicit request can lower the file limit.
+
+- `CODEGRAPH_JOBS_MAX_FILES` bounds eligible files per workspace (default `10000`).
+- `CODEGRAPH_JOBS_MAX_BYTES` bounds their total size (default `1000000000` bytes).
+- `CODEGRAPH_JOBS_MAX_SECONDS` sets the cooperative wall-clock budget for each attempt (default `300` seconds).
+
 ## Data Tables Jobs
 - `DATA_TABLES_JOBS_WORKER_ENABLED`: Enable the in-process data tables jobs worker (`true|false`, default follows route policy for `data-tables`). When false, run `python -m tldw_Server_API.app.core.Data_Tables.jobs_worker`.
 - `DATA_TABLES_JOBS_QUEUE`: Queue for data table generation jobs (default `default`).
@@ -341,7 +354,7 @@ A chat a completion saves without a Sync selection is published to the owner's S
 - `AUDIO_JOBS_WORKER_ENABLED`: Enable the in-process Audio Jobs worker (`true|false`, default `false`; it also needs the `audio-jobs` route enabled). When true, the worker starts at app startup and polls the Jobs backend for the `audio` domain pipeline stages.
 - `AUDIO_JOBS_OWNER_STRICT`: Enable owner-aware acquisition for fairness across users (`true|false`, default `false`). When enabled, the worker preferentially acquires jobs for owners under their concurrent-job caps.
 - `AUDIO_JOBS_GPU_TRANSCRIBE`: Send the `audio_transcribe` stage to the GPU transcription worker's `transcribe` queue instead of transcribing in the audio jobs worker (`true|false`, default `false`). Set it where the audio jobs worker runs, and only when a GPU worker (`Dockerfiles/Dockerfile.audio_gpu_worker`) reads the same Jobs database.
-- `TTS_JOBS_WORKER_ENABLED`: Run the long-form TTS jobs worker in-process, for `POST /api/v1/audio/speech/jobs` (`true|false`, default follows route policy for `audio`, so it runs wherever the audio routes do). It does not start in sidecar mode (`TLDW_WORKERS_SIDECAR_MODE`), where the `tts` sidecar worker runs instead. An explicit `true` runs it even where the `audio` route is disabled. Set `false` when a standalone worker (`python -m tldw_Server_API.app.core.TTS.tts_jobs_worker`) handles these jobs. A server restart during a synthesis fails that job (`tts_replay_blocked`), so run the `tts` sidecar or a standalone worker where restarts are frequent. For planned restarts, `JOBS_SHUTDOWN_WAIT_FOR_LEASES_SEC` (default `0`) makes shutdown stop new pickups and wait up to that many seconds for running jobs of every kind before it stops the workers; give the container or service a stop timeout at least that long. With large local TTS models on a GPU and several server processes (`UVICORN_WORKERS`), set it to `false` and run one dedicated worker, since each process loads its own model. In-process, a running long-form job takes one of the server process's TTS generation slots (`performance.max_concurrent_generations` in `tts_providers_config.yaml`, default `4`), the same slots `POST /api/v1/audio/speech` uses.
+- `TTS_JOBS_WORKER_ENABLED`: Run the long-form TTS jobs worker in-process, for `POST /api/v1/audio/speech/jobs` (`true|false`, default follows route policy for `audio`, so it runs wherever the audio routes do). It does not start in sidecar mode (`TLDW_WORKERS_SIDECAR_MODE`), where the `tts` sidecar worker runs instead. An explicit `true` runs it even where the `audio` route is disabled. Set `false` when a standalone worker (`python -m tldw_Server_API.app.core.TTS.tts_jobs_worker`) handles these jobs. A server restart during a synthesis fails that job (`tts_replay_blocked`), so run the `tts` sidecar or a standalone worker where restarts are frequent. For planned restarts, `JOBS_SHUTDOWN_WAIT_FOR_LEASES_SEC` (default `0`) makes shutdown stop new pickups and wait up to that many seconds for in-flight claims and live leases owned by this process’s managed pollers before it signals workers to stop. Expired leases and other processes’ work do not extend the wait. Allow additional time for cooperative worker shutdown in the container or service stop timeout. With large local TTS models on a GPU and several server processes (`UVICORN_WORKERS`), set it to `false` and run one dedicated worker, since each process loads its own model. In-process, a running long-form job takes one of the server process's TTS generation slots (`performance.max_concurrent_generations` in `tts_providers_config.yaml`, default `4`), the same slots `POST /api/v1/audio/speech` uses.
 - `TTS_JOBS_QUEUE`: Jobs queue for long-form TTS jobs (default `tts`). Set the same value for the API server and any standalone TTS worker, and register a custom name in `JOBS_ALLOWED_QUEUES_AUDIO`; `default` and `transcribe` are refused.
 - `REDIS_URL`: Optional Redis URL used by Resource Governor when `RG_BACKEND=redis`.
 
@@ -661,6 +674,7 @@ Quick start (local dev):
 - `DEEPSEEK_SEARCH_NEED_CONTENT`: Default `need_content` boolean for DeepSeek search requests (`true|false`, default `false`). Overrides `[Search-Engines] search_engine_deepseek_need_content`; per-request `deepseek_need_content` takes precedence when provided.
 
 ## MCP Unified
+- `MCP_HUB_PACK_GIT_TIMEOUT_SECONDS` sets one deadline for cloning, detached checkout, revision lookup and required signature verification of a governance pack. Use a positive finite number of seconds. The default is 120. Timeout or cancellation stops Git before the temporary checkout is removed. Revision and signature output is limited to 64 KiB per stream.
 - `MCP_JWT_SECRET`: Secret used by the MCP server for issuing/verifying tokens.
 - `MCP_API_KEY_SALT`: Salt used for API key hashing/derivation.
 - `MCP_LOG_LEVEL`: MCP module log level (`DEBUG|INFO|WARNING|ERROR`).
@@ -872,7 +886,9 @@ Dashboards/Alerts/Annotations
   - `MONITORING_NOTIFY_MIN_SEVERITY`: Minimum severity to notify (`info|warning|critical`, default `critical`).
   - `MONITORING_NOTIFY_FILE`: JSONL file sink for notifications (default `Databases/monitoring_notifications.log`).
   - `MONITORING_NOTIFY_WEBHOOK_URL`: Optional HTTP webhook URL (best-effort, async, retries).
-  - `MONITORING_NOTIFY_EMAIL_TO`: Optional email recipient (comma not supported; one address).
+  - `MONITORING_NOTIFY_MAX_WORKERS`: Concurrent webhook and SMTP sends per process (default `1`, clamped to `1`–`32`).
+  - `MONITORING_NOTIFY_MAX_QUEUE`: Pending channel deliveries per process (default `1000`, minimum `1`). A full queue drops the newest channel delivery and logs the first and every hundredth drop. Local records are unaffected.
+  - `MONITORING_NOTIFY_EMAIL_TO`: Optional comma-separated email recipients for topic alerts.
   - `MONITORING_NOTIFY_EMAIL_FROM`: Sender email address (defaults to SMTP user if unset).
   - `MONITORING_NOTIFY_SMTP_HOST`: SMTP server host (required for email).
   - `MONITORING_NOTIFY_SMTP_PORT`: SMTP port (default `587`).
@@ -918,6 +934,28 @@ Notes:
 - Snapshot guard: CI compares the live privilege route registry (collected at runtime) against `tldw_Server_API/tests/fixtures/privilege_route_registry_snapshot.json`. If the snapshot drifts, CI fails with guidance to rerun `python Helper_Scripts/update_privilege_registry_snapshot.py` and commit the refreshed file. Use this script whenever you intentionally add or modify FastAPI routes or privilege dependencies.
 
 - `AUTOMATION_MESSAGE_ENCRYPTION_KEY`: Base64-encoded 32-byte key for the scheduled-automation encrypted message store (`agent_task` raw prompts; per-owner sqlite under `USER_DB_BASE_DIR`). Falls back to `BYOK_ENCRYPTION_KEY` when unset; `BYOK_SECONDARY_ENCRYPTION_KEY` is honored as a secondary for dual-read during key rotation (store-native re-encryption is a tracked follow-up — keep the retired key as secondary until it lands). No key resolvable: agent_task authoring refuses with `message_store_unavailable` (fail closed).
+
+## Runtime controls for chat, audio and evaluations
+
+- `CHAT_ENABLE_PROVIDER_FALLBACK` controls chat provider fallback. An explicitly empty value disables fallback.
+- `TLDW_VISUAL_STATE_TOOL_ENABLED` enables the visual state tool when set to `true`. It defaults to off.
+- `TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED` enables the Audio Studio section editor. It defaults to off.
+- `VOICE_ASSISTANT_MAX_AUDIO_BYTES` caps mono float32 PCM per utterance. Set a positive byte count. The default allows 64,000 bytes per second of the configured buffer duration.
+- `EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK` caps each offline persona dialogue-tree evaluation at 4,096 work units by default. The minimum is one.
+- `TLDW_PS_ABLATION_ENABLED` enables Prompt Studio ablation experiments. It defaults to off.
+- `EMBEDDINGS_REDIS_RECLAIM_IDLE_MS` sets the idle time before an embeddings worker may reclaim a pending Redis entry. It defaults to 300,000 milliseconds, with a minimum of one.
+- `NOTES_ATTACHMENT_MAX_BYTES` sets the Notes attachment limit in bytes. The default is 25 MiB. A lower active Sync blob limit still applies.
+
+## Database recovery and execution environments
+
+- `CLAIMS_MONITORING_SYSTEM_USER_ID` selects a positive system user ID for persisted claims monitoring health.
+- `SYNC_V2_NOTES_DELETION_BINDINGS` supplies the operator’s independent Notes enrollment pins as a JSON object keyed by owner ID and scope. Treat this value as a secret. An invalid configuration blocks access to the ledger.
+- `TLDW_AUTHNZ_MIGRATION_DSN` supplies the database connection string to the AuthNZ migration command. Keep credentials out of command history and logs.
+- `TLDW_RECOVERY_DIR` selects the recovery directory used by the recovery fence.
+- `DOCKER_HOST` and `DOCKER_CONTEXT` identify the Docker endpoint and context. Sandbox uses both with the hostname to identify the backend without recording the raw values in the identifier.
+- `WORKSPACE_PTY_ENABLED` opts in to workspace terminals. The legacy `TLDW_WORKSPACE_PTY_ENABLED` takes effect only when the primary variable is absent or empty. Terminals default to off.
+- `WORKSPACE_PTY_MAX_PER_USER` and `WORKSPACE_PTY_MAX_TOTAL` cap concurrent terminals per user and per manager. The defaults are 8 and 32 respectively.
+- `SHELL` selects the workspace terminal shell. It defaults to `/bin/sh`.
 
 ## Performance Tuning
 - `CHACHA_HEALTH_PROBE_TTL_SECS`: TTL (seconds) for skipping repeated ChaCha DB health probes on recently-verified connections (default `60`).

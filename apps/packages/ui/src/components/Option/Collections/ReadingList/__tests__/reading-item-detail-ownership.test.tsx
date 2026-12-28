@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
 }))
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: api.t }) }))
+vi.mock("@/services/notes-workspace", () => ({ searchNotesByTitle: async () => [] }))
 vi.mock("@/hooks/useTldwApiClient", () => ({ useTldwApiClient: () => api }))
 
 function deferred<T>() {
@@ -320,7 +321,7 @@ describe("Reading detail drawer selection ownership", { timeout: 15000 }, () => 
       expect.objectContaining({ item_id: "A", quote: "Quote to save" })
     )
     fireEvent.click(screen.getByRole("tab", { name: "Notes" }))
-    fireEvent.change(screen.getByPlaceholderText(/note ID/i), { target: { value: "new-note" } })
+    fireEvent.change(within(screen.getByTestId("reading-link-note-select")).getByRole("combobox"), { target: { value: "new-note" } })
     fireEvent.click(screen.getByRole("button", { name: "Link" }))
     expect(api.linkReadingItemToNote).toHaveBeenCalledWith("A", "new-note")
     select("B")

@@ -13,7 +13,6 @@ from typing import Any, Callable, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
     await_bounded_sync_call,
@@ -24,6 +23,7 @@ from tldw_Server_API.app.core.Embeddings.provider_resolution import (
     _embedding_model_spec_from_config,
     embedding_call_target,
 )
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls.openai_credentials import (
     provider_credential_base_url as _credential_base_url,  # agentic_execution imports this name from here
 )

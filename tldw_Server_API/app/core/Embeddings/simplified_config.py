@@ -280,10 +280,12 @@ def _validate_explicit_preset(data: dict[str, Any]) -> None:
             if key not in types:
                 raise ValueError(f"EMBEDDINGS_CONFIG_PATH contains an unknown option in {section}")
             try:
-                checked = TypeAdapter(types[key]).validate_python(value, strict=True)
+                checked: object = TypeAdapter(types[key]).validate_python(value, strict=True)
             except ValidationError:
                 raise ValueError(f"EMBEDDINGS_CONFIG_PATH has an invalid value for {section}.{key}") from None
-            if key in positive_limits and (checked <= 0 or (isinstance(checked, float) and not math.isfinite(checked))):
+            if key in positive_limits and (
+                not isinstance(checked, (int, float)) or checked <= 0 or not math.isfinite(checked)
+            ):
                 raise ValueError(f"EMBEDDINGS_CONFIG_PATH requires a finite positive {section}.{key}")
 
     for name, model in sections.items():

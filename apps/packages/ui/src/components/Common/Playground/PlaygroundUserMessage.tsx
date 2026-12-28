@@ -163,12 +163,15 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
     setActionsOpen(open)
     if (restoreFocus) actionTriggerRef.current?.focus()
   }
-  React.useEffect(() => {
+  // Not an effect on actionsOpen: the popup mounts its content after that runs.
+  const focusFirstAction = (open: boolean) => {
     const menu = actionMenuRef.current
-    if (!actionsOpen || !menu) return
+    if (!open || !menu) return
     scheduleFocusFirstVisibleElement("button:not(:disabled)", menu, () =>
-      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected)
-  }, [actionsOpen])
+      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected &&
+      // Keep an action the reader already reached while the menu was opening.
+      !menu.contains(document.activeElement))
+  }
   const showInlineActions = !props.isProcessing && !editMode
   React.useEffect(() => {
     if (!showInlineActions) setActionsOpen(false)
@@ -544,6 +547,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
           {showInlineActions && (isProMode || props.messageView === "research" ? actionControls : (
             <Popover
               open={actionsOpen}
+              afterOpenChange={focusFirstAction}
               onOpenChange={changeActionMenu}
               trigger="click"
               placement="bottomRight"

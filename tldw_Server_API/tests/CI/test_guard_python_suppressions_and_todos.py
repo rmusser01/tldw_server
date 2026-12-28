@@ -156,3 +156,26 @@ def test_git_quoted_paths_check_index_and_worktree(tmp_path: Path) -> None:
     target.write_text("import os  # noqa: F401 -- public export\n", encoding="utf-8")
     assert guard.run_guard(repo, base_ref=base_sha) == 0
     assert guard.run_guard(repo, staged=True) == 1
+
+
+def test_hosted_pre_commit_checks_committed_changes_with_clean_index(tmp_path, monkeypatch):
+    repo, base = _init_repo(tmp_path)
+    source = repo / "tldw_Server_API" / "app" / "proposal.py"
+    source.write_text("value = 2  # TODO: verify before merge\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "proposal")
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("PRE_COMMIT_FROM_REF", raising=False)
+    monkeypatch.delenv("PRE_COMMIT_TO_REF", raising=False)
+    assert guard.main(["--staged"]) == 0
+    monkeypatch.setenv("PRE_COMMIT_FROM_REF", base)
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", _git(repo, "rev-parse", "HEAD"))
+    assert guard.main(["--staged"]) == 1
+    source.write_text("value = 2  # TODO: TASK-16558 verify before merge\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "track the work")
+    assert guard.main(["--staged"]) == 1  # The ref still selects the first commit.
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", _git(repo, "rev-parse", "HEAD"))
+    assert guard.main(["--staged"]) == 0
+    monkeypatch.delenv("PRE_COMMIT_TO_REF")
+    assert guard.main(["--staged"]) == 2

@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react"
 
 export const WATCHLISTS_CONSTRAINED_MODAL_WIDTH = "100vw"
-export const WATCHLISTS_CONSTRAINED_MODAL_BODY_MAX_HEIGHT = "calc(100vh - 152px)"
+export const WATCHLISTS_CONSTRAINED_MODAL_BODY_MAX_HEIGHT = "calc(100dvh - 152px)"
 
 interface WatchlistsModalChrome {
   width: number | string
