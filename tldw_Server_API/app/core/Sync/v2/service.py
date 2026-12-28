@@ -7267,6 +7267,45 @@ class SyncV2Service:
     ]:
         """Resolve one ordered batch from a single guarded conflict snapshot."""
 
+        # Authorize the batch upfront (including Personal Context exchange checks)
+        # before reserving or mutating any ordinary conflict.
+        with self.store.conflict_resolution_guard(dataset_id) as preflight:
+            _, preflight_selected, _ = self._select_conflict_resolution_batch(
+                preflight, user_id, dataset_id, device_id, resolutions, personal_context_exchange,
+            )
+        has_personal_context = any(
+            conflict is not None and conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
+            for conflict in preflight_selected.values()
+        )
+        if not has_personal_context:
+            ordinary_resolved: list[tuple[int, SyncConflict]] = []
+            ordinary_rejected: list[int] = []
+            for index, (conflict_id, action, resolution_envelope, *_) in enumerate(resolutions):
+                if preflight_selected.get(conflict_id) is None:
+                    ordinary_rejected.append(index)
+                    continue
+                try:
+                    outcome = self.resolve_conflict(
+                        user_id=user_id,
+                        dataset_id=dataset_id,
+                        conflict_id=conflict_id,
+                        action=action,
+                        resolution_envelope=resolution_envelope,
+                        resolved_by_device_id=device_id,
+                        notes=None,
+                    )
+                except Exception as exc:  # noqa: BLE001 - preserve per-item API outcomes.
+                    logger.opt(exception=True).warning(
+                        "Sync v2 conflict resolution item {} rejected: {}: {}",
+                        index,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    ordinary_rejected.append(index)
+                    continue
+                ordinary_resolved.append((index, outcome))
+            return ordinary_resolved, ordinary_rejected, None
+
         # Product stores can commit before Sync finalizes. Reserve each ordinary write
         # before any product call, under the same access/exchange checks as finalization.
         failed_admissions: set[int] = set()
@@ -7277,6 +7316,7 @@ class SyncV2Service:
                     guarded, user_id, dataset_id, device_id, resolutions, personal_context_exchange,
                 )
                 skipped: set[str] = set()
+                prepared_conflicts: set[str] = set()
                 for index, (cid, action, envelope, *_) in enumerate(resolutions):
                     conflict = selected[cid]
                     if conflict is None or conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
@@ -7289,7 +7329,7 @@ class SyncV2Service:
                         ):
                             skipped.add(cid)
                         continue
-                    if cid in skipped:
+                    if cid in skipped or cid in prepared_conflicts:
                         continue
                     had_reservation = guarded.resolution_attempt_digest(cid) is not None
                     try:
@@ -7302,6 +7342,7 @@ class SyncV2Service:
                     except SyncStoreError:
                         failed_admissions.add(index)
                     else:
+                        prepared_conflicts.add(cid)
                         if not had_reservation and guarded.resolution_attempt_digest(cid) is not None:
                             freshly_admitted.add(index)
         relay_profile_id = None
