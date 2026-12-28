@@ -615,9 +615,17 @@ def _warning_text_is_unsafe(text: str) -> bool:
     return _text_contains_unsafe_url_material(text)
 
 
+def _strip_url_punctuation(raw_url: str) -> str:
+    """Trim trailing prose punctuation and unbalanced enclosing brackets without breaking IPv6 URLs."""
+    url = raw_url
+    while url.endswith((".", ",", ";", ":")) or (url.endswith("]") and url.count("]") > url.count("[")):
+        url = url[:-1]
+    return url
+
+
 def _text_contains_unsafe_url_material(text: str) -> bool:
     """Return whether text embeds an unsafe URL."""
-    return any(has_unsafe_url_material(raw_url.rstrip(".,;:")) for raw_url in _URL_IN_TEXT_RE.findall(text))
+    return any(has_unsafe_url_material(_strip_url_punctuation(raw_url)) for raw_url in _URL_IN_TEXT_RE.findall(text))
 
 
 def _contains_unsafe_url_text(value: Any) -> bool:

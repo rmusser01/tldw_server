@@ -90,14 +90,31 @@ async def test_malformed_provider_urls_cannot_abort_or_leak_into_snapshot(tmp_pa
 def test_filter_snapshot_only_expands_dataclass_instances():
     """A class used as custom filter metadata follows the normal string fallback."""
     from dataclasses import dataclass
+    from types import MappingProxyType
 
     from tldw_Server_API.app.core.Research.discovery.payloads import to_jsonable
 
-    @dataclass
+    @dataclass(frozen=True)
     class Rule:
         year: int
+        extra: MappingProxyType
 
-    assert to_jsonable([Rule(2025), Rule]) == [{"year": 2025}, str(Rule)]
+    rule = Rule(2025, MappingProxyType({"k": "v"}))
+    assert to_jsonable([rule, Rule]) == [{"year": 2025, "extra": {"k": "v"}}, str(Rule)]
+
+
+@pytest.mark.asyncio
+async def test_square_bracketed_safe_urls_remain_allowed_in_queries_and_filters(tmp_path):
+    router = FakeRouter(statuses=[source_status("openalex", "ok")])
+    service, _ = service_with_db(tmp_path, router=router)
+    for query in ("paper [https://example.org].", "paper [https://[2001:db8::1]]"):
+        response = await service.search(
+            owner_user_id="1",
+            query=query,
+            filters={"note": "See [https://example.org]."},
+            source_ids=["openalex"],
+        )
+        assert response.query == query
 
 
 def test_only_non_json_filters_require_post_sanitization_validation():
