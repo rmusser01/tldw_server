@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.TTS.adapters import dia_adapter
 from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSRequest
 from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSAudioProcessingError,
+    TTSInvalidInputError,
     TTSInvalidVoiceReferenceError,
     TTSModelLoadError,
     TTSProviderNotConfiguredError,
@@ -333,3 +334,68 @@ async def test_pending_stream_retains_original_codec_and_model(runtime):
     assert processor.output_shapes == [(1, 2, 2)]
     assert adapter.processor.output_shapes == []
     assert processor.threads and threading.get_ident() not in processor.threads
+
+
+@pytest.mark.parametrize(("fmt", "expected_rate"), [(AudioFormat.FLAC, 44100), (AudioFormat.OPUS, 48000)])
+async def test_advertised_flac_and_opus_formats_pass_validation(runtime, fmt, expected_rate):
+    adapter, _, _ = await initialized(runtime)
+    capabilities = await adapter.get_capabilities()
+    assert fmt in capabilities.supported_formats
+    response = await adapter.generate(TTSRequest(text="Hello", format=fmt, stream=False))
+    assert response.format == fmt
+    assert response.sample_rate == expected_rate
+    assert response.audio_data
+
+
+@pytest.mark.parametrize(
+    "extra_params",
+    [
+        {"max_new_tokens": "bad"},
+        {"max_new_tokens": 0},
+        {"max_new_tokens": True},
+        {"top_p": 1.5},
+        {"temperature": 0.0},
+        {"min_new_tokens": -1},
+        {"max_new_tokens": 10, "min_new_tokens": 11},
+    ],
+)
+async def test_invalid_extra_params_rejected_before_streaming(runtime, extra_params):
+    adapter, _, model = await initialized(runtime)
+    with pytest.raises(TTSInvalidInputError):
+        await adapter.generate(
+            TTSRequest(text="Hello", format=AudioFormat.PCM, stream=True, extra_params=extra_params)
+        )
+    model.generate.assert_not_called()
+
+
+async def test_null_max_new_tokens_uses_default_and_single_speaker_voice_maps(runtime):
+    adapter, processor, model = await initialized(runtime)
+    await adapter.generate(
+        TTSRequest(
+            text="Testing speaker2 voice",
+            voice="speaker2",
+            format=AudioFormat.PCM,
+            stream=False,
+            extra_params={"max_new_tokens": None, "top_p": None},
+        )
+    )
+    assert processor.texts == ["[S2] Testing speaker2 voice"]
+    assert model.generate.call_args.kwargs["max_new_tokens"] == 2000
+    assert model.generate.call_args.kwargs["top_p"] == 0.95
+
+
+async def test_missing_soundfile_raises_provider_not_configured_before_stream(runtime, monkeypatch):
+    adapter, _, model = await initialized(runtime)
+    monkeypatch.setitem(sys.modules, "soundfile", None)
+    with pytest.raises(TTSProviderNotConfiguredError, match="soundfile"):
+        await adapter.generate(
+            TTSRequest(text="Hello", voice_reference=b"RIFF", format=AudioFormat.PCM, stream=True)
+        )
+    model.generate.assert_not_called()
+
+
+async def test_processor_omits_revision_when_unset(runtime):
+    adapter, _, _, _ = runtime
+    await adapter._load_dia_model()
+    auto_proc = sys.modules["transformers"].AutoProcessor.from_pretrained
+    assert "revision" not in auto_proc.call_args.kwargs

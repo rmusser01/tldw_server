@@ -41,7 +41,10 @@ def check_dia_model_exists() -> tuple[bool, str | None]:
         from huggingface_hub import try_to_load_from_cache
     except ImportError:
         return False, None
-    if isinstance(try_to_load_from_cache(repo_id, "config.json"), str):
+    if (
+        isinstance(try_to_load_from_cache(repo_id, "config.json"), str)
+        and isinstance(try_to_load_from_cache("descript/dac_44khz", "config.json"), str)
+    ):
         return True, repo_id
     return False, None
 

@@ -2,7 +2,6 @@
 # Description: Dia TTS adapter implementation for ultra-realistic dialogue generation
 #
 # Imports
-import contextlib
 import importlib
 import io
 import os
@@ -20,6 +19,7 @@ from ...testing import env_flag_enabled, is_test_context
 from ..tts_exceptions import (
     TTSAudioProcessingError,
     TTSGPUError,
+    TTSInvalidInputError,
     TTSInvalidVoiceReferenceError,
     TTSModelLoadError,
     TTSProviderInitializationError,
@@ -247,10 +247,12 @@ class DiaAdapter(TTSAdapter):
 
         # Load processor
         logger.info(f"{self.provider_name}: Loading processor from {self.model_path}")
+        processor_kwargs: dict[str, Any] = {"local_files_only": (not self.auto_download)}
+        if self.model_revision:
+            processor_kwargs["revision"] = self.model_revision
         self.processor = AutoProcessor.from_pretrained(
             self.model_path,
-            revision=self.model_revision,
-            local_files_only=(not self.auto_download)
+            **processor_kwargs,
         )  # nosec B615
 
         if self.processor is None or not self._has_decoder():
@@ -350,20 +352,41 @@ class DiaAdapter(TTSAdapter):
 
         if not self._has_decoder():
             raise TTSProviderNotConfiguredError("Dia audio decoder unavailable", provider=self.provider_name)
-        if request.voice_reference is not None and (not request.voice_reference or not self._supports_prompt()):
-            raise TTSInvalidVoiceReferenceError(
-                "Dia requires nonempty reference audio and a processor with prompt support", provider=self.provider_name
-            )
+        if request.voice_reference is not None:
+            if not request.voice_reference or not self._supports_prompt():
+                raise TTSInvalidVoiceReferenceError(
+                    "Dia requires nonempty reference audio and a processor with prompt support",
+                    provider=self.provider_name,
+                )
+            try:
+                import soundfile as _sf  # noqa: F401 - fail fast before accepting a streaming response
+            except ImportError as exc:
+                raise TTSProviderNotConfiguredError(
+                    "Dia reference audio requires the soundfile package",
+                    provider=self.provider_name,
+                ) from exc
+
+        # Validate generation parameters before accepting a streaming response.
+        self._build_generation_kwargs(request)
 
         # Process text for dialogue
-        dialogue_parts = self._process_dialogue(request.text, request.speakers)
+        dialogue_parts = self._process_dialogue(request.text, request.speakers, default_voice=request.voice)
 
         logger.info(
             f"{self.provider_name}: Generating dialogue with {len(dialogue_parts)} parts, "
             f"format={request.format.value}"
         )
 
-        sample_rate = self.sample_rate
+        codec_rate = self.sample_rate
+        output_rate = self._output_sample_rate(request.format, codec_rate)
+        if output_rate != codec_rate:
+            try:
+                from scipy.signal import resample_poly as _rp  # noqa: F401 - fail fast before accepting a stream
+            except ImportError as exc:
+                raise TTSProviderNotConfiguredError(
+                    "Dia Opus output resampling requires scipy",
+                    provider=self.provider_name,
+                ) from exc
         try:
             if request.stream:
                 # Return streaming response
@@ -372,7 +395,7 @@ class DiaAdapter(TTSAdapter):
                         dialogue_parts, request,
                     ),
                     format=request.format,
-                    sample_rate=sample_rate,
+                    sample_rate=output_rate,
                     channels=1,
                     provider=self.provider_name,
                     voice_used=request.voice,
@@ -384,7 +407,7 @@ class DiaAdapter(TTSAdapter):
                 return TTSResponse(
                     audio_data=audio_data,
                     format=request.format,
-                    sample_rate=sample_rate,
+                    sample_rate=output_rate,
                     channels=1,
                     provider=self.provider_name,
                     voice_used=request.voice,
@@ -397,6 +420,13 @@ class DiaAdapter(TTSAdapter):
                 f"exception_type={_safe_exception_label(e)}"
             )
             raise
+
+    @staticmethod
+    def _output_sample_rate(fmt: AudioFormat, codec_rate: int) -> int:
+        """Select an encoder-compatible output rate (libopus forbids 44.1 kHz)."""
+        if fmt == AudioFormat.OPUS and codec_rate not in (8000, 12000, 16000, 24000, 48000):
+            return 48000
+        return codec_rate
 
     def _stream_audio_dia(
         self,
@@ -422,10 +452,11 @@ class DiaAdapter(TTSAdapter):
         from tldw_Server_API.app.core.TTS.streaming_audio_writer import AudioNormalizer, StreamingAudioWriter
         from tldw_Server_API.app.core.TTS.waveform_streamer import stream_audio_chunks
 
+        output_rate = self._output_sample_rate(request.format, sample_rate)
         normalizer = AudioNormalizer()
         writer = StreamingAudioWriter(
             format=request.format.value,
-            sample_rate=sample_rate,
+            sample_rate=output_rate,
             channels=1
         )
 
@@ -436,7 +467,7 @@ class DiaAdapter(TTSAdapter):
             )
 
             # Process audio in chunks for streaming
-            chunk_size = int(sample_rate * 0.5)  # 0.5 second chunks
+            chunk_size = int(output_rate * 0.5)  # 0.5 second chunks
             for i in range(0, len(audio_array), chunk_size):
                 chunk = audio_array[i:i + chunk_size]
 
@@ -480,7 +511,8 @@ class DiaAdapter(TTSAdapter):
     def _process_dialogue(
         self,
         text: str,
-        speakers: Optional[dict[str, str]] = None
+        speakers: Optional[dict[str, str]] = None,
+        default_voice: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """
         Process text into dialogue parts with speaker assignments.
@@ -502,28 +534,38 @@ class DiaAdapter(TTSAdapter):
                     "voice": speakers.get(speaker, speaker) if speakers else speaker
                 })
         else:
+            default_speaker = self.map_voice(default_voice) if default_voice else "speaker1"
             # Treat as single speaker or auto-detect
             if self.auto_detect_speakers and not text.lstrip().startswith(("[S1]", "[S2]")):
                 # Quotation marks only imply speaker changes in untagged dialogue.
                 segments = self._split_on_quotes(text)
-                for i, segment in enumerate(segments):
-                    if segment.strip():
-                        speaker = f"speaker{(i % self.max_speakers) + 1}"
-                        segment, nonverbal = self._extract_nonverbal(segment)
-                        parts.append({
-                            "speaker": speaker,
-                            "text": segment.strip(),
-                            "nonverbal": nonverbal,
-                            "voice": speakers.get(speaker, speaker) if speakers else speaker
-                        })
+                if len(segments) == 1 and default_voice:
+                    segment, nonverbal = self._extract_nonverbal(segments[0])
+                    parts.append({
+                        "speaker": default_speaker,
+                        "text": segment.strip(),
+                        "nonverbal": nonverbal,
+                        "voice": speakers.get(default_speaker, default_speaker) if speakers else default_speaker
+                    })
+                else:
+                    for i, segment in enumerate(segments):
+                        if segment.strip():
+                            speaker = f"speaker{(i % self.max_speakers) + 1}"
+                            segment, nonverbal = self._extract_nonverbal(segment)
+                            parts.append({
+                                "speaker": speaker,
+                                "text": segment.strip(),
+                                "nonverbal": nonverbal,
+                                "voice": speakers.get(speaker, speaker) if speakers else speaker
+                            })
             else:
                 # Single speaker
                 text, nonverbal = self._extract_nonverbal(text)
                 parts.append({
-                    "speaker": "speaker1",
+                    "speaker": default_speaker,
                     "text": text.strip(),
                     "nonverbal": nonverbal,
-                    "voice": speakers.get("speaker1", "speaker1") if speakers else "speaker1"
+                    "voice": speakers.get(default_speaker, default_speaker) if speakers else default_speaker
                 })
 
         return parts
@@ -592,9 +634,82 @@ class DiaAdapter(TTSAdapter):
 
         return full_text
 
+    def _build_generation_kwargs(self, request: TTSRequest) -> dict[str, Any]:
+        """Validate and normalize Dia generation kwargs before stream acceptance."""
+        extras = request.extra_params if isinstance(request.extra_params, dict) else {}
+        raw_max = extras.get("max_new_tokens")
+        if raw_max is None:
+            max_new_tokens = 2000
+        elif isinstance(raw_max, bool):
+            raise TTSInvalidInputError("max_new_tokens must be a positive integer", provider=self.provider_name)
+        else:
+            try:
+                max_new_tokens = int(raw_max)
+            except (TypeError, ValueError) as exc:
+                raise TTSInvalidInputError(
+                    "max_new_tokens must be a positive integer", provider=self.provider_name
+                ) from exc
+        if max_new_tokens <= 0:
+            raise TTSInvalidInputError("max_new_tokens must be a positive integer", provider=self.provider_name)
+
+        raw_top_p = extras.get("top_p")
+        if raw_top_p is None:
+            top_p = 0.95
+        elif isinstance(raw_top_p, bool):
+            raise TTSInvalidInputError("top_p must be a float in (0, 1]", provider=self.provider_name)
+        else:
+            try:
+                top_p = float(raw_top_p)
+            except (TypeError, ValueError) as exc:
+                raise TTSInvalidInputError("top_p must be a float in (0, 1]", provider=self.provider_name) from exc
+        if not np.isfinite(top_p) or not (0.0 < top_p <= 1.0):
+            raise TTSInvalidInputError("top_p must be a float in (0, 1]", provider=self.provider_name)
+
+        gen_kwargs: dict[str, Any] = {
+            "max_new_tokens": max_new_tokens,
+            "do_sample": True,
+            "top_p": top_p,
+        }
+        raw_temp = extras.get("temperature")
+        if raw_temp is not None:
+            if isinstance(raw_temp, bool):
+                raise TTSInvalidInputError("temperature must be a positive float", provider=self.provider_name)
+            try:
+                temperature = float(raw_temp)
+            except (TypeError, ValueError) as exc:
+                raise TTSInvalidInputError("temperature must be a positive float", provider=self.provider_name) from exc
+            if not np.isfinite(temperature) or temperature <= 0.0:
+                raise TTSInvalidInputError("temperature must be a positive float", provider=self.provider_name)
+            gen_kwargs["temperature"] = temperature
+
+        raw_min = extras.get("min_new_tokens")
+        if raw_min is not None:
+            if isinstance(raw_min, bool):
+                raise TTSInvalidInputError(
+                    "min_new_tokens must be a non-negative integer", provider=self.provider_name
+                )
+            try:
+                min_new_tokens = int(raw_min)
+            except (TypeError, ValueError) as exc:
+                raise TTSInvalidInputError(
+                    "min_new_tokens must be a non-negative integer", provider=self.provider_name
+                ) from exc
+            if min_new_tokens < 0 or min_new_tokens > max_new_tokens:
+                raise TTSInvalidInputError(
+                    "min_new_tokens must be between 0 and max_new_tokens", provider=self.provider_name
+                )
+            gen_kwargs["min_new_tokens"] = min_new_tokens
+
+        return gen_kwargs
+
     def _read_prompt(self, data: bytes, sample_rate: int) -> np.ndarray:
         """Decode a bounded mono or stereo prompt at the codec's native rate."""
-        import soundfile as sf
+        try:
+            import soundfile as sf
+        except ImportError as exc:
+            raise TTSProviderNotConfiguredError(
+                "Dia reference audio requires the soundfile package", provider=self.provider_name
+            ) from exc
 
         try:
             with sf.SoundFile(io.BytesIO(data)) as source:
@@ -611,7 +726,12 @@ class DiaAdapter(TTSAdapter):
             ) from exc
 
         if rate != sample_rate:
-            from scipy.signal import resample_poly
+            try:
+                from scipy.signal import resample_poly
+            except ImportError as exc:
+                raise TTSProviderNotConfiguredError(
+                    "Dia reference audio resampling requires scipy", provider=self.provider_name
+                ) from exc
 
             samples = resample_poly(samples, sample_rate, rate)
         return samples
@@ -624,17 +744,7 @@ class DiaAdapter(TTSAdapter):
         if torch_mod is None:
             raise TTSProviderNotConfiguredError("Dia generation requires torch", provider=self.provider_name)
 
-        extras = request.extra_params if isinstance(request.extra_params, dict) else {}
-        gen_kwargs = {
-            "max_new_tokens": int(extras.get("max_new_tokens", 2000)),
-            "do_sample": True,
-            "top_p": extras.get("top_p", 0.95),
-        }
-        if extras.get("temperature") is not None:
-            gen_kwargs["temperature"] = extras["temperature"]
-        if extras.get("min_new_tokens") is not None:
-            with contextlib.suppress(TypeError, ValueError):
-                gen_kwargs["min_new_tokens"] = int(extras["min_new_tokens"])
+        gen_kwargs = self._build_generation_kwargs(request)
 
         prompt = {}
         if request.voice_reference is not None:
@@ -655,7 +765,17 @@ class DiaAdapter(TTSAdapter):
             if request.seed is not None:
                 torch_mod.manual_seed(request.seed)
             outputs = model.generate(**inputs, **gen_kwargs)
-            return self._decode_dia_output(processor, outputs, prompt_len)
+            audio = self._decode_dia_output(processor, outputs, prompt_len)
+            output_rate = self._output_sample_rate(request.format, sample_rate)
+            if output_rate != sample_rate:
+                try:
+                    from scipy.signal import resample_poly
+                except ImportError as exc:
+                    raise TTSProviderNotConfiguredError(
+                        "Dia Opus output resampling requires scipy", provider=self.provider_name
+                    ) from exc
+                audio = np.asarray(resample_poly(audio, output_rate, sample_rate), dtype=np.float32)
+            return audio
 
     def _decode_dia_output(self, processor: Any, tokens: Any, prompt_len: int | None) -> np.ndarray:
         """Undo codebook delays and decode only newly generated audio."""
@@ -678,6 +798,8 @@ class DiaAdapter(TTSAdapter):
 
         # Map common names to speakers
         voice_mappings = {
+            "s1": "speaker1",
+            "s2": "speaker2",
             "alice": "speaker1",
             "bob": "speaker2",
             "charlie": "speaker3",
