@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -147,7 +148,7 @@ async def _init_local_llm_manager(
         try:
             from tldw_Server_API.app.api.v1.endpoints import llamacpp as _llamacpp_module
 
-            _llamacpp_module.llm_manager = manager
+            vars(_llamacpp_module)["llm_manager"] = manager
         except _STARTUP_GUARD_EXCEPTIONS as _llm_ep_err:
             logger.debug(f"LLM manager initialized but not injected into llama.cpp endpoints: {_llm_ep_err}")
         logger.info(
@@ -227,7 +228,7 @@ async def _release_local_manager(app: Any, manager: Any) -> None:
 
     llamacpp = sys.modules.get("tldw_Server_API.app.api.v1.endpoints.llamacpp")
     if llamacpp is not None and getattr(llamacpp, "llm_manager", None) is manager:
-        llamacpp.llm_manager = None
+        vars(llamacpp)["llm_manager"] = None
     if getattr(app.state, "llm_manager", None) is manager:
         app.state.llm_manager = None
         app.state.llamacpp_runtime_reconciler = None
@@ -451,6 +452,7 @@ async def _init_embeddings_dim_check(*, deferred: bool) -> None:
                 mgr.close()
 
         auth_mode = str(_emb_settings.get("AUTH_MODE") or load_auth_config().mode)
+        user_ids: Iterable[str]
         if auth_mode == "multi_user":
             base = _emb_settings.get("USER_DB_BASE_DIR")
             if not base or not Path(base).is_dir():

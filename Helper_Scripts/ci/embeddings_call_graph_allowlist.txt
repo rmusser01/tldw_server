@@ -14,3 +14,9 @@ core.RAG.rag_service.agentic_execution:_run_tool_loop hands core.RAG.rag_service
 core.RAG.rag_service.agentic_execution:_run_tool_loop hands core.RAG.rag_service.agentic_execution:_run_tool_loop.<lambda> to async helper core.RAG.rag_service.agentic_execution:_tool_worker
 # _MediaWikiBody.__anext__ -> run_in_executor pulls the generator on its mediawiki-import worker thread.
 api.v1.endpoints.media.process_mediawiki:_process_mediawiki_dump hands api.v1.endpoints.media.process_mediawiki:_process_mediawiki_dump.<stream_ingestion_results> as a generator it never iterates
+# run_exemplar_worker runs the callback in run_in_threadpool under chacha_operation and drains it before teardown.
+api.v1.endpoints.characters_endpoint:create_character_exemplars_endpoint hands api.v1.endpoints.characters_endpoint:_sync_exemplar_embeddings_best_effort to async helper core.Character_Chat.modules.persona_exemplar_embeddings:run_exemplar_worker
+api.v1.endpoints.characters_endpoint:search_character_exemplars_endpoint hands api.v1.endpoints.characters_endpoint:_search_character_exemplars_hybrid_best_effort to async helper core.Character_Chat.modules.persona_exemplar_embeddings:run_exemplar_worker
+api.v1.endpoints.characters_endpoint:select_character_exemplars_debug_endpoint hands api.v1.endpoints.characters_endpoint:select_character_exemplars_debug_endpoint.<_embedding_callback> to async helper core.Character_Chat.modules.persona_exemplar_embeddings:run_exemplar_worker
+api.v1.endpoints.characters_endpoint:update_character_exemplar_endpoint hands api.v1.endpoints.characters_endpoint:_sync_exemplar_embeddings_best_effort to async helper core.Character_Chat.modules.persona_exemplar_embeddings:run_exemplar_worker
+core.Chat.completion_preparation:_apply_chat_persona_guidance hands core.Chat.completion_preparation:_apply_chat_persona_guidance.<_embedding_callback> to async helper core.Character_Chat.modules.persona_exemplar_embeddings:run_exemplar_worker

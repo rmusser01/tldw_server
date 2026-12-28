@@ -75,9 +75,10 @@ def prepare_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:
         state.effective_enable_generation = False
 
     if not state.effective_enable_generation:
+        request = state.prepared_request()
         retrieval_only_result = up.build_retrieval_only_result(
-            resolved_request=state.resolved_request,
-            retrieval_plan=state.retrieval_plan,
+            resolved_request=request,
+            retrieval_plan=state.prepared_plan(),
             retrieval_result=up.RetrievedEvidence(
                 documents=list(state.result.documents or []),
                 metadata=dict(state.result.metadata or {}),
@@ -85,7 +86,7 @@ def prepare_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:
         )
         retrieval_only_result = up.coordinate_standard_result_evidence(
             retrieval_only_result,
-            state.resolved_request,
+            request,
             retrieval_plan=state.retrieval_plan,
         )
         state.standard_evidence_coordinated = True
@@ -292,10 +293,11 @@ async def generate_standard_answer(rcfg: RagRunConfig, state: "PipelineState") -
             max_tokens=max_generation_tokens,
         )
 
-    state.resolved_request.payload["generation_prompt"] = state.generation_prompt
-    state.resolved_request.payload["max_generation_tokens"] = rcfg.generation.max_generation_tokens
+    request = state.prepared_request()
+    request.payload["generation_prompt"] = state.generation_prompt
+    request.payload["max_generation_tokens"] = rcfg.generation.max_generation_tokens
     generation_phase_kwargs: dict[str, Any] = {
-        "resolved_request": state.resolved_request,
+        "resolved_request": request,
         "retrieval_plan": state.retrieval_plan,
         "derived_evidence": SimpleNamespace(
             documents=list(state.context_docs),
@@ -310,13 +312,13 @@ async def generate_standard_answer(rcfg: RagRunConfig, state: "PipelineState") -
     if isinstance(generation_result, dict):
         generation_result = up.coordinate_standard_result_evidence(
             generation_result,
-            state.resolved_request,
+            request,
             retrieval_plan=state.retrieval_plan,
         )
     else:
         generation_result = up.coordinate_standard_result_evidence(
             generation_result,
-            state.resolved_request,
+            request,
             retrieval_plan=state.retrieval_plan,
         )
     state.standard_evidence_coordinated = True
@@ -497,7 +499,7 @@ async def run_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 try:
                     _tm = up.get_telemetry_manager()
                     _tr = _tm.get_tracer("tldw.rag")
-                    _attrs = {
+                    _attrs: dict[str, str | int] = {
                         "rag.phase": "generation",
                         "rag.model": str(rcfg.generation.generation_model or ""),
                         "rag.provider": str(rcfg.generation.generation_provider or ""),

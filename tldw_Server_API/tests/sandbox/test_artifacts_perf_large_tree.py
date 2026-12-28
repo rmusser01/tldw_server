@@ -73,10 +73,10 @@ def test_artifacts_list_perf_large_tree(tmp_path: Path, monkeypatch) -> None:
             sub = f"d{i // 50}"
             rel = f"{sub}/file_{i}.txt"
             files[rel] = f"payload-{i}".encode()
-        default_service.sandbox_service._orch.store_artifacts(run_id, files)  # type: ignore[attr-defined]
+        default_service.sandbox_service._orch.store_artifacts(run_id, files)  # type: ignore[attr-defined]  # The test uses the concrete sandbox orchestrator behind the service interface.
 
         # Keep periodic janitor work out of the cached-listing measurement.
-        default_service.sandbox_service._orch._maybe_prune_expired_artifacts()  # type: ignore[attr-defined]
+        default_service.sandbox_service._orch._maybe_prune_expired_artifacts()  # type: ignore[attr-defined]  # The test uses the concrete sandbox orchestrator behind the service interface.
         # List artifacts and assert it completes quickly and returns full set
         t0 = time.perf_counter()
         lr = client.get(f"/api/v1/sandbox/runs/{run_id}/artifacts")
@@ -106,7 +106,7 @@ def test_artifacts_list_uses_cached_sizes_before_filesystem_walk(tmp_path: Path,
         from tldw_Server_API.app.core.Sandbox import default_service
         from tldw_Server_API.app.core.Sandbox import orchestrator as orchestrator_module
 
-        default_service.sandbox_service._orch.store_artifacts(  # type: ignore[attr-defined]
+        default_service.sandbox_service._orch.store_artifacts(  # type: ignore[attr-defined]  # The test uses the concrete sandbox orchestrator behind the service interface.
             run_id,
             {
                 "nested/out.txt": b"hello",

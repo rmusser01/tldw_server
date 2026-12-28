@@ -334,7 +334,7 @@ def test_operator_can_disable_content_including_an_already_selected_copy(native_
 
 
 def test_mid_apply_hold_rolls_back_native_writes_on_put_and_retry(native_home, monkeypatch):
-    from tldw_Server_API.app.core.DB_Management import reading_content_native as native
+    from tldw_Server_API.app.core.Collections import reading_content_native as native
 
     client, db, binding = native_home
     scope = select_content(client, binding)

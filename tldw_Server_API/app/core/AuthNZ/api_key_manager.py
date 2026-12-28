@@ -32,6 +32,8 @@ from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import (
     derive_hmac_key,
     derive_hmac_key_candidates,
+    prepare_current_hmac_keys,
+    prepare_hmac_keys,
 )
 
 #
@@ -155,10 +157,9 @@ def _compute_hmac_fingerprint(settings: Settings) -> str:
         candidates = derive_hmac_key_candidates(settings)
         if not candidates:
             return ""
-        # Use the current key candidate (first entry) as fingerprint material.
-        # The candidate is already a 32-byte SHA256 digest; hash once more and
-        # return a hex string to avoid exposing raw key bytes.
-        return hashlib.sha256(candidates[0]).hexdigest()
+        # All candidates have fixed width. Include their order and secondary
+        # material so dropping a rotation key cannot keep an old manager alive.
+        return hashlib.sha256(b"".join(candidates)).hexdigest()
     except (TypeError, ValueError, AttributeError) as exc:
         # Preserve previous behavior: on any settings/derivation issue, return
         # an empty string rather than raising during manager initialization.
@@ -612,6 +613,7 @@ class APIKeyManager:
                 _api_key_verify_cache_put(cache_key)
             return key_info, None
 
+        await prepare_hmac_keys(self.settings)
         hash_candidates = self.hash_candidates(api_key)
         if not hash_candidates:
             return None
@@ -625,6 +627,7 @@ class APIKeyManager:
         repo: "AuthnzApiKeysRepo",
     ) -> Optional[tuple[dict[str, Any], Optional[str]]]:
         """Verify legacy key without embedded key_id."""
+        await prepare_hmac_keys(self.settings)
         hash_candidates = self.hash_candidates(api_key)
         if not hash_candidates:
             return None
@@ -1104,6 +1107,7 @@ class APIKeyManager:
                 if expires_in_days is not None:
                     expires_at = datetime.now(timezone.utc) + timedelta(days=expires_in_days)
 
+                # Rotation must not extend the lifetime of a delegated key.
                 if old_key.get("is_virtual") and old_key.get("expires_at") is not None:
                     deadline = self._parse_expires_at(old_key["expires_at"])
                     if deadline is None or deadline <= datetime.now(timezone.utc):
@@ -1194,6 +1198,8 @@ class APIKeyManager:
         actor_subject: Optional[str] = None,
         actor_kind: Optional[str] = None,
         actor_roles: Optional[list[str]] = None,
+        *,
+        virtual_only: bool = False,
     ) -> bool:
         """
         Revoke an API key
@@ -1202,6 +1208,7 @@ class APIKeyManager:
             key_id: ID of the key to revoke
             user_id: User requesting revocation
             reason: Reason for revocation
+            virtual_only: Restrict the admin virtual-key route to virtual keys.
 
         Returns:
             True if successful
@@ -1213,6 +1220,10 @@ class APIKeyManager:
         reason_text = reason or "Manual revocation"
         try:
             async with self.db_pool.transaction() as conn:
+                if virtual_only:
+                    target = await repo.fetch_key_for_user(key_id=key_id, user_id=user_id, conn=conn)
+                    if not target or not target.get("is_virtual"):
+                        return False
                 success = await repo.revoke_api_key_for_user(
                     key_id=key_id,
                     user_id=user_id,
@@ -1427,7 +1438,7 @@ async def get_api_key_manager() -> APIKeyManager:
     global _api_key_manager
     # If an instance exists but the HMAC key material has changed (env/settings), recreate it
     try:
-        current_settings = get_settings()
+        current_settings = await prepare_current_hmac_keys()
         current_fp = _compute_hmac_fingerprint(current_settings)
     except Exception as exc:  # noqa: BLE001
         logger.debug("Failed to compute HMAC fingerprint; will recreate manager: {}", exc)

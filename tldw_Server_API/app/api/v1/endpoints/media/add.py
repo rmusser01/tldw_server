@@ -4,6 +4,8 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, Response, UploadFile, status
 
+import tldw_Server_API.app.core.Ingestion_Media_Processing.persistence as _persistence
+import tldw_Server_API.app.core.Ingestion_Media_Processing.research_discovery_handoff as _research_discovery_handoff
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireApiKeyScope,
     RequirePermission,
@@ -33,14 +35,9 @@ from tldw_Server_API.app.core.exceptions import (
     ResearchDiscoveryBadRequestError,
     ResearchDiscoveryValidationError,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
-    add_media_persist,
-)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.research_discovery_handoff import (
     is_research_discovery_handoff,
 )
-import tldw_Server_API.app.core.Ingestion_Media_Processing.persistence as _persistence
-import tldw_Server_API.app.core.Ingestion_Media_Processing.research_discovery_handoff as _research_discovery_handoff
 
 router = APIRouter()
 

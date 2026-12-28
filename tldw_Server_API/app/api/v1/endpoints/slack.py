@@ -9,8 +9,9 @@ from urllib.parse import parse_qs, urlencode
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, RequireRole, User
 
+import tldw_Server_API.app.api.v1.utils.chatops.slack_support as _slack_support
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_request_user
 from tldw_Server_API.app.api.v1.utils.chatops import ingress as _chatops_ingress
 from tldw_Server_API.app.api.v1.utils.chatops import policy as _chatops_policy
 from tldw_Server_API.app.api.v1.utils.chatops.slack_oauth_admin import (
@@ -47,15 +48,19 @@ from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
     _public_installation_record,
     _rate_limit_key_for_commands,
     _rate_limit_key_for_events,
-    _reset_slack_state_for_tests,
     _resolve_slack_actor_id,
     _safe_int,
     _set_slack_policy,
-    _slack_oauth_token_exchange,
     _slack_policy_error_response,
     _slack_policy_for_workspace,
     _slack_response_mode,
     _verify_slack_signature,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _reset_slack_state_for_tests as _reset_slack_state_for_tests,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.slack_support import (
+    _slack_oauth_token_exchange as _slack_oauth_token_exchange,
 )
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import list_org_memberships_for_user
 from tldw_Server_API.app.core.AuthNZ.repos import (
@@ -63,7 +68,6 @@ from tldw_Server_API.app.core.AuthNZ.repos import (
 )
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter
-import tldw_Server_API.app.api.v1.utils.chatops.slack_support as _slack_support
 
 router = APIRouter(prefix="/slack", tags=["slack"])
 

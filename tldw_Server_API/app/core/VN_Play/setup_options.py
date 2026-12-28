@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from functools import cache
+from typing import Any
 
 from loguru import logger
 
@@ -115,9 +117,28 @@ def build_vn_play_setup_options(
         pack_rows,
     )
 
+    # Scripts can reference off-page packs. Keep provenance and pagination on the
+    # visible page while sharing the raw readiness result across both selectors.
+    packs_by_id: dict[int, VNAssetPackResponse | None] = {pack.id: pack for pack in pack_rows}
+    versions: list[dict[str, Any]] = []
+    if mode == "scripted_story":
+        versions = VNScriptsRepository.initialized(db).list_latest_versions_for_setup(
+            owner_user_id=owner_user_id,
+            limit=DEFAULT_SETUP_LIMIT,
+            offset=0,
+        )
+        for version in versions:
+            pack_id = int(version["asset_pack_id"])
+            if pack_id not in packs_by_id:
+                packs_by_id[pack_id] = _pack_for_script_version(asset_service, pack_id)
+    readiness_by_id = {
+        pack_id: _readiness_for_pack(asset_service, pack_id)
+        for pack_id, pack in packs_by_id.items()
+        if pack is not None
+    }
     asset_packs = [
         _asset_pack_option(
-            asset_service=asset_service,
+            readiness=readiness_by_id[pack.id],
             pack=pack,
             selected_character=selected_character,
             requested_rating=requested_rating,
@@ -127,13 +148,19 @@ def build_vn_play_setup_options(
         for pack in pack_rows
     ]
     asset_packs = _sort_pack_options(asset_packs)
-    script_versions = _script_version_options(
-        db=db,
-        asset_service=asset_service,
-        owner_user_id=owner_user_id,
-        selected_character=selected_character,
-        requested_rating=requested_rating,
-    ) if mode == "scripted_story" else []
+    script_versions = (
+        _script_version_options(
+            db=db,
+            versions=versions,
+            packs_by_id=packs_by_id,
+            readiness_by_id=readiness_by_id,
+            owner_user_id=owner_user_id,
+            selected_character=selected_character,
+            requested_rating=requested_rating,
+        )
+        if versions
+        else []
+    )
 
     return VNPlaySetupOptionsResponse(
         characters=characters,
@@ -217,7 +244,7 @@ def _character_option(row: dict[str, Any]) -> VNPlaySetupCharacterOption:
 
 def _asset_pack_option(
     *,
-    asset_service: VNAssetPackService,
+    readiness: VNAssetReadinessResponse | None,
     pack: VNAssetPackResponse,
     selected_character: VNPlaySetupCharacterOption | None,
     requested_rating: str,
@@ -225,7 +252,6 @@ def _asset_pack_option(
     provenance_lookup_failed: bool,
 ) -> VNPlaySetupAssetPackOption:
     """Serialize pack setup state with readiness, compatibility, and warnings."""
-    readiness = _readiness_for_pack(asset_service, pack.id)
     warnings: list[VNPlaySetupWarning] = []
     if readiness is None:
         ready = False
@@ -311,22 +337,30 @@ def _latest_import_provenance(
 def _script_version_options(
     *,
     db: CharactersRAGDB,
-    asset_service: VNAssetPackService,
+    versions: list[dict[str, Any]],
+    packs_by_id: Mapping[int, VNAssetPackResponse | None],
+    readiness_by_id: Mapping[int, VNAssetReadinessResponse | None],
     owner_user_id: int,
     selected_character: VNPlaySetupCharacterOption | None,
     requested_rating: str,
 ) -> list[VNPlaySetupScriptVersionOption]:
     """Return latest published script versions with runtime readiness hints."""
-    script_repo = VNScriptsRepository.initialized(db)
     profile_snapshots = VNProfileSnapshotRepository.initialized(db)
-    versions = script_repo.list_latest_versions_for_setup(
-        owner_user_id=owner_user_id,
-        limit=DEFAULT_SETUP_LIMIT,
-        offset=0,
-    )
+
+    @cache
+    def get_snapshot(snapshot_id: int) -> dict[str, Any] | None:
+        """Share pinned profiles, including misses, only within this owner's response."""
+        return profile_snapshots.get_profile_snapshot(snapshot_id, owner_user_id=owner_user_id)
+
+    @cache
+    def safety_status(character_id: int) -> str:
+        """Share character metadata while evaluating each version's own policy and rating."""
+        character = db.get_character_card_by_id(character_id)
+        return _character_safety_status(character) if isinstance(character, Mapping) else "missing"
+
     options: list[VNPlaySetupScriptVersionOption] = []
     for version in versions:
-        pack = _pack_for_script_version(asset_service, int(version["asset_pack_id"]))
+        pack = packs_by_id[int(version["asset_pack_id"])]
         warnings: list[VNPlaySetupWarning] = []
         pack_ready = False
         compatible = True
@@ -334,7 +368,7 @@ def _script_version_options(
             warnings.append(_warning("script_pack_unavailable", "high_risk"))
         else:
             pack_option = _asset_pack_option(
-                asset_service=asset_service,
+                readiness=readiness_by_id[pack.id],
                 pack=pack,
                 selected_character=selected_character,
                 requested_rating=requested_rating,
@@ -346,10 +380,7 @@ def _script_version_options(
             warnings.extend(pack_option.warning_summary.warnings)
 
         policy_blocked = False
-        policy_snapshot = profile_snapshots.get_profile_snapshot(
-            int(version["policy_snapshot_id"]),
-            owner_user_id=owner_user_id,
-        )
+        policy_snapshot = get_snapshot(int(version["policy_snapshot_id"]))
         if policy_snapshot is None:
             warnings.append(_warning("policy_snapshot_unavailable", "high_risk"))
             policy_blocked = True
@@ -358,18 +389,13 @@ def _script_version_options(
                 profile_definition=policy_snapshot["definition"],
                 policy_profile_id=str(policy_snapshot["profile_id"]),
                 content_rating=str(version.get("content_rating") or requested_rating),
-                metadata_status=_script_character_safety_status(db, pack),
+                metadata_status=safety_status(pack.primary_character_id) if pack is not None else "missing",
             )
             policy_blocked = bool(decision.get("blocked"))
             warnings.extend(_policy_warnings(decision))
 
         generation_snapshot_id = _optional_int(version.get("generation_profile_snapshot_id"))
-        generation_snapshot = None
-        if generation_snapshot_id is not None:
-            generation_snapshot = profile_snapshots.get_profile_snapshot(
-                generation_snapshot_id,
-                owner_user_id=owner_user_id,
-            )
+        generation_snapshot = get_snapshot(generation_snapshot_id) if generation_snapshot_id is not None else None
         generation_definition = _profile_definition(generation_snapshot) if generation_snapshot else {}
         generation_requirements = _script_generation_requirements(version.get("program"))
         generation_blocked = generation_snapshot is None
@@ -378,8 +404,7 @@ def _script_version_options(
         elif generation_snapshot is None:
             warnings.append(_warning("generation_profile_snapshot_unavailable", "high_risk"))
         generation_warnings, generation_requirements_blocked = _generation_profile_warnings(
-            profile_snapshots=profile_snapshots,
-            owner_user_id=owner_user_id,
+            get_snapshot=get_snapshot,
             version=version,
             requirements=generation_requirements,
         )
@@ -449,18 +474,6 @@ def _pack_for_script_version(
     except Exception as exc:
         logger.warning("Failed to load VN script setup pack {}: {}", pack_id, exc)
         return None
-
-
-def _script_character_safety_status(
-    db: CharactersRAGDB,
-    pack: VNAssetPackResponse | None,
-) -> str:
-    if pack is None:
-        return "missing"
-    character = db.get_character_card_by_id(pack.primary_character_id)
-    if not isinstance(character, Mapping):
-        return "missing"
-    return _character_safety_status(character)
 
 
 def _policy_warnings(decision: Mapping[str, Any]) -> list[VNPlaySetupWarning]:
@@ -552,8 +565,7 @@ def _script_generation_requirements(program: Any) -> dict[str, Any]:
 
 def _generation_profile_warnings(
     *,
-    profile_snapshots: VNProfileSnapshotRepository,
-    owner_user_id: int,
+    get_snapshot: Callable[[int], dict[str, Any] | None],
     version: Mapping[str, Any],
     requirements: Mapping[str, Any],
 ) -> tuple[list[VNPlaySetupWarning], bool]:
@@ -570,7 +582,7 @@ def _generation_profile_warnings(
             warnings.append(_warning("generation_profile_snapshot_missing", "high_risk"))
             blocked = True
             continue
-        snapshot = profile_snapshots.get_profile_snapshot(snapshot_id, owner_user_id=owner_user_id)
+        snapshot = get_snapshot(snapshot_id)
         if snapshot is None:
             warnings.append(_warning("generation_profile_snapshot_unavailable", "high_risk"))
             blocked = True

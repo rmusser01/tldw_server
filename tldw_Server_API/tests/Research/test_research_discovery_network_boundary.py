@@ -100,6 +100,8 @@ _IMPORT_BOOTSTRAP_PATHS = {
         "tldw_Server_API/__init__.py",
         "tldw_Server_API/app/__init__.py",
         "tldw_Server_API/app/core/__init__.py",
+        # Also pin the lazy re-exports of the providers bound by app startup.
+        "tldw_Server_API/app/core/Sync_Contracts/__init__.py",
         "tldw_Server_API/app/core/testing.py",
         "tldw_Server_API/app/core/Utils/__init__.py",
         "tldw_Server_API/app/core/Utils/coercion.py",
@@ -120,8 +122,9 @@ _EXPECTED_IMPORT_DIGESTS = {
     "models.py": "374651152fe9e7628122e36d9c53dddde4b53041565beb8d54cdfeffcb5b5e9e",
     "Security/http_hop.py": "04e000efbd3aeab7431dfd98361957a5c54a210e5a172e78fd560b4db719604d",
     "tldw_Server_API/__init__.py": "79d72fffa79792a48380037e47a619dfe8ab65c196dee73fb24b4d84bd978f8a",
-    "tldw_Server_API/app/__init__.py": "97ffec218edb21d620c1c9ba7c228f2257aa80bfd79e7ffe309a4d54d2915e67",
-    "tldw_Server_API/app/core/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tldw_Server_API/app/__init__.py": "ce688f4bb6cf9c8d48e81c278643323c81503a9a26bf5ff2244a9453feeb9ecc",
+    "tldw_Server_API/app/core/__init__.py": "2bb77de5bc59456562d84f6a3110a49a957f6a6b9937d025ca021f8c55c8007b",
+    "tldw_Server_API/app/core/Sync_Contracts/__init__.py": "65a51678fee2d4e41dbe94651ba3acc5a05b0f03ac7ad0b737b0c8d6b639fd43",
     "tldw_Server_API/app/core/testing.py": "f6e34db8bf08f5e931d86e4655fde2eae1a456e2204c6920af6fd068f9247945",
     "tldw_Server_API/app/core/Utils/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "tldw_Server_API/app/core/Utils/coercion.py": "b8addf624893d382167013ccfef0916ec14e21919a887c303a899b18bd318994",
@@ -139,11 +142,12 @@ _EXPECTED_AST_DIGESTS = {
     "identity.py": "2070a628eebf84bc36a6e54b13bf8ab76b2cc872fb3e633f002c67bb11a0ba96",
     "catalog.py": "6f89e526a0cee3f934fc04da6adc5698800842e9f798ac45e35847d859e08ba6",
     "models.py": "fa4c3e9c78a6dfa3dc42aca6c5d9a72cf5cceced11aa8bcb66e9e8fb9ca33544",
-    "Security/http_hop.py": "a64ca157b88094f74f06d02933354ca5991cf45101d319068b935f6be2c54b7c",
+    "Security/http_hop.py": "9f6bdcfcdfd2706f2881726191017b75bd424582d63747627dca8d4a75a9748b",
     "tldw_Server_API/__init__.py": "47d01f85c07b6cb0e2899f6e532c16f7a22948cd5cd1bea78a99dd38c2ecc732",
-    "tldw_Server_API/app/__init__.py": "fc559fa0a5925ba66e46552a202e403a1a5e3287db4abef2d4631306cb1a0c4c",
-    "tldw_Server_API/app/core/__init__.py": "3543b4693a36a1098850b8bc928887694ed59a6deb7d3dfd0339de01f55a77b6",
-    "tldw_Server_API/app/core/testing.py": "fe85f40ca6e3cd5e3bff1e9588e6ad797e562cb7d6c90d67e9f63c11e4f8fcbf",
+    "tldw_Server_API/app/__init__.py": "542c10f3b878bf51be3d0528d381069aac03581e3ff6005c99950b0b42689480",
+    "tldw_Server_API/app/core/__init__.py": "f7b6acbbb0f6d48b7e919c6b2fdbef592531834e3a1b720ab4bd45a5d5d34af4",
+    "tldw_Server_API/app/core/Sync_Contracts/__init__.py": "e34f8db290d9cf784d144f9c05bb1262316d4b5cede99cf8b3152abf42908c34",
+    "tldw_Server_API/app/core/testing.py": "839af6d65a85cdf95fc8e6be2074a65ffde6b59b81c17775bc0d79f9524bccbd",
     "tldw_Server_API/app/core/Utils/__init__.py": "b16d8275df7d14ba18378cbfad7d5a716bdb3faa72c1e7dce98e7a81e5f14235",
     "tldw_Server_API/app/core/Utils/coercion.py": "e8bc88da43d8bc3c0fd366e9ae434213a827baebc356712d93237624534427b9",
     "tldw_Server_API/app/core/Research/__init__.py": "73cdb8ab06dbdbca4a15f25e9695273f19a55fce7670872d5374c0177e1302a4",
@@ -1446,6 +1450,11 @@ def test_boundary_scanner_rejects_exact_import_drift(filename: str, probe: str) 
 @pytest.mark.parametrize(
     ("filename", "probe", "expected_marker"),
     (
+        (
+            "gateway.py",
+            f"from {_HTTP_HOP_MODULE} import request_admin_webhook_e2e_loopback_status as request_http_hop",
+            "http_hop_symbols:",
+        ),
         ("executor.py", "asyncio.open_connection('example.test', 443)", "open_connection"),
         ("executor.py", "asyncio.create_subprocess_exec('curl')", "create_subprocess_exec"),
         (
@@ -1552,6 +1561,7 @@ def test_import_bootstrap_chain_is_frozen_before_runtime_tripwires() -> None:
         "tldw_Server_API/__init__.py",
         "tldw_Server_API/app/__init__.py",
         "tldw_Server_API/app/core/__init__.py",
+        "tldw_Server_API/app/core/Sync_Contracts/__init__.py",
         "tldw_Server_API/app/core/testing.py",
         "tldw_Server_API/app/core/Utils/__init__.py",
         "tldw_Server_API/app/core/Utils/coercion.py",
@@ -1567,11 +1577,13 @@ def test_import_bootstrap_chain_is_frozen_before_runtime_tripwires() -> None:
         violations.extend(_frozen_digest_violations(tree, module_key))
     assert violations == []
 
-    discovery_init = "tldw_Server_API/app/core/Research/discovery/__init__.py"
-    mutated_source = _IMPORT_BOOTSTRAP_PATHS[discovery_init].read_text(encoding="utf-8")
+
+@pytest.mark.parametrize("module_key", sorted(_IMPORT_BOOTSTRAP_PATHS))
+def test_import_bootstrap_rejects_network_calls(module_key: str) -> None:
+    mutated_source = _IMPORT_BOOTSTRAP_PATHS[module_key].read_text(encoding="utf-8")
     mutated_source += "\nimport socket\nsocket.create_connection(('example.test', 443))\n"
-    mutated_tree = ast.parse(mutated_source, filename=discovery_init)
-    mutation_violations = _frozen_digest_violations(mutated_tree, discovery_init)
+    mutated_tree = ast.parse(mutated_source, filename=module_key)
+    mutation_violations = _frozen_digest_violations(mutated_tree, module_key)
     assert any("import_digest" in violation for violation in mutation_violations)
     assert any("ast_digest" in violation for violation in mutation_violations)
 

@@ -116,10 +116,14 @@ Self-monitoring rules add awareness features beyond blocking:
 - **cooldown_minutes** — prevents impulsive disabling (must wait N minutes before deactivation)
 - **bypass_protection** — controls how a rule can be deactivated, with four modes:
   - `none` — disable immediately with no restrictions
-  - `cooldown` — must wait `cooldown_minutes` after rule creation before deactivation is allowed
-  - `confirmation` — generates a one-time token; user must call `POST /rules/{id}/confirm-deactivation` with the token to complete deactivation
-  - `partner_approval` — generates a one-time token; the designated `bypass_partner_user_id` must call `POST /rules/{id}/approve-deactivation` with the token to authorize deactivation
+  - `cooldown` — wait `cooldown_minutes` after requesting deactivation, then call `POST /rules/{id}/deactivate` again to disable the rule
+  - `confirmation` — the owner submits the one-time token to `POST /rules/{id}/confirm-deactivation`
+  - `partner_approval` — a different user designated by `bypass_partner_user_id` submits the one-time token to `POST /rules/{id}/approve-deactivation`
 - **crisis_resources_enabled** — shows crisis helpline information when triggered
+
+Request a token with `POST /rules/{id}/deactivate`. Submit the latest `confirmation_token` as the JSON field `token`. Each request replaces the previous token. Approving once disables the rule and consumes the token in the owner's database. For older partner tokens without an owner hint, include `owner_user_id` in the approval body.
+
+While protection is active, owners can edit metadata such as the name or context note. To disable or delete a rule, change its matching or actions, or modify protection settings, complete the configured consent step or wait for the requested cooldown to expire. The server checks the saved rule before applying any part of a combined edit. A blocked edit or deletion returns HTTP 400. If another write changes the rule during the operation, reload it after HTTP 409 before retrying.
 
 ### Dedup Logic
 
