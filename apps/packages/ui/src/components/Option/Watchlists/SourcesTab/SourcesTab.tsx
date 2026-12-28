@@ -1854,6 +1854,7 @@ export const SourcesTab: React.FC = () => {
                 )
               })() : explicitScheduledMonitors.length > 1 ? (
                 <Popover
+                  rootClassName="watchlists-portal"
                   trigger="click"
                   open={attachPopoverSourceId === source.id}
                   onOpenChange={(open) => setAttachPopoverSourceId(open ? source.id : null)}

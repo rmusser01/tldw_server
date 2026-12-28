@@ -199,7 +199,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
   const activeWatchlistJobsParams = {
     watchlist_id: activeWatchlist?.id ?? undefined,
     page: 1,
-    size: 50
+    size: 200
   }
   const activeWatchlistJobsQuery = useWatchlistsQuery(
     "jobs",

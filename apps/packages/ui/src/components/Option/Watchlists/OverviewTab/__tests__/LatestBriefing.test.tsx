@@ -561,7 +561,7 @@ describe("LatestBriefing", () => {
     const callbacks = actions()
     const { rerender } = render(<LatestBriefing projection={readyEpisode()} {...callbacks} />)
 
-    const updateDeliverButton = screen.getByRole("button", { name: "Update briefing now: Purple and Gold Weekly" })
+    const updateDeliverButton = screen.getByRole("button", { name: "Update & deliver now: Purple and Gold Weekly" })
     expect(updateDeliverButton).toHaveTextContent("Update & deliver now")
     await user.click(updateDeliverButton)
     expect(callbacks.onTestNow).toHaveBeenCalledWith(7)
@@ -621,7 +621,7 @@ describe("LatestBriefing", () => {
       />
     )
 
-    expect(screen.getByRole("button", { name: "Update briefing now: Purple and Gold Weekly" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Update & deliver now: Purple and Gold Weekly" })).toBeDisabled()
     await user.click(screen.getByTestId("latest-briefing-more-actions"))
     const checkFeedsButton = screen.getByTestId("watchlists-overview-check-feeds")
     expect(checkFeedsButton).toBeDisabled()

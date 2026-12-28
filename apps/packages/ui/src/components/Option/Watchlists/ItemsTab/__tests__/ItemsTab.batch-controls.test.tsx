@@ -2038,4 +2038,28 @@ describe("ItemsTab batch throughput controls", () => {
       expect(uiMocks.modalConfirm).toHaveBeenCalledTimes(1)
     })
   })
+
+  it("includes active status and search filters in the cleanup modal scope label", async () => {
+    useWatchlistsStore.getState().setItemsStatusFilter("ingested")
+    useWatchlistsStore.getState().setItemsSearchQuery("alpha")
+    serviceMocks.batchDeleteScrapedItems.mockResolvedValue({
+      dry_run: true,
+      matched: 1,
+      deletable: 1,
+      deleted_count: 0,
+      skipped_queued_count: 0,
+      deleted_ids: [],
+      capped: false,
+      limit: 10000
+    })
+
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    fireEvent.click(screen.getByTestId("watchlists-items-cleanup-menu"))
+    fireEvent.click(await screen.findByTestId("watchlists-items-cleanup-read"))
+
+    const modal = await screen.findByTestId("watchlists-items-cleanup-modal")
+    expect(modal).toHaveTextContent('All Feeds · Full text · matching "alpha"')
+  })
 })

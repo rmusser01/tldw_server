@@ -1122,7 +1122,11 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             >
               <Button
                 className={`flex-1 ${ACTION_CLASS}`}
-                aria-label={t("watchlists:overview.latest.actions.updateNowAria", "Update briefing now: {{name}}", { name: objectName })}
+                aria-label={`${
+                  deliveryRows.length > 0
+                    ? t("watchlists:overview.latest.actions.updateDeliverNow", "Update & deliver now")
+                    : t("watchlists:overview.latest.actions.updateNow", "Update briefing now")
+                }: ${objectName}`}
                 loading={startingRun}
                 disabled={startingRun || !!pendingStage || checkingFeeds}
                 aria-busy={startingRun}

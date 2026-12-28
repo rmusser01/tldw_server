@@ -1062,7 +1062,7 @@ test.describe("Watchlists demo readiness gate", () => {
     await latestBriefing.getByTestId("latest-briefing-more-actions").click()
     await expect(page.getByRole("button", { name: "Inspect run 404 for Demo Sports Desk" })).toBeVisible()
     await page.keyboard.press("Escape")
-    await page.getByRole("button", { name: "Update briefing now: Demo Sports Desk" }).click()
+    await page.getByRole("button", { name: "Update & deliver now: Demo Sports Desk" }).click()
     // This monitor sends outside the app, so a run is confirmed first.
     const confirmRun = page.getByRole("dialog", { name: "Run and deliver this briefing?" })
     await expect(confirmRun).toContainText("demo@example.com")

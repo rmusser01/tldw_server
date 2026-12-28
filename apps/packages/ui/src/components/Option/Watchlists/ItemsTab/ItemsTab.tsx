@@ -555,6 +555,7 @@ export const ItemsTab: React.FC = () => {
     preset: ItemsCleanupPreset
   }>({ open: false, preset: "read" })
   const pendingPageJumpRef = useRef<"first" | "last" | null>(null)
+  const lastReportSelectionSigRef = useRef<string | null>(null)
   const [retryingSource, setRetryingSource] = useState(false)
   const [shortcutsHintVisible, setShortcutsHintVisible] = useState<boolean>(() => {
     if (typeof window === "undefined") return true
@@ -1428,6 +1429,11 @@ export const ItemsTab: React.FC = () => {
   const checkedUpdates = useMemo(() => items.filter(item => selectedItemIdSet.has(item.id)), [items, selectedItemIdSet])
   useEffect(() => {
     if (itemsLoading && selectedItemIds.length) return
+    const nextSig = checkedUpdates.length
+      ? `${accountGeneration}:${itemsPage}:${queueRunFilter ?? ""}:${checkedUpdates.map((item) => item.id).join(",")}`
+      : "null"
+    if (lastReportSelectionSigRef.current === nextSig) return
+    lastReportSelectionSigRef.current = nextSig
     setReportSelection(checkedUpdates.length ? {
       generation: accountGeneration, page: itemsPage, queueRun: queueRunFilter, items: checkedUpdates
     } : null)
@@ -1936,7 +1942,11 @@ export const ItemsTab: React.FC = () => {
         .slice(0, Math.max(0, currentIndex))
         .reverse()
         .find((item) => !deletedIdSet.has(item.id))
-      setSelectedItemId(nextRemaining?.id ?? previousRemaining?.id ?? null)
+      const nextSelectedId = nextRemaining?.id ?? previousRemaining?.id ?? null
+      setSelectedItemId(nextSelectedId)
+      if (nextSelectedId == null) {
+        setMobileReaderOpen(false)
+      }
     },
     [displayedItems, selectedItemId]
   )
@@ -1950,6 +1960,7 @@ export const ItemsTab: React.FC = () => {
       setCheckingFeeds(true)
       try {
         const result = await checkWatchlistSourcesNow(sourceIds, options)
+        if (!isCurrentAccount()) return
         void invalidateWatchlists("items", "items-counts", "sources", "overview")
         const checkedCount =
           typeof result.total === "number"
@@ -1991,6 +2002,7 @@ export const ItemsTab: React.FC = () => {
           )
         }
       } catch (error) {
+        if (!isCurrentAccount()) return
         console.error("Failed to check feeds:", error)
         message.error(
           t("watchlists:items.checkFeeds.error", "Could not check feeds. Try again later.")
@@ -1999,7 +2011,7 @@ export const ItemsTab: React.FC = () => {
         setCheckingFeeds(false)
       }
     },
-    [invalidateWatchlists, message, t]
+    [invalidateWatchlists, isCurrentAccount, message, t]
   )
 
   const handleCheckFeeds = useCallback(() => {
@@ -2116,6 +2128,7 @@ export const ItemsTab: React.FC = () => {
           scope: scopeDraft,
           reviewed: true
         })
+        if (!isCurrentAccount()) return
         const changedIdsList = Array.isArray(result.changed_ids) ? result.changed_ids : []
         const changed = Number(result.changed || 0)
         const failed = Number(result.failed || 0)
@@ -2169,6 +2182,7 @@ export const ItemsTab: React.FC = () => {
         }
         void invalidateWatchlists("items", "items-counts", "overview")
       } catch (error) {
+        if (!isCurrentAccount()) return
         console.error("Failed to mark older updates as read:", error)
         message.error(t("watchlists:items.batch.failed", "Failed to mark updates as read."))
       } finally {
@@ -2179,12 +2193,34 @@ export const ItemsTab: React.FC = () => {
       buildBaseFilterParams,
       includeNoise,
       invalidateWatchlists,
+      isCurrentAccount,
       message,
       searchQuery,
       selectedWatchlistId,
       t
     ]
   )
+
+  const cleanupScopeLabel = useMemo(() => {
+    const parts = [selectedSourceName]
+    if (statusFilter !== "all") {
+      const statusLabelMap: Record<Exclude<ReaderStatusFilter, "all">, string> = {
+        ingested: t("watchlists:items.filters.ingested", "Full text"),
+        error: t("watchlists:items.filters.summary", "Summary"),
+        filtered: t("watchlists:items.filters.filtered", "Filtered out"),
+        duplicate: t("watchlists:items.filters.duplicates", "Duplicates")
+      }
+      parts.push(statusLabelMap[statusFilter])
+    }
+    if (effectiveSearchQuery) {
+      parts.push(
+        t("watchlists:items.cleanup.scopeMatching", 'matching "{{query}}"', {
+          query: effectiveSearchQuery
+        })
+      )
+    }
+    return parts.join(" · ")
+  }, [effectiveSearchQuery, selectedSourceName, statusFilter, t])
 
   const buildCleanupScope = useCallback(
     (options: ItemsCleanupOptions): ScrapedItemBatchScope => {
@@ -2241,6 +2277,7 @@ export const ItemsTab: React.FC = () => {
           exclude_queued: options.excludeQueued,
           dry_run: false
         })
+        if (!isCurrentAccount()) return
         const deletedIds = Array.isArray(result.deleted_ids) ? result.deleted_ids : []
         const deletedIdSet = new Set(deletedIds)
         if (deletedIdSet.size > 0) {
@@ -2255,6 +2292,7 @@ export const ItemsTab: React.FC = () => {
           result.restore_window_seconds
         )
       } catch (error) {
+        if (!isCurrentAccount()) return
         console.error("Failed to clean up updates:", error)
         message.error(t("watchlists:items.cleanup.error", "Failed to clean up updates."))
         throw error
@@ -2264,6 +2302,7 @@ export const ItemsTab: React.FC = () => {
       advanceSelectionAfterDelete,
       buildCleanupScope,
       invalidateWatchlists,
+      isCurrentAccount,
       message,
       selectedWatchlistId,
       showDeleteUndoNotification,
@@ -2282,6 +2321,7 @@ export const ItemsTab: React.FC = () => {
           exclude_queued: false,
           dry_run: false
         })
+        if (!isCurrentAccount()) return
         const deletedIds = Array.isArray(result.deleted_ids) ? result.deleted_ids : []
         const deletedIdSet = new Set(deletedIds)
         setSelectedItemIds((prev) => prev.filter((id) => !deletedIdSet.has(id)))
@@ -2293,6 +2333,7 @@ export const ItemsTab: React.FC = () => {
           result.restore_window_seconds
         )
       } catch (error) {
+        if (!isCurrentAccount()) return
         console.error("Failed to delete selected updates:", error)
         message.error(t("watchlists:items.delete.error", "Failed to delete updates."))
       } finally {
@@ -2302,6 +2343,7 @@ export const ItemsTab: React.FC = () => {
     [
       advanceSelectionAfterDelete,
       invalidateWatchlists,
+      isCurrentAccount,
       message,
       selectedWatchlistId,
       showDeleteUndoNotification,
@@ -2351,6 +2393,7 @@ export const ItemsTab: React.FC = () => {
       setDeletingItemId(item.id)
       try {
         const res = await deleteScrapedItem(item.id)
+        if (!isCurrentAccount()) return
         const deletedIds =
           Array.isArray(res.deleted_ids) && res.deleted_ids.length > 0
             ? res.deleted_ids
@@ -2363,6 +2406,7 @@ export const ItemsTab: React.FC = () => {
         void invalidateWatchlists("items", "items-counts", "overview", "containers")
         showDeleteUndoNotification(deletedIds, deletedCount, res.restore_window_seconds)
       } catch (error) {
+        if (!isCurrentAccount()) return
         console.error("Failed to delete watchlist item:", error)
         message.error(t("watchlists:items.delete.error", "Failed to delete updates."))
       } finally {
@@ -2377,6 +2421,7 @@ export const ItemsTab: React.FC = () => {
       deletingItemId,
       deletingSelected,
       invalidateWatchlists,
+      isCurrentAccount,
       message,
       showDeleteUndoNotification,
       t
@@ -3953,7 +3998,7 @@ export const ItemsTab: React.FC = () => {
       <ItemsCleanupModal
         open={cleanupModalState.open}
         preset={cleanupModalState.preset}
-        scopeLabel={selectedSourceName}
+        scopeLabel={cleanupScopeLabel}
         onPreview={handleCleanupPreview}
         onConfirm={handleCleanupConfirm}
         onClose={() => setCleanupModalState((prev) => ({ ...prev, open: false }))}
