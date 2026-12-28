@@ -216,24 +216,39 @@ def test_fingerprint_tracks_successful_bootstrap_and_retries_after_failure(tmp_p
     db = tmp_path / "restore.db"
     _make_db(db)
     calls = []
-    catalog = b"old"
+    fail_next = False
+
+    def catalog_digest() -> bytes:
+        with sqlite3.connect(db) as conn:
+            rows = conn.execute(
+                "SELECT type, name, sql FROM sqlite_schema ORDER BY type, name"
+            ).fetchall()
+        return repr(rows).encode("utf-8")
 
     def ensure() -> None:
-        nonlocal catalog
-        calls.append(catalog)
-        if catalog == b"incomplete":
+        calls.append(catalog_digest())
+        if fail_next:
             raise RuntimeError("partial setup")
-        catalog = b"current"
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS restored_items (id INTEGER PRIMARY KEY, label TEXT)")
+            conn.commit()
 
     def open_db() -> None:
-        ensure_once("restore", db, ensure, verify=lambda: True, fingerprint=lambda: catalog)
+        ensure_once("restore", db, ensure, verify=lambda: True, fingerprint=catalog_digest)
 
     open_db()
     open_db()
-    catalog = b"incomplete"
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE restored_items")
+        conn.commit()
+    fail_next = True
     with pytest.raises(RuntimeError, match="partial setup"):
         open_db()
-    catalog = b"current"
+    fail_next = False
     open_db()
     open_db()
-    assert calls == [b"old", b"incomplete", b"current"]
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO restored_items(label) VALUES ('repaired')")
+        rows = [row[0] for row in conn.execute("SELECT label FROM restored_items").fetchall()]
+    assert rows == ["repaired"]
+    assert len(calls) == 3

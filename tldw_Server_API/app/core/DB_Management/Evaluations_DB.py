@@ -539,19 +539,13 @@ class EvaluationsDatabase:
     @staticmethod
     def _ensure_abtest_query_created_at(cursor: sqlite3.Cursor) -> None:
         # Ensure embedding_abtest_queries.created_at exists even on older databases (SQLite cannot add non-constant defaults)
-        try:
-            cursor.execute("PRAGMA table_info(embedding_abtest_queries)")
-            columns = {row["name"] for row in cursor.fetchall()}
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-            columns = set()
+        cursor.execute("PRAGMA table_info(embedding_abtest_queries)")
+        columns = {row["name"] for row in cursor.fetchall()}
         if "created_at" not in columns:
-            try:
-                cursor.execute("ALTER TABLE embedding_abtest_queries ADD COLUMN created_at TEXT")
-                cursor.execute(
-                    "UPDATE embedding_abtest_queries SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"
-                )
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                logger.warning("Failed to backfill embedding_abtest_queries.created_at column", exc_info=True)
+            cursor.execute("ALTER TABLE embedding_abtest_queries ADD COLUMN created_at TEXT")
+            cursor.execute(
+                "UPDATE embedding_abtest_queries SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"
+            )
 
     @staticmethod
     def _initialize_database(db_path: str) -> None:
@@ -817,14 +811,16 @@ class EvaluationsDatabase:
                 )
             """)
 
-            # Best-effort ALTER TABLE for new diagnostic columns (ignore errors if already exist)
-            for _col, sql in [
+            # Add diagnostic columns on pre-existing tables without swallowing storage errors.
+            cursor.execute("PRAGMA table_info(embedding_abtest_results)")
+            result_cols = {row["name"] for row in cursor.fetchall()}
+            for col, sql in [
                 ("ranked_distances", "ALTER TABLE embedding_abtest_results ADD COLUMN ranked_distances TEXT"),
                 ("ranked_metadatas", "ALTER TABLE embedding_abtest_results ADD COLUMN ranked_metadatas TEXT"),
                 ("ranked_documents", "ALTER TABLE embedding_abtest_results ADD COLUMN ranked_documents TEXT"),
                 ("rerank_scores", "ALTER TABLE embedding_abtest_results ADD COLUMN rerank_scores TEXT"),
             ]:
-                with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
+                if col not in result_cols:
                     cursor.execute(sql)
 
             EvaluationsDatabase._ensure_abtest_query_created_at(cursor)
@@ -864,6 +860,7 @@ class EvaluationsDatabase:
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtests_created ON embedding_abtests(created_at DESC)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtests_status ON embedding_abtests(status)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_arms_test ON embedding_abtest_arms(test_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_queries_test ON embedding_abtest_queries(test_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_test ON embedding_abtest_results(test_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_arm ON embedding_abtest_results(arm_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_query ON embedding_abtest_results(query_id)")

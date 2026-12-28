@@ -10,17 +10,22 @@ from threading import Barrier
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management import migrations_v7_synthetic_eval_workflow as synthetic
+from tldw_Server_API.app.core.DB_Management import migrations_v7_synthetic_eval_workflow as synthetic, schema_once
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(autouse=True)
-def _sqlite_only(monkeypatch: pytest.MonkeyPatch) -> None:
+def _sqlite_only(monkeypatch: pytest.MonkeyPatch):
     """Exercise SQLite directly, independently of server configuration and SQLAlchemy."""
+    schema_once.reset("evaluations")
     monkeypatch.setattr(EvaluationsDatabase, "_resolve_backend", lambda self: (None, False))
     monkeypatch.setenv("EVALS_ABTEST_PERSISTENCE", "legacy")
+    try:
+        yield
+    finally:
+        schema_once.reset("evaluations")
 
 
 @pytest.mark.asyncio
@@ -196,3 +201,38 @@ def test_warm_open_repairs_older_catalog_even_with_same_version(tmp_path: Path) 
         assert conn.execute("PRAGMA schema_version").fetchone()[0] == cookie
     with EvaluationsDatabase(str(path)).get_connection() as conn:
         assert conn.execute("SELECT * FROM datasets").fetchall() == []
+
+
+def test_warm_open_under_default_sqlalchemy_abtest_persistence_executes_no_ddl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Default SQLAlchemy A/B-test store setup must not invalidate the evaluations fingerprint."""
+    monkeypatch.setenv("EVALS_ABTEST_PERSISTENCE", "sqlalchemy")
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    path = tmp_path / "default_sqlalchemy.db"
+    EvaluationsDatabase(str(path))
+
+    connect = sqlite3.connect
+    statements: list[str] = []
+
+    class RecordingCursor(sqlite3.Cursor):
+        def execute(self, sql, parameters=()):
+            statements.append(sql.strip().lower())
+            return super().execute(sql, parameters)
+
+    class RecordingConnection(sqlite3.Connection):
+        def cursor(self, factory=RecordingCursor):
+            return super().cursor(factory)
+
+        def execute(self, sql, parameters=()):
+            return self.cursor().execute(sql, parameters)
+
+    def observed_connect(database, *args, **kwargs):
+        if str(database) == str(path):
+            kwargs["factory"] = RecordingConnection
+        return connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", observed_connect)
+    EvaluationsDatabase(str(path))
+    assert statements
+    assert not any(sql.startswith(("create ", "alter ", "drop ")) for sql in statements), statements

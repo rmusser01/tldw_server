@@ -107,10 +107,18 @@ def _rpg(tmp_path: Path) -> None:
         RPGRepository.initialized(db)
 
 
+def _evaluations(tmp_path: Path) -> None:
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+
+    path = str(tmp_path / "evaluations.db")
+    for _ in range(_ROUNDS):
+        EvaluationsDatabase.initialize_sqlite_schema(path, require_migrations=False)
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "scope",
-    ["collections", "watchlists", "scheduled_tasks", "rpg"],
+    ["collections", "watchlists", "scheduled_tasks", "rpg", "evaluations"],
 )
 def test_repeated_setup_never_reports_a_failed_verification(
     scope: str, tmp_path: Path, _sqlite_user_databases: Path
@@ -125,6 +133,7 @@ def test_repeated_setup_never_reports_a_failed_verification(
         "watchlists": _watchlists,
         "scheduled_tasks": _scheduled_tasks,
         "rpg": _rpg,
+        "evaluations": _evaluations,
     }
 
     with _warnings() as messages:
