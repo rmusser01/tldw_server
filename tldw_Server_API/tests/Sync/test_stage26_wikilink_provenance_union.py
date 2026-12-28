@@ -112,6 +112,63 @@ def test_guarded_note_provenance_pair_retains_conflict_after_product_rollback(en
         assert service.store.get_object_state("personal", "notes.provenance", "note").object_revision == 1
 
 
+@pytest.mark.parametrize("env", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("paired", [False, True])
+def test_busy_wikilink_rewrite_stays_retryable(env, monkeypatch, paired):
+    """A writer lock timeout is not a changed Note, so it must not store a conflict."""
+    from tldw_Server_API.app.core.DB_Management.chacha import note_store
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import KeywordPublicationBusyError
+    from tldw_Server_API.app.core.Sync.v2.notes_provenance import provenance_step
+    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
+        ServerOriginMutationStep,
+        SyncServerOriginBatchMaterializationError,
+        capture_server_origin_mutation_batch,
+    )
+
+    service, db = env
+    save(env)
+    steps = [
+        ServerOriginMutationStep(
+            domain="notes.note",
+            operation="upsert",
+            object_id="note",
+            payload={"title": "Title", "content": "Rewritten [[New title]]."},
+            routing_metadata={"notes_ingestion_expected_product_version": 1},
+        )
+    ]
+    if paired:
+        steps.append(
+            provenance_step(
+                service=service,
+                dataset=service.store.get_dataset("personal"),
+                note_id="note",
+                payload={"origin": "knowledge_qa", "trust_state": "cited_answer"},
+                expected_version=1,
+            )
+        )
+    args = {
+        "service": service,
+        "user_id": "alice",
+        "steps": steps,
+        "source": "notes-wikilink-rewrite",
+        "idempotency_key": "busy-wikilink",
+    }
+
+    def busy(*args, **kwargs):
+        raise KeywordPublicationBusyError("Keyword publication is busy")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(db, "_keyword_publication", busy)
+        scoped.setattr(note_store, "keyword_publication", busy)
+        with pytest.raises(SyncServerOriginBatchMaterializationError) as error:
+            capture_server_origin_mutation_batch(**args)
+    assert error.value.retryable is True
+    assert "conflict" not in {member.apply_status for member in error.value.result.envelopes}
+    assert service.store.get_unresolved_materialization_conflict("personal") is None
+    assert capture_server_origin_mutation_batch(**args).fully_applied
+    assert db.get_note_by_id("note")["content"] == "Rewritten [[New title]]."
+
+
 @pytest.mark.parametrize("version,owner", [(None, "alice"), (True, "alice"), (0, "alice"), (1, "other")])
 def test_default_registry_rejects_invalid_wikilink_guard_with_provenance(env, version, owner):
     service, db = env

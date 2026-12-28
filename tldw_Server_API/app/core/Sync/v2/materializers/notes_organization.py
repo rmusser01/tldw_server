@@ -203,6 +203,8 @@ class NotesOrganizationMaterializer:
                     if outcome.status != "applied":
                         raise CharactersRAGDBError("Conversation keyword recovery failed")
                 store.clear_conversation_keyword_intent(envelope.dataset_id, group_id)
+        except KeywordPublicationBusyError as exc:  # A lock timeout is replayable, not a changed conversation.
+            return self._record_projection_failure(envelope, exc, store=store)
         except ConflictError:
             store.mark_envelope_apply_status(
                 envelope.server_cursor,

@@ -7518,6 +7518,8 @@ class SyncV2Service:
         if action == "skip" and resolution_envelope is not None:
             raise SyncStoreError(f"Sync {action} must not include a resolution envelope")
         if resolution_envelope is not None:
+            if "workspace_tag_capture_v1" in dataset.metadata:
+                raise SyncStoreError("workspace_tag_capture_server_only")
             if has_guard_required_routing_key(resolution_envelope.routing_metadata):
                 raise SyncStoreError(
                     "Sync resolution envelope contains reserved routing metadata"

@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.note_store import CapturedNot
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     ConflictError,
+    KeywordPublicationBusyError,
     KeywordPublicationCommittedCleanupError,
     NoteAlreadyExistsError,
 )
@@ -270,6 +271,7 @@ class NotesMaterializer:
         except Exception as exc:  # noqa: BLE001 - projection failures are persisted for replay
             if (
                 isinstance(exc, ConflictError)
+                and not isinstance(exc, KeywordPublicationBusyError)  # A lock timeout is replayable.
                 and envelope.device_id == _SERVER_ORIGIN_DEVICE_ID
                 and envelope.routing_metadata.get("source") == NOTES_WIKILINK_REWRITE_SOURCE
             ):

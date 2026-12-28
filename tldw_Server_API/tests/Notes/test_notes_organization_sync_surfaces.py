@@ -740,6 +740,25 @@ def test_workspace_auto_tag_profile_is_server_only(tag_stack):
             source="workspace-auto-tag", idempotency_key="foreign",
         )
     assert not service.store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
+    from tldw_Server_API.app.core.Sync.v2.models import SyncConflictCreate, SyncEnvelopeCreate
+
+    service.store.insert_conflict(
+        SyncConflictCreate("tag-conflict", dataset.dataset_id, "notes.keyword", "whole_object_conflict", "tag")
+    )
+    replacement = SyncEnvelopeCreate(
+        dataset_id=dataset.dataset_id, client_envelope_id="device-write", domain="notes.keyword",
+        operation="upsert", object_id="tag", device_id="frontend-device", payload={"keyword": "device"},
+    )
+    with pytest.raises(SyncStoreError, match="server_only"):
+        service.resolve_conflict(
+            user_id="user-1", conflict_id="tag-conflict", action="overwrite", resolution_envelope=replacement
+        )
+    assert service.resolve_conflicts_batch(
+        user_id="user-1", dataset_id=dataset.dataset_id, device_id="frontend-device",
+        resolutions=[("tag-conflict", "overwrite", replacement, None, None, None)],
+    )[:2] == ([], [0])
+    assert service.store.get_conflict("tag-conflict").status == "unresolved"
+    assert not service.store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
     service.workspace_access_checker = lambda *_: True
     with pytest.raises(SyncStoreError, match="not accessible"):
         service._require_dataset_access(user_id="other-user", dataset_id=dataset.dataset_id)
@@ -1765,6 +1784,42 @@ def test_conversation_keyword_retry_after_store_commit_failure(tmp_path, monkeyp
     assert _domains(store) == ["notes.keyword", "notes.keyword_link"]
     if envelopes:
         assert store.get_conversation_keyword_intent(dataset.dataset_id, envelopes[0].mutation_group_id) is None
+
+
+def test_busy_conversation_keyword_recovery_stays_retryable(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import KeywordPublicationBusyError
+    from tldw_Server_API.app.core.Notes.organization_capture import conversation_keyword_update
+    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
+        SyncServerOriginBatchMaterializationError,
+        resume_server_origin_mutation_group,
+    )
+
+    db, store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    cid = _conversation(db, service)
+    version = db.get_conversation_by_id(cid)["version"]
+    dataset_id = store.list_datasets_for_user("user-1")[0].dataset_id
+    with _failed_store_commit(monkeypatch, db, "_keyword_publication"):
+        with pytest.raises(RuntimeError, match="injected store commit failure"):
+            with conversation_keyword_update(
+                db, cid, {"state": "resolved"}, version, ["new"], owner_user_id="user-1", source="chat-api"
+            ):
+                pass
+    group = store.list_envelopes_after(dataset_id, 0, domains=["notes.keyword"], limit=10)[0].mutation_group_id
+
+    def busy(**kwargs):
+        raise KeywordPublicationBusyError("Keyword publication is busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_keyword_publication", busy)
+        with pytest.raises(SyncServerOriginBatchMaterializationError) as error:
+            resume_server_origin_mutation_group(service=service, dataset_id=dataset_id, mutation_group_id=group)
+    assert error.value.retryable is True
+    assert store.get_unresolved_materialization_conflict(dataset_id) is None
+    assert resume_server_origin_mutation_group(
+        service=service, dataset_id=dataset_id, mutation_group_id=group
+    ).fully_applied
+    assert db.get_conversation_by_id(cid)["state"] == "resolved"
 
 
 def test_pending_keyword_acknowledgement_recovers_from_journal(tmp_path, monkeypatch):
