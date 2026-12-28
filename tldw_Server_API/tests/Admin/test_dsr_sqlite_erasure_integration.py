@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -40,6 +41,7 @@ def _rows(db: CharactersRAGDB, table: str) -> list:
     """Read only fixed test-owned tables through the repository connection."""
     queries = {
         "notes": "SELECT * FROM notes",
+        "sync": "SELECT * FROM sync_log WHERE entity='notes' AND operation IN ('create','update')",
         "note_graph_note_state": "SELECT * FROM note_graph_note_state",
         "note_wikilink_edges": "SELECT * FROM note_wikilink_edges",
     }
@@ -51,6 +53,8 @@ async def test_notes_erasure_cascades_projection_state_and_preserves_other_user(
 ) -> None:
     own, other = user_databases[7], user_databases[8]
     other_before = _rows(other, "notes")
+    other_sync = _rows(other, "sync")
+    assert other_sync and _rows(own, "sync")
     assert _rows(own, "note_graph_note_state")
 
     await service._erase_notes(7)
@@ -58,6 +62,8 @@ async def test_notes_erasure_cascades_projection_state_and_preserves_other_user(
     assert _rows(own, "notes") == []
     assert _rows(own, "note_graph_note_state") == []
     assert _rows(other, "notes") == other_before
+    assert _rows(other, "sync") == other_sync
+    assert not _rows(own, "sync")
     assert await service._erase_notes(7) == 0
 
 
@@ -122,13 +128,16 @@ async def test_erasure_failure_logs_exclude_database_exception_content(
             "BEGIN SELECT RAISE(ABORT, 'private-subject-content'); END"
         )
     messages: list[str] = []
+    repo = MagicMock()
+    repo.erasure_guard.return_value = nullcontext()
+    repo.update_request_status = AsyncMock(return_value={})
     sink = service.logger.add(lambda message: messages.append(str(message)), level="ERROR")
     try:
         result = await service.execute_dsr_erasure(
             request_id=1,
             user_id=7,
             selected_categories=["notes"],
-            dsr_repo=AsyncMock(),
+            dsr_repo=repo,
         )
     finally:
         service.logger.remove(sink)
@@ -137,3 +146,14 @@ async def test_erasure_failure_logs_exclude_database_exception_content(
     assert "DSR erasure failed" in "\n".join(messages)
     assert private_marker not in "\n".join(messages)
     assert private_marker not in repr(result)
+
+
+async def test_notes_erasure_rejects_silent_partial_cleanup(user_databases):
+    db = user_databases[7]
+    before = _rows(db, "notes")
+    with db.transaction() as conn:
+        conn.execute("CREATE TRIGGER ignore_delete BEFORE DELETE ON notes BEGIN SELECT RAISE(IGNORE); END")
+    with pytest.raises(SemanticErasureError):
+        await service._erase_notes(7)
+    assert _rows(db, "notes") == before
+    assert _rows(db, "note_wikilink_edges")

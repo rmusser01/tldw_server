@@ -81,10 +81,10 @@ def test_model_invocation_identity_allows_absent_active_scope() -> None:
     [
         "",
         "not-a-uuid",
-        uuid.uuid4().hex,
-        str(uuid.uuid4()).upper(),
-        str(uuid.uuid1()),
-        uuid.uuid4(),
+        "abcdef12345647898abcdef012345678",
+        "ABCDEF12-3456-4789-8ABC-DEF012345678",
+        "abcdef12-3456-1789-8abc-def012345678",
+        uuid.UUID("abcdef12-3456-4789-8abc-def012345678"),
     ],
 )
 def test_model_invocation_identity_requires_canonical_lowercase_uuid4(

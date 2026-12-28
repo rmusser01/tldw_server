@@ -43,6 +43,14 @@ _SNAPSHOT_DB_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     sqlite3.Error,
 )
 
+_SCHEMA_READY_SQL = """
+SELECT to_regclass('privilege_snapshot_details') IS NOT NULL AND (
+    SELECT count(*) = 3 FROM pg_attribute
+    WHERE attrelid = to_regclass('privilege_snapshots') AND NOT attisdropped
+      AND attname IN ('scope_index', 'target_scope', 'downsampled')
+)
+"""
+
 
 class PrivilegeSnapshotStore:
     """Database-backed snapshot store for privilege maps."""
@@ -537,6 +545,18 @@ class PrivilegeSnapshotStore:
     async def _ensure_schema(self, pool: DatabasePool) -> None:
         if self._initialized:
             return
+        # The serving role may not run DDL, even when the owner has already created everything.
+        if not (_uses_postgres(pool) and await pool.fetchval(_SCHEMA_READY_SQL)):
+            await self._create_schema(pool)
+        # AuthNZ startup creates TIMESTAMPTZ header fields, while store-created
+        # tables use TEXT. asyncpg requires datetime values for the former.
+        if _uses_postgres(pool):
+            self._timestamp_header = await pool.fetchval(
+                "SELECT pg_typeof((NULL::privilege_snapshots).generated_at) = 'timestamptz'::regtype"
+            )
+        self._initialized = True
+
+    async def _create_schema(self, pool: DatabasePool) -> None:
         async with pool.transaction() as conn:
             await conn.execute(
                 """
@@ -605,14 +625,6 @@ class PrivilegeSnapshotStore:
                 )
         except _SNAPSHOT_DB_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Privilege snapshot index creation skipped: {}", exc)
-
-        # AuthNZ startup creates TIMESTAMPTZ header fields, while store-created
-        # tables use TEXT. asyncpg requires datetime values for the former.
-        if _uses_postgres(pool):
-            self._timestamp_header = await pool.fetchval(
-                "SELECT pg_typeof((NULL::privilege_snapshots).generated_at) = 'timestamptz'::regtype"
-            )
-        self._initialized = True
 
     @staticmethod
     def _encode_detail_item(item: dict[str, Any]) -> str:
