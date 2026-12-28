@@ -200,3 +200,82 @@ def test_foreign_owner_cannot_regenerate_selected_question(chats):
             owner_client_id=BOB, owner_key=owner_key,
         )
     assert chats.alice.get_message_by_id("foreign-alternative") is None  # nosec B101 # pytest contract assertion
+
+
+@pytest.mark.asyncio
+async def test_message_search_total_is_independent_of_offset(chats):
+    """The count and page must agree even beyond the last eligible hit."""
+    import httpx
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.endpoints import character_messages
+
+    db = chats.alice
+    other = db.add_conversation({"title": "Another chat", "client_id": ALICE})
+
+    def insert(chat_id, index):
+        return db.add_message(
+            {"conversation_id": chat_id, "sender": "user", "content": f"orbit {index}", "client_id": ALICE}
+        )
+
+    expected = {insert(chats.conversation, i) for i in range(6)}
+    insert(other, 6)
+    deleted = insert(chats.conversation, 7)
+    assert db.soft_delete_message(deleted, expected_version=1)
+
+    app = FastAPI()
+    app.include_router(character_messages.router)
+    app.dependency_overrides[character_messages.get_chacha_db_for_user] = lambda: db
+    app.dependency_overrides[character_messages.get_request_user] = lambda: SimpleNamespace(id=int(ALICE))
+    transport = httpx.ASGITransport(app=app)
+    seen = set()
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for offset in (0, 2, 4, 8):
+            response = await client.get(
+                f"/chats/{chats.conversation}/messages/search",
+                params={"query": "orbit", "limit": 2, "offset": offset},
+            )
+            assert response.status_code == 200, response.text
+            page = response.json()
+            assert page["total"] == page["pagination"]["total"] == 6
+            assert page["pagination"]["has_more"] is (offset < 4)
+            assert page["pagination"]["next_offset"] == (offset + 2 if offset < 4 else None)
+            assert len(page["messages"]) == (2 if offset < 6 else 0)
+            seen.update(item["id"] for item in page["messages"])
+        invalid = await client.get(
+            f"/chats/{chats.conversation}/messages/search",
+            params={"query": "AND", "limit": 2, "offset": 0},
+        )
+        assert invalid.status_code == 200, invalid.text
+        invalid_page = invalid.json()
+        assert invalid_page["messages"] == []
+        assert invalid_page["total"] == invalid_page["pagination"]["total"] == 0
+    assert seen == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [0, 20])
+async def test_message_search_does_not_guess_a_total_on_count_failure(chats, monkeypatch, offset: int) -> None:
+    """A failed count after a successful search must not turn real matches into a zero total."""
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import character_messages
+
+    def fail_count(_query: str, _conversation_id: str) -> int:
+        raise character_messages.CharactersRAGDBError("count unavailable")
+
+    assert chats.alice.search_messages_by_content("private", chats.conversation)
+    monkeypatch.setattr(chats.alice, "count_messages_by_content", fail_count)
+    with pytest.raises(HTTPException) as failure:
+        await character_messages.search_messages(
+            chat_id=chats.conversation,
+            query="private",
+            limit=2,
+            offset=offset,
+            scope_type=None,
+            workspace_id=None,
+            db=chats.alice,
+            current_user=SimpleNamespace(id=int(ALICE)),
+        )
+    assert failure.value.status_code == 500
+    assert "count unavailable" not in failure.value.detail

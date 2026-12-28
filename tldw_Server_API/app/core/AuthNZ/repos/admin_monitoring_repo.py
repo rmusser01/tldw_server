@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,7 +14,12 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     build_postgres_in_clause,
     build_sqlite_in_clause,
 )
-from tldw_Server_API.app.core.DB_Management.authnz_alert_state import write_alert_state
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import execute, fetch_one
+from tldw_Server_API.app.core.DB_Management.authnz_alert_state import (
+    STATE_COLUMNS,
+    write_alert_event,
+    write_alert_state,
+)
 
 _UNSET = object()
 _SCHEMA_ENSURE_LOCK = asyncio.Lock()
@@ -134,7 +140,7 @@ class AuthnzAdminMonitoringRepo:
         if isinstance(row, dict):
             record = dict(row)
         elif hasattr(row, "keys"):
-            record = {str(key): row[key] for key in row.keys()}
+            record = {str(key): value for key, value in dict(row).items()}
         else:
             try:
                 values = tuple(row)
@@ -317,6 +323,123 @@ class AuthnzAdminMonitoringRepo:
         )
         return [self._normalize_row(row) for row in rows]
 
+    @classmethod
+    def _event_details_match(cls, stored_json: str | None, details: dict[str, Any]) -> bool:
+        """Match a retry by its values, including equivalent snooze instants."""
+        if not stored_json:
+            return False
+        try:
+            stored = json.loads(stored_json)
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(stored, dict) or stored.keys() != details.keys():
+            return False
+        for key, expected in details.items():
+            value = stored[key]
+            if key == "snoozed_until":
+                value = cls._coerce_timestamp_input(value)
+                expected = cls._coerce_timestamp_input(expected)
+            if type(value) is not type(expected) or value != expected:
+                return False
+        return True
+
+    @classmethod
+    def _overlay_matches_action(
+        cls,
+        state: dict[str, Any] | None,
+        changes: dict[str, Any],
+    ) -> bool:
+        """Check the live field too, since legacy writers could lose the history append."""
+        if not changes:
+            return True  # read only changes the runtime database
+        if not state:
+            return False
+        for field, expected in changes.items():
+            stored = state[field]
+            if field in {"acknowledged_at", "dismissed_at"}:
+                if stored is None:
+                    return False
+                continue
+            if field == "snoozed_until":
+                stored = cls._coerce_timestamp_input(stored)
+                expected = cls._coerce_timestamp_input(expected)
+            if stored != expected:
+                return False
+        return True
+
+    async def apply_alert_action(
+        self,
+        *,
+        alert_identity: str,
+        action: str,
+        actor_user_id: int | None,
+        details: dict[str, Any],
+    ) -> tuple[dict[str, Any], bool]:
+        """Commit one overlay transition and its history, or return the prior result on retry."""
+        pg = self._is_postgres_backend()
+        details_json = json.dumps(details, sort_keys=True)
+        # Assignment and unassignment are opposite transitions on the same field.
+        opposite = {"assigned": "unassigned", "unassigned": "assigned"}.get(action, action)
+        async with self.db_pool.transaction() as conn:
+            if pg:
+                # SQLite write transactions already use BEGIN IMMEDIATE. On Postgres
+                # serialize even the first action, before any overlay row exists.
+                await execute(
+                    conn,
+                    pg,
+                    "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                    (f"admin-monitoring:{alert_identity}",),
+                )
+            now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            changes: dict[str, Any] = {}
+            if action in {"assigned", "unassigned"}:
+                changes["assigned_to_user_id"] = details["assigned_to_user_id"]
+            elif action == "snoozed":
+                changes["snoozed_until"] = details["snoozed_until"]
+            elif action == "escalated":
+                changes["escalated_severity"] = details["severity"]
+            elif action == "acknowledged":
+                changes["acknowledged_at"] = now
+            elif action == "dismissed":
+                changes["dismissed_at"] = now
+            elif action != "read":
+                raise ValueError("Unsupported monitoring alert action")
+
+            # Reads, acknowledgements and dismissals are monotonic per actor.
+            # A different reader cannot invalidate the first reader's retry.
+            per_actor = action in {"read", "acknowledged", "dismissed"}
+            previous = await fetch_one(
+                conn,
+                pg,
+                """SELECT action, actor_user_id, details_json FROM admin_alert_events
+                   WHERE alert_identity = ? AND action IN (?, ?)
+                     AND (NOT ? OR actor_user_id = ? OR (actor_user_id IS NULL AND ?))
+                   ORDER BY id DESC LIMIT 1""",
+                (alert_identity, action, opposite, per_actor, actor_user_id, actor_user_id is None),
+                ("action", "actor_user_id", "details_json"),
+            )
+            if (
+                previous
+                and previous["action"] == action
+                and previous["actor_user_id"] == actor_user_id
+                and self._event_details_match(previous["details_json"], details)
+            ):
+                existing = await fetch_one(
+                    conn,
+                    pg,
+                    "SELECT * FROM admin_alert_state WHERE alert_identity = ?",
+                    (alert_identity,),
+                    STATE_COLUMNS,
+                )
+                if self._overlay_matches_action(existing, changes):
+                    return self._normalize_row(existing), False
+
+            state: dict[str, Any] = {}
+            if changes:
+                state = await self._write_alert_state(conn, alert_identity, actor_user_id, changes)
+            await self._write_alert_event(conn, alert_identity, action, actor_user_id, details_json, now)
+            return state, True
+
     async def upsert_alert_state(
         self,
         *,
@@ -328,29 +451,37 @@ class AuthnzAdminMonitoringRepo:
         dismissed_at: str | None | object = _UNSET,
         updated_by_user_id: int | None = None,
     ) -> dict[str, Any]:
-        """Create or update overlay state for a runtime alert."""
-        provided_values = {
+        """Set standalone overlay data. Request handlers use apply_alert_action."""
+        fields = {
             "assigned_to_user_id": assigned_to_user_id,
             "snoozed_until": snoozed_until,
             "escalated_severity": escalated_severity,
             "acknowledged_at": acknowledged_at,
             "dismissed_at": dismissed_at,
         }
-        stored_values = {
-            key: value for key, value in provided_values.items() if value is not _UNSET
-        }
+        changes = {key: value for key, value in fields.items() if value is not _UNSET}
+        async with self.db_pool.transaction() as conn:
+            return await self._write_alert_state(conn, alert_identity, updated_by_user_id, changes)
 
-        if self._is_postgres_backend():
-            for field in ("snoozed_until", "acknowledged_at", "dismissed_at"):
-                if field in stored_values:
-                    stored_values[field] = self._coerce_timestamp_input(stored_values[field])
-
+    async def _write_alert_state(
+        self,
+        conn: Any,
+        identity: str,
+        actor: int | None,
+        changes: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Update only supplied fields, including an explicit NULL for unassignment."""
+        pg = self._is_postgres_backend()
+        values = dict(changes)
+        if pg:
+            for key in ("snoozed_until", "acknowledged_at", "dismissed_at"):
+                if key in values:
+                    values[key] = self._coerce_timestamp_input(values[key])
         row = await write_alert_state(
-            self.db_pool,
-            alert_identity=alert_identity,
-            changes=stored_values,
-            updated_by_user_id=updated_by_user_id,
+            conn, postgres=pg, alert_identity=identity, changes=values, updated_by_user_id=actor
         )
+        if not row:
+            raise RuntimeError("Failed to update admin alert state")
         return self._normalize_row(row)
 
     async def append_alert_event(
@@ -362,50 +493,39 @@ class AuthnzAdminMonitoringRepo:
         details_json: str | None,
         created_at: str | None = None,
     ) -> dict[str, Any]:
-        """Append an alert-event history row and return the stored event."""
-        created_at_value = created_at or datetime.now(timezone.utc).isoformat()
-
+        """Append a standalone alert event and return the stored row."""
         async with self.db_pool.transaction() as conn:
-            if self._is_postgres_backend():
-                created_at_value = self._coerce_timestamp_input(created_at_value)
-                row = await conn.fetchrow(
-                    """
-                    INSERT INTO admin_alert_events (
-                        alert_identity, action, actor_user_id, details_json, created_at
-                    ) VALUES ($1, $2, $3, $4, $5)
-                    RETURNING *
-                    """,
-                    alert_identity,
-                    action,
-                    actor_user_id,
-                    details_json,
-                    created_at_value,
-                )
-                return self._normalize_row(row)
+            return await self._write_alert_event(
+                conn,
+                alert_identity,
+                action,
+                actor_user_id,
+                details_json,
+                created_at or datetime.now(timezone.utc).isoformat(),
+            )
 
-            cursor = await conn.execute(
-                """
-                INSERT INTO admin_alert_events (
-                    alert_identity, action, actor_user_id, details_json, created_at
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    alert_identity,
-                    action,
-                    actor_user_id,
-                    details_json,
-                    created_at_value,
-                ),
-            )
-            event_id = getattr(cursor, "lastrowid", None)
-            if event_id is None:
-                raise RuntimeError("Failed to append admin alert event")
-            select_cursor = await conn.execute(
-                "SELECT * FROM admin_alert_events WHERE id = ?",
-                (event_id,),
-            )
-            row = await select_cursor.fetchone()
-            return self._normalize_row(row)
+    async def _write_alert_event(
+        self,
+        conn: Any,
+        identity: str,
+        action: str,
+        actor: int | None,
+        details: str | None,
+        created_at: str,
+    ) -> dict[str, Any]:
+        """Insert authoritative history using the caller's transaction."""
+        pg = self._is_postgres_backend()
+        timestamp = self._coerce_timestamp_input(created_at)
+        if not pg and isinstance(timestamp, datetime):
+            # SQLite orders this indexed column as text. Varying offsets or
+            # omitting zero microseconds can move a later event past LIMIT.
+            timestamp = timestamp.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+        row = await write_alert_event(
+            conn, postgres=pg, identity=identity, action=action, actor=actor, details=details, timestamp=timestamp
+        )
+        if not row:
+            raise RuntimeError("Failed to append admin alert event")
+        return self._normalize_row(row)
 
     async def list_alert_events(
         self,
@@ -441,16 +561,30 @@ class AuthnzAdminMonitoringRepo:
                 )
             return [self._normalize_row(row) for row in rows]
 
+        # Legacy UTC timestamps have optional microseconds and a Z or +00:00
+        # suffix. Use the index to include the entire boundary second before
+        # sorting by the precise instant, since Z sorts after a decimal point.
         if alert_identity:
             rows = await self.db_pool.fetchall(
                 """
                 SELECT *
                 FROM admin_alert_events
                 WHERE alert_identity = ?
-                ORDER BY created_at DESC, id DESC
+                  AND created_at >= COALESCE((
+                      SELECT substr(created_at, 1, 19)
+                      FROM admin_alert_events
+                      WHERE alert_identity = ?
+                      ORDER BY created_at DESC LIMIT 1 OFFSET ?
+                  ), '')
+                ORDER BY substr(created_at, 1, 19) DESC,
+                         CASE WHEN substr(created_at, 20, 1) = '.'
+                              THEN substr(created_at, 21, 6) ELSE '000000' END DESC,
+                         id DESC
                 LIMIT ?
                 """,
                 alert_identity,
+                alert_identity,
+                limit_value - 1,
                 limit_value,
             )
         else:
@@ -458,9 +592,18 @@ class AuthnzAdminMonitoringRepo:
                 """
                 SELECT *
                 FROM admin_alert_events
-                ORDER BY created_at DESC, id DESC
+                WHERE created_at >= COALESCE((
+                    SELECT substr(created_at, 1, 19)
+                    FROM admin_alert_events
+                    ORDER BY created_at DESC LIMIT 1 OFFSET ?
+                ), '')
+                ORDER BY substr(created_at, 1, 19) DESC,
+                         CASE WHEN substr(created_at, 20, 1) = '.'
+                              THEN substr(created_at, 21, 6) ELSE '000000' END DESC,
+                         id DESC
                 LIMIT ?
                 """,
+                limit_value - 1,
                 limit_value,
             )
         return [self._normalize_row(row) for row in rows]

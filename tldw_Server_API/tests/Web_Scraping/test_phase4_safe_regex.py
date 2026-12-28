@@ -602,7 +602,10 @@ def test_stdlib_ascii_controls_match_re_search(
 )
 def test_stdlib_ambiguous_ascii_sets_match_re_search(pattern: str) -> None:
     value = "a1:[]"
-    expected = re.search(pattern, value)
+    # The standard library only warns on first compilation of each nested set.
+    re.purge()
+    with pytest.warns(FutureWarning, match="Possible nested set"):
+        expected = re.search(pattern, value)
 
     result = search_untrusted(pattern, value, dialect="stdlib")
 

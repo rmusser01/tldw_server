@@ -28,7 +28,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_strat
     IterativeRefinementOptimizer,
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import (
-    TestRunner,
+    TestRunner as StudioTestRunner,
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.types_common import (
     MetricType,
@@ -490,7 +490,7 @@ async def test_mcts_routes_candidate_evaluation_and_distinct_scorer_through_one_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     prompt_id, case_id = _seed_prompt_and_case(optimizer_db)
-    runner = TestRunner(optimizer_db)
+    runner = StudioTestRunner(optimizer_db)
     optimizer = MCTSOptimizer(optimizer_db, runner)
     llm_boundary_calls: list[dict[str, Any]] = []
     internal_adapter_calls: list[dict[str, Any]] = []
