@@ -1331,7 +1331,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "This update was deleted"
   },
   "healthBar": {
     "toggleLabel": "Toggle health bar",
@@ -2690,6 +2691,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "Delete selected",
       "report": "Report from {{count}}",
       "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
       "singleRun": "Select updates from a single run to create a report.",
@@ -2748,7 +2750,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original, Delete removes update.",
+      "deleteItem": "Delete the selected update (with Undo)."
     },
     "live": {
       "selectionChanged": "Selected {{title}} from {{source}} ({{state}}).",
@@ -2838,7 +2841,78 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "Delete update",
+    "quickActions": {
+      "markRead": "Mark as read: {{title}}",
+      "markUnread": "Mark as unread: {{title}}",
+      "delete": "Delete update: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "Check feed",
+      "checkFeeds": "Check feeds",
+      "checkFeedTooltip": "Check this feed for new updates",
+      "checkFeedsTooltip": "Check feeds for new updates",
+      "markPageRead": "Mark page read",
+      "markAllFilteredRead": "Mark all filtered read",
+      "markRead": "Mark read",
+      "markUnread": "Mark unread",
+      "chatShort": "Chat"
+    },
+    "checkFeeds": {
+      "partialWithNew": "Checked {{count}} feeds · {{ingested}} new updates · {{failed}} failed",
+      "partial": "Checked {{count}} feeds · {{failed}} failed",
+      "successWithNew": "Checked {{count}} feeds · {{ingested}} new updates",
+      "successUpToDate": "Checked {{count}} feeds · All up to date",
+      "error": "Could not check feeds. Try again later.",
+      "noActiveFeeds": "No active feeds in this watchlist. Enable or add feeds in the Feeds tab.",
+      "noActiveFeedsGlobal": "No active feeds to check. Enable or add feeds in the Feeds tab.",
+      "confirmTitle": "Check {{count}} active feeds?",
+      "confirmContent": "Checking many feeds at once may take a minute."
+    },
+    "cleanup": {
+      "button": "Clean up",
+      "menuAria": "Cleanup actions",
+      "selectWatchlistFirst": "Select a Watchlist first",
+      "markOlder7": "Mark older than 7 days read",
+      "markOlder30": "Mark older than 30 days read",
+      "deleteRead": "Delete read items",
+      "deleteOlder7": "Delete older than 7 days",
+      "deleteOlder30": "Delete older than 30 days",
+      "custom": "Custom cleanup…",
+      "title": "Clean up updates",
+      "confirm": "Delete updates",
+      "scope": "Scope",
+      "ageLabel": "Age",
+      "ageAny": "Any age",
+      "age7": "Older than 7 days",
+      "age14": "Older than 14 days",
+      "age30": "Older than 30 days",
+      "age90": "Older than 90 days",
+      "readOnly": "Read items only",
+      "excludeQueued": "Keep items queued for a briefing",
+      "loading": "Calculating matching updates…",
+      "previewError": "Could not preview cleanup count. Adjust options or try again.",
+      "willDelete": "Will delete {{count}} updates",
+      "skippedQueued": "{{skipped}} items queued for a briefing will be kept.",
+      "cappedNotice": "Preview is capped at {{limit}} updates per cleanup. Run cleanup again for remaining matches.",
+      "noOlderUnread": "No unread updates older than {{days}} days.",
+      "markedOlderRead": "Marked {{count}} updates older than {{days}} days as read.",
+      "markedOlderIncomplete": "Marked {{count}} updates older than {{days}} days as read; more may remain.",
+      "markedOlderPartial": "Marked {{count}} updates older than {{days}} days as read; {{failed}} failed.",
+      "error": "Failed to clean up updates."
+    },
+    "delete": {
+      "undoTitleOne": "Deleted 1 update",
+      "undoTitleMany": "Deleted {{count}} updates",
+      "undoDescription": "Undo restores deleted updates.",
+      "undoExpired": "Undo window expired",
+      "undoPartial": "Restored {{restored}} updates; {{expired}} expired.",
+      "error": "Failed to delete updates.",
+      "confirmSelectedTitle": "Delete {{count}} selected updates?",
+      "confirmSelectedQueuedContent": "This includes updates queued for a briefing. You can undo right after deleting.",
+      "confirmSelectedContent": "You can undo right after deleting."
+    }
   },
   "reports": {
     "builder": {

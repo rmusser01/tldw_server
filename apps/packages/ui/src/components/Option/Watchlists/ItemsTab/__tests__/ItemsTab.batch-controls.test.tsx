@@ -457,7 +457,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
 
     expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Unread")
-    expect(screen.getByTestId("watchlists-item-row-review-state-103")).toHaveTextContent("Reviewed")
+    expect(screen.getByTestId("watchlists-item-row-review-state-103")).toHaveTextContent("Read")
 
     expect(screen.queryByTestId("watchlists-items-selection-bar")).not.toBeInTheDocument()
 
@@ -762,9 +762,9 @@ describe("ItemsTab batch throughput controls", () => {
     await screen.findByTestId("watchlists-item-row-101")
     fireEvent.click(screen.getByTestId("watchlists-items-smart-feed-all"))
     fireEvent.click(screen.getByRole("button", { name: "Open update: Item One" }))
-    fireEvent.click(screen.getByRole("button", { name: "Mark as reviewed" }))
+    fireEvent.click(screen.getByRole("button", { name: "Mark as read" }))
     await waitFor(() =>
-      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Reviewed")
+      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Read")
     )
 
     fireEvent.click(screen.getByTestId("watchlists-items-smart-feed-unread"))
@@ -975,7 +975,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
 
     await waitFor(() =>
-      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Reviewed")
+      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Read")
     )
     expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent("Unread")
     expect(screen.getByTestId("watchlists-items-batch-retry-failed")).toHaveTextContent(
@@ -1031,7 +1031,7 @@ describe("ItemsTab batch throughput controls", () => {
         item_ids: [102],
         reviewed: true
       })
-      expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent("Reviewed")
+      expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent("Read")
       expect(screen.queryByTestId("watchlists-items-batch-retry-failed")).not.toBeInTheDocument()
     })
   })
@@ -1576,7 +1576,7 @@ describe("ItemsTab batch throughput controls", () => {
       "Marked 1 selected update as read; 1 failed."
     )
     await waitFor(() =>
-      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Reviewed")
+      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Read")
     )
     expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent("Unread")
     expect(screen.getByTestId("watchlists-items-selected-count")).toHaveTextContent("1 selected")
@@ -1793,7 +1793,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
     await waitFor(() => {
       expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent(
-        "Reviewed"
+        "Read"
       )
     })
 

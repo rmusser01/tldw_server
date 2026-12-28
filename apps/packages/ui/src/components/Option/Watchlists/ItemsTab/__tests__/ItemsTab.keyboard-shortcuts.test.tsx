@@ -9,10 +9,12 @@ import { useWatchlistsStore } from "@/store/watchlists"
 
 const serviceMocks = vi.hoisted(() => ({
   createWatchlistOutput: vi.fn(),
+  deleteScrapedItem: vi.fn(),
   fetchScrapedItemSmartCounts: vi.fn(),
   fetchWatchlistSources: vi.fn(),
   fetchWatchlistRuns: vi.fn(),
   fetchScrapedItems: vi.fn(),
+  restoreScrapedItems: vi.fn(),
   updateScrapedItem: vi.fn()
 }))
 
@@ -20,7 +22,8 @@ const uiMocks = vi.hoisted(() => ({
   messageSuccess: vi.fn(),
   messageInfo: vi.fn(),
   messageWarning: vi.fn(),
-  messageError: vi.fn()
+  messageError: vi.fn(),
+  showUndoNotification: vi.fn()
 }))
 
 const interpolate = (template: string, values?: Record<string, unknown>) => {
@@ -67,13 +70,21 @@ vi.mock("antd", async () => {
   }
 })
 
+vi.mock("@/hooks/useUndoNotification", () => ({
+  useUndoNotification: () => ({
+    showUndoNotification: (...args: unknown[]) => uiMocks.showUndoNotification(...args)
+  })
+}))
+
 vi.mock("@/services/watchlists", () => ({
   createWatchlistOutput: (...args: unknown[]) => serviceMocks.createWatchlistOutput(...args),
+  deleteScrapedItem: (...args: unknown[]) => serviceMocks.deleteScrapedItem(...args),
   fetchScrapedItemSmartCounts: (...args: unknown[]) =>
     serviceMocks.fetchScrapedItemSmartCounts(...args),
   fetchWatchlistSources: (...args: unknown[]) => serviceMocks.fetchWatchlistSources(...args),
   fetchWatchlistRuns: (...args: unknown[]) => serviceMocks.fetchWatchlistRuns(...args),
   fetchScrapedItems: (...args: unknown[]) => serviceMocks.fetchScrapedItems(...args),
+  restoreScrapedItems: (...args: unknown[]) => serviceMocks.restoreScrapedItems(...args),
   updateScrapedItem: (...args: unknown[]) => serviceMocks.updateScrapedItem(...args)
 }))
 
@@ -152,6 +163,17 @@ describe("ItemsTab keyboard shortcuts", () => {
       has_more: false
     })
     serviceMocks.createWatchlistOutput.mockResolvedValue({ id: 1, run_id: 1 })
+    serviceMocks.deleteScrapedItem.mockResolvedValue({
+      success: true,
+      deleted_count: 1,
+      deleted_ids: [101],
+      restore_window_seconds: 15
+    })
+    serviceMocks.restoreScrapedItems.mockResolvedValue({
+      restored_count: 1,
+      restored_ids: [101],
+      expired_ids: []
+    })
 
     ;(serviceMocks.fetchScrapedItems as Mock).mockImplementation(async (params?: Record<string, unknown>) => {
       if (params?.size === 1) {
@@ -443,5 +465,127 @@ describe("ItemsTab keyboard shortcuts", () => {
     expect(screen.getByTestId("watchlists-items-reader-pane")).toBeInTheDocument()
     expect(screen.getByTestId("watchlists-items-shortcuts-help")).toBeInTheDocument()
     expect(screen.getByTestId("watchlists-items-mark-page")).toBeInTheDocument()
+  })
+
+  it("deletes selected update on Delete key with undo, and never deletes on Backspace", async () => {
+    render(<ItemsTab />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("watchlists-item-row-101")).toBeInTheDocument()
+    })
+
+    // Backspace must NOT delete the selected update.
+    const backspaceNotPrevented = fireEvent.keyDown(document, { key: "Backspace" })
+    expect(backspaceNotPrevented).toBe(true)
+    expect(serviceMocks.deleteScrapedItem).not.toHaveBeenCalled()
+    expect(screen.getByTestId("watchlists-item-reader")).toHaveTextContent("Item One")
+
+    // Delete inside search input must NOT trigger item deletion.
+    const searchInput = screen.getByPlaceholderText("Search updates...")
+    searchInput.focus()
+    fireEvent.keyDown(searchInput, { key: "Delete" })
+    expect(serviceMocks.deleteScrapedItem).not.toHaveBeenCalled()
+    searchInput.blur()
+
+    // Delete while another dialog is open must NOT trigger item deletion.
+    const dialog = document.createElement("div")
+    dialog.setAttribute("role", "dialog")
+    document.body.appendChild(dialog)
+    fireEvent.keyDown(document.body, { key: "Delete" })
+    dialog.remove()
+    expect(serviceMocks.deleteScrapedItem).not.toHaveBeenCalled()
+
+    // Delete on the reader deletes the selected item, advances selection, and offers undo.
+    fireEvent.keyDown(document, { key: "Delete" })
+    await waitFor(() => {
+      expect(serviceMocks.deleteScrapedItem).toHaveBeenCalledWith(101)
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId("watchlists-item-reader")).toHaveTextContent("Item Two")
+    })
+    expect(uiMocks.showUndoNotification).toHaveBeenCalledTimes(1)
+    const undoConfig = uiMocks.showUndoNotification.mock.calls[0]?.[0] as {
+      title: string
+      onUndo: () => Promise<void>
+    }
+    expect(undoConfig.title).toBe("Deleted 1 update")
+    await undoConfig.onUndo()
+    expect(serviceMocks.restoreScrapedItems).toHaveBeenCalledWith([101])
+  })
+
+  it("lists Delete in the shortcuts modal and hint strip", async () => {
+    render(<ItemsTab />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("watchlists-item-row-101")).toBeInTheDocument()
+    })
+
+    expect(screen.getByTestId("watchlists-items-shortcuts-hint-strip")).toHaveTextContent(
+      "Delete removes update"
+    )
+
+    fireEvent.click(screen.getByTestId("watchlists-items-shortcuts-help"))
+    expect(await screen.findByTestId("watchlists-items-shortcuts-modal")).toBeInTheDocument()
+    expect(screen.getByText("Delete")).toBeInTheDocument()
+  })
+
+  it("deletes the active update from reader More actions menu and mobile reader header", async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("1023px"),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn()
+      }))
+    })
+
+    try {
+      render(<ItemsTab />)
+
+      await waitFor(() => {
+        expect(screen.getByTestId("watchlists-item-row-101")).toBeInTheDocument()
+      })
+
+      // Desktop/inline More actions menu Delete update menuitem
+      fireEvent.click(screen.getByTestId("watchlists-item-more-actions"))
+      const deleteMenuItem = await screen.findByTestId("watchlists-item-delete")
+      expect(deleteMenuItem).toHaveAttribute("role", "menuitem")
+      fireEvent.click(deleteMenuItem)
+
+      await waitFor(() => {
+        expect(serviceMocks.deleteScrapedItem).toHaveBeenCalledWith(101)
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId("watchlists-item-reader")).toHaveTextContent("Item Two")
+      })
+
+      // Mobile reader drawer header Delete button
+      serviceMocks.deleteScrapedItem.mockResolvedValueOnce({
+        success: true,
+        deleted_count: 1,
+        deleted_ids: [102],
+        restore_window_seconds: 15
+      })
+      fireEvent.click(screen.getByRole("button", { name: "Open update: Item Two" }))
+      const mobileDeleteButton = await screen.findByTestId("watchlists-items-mobile-reader-delete")
+      fireEvent.click(mobileDeleteButton)
+
+      await waitFor(() => {
+        expect(serviceMocks.deleteScrapedItem).toHaveBeenCalledWith(102)
+      })
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia
+      })
+    }
   })
 })

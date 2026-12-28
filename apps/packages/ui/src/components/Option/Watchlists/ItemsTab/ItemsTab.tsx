@@ -42,7 +42,8 @@ import {
   Keyboard,
   Layers,
   SlidersHorizontal,
-  Sun
+  Sun,
+  Trash2
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
@@ -50,6 +51,7 @@ import {
   batchDeleteScrapedItems,
   batchUpdateScrapedItems,
   createWatchlistItemView,
+  deleteScrapedItem,
   fetchWatchlists,
   deleteWatchlistItemView,
   checkWatchlistSourcesNow,
@@ -546,6 +548,7 @@ export const ItemsTab: React.FC = () => {
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [checkingFeeds, setCheckingFeeds] = useState(false)
   const [deletingSelected, setDeletingSelected] = useState(false)
+  const [deletingItemId, setDeletingItemId] = useState<number | null>(null)
   const [cleanupModalState, setCleanupModalState] = useState<{
     open: boolean
     preset: ItemsCleanupPreset
@@ -2340,6 +2343,41 @@ export const ItemsTab: React.FC = () => {
     void runDeleteSelected(idsToDelete)
   }, [checkedUpdates, message, modal, runDeleteSelected, selectedItemIds, selectedWatchlistId, t])
 
+  const handleDeleteSingleItem = useCallback(
+    async (item: ScrapedItem) => {
+      if (deletingItemId === item.id || deletingSelected) return
+      setDeletingItemId(item.id)
+      try {
+        const res = await deleteScrapedItem(item.id)
+        const deletedIds =
+          Array.isArray(res.deleted_ids) && res.deleted_ids.length > 0
+            ? res.deleted_ids
+            : [item.id]
+        const deletedCount =
+          typeof res.deleted_count === "number" ? res.deleted_count : deletedIds.length
+        const deletedIdSet = new Set(deletedIds)
+        setSelectedItemIds((prev) => prev.filter((id) => !deletedIdSet.has(id)))
+        advanceSelectionAfterDelete(deletedIdSet)
+        void invalidateWatchlists("items", "items-counts", "overview", "containers")
+        showDeleteUndoNotification(deletedIds, deletedCount, res.restore_window_seconds)
+      } catch (error) {
+        console.error("Failed to delete watchlist item:", error)
+        message.error(t("watchlists:items.delete.error", "Failed to delete updates."))
+      } finally {
+        setDeletingItemId(null)
+      }
+    },
+    [
+      advanceSelectionAfterDelete,
+      deletingItemId,
+      deletingSelected,
+      invalidateWatchlists,
+      message,
+      showDeleteUndoNotification,
+      t
+    ]
+  )
+
   const handleMarkStoryRead = useCallback((storyItems: ScrapedItem[]) => {
     const unreadIds = storyItems.filter((entry) => !entry.reviewed).map((entry) => entry.id)
     if (unreadIds.length === 0) return
@@ -2968,6 +3006,13 @@ export const ItemsTab: React.FC = () => {
           "watchlists:items.shortcuts.newFlow",
           "Start a new feed flow by opening Add Source."
         )
+      },
+      {
+        keys: "Delete",
+        description: t(
+          "watchlists:items.shortcuts.deleteItem",
+          "Delete the selected update (with Undo)."
+        )
       }
     ],
     [t]
@@ -2989,6 +3034,9 @@ export const ItemsTab: React.FC = () => {
     },
     onToggleBriefingQueue: (item) => {
       void handleToggleBriefingQueue(item)
+    },
+    onDeleteItem: (item) => {
+      void handleDeleteSingleItem(item)
     },
     onChatAboutItem: handleChatAboutItem,
     onToggleItemSelected: handleToggleItemSelected,
@@ -3119,6 +3167,8 @@ export const ItemsTab: React.FC = () => {
         onOpenOriginal={openSelectedItemOriginal}
         onChatAboutItem={handleChatAboutItem}
         onToggleReviewed={(item) => void handleToggleReviewed(item)}
+        onDeleteItem={(item) => void handleDeleteSingleItem(item)}
+        deletingItemId={deletingItemId}
         onRetrySource={(sourceId) => void retrySelectedSource(sourceId)}
         onOpenAlertsTab={openAlertsTab}
         onJumpMonitor={openSelectedItemMonitor}
@@ -3619,6 +3669,9 @@ export const ItemsTab: React.FC = () => {
                       onMarkStoryRead={handleMarkStoryRead}
                       onToggleSelected={handleToggleItemSelected}
                       onOpenItem={openItem}
+                      onQuickToggleRead={(entry) => void handleToggleReviewed(entry)}
+                      onQuickDelete={(entry) => void handleDeleteSingleItem(entry)}
+                      deletingItemId={deletingItemId}
                       t={t}
                     />
                   )
@@ -3739,6 +3792,27 @@ export const ItemsTab: React.FC = () => {
               {t("watchlists:items.backToList", "Back to list")}
             </Button>
             <div className="flex items-center gap-1">
+              {selectedItem && (
+                <Button
+                  size="small"
+                  danger
+                  type="text"
+                  icon={<Trash2 className="h-4 w-4" aria-hidden="true" />}
+                  loading={deletingItemId === selectedItem.id}
+                  disabled={deletingItemId === selectedItem.id}
+                  onClick={() => void handleDeleteSingleItem(selectedItem)}
+                  aria-label={t(
+                    "watchlists:items.quickActions.delete",
+                    "Delete update: {{title}}",
+                    {
+                      title:
+                        selectedItem.title ||
+                        t("watchlists:items.untitled", "Untitled item")
+                    }
+                  )}
+                  data-testid="watchlists-items-mobile-reader-delete"
+                />
+              )}
               <Button
                 size="small"
                 icon={<ChevronLeft className="h-4 w-4" />}
@@ -3774,7 +3848,7 @@ export const ItemsTab: React.FC = () => {
           <p className="text-sm text-text-muted">
             {t(
               "watchlists:items.shortcuts.readerHintStrip",
-              "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+              "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original, Delete removes update."
             )}
           </p>
           <Space size="small">

@@ -436,7 +436,11 @@ describe("ItemsTab reading layout", () => {
 
     fireEvent.keyDown(document, { key: "j" })
     await waitFor(() =>
-      expect(within(screen.getByTestId("watchlists-item-row-103")).getByRole("button")).toHaveAttribute("aria-pressed", "true")
+      expect(
+        within(screen.getByTestId("watchlists-item-row-103")).getByRole("button", {
+          name: "Open update: Guardian title"
+        })
+      ).toHaveAttribute("aria-pressed", "true")
     )
 
     view.unmount()

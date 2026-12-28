@@ -32,6 +32,7 @@ import {
   fetchAllWatchlistContentAlerts,
   fetchClaimClusters,
   fetchJobClaimClusters,
+  fetchScrapedItem,
   fetchWatchlistContentAlertRules,
   fetchWatchlistContentAlerts,
   fetchWatchlistJobs,
@@ -43,7 +44,7 @@ import {
   updateWatchlistContentAlertRule
 } from "@/services/watchlists"
 import { useWatchlistsCatalog, WatchlistsCatalogPagination } from "../shared/WatchlistsCatalog"
-import { mapWatchlistsError } from "../shared/watchlists-error"
+import { getWatchlistsErrorStatus, mapWatchlistsError } from "../shared/watchlists-error"
 import { useWatchlistDraftGuard } from "../shared/useWatchlistDraftGuard"
 import {
   RuleExpiry,
@@ -335,6 +336,19 @@ export const testRulePatternMatch = (
     matched: true,
     matchText: sampleText.slice(idx, idx + trimmedPattern.length)
   }
+}
+
+const isMissingItemError = (error: unknown): boolean => {
+  if (getWatchlistsErrorStatus(error) === 404) return true
+  if (typeof error === "string") return error.toLowerCase().includes("item_not_found")
+  if (!error || typeof error !== "object") return false
+  const record = error as Record<string, unknown>
+  const details = record.details as Record<string, unknown> | undefined
+  const response = record.response as Record<string, unknown> | undefined
+  const responseData = response?.data as Record<string, unknown> | undefined
+  return [record.message, record.detail, details?.detail, responseData?.detail].some(
+    (value) => typeof value === "string" && value.toLowerCase().includes("item_not_found")
+  )
 }
 
 const useSafeNavigate = () => {
@@ -1232,7 +1246,18 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
   )
 
   const handleNavigateToItem = useCallback(
-    (alertItem: WatchlistContentAlert) => {
+    async (alertItem: WatchlistContentAlert) => {
+      if (alertItem.item_id != null) {
+        try {
+          await fetchScrapedItem(alertItem.item_id)
+        } catch (err) {
+          if (isMissingItemError(err)) {
+            message.info(t("watchlists:alerts.itemDeleted", "This update was deleted"))
+            return
+          }
+          console.error("Failed to load watchlist item before opening:", err)
+        }
+      }
       if (typeof jumpToWatchlistItem === "function") {
         jumpToWatchlistItem({
           itemId: alertItem.item_id ?? null,
@@ -1245,7 +1270,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
       setItemsSearchQuery?.(alertItem.title || "")
       setActiveTab?.("items")
     },
-    [jumpToWatchlistItem, setActiveTab, setItemsSearchQuery, setItemsSelectedSourceId]
+    [jumpToWatchlistItem, message, setActiveTab, setItemsSearchQuery, setItemsSelectedSourceId, t]
   )
 
   const handleNavigateToRun = useCallback(
@@ -1668,7 +1693,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
             onShowAllAlerts={showAllAlerts}
             onOpenActivityTab={() => setActiveTab("runs")}
             onNavigateToSource={handleNavigateToSource}
-            onNavigateToItem={handleNavigateToItem}
+            onNavigateToItem={(alertItem) => void handleNavigateToItem(alertItem)}
             onNavigateToRun={handleNavigateToRun}
             onNavigateToMonitor={handleNavigateToMonitor}
             onUpdateAlertStatus={(alert, nextStatus) => void updateAlertStatus(alert, nextStatus)}

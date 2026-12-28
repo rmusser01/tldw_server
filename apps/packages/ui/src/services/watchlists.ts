@@ -1091,6 +1091,17 @@ export const fetchScrapedItemSmartCounts = async (
   })
 }
 
+export const fetchScrapedItem = async (
+  itemId: number,
+  signal?: AbortSignal
+): Promise<ScrapedItem> => {
+  return bgRequest<ScrapedItem>({
+    path: `/api/v1/watchlists/items/${itemId}` as ClientPathRuntimeWithQuery,
+    ...(signal && { abortSignal: signal }),
+    method: "GET"
+  })
+}
+
 export const updateScrapedItem = async (
   itemId: number,
   updates: ScrapedItemUpdate

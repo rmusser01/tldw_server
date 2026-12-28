@@ -7897,5 +7897,200 @@
   },
   "outputs_deleteAria": {
     "message": "Delete {{title}}"
+  },
+  "alerts_itemDeleted": {
+    "message": "This update was deleted"
+  },
+  "items_deleteUpdate": {
+    "message": "Delete update"
+  },
+  "items_quickActions_markRead": {
+    "message": "Mark as read: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "Mark as unread: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "Delete update: {{title}}"
+  },
+  "items_batch_deleteSelected": {
+    "message": "Delete selected"
+  },
+  "items_shortcuts_readerHintStrip": {
+    "message": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original, Delete removes update."
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "Delete the selected update (with Undo)."
+  },
+  "items_actionBar_checkFeed": {
+    "message": "Check feed"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "Check feeds"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "Check this feed for new updates"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "Check feeds for new updates"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "Mark page read"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "Mark all filtered read"
+  },
+  "items_actionBar_markRead": {
+    "message": "Mark read"
+  },
+  "items_actionBar_markUnread": {
+    "message": "Mark unread"
+  },
+  "items_actionBar_chatShort": {
+    "message": "Chat"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "Checked {{count}} feeds · {{ingested}} new updates · {{failed}} failed"
+  },
+  "items_checkFeeds_partial": {
+    "message": "Checked {{count}} feeds · {{failed}} failed"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "Checked {{count}} feeds · {{ingested}} new updates"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "Checked {{count}} feeds · All up to date"
+  },
+  "items_checkFeeds_error": {
+    "message": "Could not check feeds. Try again later."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "No active feeds in this watchlist. Enable or add feeds in the Feeds tab."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "No active feeds to check. Enable or add feeds in the Feeds tab."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "Check {{count}} active feeds?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "Checking many feeds at once may take a minute."
+  },
+  "items_cleanup_button": {
+    "message": "Clean up"
+  },
+  "items_cleanup_menuAria": {
+    "message": "Cleanup actions"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "Select a Watchlist first"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "Mark older than 7 days read"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "Mark older than 30 days read"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "Delete read items"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "Delete older than 7 days"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "Delete older than 30 days"
+  },
+  "items_cleanup_custom": {
+    "message": "Custom cleanup…"
+  },
+  "items_cleanup_title": {
+    "message": "Clean up updates"
+  },
+  "items_cleanup_confirm": {
+    "message": "Delete updates"
+  },
+  "items_cleanup_scope": {
+    "message": "Scope"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "Age"
+  },
+  "items_cleanup_ageAny": {
+    "message": "Any age"
+  },
+  "items_cleanup_age7": {
+    "message": "Older than 7 days"
+  },
+  "items_cleanup_age14": {
+    "message": "Older than 14 days"
+  },
+  "items_cleanup_age30": {
+    "message": "Older than 30 days"
+  },
+  "items_cleanup_age90": {
+    "message": "Older than 90 days"
+  },
+  "items_cleanup_readOnly": {
+    "message": "Read items only"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "Keep items queued for a briefing"
+  },
+  "items_cleanup_loading": {
+    "message": "Calculating matching updates…"
+  },
+  "items_cleanup_previewError": {
+    "message": "Could not preview cleanup count. Adjust options or try again."
+  },
+  "items_cleanup_willDelete": {
+    "message": "Will delete {{count}} updates"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "{{skipped}} items queued for a briefing will be kept."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "Preview is capped at {{limit}} updates per cleanup. Run cleanup again for remaining matches."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "No unread updates older than {{days}} days."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "Marked {{count}} updates older than {{days}} days as read."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "Marked {{count}} updates older than {{days}} days as read; more may remain."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "Marked {{count}} updates older than {{days}} days as read; {{failed}} failed."
+  },
+  "items_cleanup_error": {
+    "message": "Failed to clean up updates."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "Deleted 1 update"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "Deleted {{count}} updates"
+  },
+  "items_delete_undoDescription": {
+    "message": "Undo restores deleted updates."
+  },
+  "items_delete_undoExpired": {
+    "message": "Undo window expired"
+  },
+  "items_delete_undoPartial": {
+    "message": "Restored {{restored}} updates; {{expired}} expired."
+  },
+  "items_delete_error": {
+    "message": "Failed to delete updates."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "Delete {{count}} selected updates?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "This includes updates queued for a briefing. You can undo right after deleting."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "You can undo right after deleting."
   }
 }
