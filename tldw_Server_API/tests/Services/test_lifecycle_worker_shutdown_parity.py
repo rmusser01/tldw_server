@@ -162,15 +162,15 @@ async def test_poll_timeout_preserves_bridge_and_cleanup_until_background_shutdo
         await stop_event.wait()
         await asyncio.Event().wait()
 
-    def unavailable_job_manager() -> None:
-        raise ImportError("No job manager")
+    def unavailable_lease_count(_pollers: list[object]) -> int:
+        raise ImportError("Lease count unavailable")
 
     monkeypatch.setenv("CHATBOOKS_CORE_WORKER_ENABLED", "true")
     monkeypatch.setenv("JOBS_SHUTDOWN_WAIT_FOR_LEASES_SEC", "1")
     monkeypatch.setenv("JOBS_NOTIFICATIONS_BRIDGE_ENABLED", "true")
     monkeypatch.delenv("JOBS_NOTIFICATIONS_BRIDGE_DISABLED", raising=False)
     monkeypatch.setenv("CHATBOOKS_CLEANUP_INTERVAL_SEC", "1")
-    monkeypatch.setattr(shutdown_job_poller_handoff, "_load_shutdown_job_manager", unavailable_job_manager)
+    monkeypatch.setattr(shutdown_job_poller_handoff, "count_live_poller_claims", unavailable_lease_count)
     monkeypatch.setattr(startup_primary_jobs_pollers, "_run_chatbooks_core_jobs_worker_service", stuck_poller)
     monkeypatch.setattr(startup_cleanup_workers, "_run_chatbooks_cleanup_loop", asyncio.Event.wait)
     bridge = asyncio.create_task(asyncio.Event().wait())
@@ -203,6 +203,8 @@ async def test_poll_timeout_preserves_bridge_and_cleanup_until_background_shutdo
             import_exceptions=context.import_exceptions,
         )
         assert handoff.early_quiesced_job_poller_names == {"core_jobs_task"}
+        # None means the count was unavailable; an idle queue would report 0.
+        assert context.app.state._tldw_shutdown_timing_segments[0]["initial_active"] is None
         poller = session.handles_by_name["core_jobs_task"]
         assert poller.stop_event is not None and poller.stop_event.is_set()
         assert poller.task is not None and poller.task.cancelled()

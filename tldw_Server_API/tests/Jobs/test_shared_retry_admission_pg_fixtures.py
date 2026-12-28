@@ -95,8 +95,10 @@ def _run_fixture_probe(
     *args: str,
 ) -> Any:
     """Run bounded public fixture resolution; optionally retain generated evidence."""
-    root = str(Path(__file__).resolve().parents[3])
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [root, os.getenv("PYTHONPATH")])))
+    root = Path(__file__).resolve().parents[3]
+    # The probe runs in a temporary directory, without the repository's pytest pythonpath.
+    paths = [str(root), str(root / "packages/tldw_profile_core/src"), os.getenv("PYTHONPATH")]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, paths)))
     monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
     config = pytester.makeini(
         "[pytest]\nasyncio_mode = auto\nmarkers =\n    pg_jobs: routing probe\n    unit: database-free probe\n"
