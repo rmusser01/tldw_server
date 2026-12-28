@@ -11,7 +11,7 @@ from hashlib import sha256
 from hmac import compare_digest
 from typing import Any, Optional, Union
 from uuid import UUID
-from weakref import WeakValueDictionary
+from weakref import WeakKeyDictionary
 
 #
 # 3rd-Party Libraries
@@ -90,7 +90,7 @@ _USER_DB_MEMBERSHIP_EXCEPTIONS: tuple[type[BaseException], ...] = (
 
 # Leave room in the shared executor for unrelated work during DB contention.
 _RBAC_WORKERS = 4
-_rbac_slots: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.BoundedSemaphore] = WeakValueDictionary()
+_rbac_slots: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.BoundedSemaphore] = WeakKeyDictionary()
 
 
 async def _load_request_rbac(
@@ -101,15 +101,17 @@ async def _load_request_rbac(
 ) -> tuple[list[str], list[str], bool]:
     """Limit pending and running RBAC reads across both request entry points."""
     loop = asyncio.get_running_loop()
-    slots = _rbac_slots.setdefault(loop, asyncio.BoundedSemaphore(_RBAC_WORKERS))
+    slots = _rbac_slots.get(loop)
+    if slots is None:
+        slots = _rbac_slots.setdefault(loop, asyncio.BoundedSemaphore(_RBAC_WORKERS))
     await slots.acquire()
+    coro = asyncio.to_thread(
+        _enrich_user_with_rbac, user_id, user_data, pii_redact_logs=pii_redact_logs
+    )
     try:
-        work = asyncio.create_task(
-            asyncio.to_thread(
-                _enrich_user_with_rbac, user_id, user_data, pii_redact_logs=pii_redact_logs
-            )
-        )
+        work = asyncio.create_task(coro)
     except BaseException:
+        coro.close()
         slots.release()
         raise
 

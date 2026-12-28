@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from weakref import WeakKeyDictionary
 
 import pytest
 
@@ -27,6 +28,7 @@ async def test_cancelled_lookup_holds_capacity_until_actual_read_finishes(monkey
         return [], [], False
 
     monkeypatch.setattr(auth, "_RBAC_WORKERS", 1)
+    monkeypatch.setattr(auth, "_rbac_slots", WeakKeyDictionary())
     monkeypatch.setattr(auth, "_enrich_user_with_rbac", lookup)
     first = asyncio.create_task(auth._load_request_rbac(1, {}, pii_redact_logs=False))
     try:
