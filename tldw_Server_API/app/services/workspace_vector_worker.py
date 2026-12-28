@@ -13,6 +13,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core import workspace_vector_contract as vector
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.poller_claims import current_poller_claims
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt, ResourceBinding, ResourceScope
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK, exception_types
 
@@ -121,7 +122,13 @@ async def _consume(sdk: WorkerSDK, route: VectorRoute, stop: asyncio.Event, hand
 
     async def deliver(job: dict[str, Any]) -> None:
         # Trust the claim path, not a phase asserted by the delivered row.
-        await handler(job, route, last_was_recovery)
+        try:
+            await handler(job, route, last_was_recovery)
+        finally:
+            # An abandoned lease can outlive its attempt. Shutdown must not wait for it.
+            poller = current_poller_claims.get()
+            if poller is not None:
+                poller.forget(route.worker_id)
 
     await sdk.run(handler=deliver, managed_claim=claim)
 
@@ -162,7 +169,9 @@ async def _serve(
                 ended, _ = await asyncio.wait(
                     {consumer, stopping}, timeout=_HEARTBEAT_SECONDS, return_when=asyncio.FIRST_COMPLETED,
                 )
-                if ended or JobManager._ACQUIRE_GATE_ENABLED:
+                # A closed acquire gate ends the consumer once its current attempt is over.
+                # Until then that attempt needs this presence, and shutdown waits for it.
+                if ended:
                     break
                 # Never keep advertising a stale override snapshot or changed storage.
                 if await asyncio.to_thread(vector_deployment_id) != deployment:

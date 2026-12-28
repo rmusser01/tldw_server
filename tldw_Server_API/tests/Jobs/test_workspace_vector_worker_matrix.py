@@ -6,7 +6,10 @@ import pytest
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.operations.contracts import AdmissionRejectionReason
+from tldw_Server_API.app.core.Jobs.poller_claims import PollerClaims, count_live_poller_claims, current_poller_claims
 from tldw_Server_API.app.core.workspace_vector_contract import DOMAIN, vector_queue
+from tldw_Server_API.app.core.Workspaces import vector_policy
+from tldw_Server_API.app.services import workspace_vector_worker
 from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import sql
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import DEPLOYMENT, acquire, admit
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import vector_manager as vector_manager
@@ -17,6 +20,55 @@ pytestmark = pytest.mark.integration
 
 BASE = "other"
 QUEUE = vector_queue(BASE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_shutdown_drain_keeps_a_running_attempt_authorized(
+    vector_manager: JobManager, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """Closing the acquire gate stops new claims, not the attempt that shutdown waits for."""
+    manager = vector_manager
+    monkeypatch.setattr(JobManager, "_ACQUIRE_GATE_ENABLED", False)
+    monkeypatch.setattr(vector_policy, "vector_deployment_id", lambda: DEPLOYMENT)
+    monkeypatch.setattr(workspace_vector_worker, "_HEARTBEAT_SECONDS", 0.05)
+    first = admit(manager).job
+    assert first is not None
+    default = vector_queue("default")
+    manager.withdraw_vector_worker(worker_id="indexer", queue=default)  # Leave only the consumer below.
+    started, release = asyncio.Event(), asyncio.Event()
+    served = []
+
+    async def handler(job, route, reconciliation) -> None:
+        served.append(job["uuid"])
+        started.set()
+        await release.wait()
+        if fails:
+            raise RuntimeError("abandoned attempt")
+
+    claims = PollerClaims()
+    token = current_poller_claims.set(claims)
+    try:
+        consumer = asyncio.create_task(
+            workspace_vector_worker.run(manager, asyncio.Event(), handler, override="default", lease_seconds=60)
+        )
+    finally:
+        current_poller_claims.reset(token)
+    try:
+        await asyncio.wait_for(started.wait(), 10)
+        JobManager.set_acquire_gate(True)
+        await asyncio.sleep(0.5)  # Several heartbeats.
+        assert manager.vector_worker_available(queue=default, deployment_id=DEPLOYMENT)
+        assert count_live_poller_claims([claims]) == 1
+        assert admit(manager, owner_user_id="2").kind == "created"
+    finally:
+        release.set()
+        await asyncio.wait_for(consumer, 10)
+    assert served == [first["uuid"]]
+    assert not manager.vector_worker_available(queue=default, deployment_id=DEPLOYMENT)
+    # The unsettled lease is still live, but nobody is working on it.
+    assert manager.get_job(first["id"])["status"] == "processing"
+    assert count_live_poller_claims([claims]) == 0
 
 
 @pytest.mark.parametrize("state", ["absent", "stale", "paused"])
