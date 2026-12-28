@@ -72,3 +72,7 @@ def calendar_sync_scheduler_interval_seconds(env: Mapping[str, str] | None = Non
 def calendar_secret_encryption_key(env: Mapping[str, str] | None = None) -> str:
     """Read the stripped env-only key on demand, never storing it in a config object."""
     return (resolve(("CALENDAR_SECRET_ENCRYPTION_KEY",), env=env, default="", blank_env=True).value or "").strip()
+
+
+def reminders_scheduler_timezone() -> str:
+    return resolve(("REMINDERS_SCHEDULER_TZ",), blank_env=True).value or "UTC"

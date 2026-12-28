@@ -16,6 +16,20 @@ _MIME = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+\-]*/[a-z0-9][a-z0-9!#$&^_.+\-]*")
 _RESERVED = re.compile(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?", re.I)
 
 
+def validate_image(file: dict) -> None:
+    if file["mime_type"].startswith("image/"):
+        # Use the same decoder and image limits that normal saved history uses to render it.
+        from tldw_Server_API.app.core.Chat.saved_images import InvalidSavedImage, validate_saved_image
+        from tldw_Server_API.app.core.config import settings
+
+        try:
+            validate_saved_image(
+                file["data"], file["mime_type"], max_bytes=int(settings.get("MAX_MESSAGE_IMAGE_BYTES", 5 * 1024 * 1024))
+            )
+        except InvalidSavedImage as exc:
+            raise ValueError("Invalid saved Chat image") from exc
+
+
 def validate_file_info(mime: str, name: str | None, size: int) -> None:
     """Validate portable metadata and the native message read budget."""
     if not isinstance(mime, str) or len(mime) > 127 or not _MIME.fullmatch(mime):

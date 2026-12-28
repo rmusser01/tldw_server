@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.AuthNZ.bearer_only_ingress import bearer_only_ingr
 from .deps import derive_client_ip, derive_entity_key, tenant_claims_from_state
 from .governor import RGRequest
 from .policy_eval import requests_window
+from .request_context import GovernorContext, request_governor
 from .tenant import TenantScopeConfig, get_tenant_id, parse_tenant_config
 
 try:
@@ -114,13 +115,13 @@ class RGSimpleMiddleware:
         self._resolve_budget: OrderedDict[str, tuple[float, int]] = OrderedDict()
 
     async def _ensure_loader_matches_env(self, request: Request) -> None:
-        """Ensure app.state.rg_policy_loader reflects current RG_POLICY_PATH.
-
-        Tests may change RG_POLICY_PATH between runs while reusing the same
-        FastAPI app instance. This helper refreshes the loader if the source
-        path differs from the current env so that route_map lookups work.
-        """
+        """Refresh a lazy file loader only before an app governor owns it."""
         try:
+            # Replacing just the loader detaches route resolution and reloads
+            # from the governor. A DB loader also owns its merged route map.
+            state = request.app.state
+            if getattr(state, "rg_governor", None) is not None or getattr(state, "rg_policy_store", None) == "db":
+                return
             env_path = os.getenv("RG_POLICY_PATH")
             if not env_path:
                 return
@@ -347,6 +348,21 @@ class RGSimpleMiddleware:
         )
         await resp(scope, receive, send)
 
+    async def _call_app(
+        self,
+        request: Request,
+        send: Send,
+        *,
+        charged: tuple[str, str] | None = None,
+    ) -> None:
+        """Bind only the current application's governor for downstream HTTP work."""
+        context = GovernorContext(getattr(request.app.state, "rg_governor", None), charged)
+        token = request_governor.set(context)
+        try:
+            await self.app(request.scope, request.receive, send)
+        finally:
+            request_governor.reset(token)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
@@ -361,7 +377,7 @@ class RGSimpleMiddleware:
             if ingress_path is not None:
                 await self._enforcement_unavailable(scope, receive, send, policy_id=None, reason="policy_unresolved")
             else:
-                await self.app(scope, receive, send)
+                await self._call_app(request, send)
             return
 
         # If governor not initialized, lazily create one using loader + backend env
@@ -373,7 +389,7 @@ class RGSimpleMiddleware:
                 # Governance is globally disabled: never lazily attach a governor
                 # (that would silently re-enable enforcement for every other call
                 # site reading app.state.rg_governor) and never fail closed.
-                await self.app(scope, receive, send)
+                await self._call_app(request, send)
                 return
             try:
                 loader = getattr(request.app.state, "rg_policy_loader", None)
@@ -392,7 +408,7 @@ class RGSimpleMiddleware:
             if self._effective_fail_mode(request, policy_id) == "fail_closed":
                 await self._enforcement_unavailable(scope, receive, send, policy_id=policy_id, reason="governor_missing")
                 return
-            await self.app(scope, receive, send)
+            await self._call_app(request, send)
             return
 
         # Attach policy_id to request.state so downstream dependencies can
@@ -432,7 +448,7 @@ class RGSimpleMiddleware:
             if self._effective_fail_mode(request, policy_id) == "fail_closed":
                 await self._enforcement_unavailable(scope, receive, send, policy_id=policy_id, reason="reserve_error")
                 return
-            await self.app(scope, receive, send)
+            await self._call_app(request, send)
             return
 
         if not decision.allowed:
@@ -608,14 +624,11 @@ class RGSimpleMiddleware:
                 message = {**message, "headers": headers}
             await send(message)
 
-        response = None
         try:
-            response = await self.app(scope, receive, _send_wrapped)
+            await self._call_app(request, _send_wrapped, charged=(policy_id, entity))
         finally:
             try:
                 if handle_id:
                     await gov.commit(handle_id, actuals=None)
             except _RG_MIDDLEWARE_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"RGSimpleMiddleware commit error: {e}")
-
-        return response

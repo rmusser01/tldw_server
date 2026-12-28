@@ -6,11 +6,11 @@ must keep plain data slots such as ``history_admission``.
 
 import pytest
 
-from tldw_Server_API.tests.Chat.integration.test_chat_completion_state_release import (  # noqa: F401 (fixture)
+from tldw_Server_API.tests.Chat.integration.test_chat_completion_state_release import (  # noqa: F401 -- pytest discovers the imported fixtures in this module
     _closure_slots_still_set,
     seen_states,
 )
-from tldw_Server_API.tests.Chat_NEW.integration.test_history_branch_admission_api import (  # noqa: F401 (fixture)
+from tldw_Server_API.tests.Chat_NEW.integration.test_history_branch_admission_api import (  # noqa: F401 -- pytest discovers the imported fixtures in this module
     history_api,
     select,
 )

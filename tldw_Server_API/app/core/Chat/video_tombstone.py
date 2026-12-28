@@ -86,8 +86,8 @@ def validate_video_tombstone(value: Any) -> dict[str, Any]:
     if value.get("version") != 1:
         raise VideoTombstoneError("video_tombstone_v1.version must be 1")
     return build_video_tombstone(
-        asset_id=value.get("asset_id"),  # type: ignore[arg-type]
-        reason=value.get("reason"),  # type: ignore[arg-type]
+        asset_id=value.get("asset_id"),  # type: ignore[arg-type]  # The builder validates untrusted IDs before use.
+        reason=value.get("reason"),  # type: ignore[arg-type]  # The builder checks the literal allowlist.
         prompt_summary=value.get("prompt_summary"),
         duration_seconds=value.get("duration_seconds"),
         mime_type=str(value.get("mime_type") or "video/mp4"),

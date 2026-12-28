@@ -658,6 +658,20 @@ def test_failed_audio_with_script_artifact_marks_generation_stage_failed(project
     assert projection["stages"]["generate_audio"]["code"] == "audio_final_artifact_missing"
 
 
+def test_briefing_rejects_linked_output_path(projection_case, tmp_path):
+    client, seeded, _watchlists_db, _collections_db = projection_case
+    path = _resolve_output_path_for_user(USER_ID, "signal-check.md")
+    outside = tmp_path / "not-an-output.md"
+    outside.write_text("private", encoding="utf-8")
+    path.unlink()
+    path.symlink_to(outside)
+
+    response = client.get(f"/api/v1/watchlists/runs/{seeded.run_id}/briefing")
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "invalid_path"}
+
+
 def test_missing_report_file_projects_failed_without_mutating_occurrence(projection_case):
     from tldw_Server_API.app.core.Watchlists.briefing_projection import build_briefing_projection
 

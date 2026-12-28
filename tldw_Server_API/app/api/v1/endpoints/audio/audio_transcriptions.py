@@ -10,7 +10,7 @@ import re
 import tempfile
 import time
 from pathlib import Path as PathLib
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional, TypedDict
 from uuid import uuid4
 
 import soundfile as sf
@@ -19,14 +19,19 @@ from fastapi.responses import JSONResponse, Response
 from loguru import logger
 from starlette import status
 
+import tldw_Server_API.app.core.Billing.enforcement as _enforcement
+import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
+import tldw_Server_API.app.core.Usage.audio_quota as _audio_quota
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     TokenScopeGuard,
     User,
     check_rate_limit,
     get_auth_principal,
-    get_db_transaction,
     get_request_user,
     require_expected_user,
+)
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    get_db_transaction as get_db_transaction,
 )
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import get_billing_org_id, require_within_limit
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
@@ -58,9 +63,6 @@ from tldw_Server_API.app.core.Metrics.stt_metrics import (
 from tldw_Server_API.app.core.Resource_Governance import cost_units
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Usage import concurrency_quota, quota_checks
-import tldw_Server_API.app.core.Usage.audio_quota as _audio_quota
-import tldw_Server_API.app.core.Billing.enforcement as _enforcement
-import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
 
 TRANSCRIPTIONS_KEY = "limits.audio_concurrent_transcriptions"
 
@@ -99,7 +101,7 @@ _OPENAI_AUDIO_TRANSCRIPT_RESPONSE_CONTENT = {
     "text/plain": {},
     "text/vtt": {},
 }
-_OPENAI_AUDIO_TRANSCRIPT_RESPONSES = {
+_OPENAI_AUDIO_TRANSCRIPT_RESPONSES: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
         "description": "OpenAI-compatible transcript response in JSON, plain text, SRT, or VTT format.",
         "content": _OPENAI_AUDIO_TRANSCRIPT_RESPONSE_CONTENT,
@@ -129,6 +131,16 @@ _AUDIO_UPLOAD_SUFFIX_NORMALIZATION: dict[str, str] = {
     ".weba": ".webm",
     ".wave": ".wav",
 }
+
+
+class _BatchOptions(TypedDict):
+    model: str | None
+    language: str | None
+    task: str
+    word_timestamps: bool
+    prompt: str | None
+    hotwords: list[str] | None
+    base_dir: PathLib
 
 
 def _sniff_audio_upload_suffix(sample: bytes) -> str:
@@ -655,7 +667,7 @@ async def create_transcription(
             temp_audio_path = tmp_file.name
 
         # Convert to canonical 16k mono WAV for consistent processing; base_dir constrains output location.
-        def _raise_invalid_audio(cause: Exception | None = None) -> None:
+        def _raise_invalid_audio(cause: Exception | None = None) -> NoReturn:
             """Raise the canonical invalid_audio response for failed WAV preparation."""
             exc = HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1013,7 +1025,7 @@ async def create_transcription(
                                 },
                             ),
                         )
-                    transcribe_kwargs = {
+                    transcribe_kwargs: _BatchOptions = {
                         "model": model_for_provider,
                         "language": language_for_provider,
                         "task": task_normalized,

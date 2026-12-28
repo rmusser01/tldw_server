@@ -70,6 +70,7 @@ def test_openweather_http_error_response(monkeypatch, reject_direct_httpx):
     assert not result.ok
     assert result.metadata.get("error") == "http_error"
     assert result.metadata.get("status_code") == 503
+    assert "Boston" not in result.summary  # nosec B101
 
 
 @pytest.mark.unit
@@ -103,6 +104,7 @@ def test_openweather_exception_metadata_does_not_expose_raw_details(
     assert result.metadata.get("error") == "exception"
     assert result.metadata.get("exception_type") == "RequestError"
     assert "details" not in result.metadata
+    assert "Boston" not in combined  # nosec B101
     assert "secret-key" not in combined
 
 

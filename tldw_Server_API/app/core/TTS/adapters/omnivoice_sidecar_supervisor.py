@@ -100,7 +100,8 @@ class OmniVoiceSidecarSupervisor:
         if configured:
             candidate = Path(str(configured)).expanduser()
             if not candidate.is_absolute():
-                candidate = (self._repo_root / candidate).resolve()
+                # Resolving a venv Python symlink here would launch the base interpreter.
+                candidate = self._repo_root / candidate
             if candidate.exists():
                 return str(candidate)
             logger.warning("Configured OmniVoice interpreter does not exist: {}", candidate)

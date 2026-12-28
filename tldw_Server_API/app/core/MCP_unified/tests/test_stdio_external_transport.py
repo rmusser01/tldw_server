@@ -10,8 +10,10 @@ import sys
 from pathlib import Path
 from textwrap import dedent
 from time import monotonic
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from loguru import logger
 from mcp_unified.federation.models import BrokeredExternalCredential
 from mcp_unified.federation.process_policy import (
     StdioProcessPolicy,
@@ -272,6 +274,113 @@ def _server(
     )
 
 
+@pytest.fixture
+async def stdio_launcher(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Supply a child with real byte streams and an initialization response."""
+    proc = Mock(spec=asyncio.subprocess.Process, returncode=None)
+    proc.stdin = Mock(spec=asyncio.StreamWriter)
+    proc.stdout = asyncio.StreamReader()
+    proc.stdout.feed_data(b'{"jsonrpc":"2.0","id":1,"result":{}}\n')
+    proc.stderr = asyncio.StreamReader(limit=32)
+    launcher = AsyncMock(return_value=proc)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launcher)
+    return launcher
+
+
+@pytest.mark.asyncio
+async def test_stdio_stderr_drains_long_diagnostics_while_serving_tools(
+    stdio_launcher: AsyncMock,
+) -> None:
+    """A child may write several chunks of diagnostics without a newline."""
+    proc = stdio_launcher.return_value
+    diagnostic = b"private-diagnostic" * 16384
+    proc.stderr.read = AsyncMock(wraps=proc.stderr.read)
+    proc.stderr.feed_data(diagnostic)
+    proc.stderr.feed_eof()
+    proc.stdout.feed_data(b'{"jsonrpc":"2.0","id":2,"result":{"content":"ok"}}\n')
+    transport = StdioExternalTransport(_server(command=[sys.executable]))
+    messages: list[str] = []
+    sink = logger.add(messages.append)
+    try:
+        await transport.connect()
+        await transport._stderr_task
+        assert proc.stderr.at_eof()  # nosec B101
+        assert transport._stderr_bytes == len(diagnostic)  # nosec B101
+        sizes = [call.args[0] for call in proc.stderr.read.await_args_list]
+        assert sizes and all(0 < size <= 65536 for size in sizes)  # nosec B101
+        assert (await transport.call_tool("echo", {})).content == "ok"  # nosec B101
+    finally:
+        logger.remove(sink)
+        await transport.close()
+    assert "private-diagnostic" not in "".join(messages)  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_stdio_stderr_read_failure_is_observed_without_diagnostic_text(
+    stdio_launcher: AsyncMock,
+) -> None:
+    """A failed read cannot leak diagnostic text or break process teardown."""
+    proc = stdio_launcher.return_value
+    transport = StdioExternalTransport(_server(command=[sys.executable]))
+    messages: list[str] = []
+    sink = logger.add(messages.append)
+    try:
+        await transport.connect()
+        drain = transport._stderr_task
+        proc.stderr.set_exception(OSError("private-diagnostic"))
+        await drain
+    finally:
+        logger.remove(sink)
+        await transport.close()
+    assert "stderr" in "".join(messages)  # nosec B101
+    assert "private-diagnostic" not in "".join(messages)  # nosec B101
+    proc.terminate.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_stdio_argument_boundaries_survive_storage_export_and_launch(
+    tmp_path: Path,
+    stdio_launcher: AsyncMock,
+) -> None:
+    """Only the executable is normalized, including across a snapshot export."""
+    from mcp_unified.gateway.snapshots import GatewayConfigSnapshotManager
+    from mcp_unified.storage import SQLiteMCPStore
+
+    command = [sys.executable, "--label", "", "--text", "  padded  ", " \t "]
+    store = SQLiteMCPStore(tmp_path / "mcp.sqlite")
+    try:
+        created = await store.create_server(_server(command=command))
+        stored = await store.get_server(created.id)
+        snapshot = await GatewayConfigSnapshotManager(
+            profile_store=store,
+            assignment_store=store,
+            external_registry_store=store,
+            credential_grant_store=store,
+        ).export_snapshot()
+    finally:
+        await store.aclose()
+
+    assert created.command == command  # nosec B101
+    assert stored is not None and stored.command == command  # nosec B101
+    assert snapshot.model_dump()["external_servers"][0]["command"] == command  # nosec B101
+    transport = StdioExternalTransport(stored)
+    try:
+        await transport.connect()
+        drain = transport._stderr_task
+        assert stdio_launcher.await_args.args == tuple(command)  # nosec B101
+    finally:
+        await transport.close()
+    assert drain.cancelled()  # nosec B101
+    stdio_launcher.return_value.terminate.assert_called_once()
+
+
+@pytest.mark.parametrize("command", [[], [""], ["  ", sys.executable]])
+def test_stdio_rejects_missing_executable_without_promoting_args(command: list[str]) -> None:
+    """A later option or argument cannot take the executable's place."""
+    with pytest.raises(ValueError, match="stdio.*command"):
+        _server(command=command)
+
+
 def test_stdio_transport_import_does_not_import_host_package() -> None:
     """Importing the package stdio transport must not import host code."""
     code = (
@@ -303,13 +412,16 @@ def test_stdio_transport_rejects_non_stdio_definition() -> None:
     assert exc_info.value.reason_code == "unsupported_transport"
 
 
-def test_stdio_transport_rejects_empty_command_even_when_definition_disabled() -> None:
+@pytest.mark.parametrize("command", [[], ["  ", sys.executable]])
+def test_stdio_transport_rejects_empty_command_even_when_definition_disabled(
+    command: list[str],
+) -> None:
     """The transport validates its own command contract for disabled rows too."""
     server = ExternalServerDefinition(
         id="disabled",
         name="Disabled",
         transport="stdio",
-        command=[],
+        command=command,
         enabled=False,
     )
 
@@ -623,7 +735,7 @@ async def test_stdio_transport_connect_list_call_and_close(tmp_path: Path) -> No
         resource = await transport.read_resource("resource://docs/readme")
         assert resource["contents"][0]["text"] == "# Docs"
 
-        with pytest.raises(Exception):
+        with pytest.raises(StdioExternalTransportError, match="upstream_error"):
             await transport.read_resource("resource://docs/missing")
 
         ok = await transport.call_tool("docs.search", {"q": "hello"})
