@@ -9,7 +9,7 @@ labels:
 - frontend
 - backend
 references:
-- Docs/superpowers/specs/2026-12-28-watchlists-ux-triage-briefings-scheduling-design.md
+- Docs/superpowers/plans/2026-12-28-watchlists-ux-triage-briefings-scheduling.md
 ---
 
 ## Description
@@ -31,6 +31,7 @@ Address user confusion on /watchlists around marking items read, deleting old/re
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR check: ADR required: no (links ADR-141, ADR-116, ADR-322, ADR-069; reuses watchlists deleted_at/restore_expires_at pattern and extends JobScope/SourcesCheckNowRequest additively). Design spec drafted at Docs/superpowers/specs/2026-12-28-watchlists-ux-triage-briefings-scheduling-design.md.
+Implementation plan drafted at Docs/superpowers/plans/2026-12-28-watchlists-ux-triage-briefings-scheduling.md (8 TDD tasks covering DB soft-delete, API endpoints + check-now, dynamic scope + scheduler reconciliation, API types/services, Updates tab, Briefing tab, and Feeds/Monitors/Starter Packs).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
