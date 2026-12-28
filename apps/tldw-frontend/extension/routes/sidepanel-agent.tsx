@@ -638,7 +638,7 @@ const SidepanelAgent: FC = () => {
           activeKey={activeTab}
           onChange={(key) => setActiveTab(key as TabKey)}
           items={tabItems}
-          className="h-full [&_.ant-tabs-content]:h-[calc(100%-46px)] [&_.ant-tabs-tabpane]:h-full"
+          className="h-full [&_.ant-tabs-body]:h-[calc(100%-46px)] [&_.ant-tabs-content]:h-full"
         />
       </div>
 

@@ -49,7 +49,7 @@ class _EntryQueryCounter:
         self.db = db
         self.count = 0
         self._original = db.execute_query
-        db.execute_query = self._execute_query  # type: ignore[method-assign]
+        db.execute_query = self._execute_query
 
     def _execute_query(self, query: Any, params: Any = (), **kwargs: Any) -> Any:
         if "world_book_entries" in str(query):
@@ -58,7 +58,7 @@ class _EntryQueryCounter:
 
     def uninstall(self) -> None:
         try:
-            del self.db.execute_query  # type: ignore[attr-defined]
+            del self.db.execute_query
         except AttributeError:
             pass
 

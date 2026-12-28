@@ -248,3 +248,22 @@ def test_apply_patch_to_text_detects_context_mismatch() -> None:
     with pytest.raises(FilesystemPatchError) as exc_info:
         apply_patch_to_text("alpha\nchanged\ngamma\n", parsed[0])
     assert exc_info.value.reason_code == "patch_context_mismatch"  # nosec B101
+
+
+def test_parse_header_like_deletion_before_another_file() -> None:
+    patch = """--- a/query.sql
++++ b/query.sql
+@@ -1 +1 @@
+--- previous comment
++SELECT 1
+--- a/second.sql
++++ b/second.sql
+@@ -1 +1 @@
+-SELECT 2
++SELECT 3
+"""
+    files = parse_unified_diff(patch, max_files=2, max_hunks=2, max_bytes=1024)
+    assert len(files) == 2
+    assert files[0].hunks[0].lines[0].text == "-- previous comment"
+    with pytest.raises(FilesystemPatchError, match="diff_file_limit_exceeded"):
+        parse_unified_diff(patch, max_files=1, max_hunks=2, max_bytes=1024)

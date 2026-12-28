@@ -237,7 +237,7 @@ async def mark_read(
     payload: NotificationsMarkReadRequest,
     request: Request,
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),
 ) -> NotificationsMarkReadResponse:
     """Mark one or more notifications as read (a new-sign-in alert only from an older browser session)."""
 
@@ -264,7 +264,7 @@ async def dismiss_notification(
     request: Request,
     notification_id: int = Path(..., ge=1),
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),
 ) -> NotificationDismissResponse:
     """Dismiss a notification from the active inbox view."""
 
@@ -282,7 +282,7 @@ async def snooze_notification(
     request: Request,
     notification_id: int = Path(..., ge=1),
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),
 ) -> NotificationSnoozeResponse:
     """Create a one-time reminder derived from an existing notification."""
 
@@ -313,7 +313,7 @@ async def snooze_notification(
 async def cancel_notification_snooze(
     notification_id: int = Path(..., ge=1),
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    _principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    _principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),
 ) -> NotificationCancelSnoozeResponse:
     """Cancel any active snooze reminder derived from an existing notification."""
 
@@ -361,7 +361,7 @@ async def get_preferences(
 async def patch_preferences(
     payload: NotificationPreferencesUpdateRequest,
     db: CollectionsDatabase = Depends(get_collections_db_for_user),
-    _principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),  # noqa: B008
+    _principal: AuthPrincipal = Depends(RequirePermission(NOTIFICATIONS_CONTROL)),
 ) -> NotificationPreferencesResponse:
     """Update notification preference flags for the current user."""
 

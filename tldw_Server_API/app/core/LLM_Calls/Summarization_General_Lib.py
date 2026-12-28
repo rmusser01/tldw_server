@@ -59,6 +59,7 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import (
     raise_if_content_filtered,
     sse_line_is_content_filtered,
 )
+from tldw_Server_API.app.core.LLM_Calls.sse import ProviderStreamDecoder
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     ProviderCallCredentials,
@@ -272,7 +273,7 @@ def _summarize_via_adapter(
             raise_on_error=raise_on_error,
             legacy_message=f"Error: Invalid API Name '{api_name}'",
         )
-    credential_envelope = {
+    credential_envelope: dict[str, object] = {
         "api_key": api_key,
         "app_config": app_config,
         "credentials_resolved": credentials_resolved,
@@ -280,7 +281,7 @@ def _summarize_via_adapter(
     if provider_credentials is not None:
         credential_envelope[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
     try:
-        credential_envelope, provider_credentials = bind_provider_call_credentials(
+        bound_credentials, provider_credentials = bind_provider_call_credentials(
             provider,
             credential_envelope,
             consume=False,
@@ -293,8 +294,8 @@ def _summarize_via_adapter(
             legacy_message="Error: Provider credential context is invalid.",
         )
 
-    api_key = credential_envelope.get("api_key")
-    app_config = credential_envelope.get("app_config")
+    api_key = bound_credentials.get("api_key")
+    app_config = bound_credentials.get("app_config")
     explicit_credentials = provider_credentials is not None
     explicit_app_config = (
         provider_credentials.app_config
@@ -409,12 +410,20 @@ def _summarize_via_adapter(
             ours = False  # the output hook's refusal delta was seen (wording by origin)
             try:
                 gen = adapter.stream(request, timeout=timeout)
-                for raw in gateway.run_policy_post_hooks(call, gen):
-                    line = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                chunks = gateway.run_policy_post_hooks(call, gen)
+                for line, framed in ProviderStreamDecoder().decode(chunks):
+                    if not framed:
+                        yield line
+                        continue
+                    if line.lstrip().startswith(("id:", "retry:")):
+                        # The decoder already consumed the framing delimiters.
+                        continue
                     ours = ours or OUTPUT_REFUSAL_TEXT in line
                     if sse_line_is_content_filtered(line):
                         raise content_filter_refusal(ours=ours)
-                    text_chunk, error_payload, _done = _extract_text_from_upstream_sse(line)
+                    text_chunk, error_payload, done = _extract_text_from_upstream_sse(line)
+                    if done:
+                        return
                     if error_payload is not None:
                         if raise_on_error:
                             raise SummaryProviderError(code="provider_failure", provider=provider)

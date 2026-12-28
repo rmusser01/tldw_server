@@ -286,7 +286,11 @@ def _position_to_lsp(position: LspPosition) -> dict[str, int]:
 
 
 def _position_from_lsp(payload: dict[str, object]) -> LspPosition:
-    return LspPosition(line=int(payload.get("line", 0)), character=int(payload.get("character", 0)))
+    line = payload.get("line", 0)
+    character = payload.get("character", 0)
+    if not isinstance(line, (int, float, str)) or not isinstance(character, (int, float, str)):
+        raise TypeError("LSP position must contain numeric coordinates")
+    return LspPosition(line=int(line), character=int(character))
 
 
 def _range_from_lsp(payload: dict[str, object]) -> LspRange:
@@ -367,12 +371,13 @@ def _symbol_information(payload: dict[str, object], workspace_root: Path) -> tup
     name = str(payload.get("name", ""))
     if not name:
         return None, False
+    container = payload.get("containerName")
     return (
         LspSymbol(
             name=name,
             kind=_symbol_kind(payload.get("kind")),
             location=location,
-            container_name=payload.get("containerName") if isinstance(payload.get("containerName"), str) else None,
+            container_name=container if isinstance(container, str) else None,
         ),
         False,
     )
@@ -429,6 +434,8 @@ def _relative_path_from_uri(uri: str, workspace_root: Path) -> str | None:
 
 
 def _symbol_kind(value: object) -> str:
+    if not isinstance(value, (int, float, str)):
+        return "unknown"
     try:
         return _SYMBOL_KIND_NAMES.get(int(value), str(value))
     except (TypeError, ValueError):

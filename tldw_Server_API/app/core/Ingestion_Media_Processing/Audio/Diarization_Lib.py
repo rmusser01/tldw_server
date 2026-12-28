@@ -13,7 +13,7 @@ import time
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Optional, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol, TypedDict
 
 #
 # 3rd-Party Libraries
@@ -29,6 +29,9 @@ from tldw_Server_API.app.core.config import DIARIZATION_CONFIG, loaded_config_da
 if TYPE_CHECKING:
     import numpy as np
     import torch
+
+    class _SpeakerEncoder(Protocol):
+        def encode_batch(self, waveforms: torch.Tensor) -> torch.Tensor: ...
 
 
 _DIARIZATION_NONCRITICAL_EXCEPTIONS = (
@@ -376,8 +379,8 @@ class DiarizationService:
 
         # Model storage (lazy loaded)
         self._vad_model = None
-        self._vad_utils = None
-        self._embedding_model = None
+        self._vad_utils: dict[str, Callable[..., object]] | None = None
+        self._embedding_model: _SpeakerEncoder | None = None
         self._model_lock = threading.RLock()
 
         # Check availability (without importing)
@@ -1313,6 +1316,8 @@ class DiarizationService:
             """
         # Load embedding model if not already loaded
         self._load_embedding_model()
+        if self._embedding_model is None:
+            raise DiarizationError("SpeechBrain embedding model failed to load")
 
         embeddings = []
         total_segments = len(segments)
@@ -1386,10 +1391,10 @@ class DiarizationService:
                     batch_embeddings = self._embedding_model.encode_batch(waveforms)
 
                 # Convert to numpy
-                batch_embeddings = batch_embeddings.cpu().numpy()
+                batch_array = batch_embeddings.cpu().numpy()
 
                 # Add each embedding from the batch
-                for embedding in batch_embeddings:
+                for embedding in batch_array:
                     embeddings.append(embedding.squeeze())
 
             except _DIARIZATION_NONCRITICAL_EXCEPTIONS as e:
@@ -1623,9 +1628,9 @@ class DiarizationService:
                     events.append((start, True, is_transcript, index))
                     events.append((end, False, is_transcript, index))
 
-        active_transcripts = {}
-        active_turns = {}
-        best = {}
+        active_transcripts: dict[int, float] = {}
+        active_turns: dict[int, float] = {}
+        best: dict[int, tuple[float, int]] = {}
         for timestamp, opening, is_transcript, index in sorted(events):
             if is_transcript:
                 active, others = active_transcripts, active_turns

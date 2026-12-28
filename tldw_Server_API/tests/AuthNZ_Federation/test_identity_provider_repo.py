@@ -57,7 +57,11 @@ async def test_create_and_fetch_identity_provider(tmp_path: Path) -> None:
 
 
 async def test_link_and_fetch_federated_identity(tmp_path: Path) -> None:
-    from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
+    from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
+    from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import (
+        FederatedIdentityConflict,
+        FederatedIdentityRepo,
+    )
     from tldw_Server_API.app.core.AuthNZ.repos.identity_provider_repo import IdentityProviderRepo
 
     db_path = tmp_path / "federated_identity_repo.db"
@@ -105,16 +109,44 @@ async def test_link_and_fetch_federated_identity(tmp_path: Path) -> None:
         assert fetched["user_id"] == user_id
         assert fetched["external_email"] == "alice@example.com"
         assert fetched["status"] == "active"
+
+        service = FederationProvisioningService(db_pool=pool)
+        provider["provisioning_policy"] = {"allow_email_account_linking": True, "jit_create": True}
+        claims = {"subject": "sub-123", "email": "alice@example.com"}
+        linked = await service.resolve_user_for_login(provider=provider, mapped_claims=claims)
+        assert linked["id"] == user_id
+        preview = await service.dry_run_login_resolution(
+            provider=provider, mapped_claims={**claims, "subject": "new-subject"}
+        )
+        assert preview["provisioning_action"] == "deny_unverified_email"
+
+        key = {"identity_provider_id": provider["id"], "external_subject": "sub-123", "user_id": user_id}
+        await identity_repo.upsert_identity(**key, status="inactive")
+        with pytest.raises(FederatedIdentityConflict):
+            await identity_repo.upsert_identity(**key)
+        claims["email_verified"] = True
+        with pytest.raises(FederatedIdentityConflict):
+            await service.resolve_user_for_login(provider=provider, mapped_claims=claims)
+        preview = await service.dry_run_login_resolution(provider=provider, mapped_claims=claims)
+        assert preview["provisioning_action"] == "deny_inactive_user"
     finally:
         await pool.close()
 
 
-async def test_federated_identity_upsert_rejects_transferring_subject_to_another_user(tmp_path: Path) -> None:
+@pytest.mark.parametrize("backend", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+@pytest.mark.parametrize("stale", [False, True])
+async def test_federated_identity_upsert_rejects_transferring_subject_to_another_user(
+    tmp_path: Path, request, monkeypatch, backend, stale
+) -> None:
+    from unittest.mock import AsyncMock
+
     from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
     from tldw_Server_API.app.core.AuthNZ.repos.identity_provider_repo import IdentityProviderRepo
 
-    db_path = tmp_path / "federated_identity_transfer_repo.db"
-    pool = DatabasePool(_sqlite_settings(db_path))
+    settings = _sqlite_settings(tmp_path / "federated_identity_transfer_repo.db")
+    if backend == "postgres":
+        settings = settings.model_copy(update={"DATABASE_URL": request.getfixturevalue("pg_temp_db")["dsn"]})
+    pool = DatabasePool(settings)
     await pool.initialize()
 
     try:
@@ -146,6 +178,10 @@ async def test_federated_identity_upsert_rejects_transferring_subject_to_another
             status="active",
         )
 
+        lookup = identity_repo.get_by_provider_subject
+        if stale:
+            # Another transaction committed a first link after our initial lookup.
+            monkeypatch.setattr(identity_repo, "get_by_provider_subject", AsyncMock(return_value=None))
         with pytest.raises(ValueError, match="already linked to a different local user"):
             await identity_repo.upsert_identity(
                 identity_provider_id=provider["id"],
@@ -156,5 +192,8 @@ async def test_federated_identity_upsert_rejects_transferring_subject_to_another
                 last_claims_hash="hash-2",
                 status="active",
             )
+        persisted = await lookup(identity_provider_id=provider["id"], external_subject="sub-123")
+        assert persisted["user_id"] == first_user_id
+        assert persisted["last_claims_hash"] == "hash-1"
     finally:
         await pool.close()

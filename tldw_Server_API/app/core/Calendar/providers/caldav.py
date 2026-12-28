@@ -15,6 +15,7 @@ from dateutil import parser as date_parser
 from dateutil import tz
 from defusedxml import ElementTree
 from icalendar import Calendar as ICalendar
+from icalendar import Timezone
 from icalendar.parser import Contentlines
 
 from tldw_Server_API.app.core.Calendar.errors import CalendarValidationError
@@ -186,7 +187,11 @@ class CalDavProvider:
             validate_provider_timezones(ics_payload)
             calendar = ICalendar.from_ical(ics_payload)
             duration_texts = _event_duration_texts(ics_payload)
-            timezone_components = {str(component.get("TZID")): component for component in calendar.walk("VTIMEZONE")}
+            timezone_components: dict[str, Timezone] = {}
+            for component in calendar.walk("VTIMEZONE"):
+                if not isinstance(component, Timezone):
+                    raise CalendarValidationError("Invalid VTIMEZONE component")
+                timezone_components[str(component.get("TZID"))] = component
             # Embedded definitions are payload-scoped, unlike icalendar's global custom TZID cache.
             resolved_timezones = {
                 name: component.to_tz(lookup_tzid=False) for name, component in timezone_components.items()
@@ -308,7 +313,7 @@ class CalDavProvider:
 
     @staticmethod
     def _caldav_timestamp(value: str) -> str:
-        parsed = date_parser.parse(value)
+        parsed: datetime = date_parser.parse(value)
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

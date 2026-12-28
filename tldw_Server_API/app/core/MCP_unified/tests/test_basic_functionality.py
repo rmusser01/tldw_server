@@ -37,7 +37,7 @@ from tldw_Server_API.app.core.MCP_unified.protocol import RequestContext
 
 
 # Test Module Implementation
-class TestModule(BaseModule):
+class StubTestModule(BaseModule):
     """Simple test module for testing"""
 
     async def on_initialize(self) -> None:
@@ -431,7 +431,7 @@ class TestBaseModule:
             calls.append((name, config))
             return fake_breaker
 
-        module = TestModule(
+        module = StubTestModule(
             ModuleConfig(
                 name="custom_breaker_module",
                 circuit_breaker_factory=_fake_factory,
@@ -462,12 +462,12 @@ class TestModuleRegistry:
             department="test"
         )
 
-        await registry.register_module("test", TestModule, config)
+        await registry.register_module("test", StubTestModule, config)
 
         # Check module is registered
         module = await registry.get_module("test")
         assert module is not None
-        assert isinstance(module, TestModule)
+        assert isinstance(module, StubTestModule)
 
     async def test_module_health_check(self):
         """Test module health checking"""
@@ -478,7 +478,7 @@ class TestModuleRegistry:
             version="1.0.0"
         )
 
-        await registry.register_module("test", TestModule, config)
+        await registry.register_module("test", StubTestModule, config)
 
         # Check health
         health_results = await registry.check_all_health()
@@ -490,7 +490,7 @@ class TestModuleRegistry:
         registry = ModuleRegistry()
 
         config = ModuleConfig(name="test_module")
-        await registry.register_module("test", TestModule, config)
+        await registry.register_module("test", StubTestModule, config)
 
         # Find module for "echo" tool
         module = await registry.find_module_for_tool("echo")
@@ -785,7 +785,7 @@ class TestEndToEnd:
         # Register test module
         registry = server.module_registry
         config = ModuleConfig(name="test_module")
-        await registry.register_module("test", TestModule, config)
+        await registry.register_module("test", StubTestModule, config)
 
         # Create request to execute tool
         request = MCPRequest(
@@ -824,7 +824,7 @@ class TestEndToEnd:
         # Register test module
         registry = server.module_registry
         config = ModuleConfig(name="test_module")
-        await registry.register_module("test", TestModule, config)
+        await registry.register_module("test", StubTestModule, config)
 
         # Execute add tool
         request = MCPRequest(

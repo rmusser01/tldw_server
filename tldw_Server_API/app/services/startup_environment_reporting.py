@@ -55,7 +55,9 @@ async def _log_startup_banner(
         logger.info("🔐 Authentication Mode: SINGLE USER")
         display_key = startup_api_key_log_value(settings.SINGLE_USER_API_KEY)
         masked_note = ""
-        if display_key != settings.SINGLE_USER_API_KEY:
+        if is_production_like_env():
+            masked_note = " (masked)"
+        elif display_key != settings.SINGLE_USER_API_KEY:
             masked_note = " (masked; set SHOW_API_KEY_ON_STARTUP=true to display once)"
         logger.info(f"🔑 API Key: {display_key}{masked_note}")
         logger.info("=" * 60)
