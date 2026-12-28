@@ -158,7 +158,7 @@ def erase_unlinked_copies(execute: Callable[..., Any], owner: str, *, postgres: 
         for table in ("conversations", "messages"):
             execute(
                 f"DELETE FROM sync_log WHERE {mine} AND entity = '{table}' AND operation IN ('create', 'update') "  # nosec B608 - fixed SQL
-                f"AND {ref} NOT IN (SELECT id FROM {table})",
+                f"AND NOT EXISTS (SELECT 1 FROM {table} t WHERE t.id = sync_log.{ref})",
                 params,
             )
     if _has(execute, "feedback_idempotency", postgres=postgres):
@@ -180,6 +180,15 @@ def erase_unlinked_copies(execute: Callable[..., Any], owner: str, *, postgres: 
     if _has(execute, "persona_session_transcripts", postgres=postgres):
         mine, params = _mine(execute, "persona_session_transcripts", owner, postgres=postgres)
         execute(f"{_UNLINKED_LAST}{mine}", params)
+    if not postgres:
+        compact_chat_search(execute)
+
+
+def compact_chat_search(execute: Callable[..., Any]) -> None:
+    """Merge SQLite's chat search indexes. Until then they keep deleted words with their positions."""
+    for table in ("messages_fts", "conversations_fts"):
+        if _has(execute, table, postgres=False):
+            execute(f"INSERT INTO {table}({table}) VALUES ('optimize')", ())  # nosec B608 - fixed names
 
 
 def erase_workspace_copies(

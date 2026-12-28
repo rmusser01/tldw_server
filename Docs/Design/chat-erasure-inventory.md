@@ -9,7 +9,9 @@ Surveyed 2026-12-28 at `997588af845` (TASK-18530). The chat database was checked
 | Table | Chat text | Decision |
 |---|---|---|
 | `conversations`, `messages` and their cascading children (images, files, metadata, settings, ratings) | Everything | Erased |
-| `sync_log` | Snapshots of chats and messages | Erased, including those of chats deleted for good earlier. Delete events stay. Workspace erasure removes only the snapshots of chats that still exist |
+| `sync_log` | Snapshots of chats and messages | Erased, including those of chats deleted for good earlier. Delete events stay. Workspace erasure removes only the snapshots of chats that still exist. On PostgreSQL, rows of a converted library that carry an old device label match no account and stay |
+| `messages_fts`, `conversations_fts` | SQLite search index of messages and titles | Erased, then merged, because the index keeps deleted words until it merges |
+| Unused pages of the SQLite file and its write-ahead log | Any deleted text, until SQLite reuses the space | Kept, for every erasure category (TASK-18535) |
 | `generated_documents` | Title and content | Erased, including imported documents whose chat was not imported. Watchlist briefings that name no chat stay |
 | `generation_jobs` | Result | Erased |
 | `chat_macro_runs`, `chat_macro_run_branches` | Arguments, context, output | Erased, also by workspace |

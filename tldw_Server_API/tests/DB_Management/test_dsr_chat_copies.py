@@ -166,7 +166,9 @@ def _tables_holding(db, text):
     names = db.execute_query(
         "SELECT table_name AS name FROM information_schema.tables WHERE table_schema=current_schema()"
         " AND table_type='BASE TABLE'" if postgres
-        else "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '%\\_fts%' ESCAPE '\\'"
+        else "SELECT name FROM sqlite_master WHERE type='table' AND (name NOT LIKE '%\\_fts%' ESCAPE '\\'"
+        # The index keeps deleted words in its own rows until it merges them.
+        " OR name IN ('messages_fts_data','conversations_fts_data'))"
     ).fetchall()
     found = set()
     for name in (row["name"] for row in names):
@@ -228,8 +230,9 @@ async def test_workspace_erasure_removes_only_its_own_copies(store, tmp_path):
         db = _open(tmp_path, 7, store)
         _seed(db, 7)
         outside = _tables_holding(db, "secretword7")
-        rows = {t: len(db.execute_query(f"SELECT * FROM {t}").fetchall()) for t in outside if not t.endswith("_fts")}  # nosec B608
+        rows = {t: len(db.execute_query(f"SELECT * FROM {t}").fetchall()) for t in outside if "_fts" not in t}  # nosec B608
         chat, _ = _seed(db, 7, workspace="ws-1")
+        db.add_message({"conversation_id": chat, "sender": "user", "content": "workspaceword"})
         survivor = db.add_conversation({"title": "Fork"})
         with db.transaction() as conn:
             _insert(conn, "native_chat_operations", client_id="7", operation_kind="native_fork_v1",
@@ -239,6 +242,7 @@ async def test_workspace_erasure_removes_only_its_own_copies(store, tmp_path):
                     created_at="t", updated_at="t")
         assert db.workspace_store.erase_owned_workspaces() == ["ws-1"]
         assert _tables_holding(db, "secretword7") == outside
+        assert _tables_holding(db, "workspaceword") == set()
         kept = {"generated_documents": 1, "persona_memory_entries": 1, "sync_log": None, "conversations": 1,
                 "native_chat_operations": 2}
         for table, count in rows.items():
@@ -303,10 +307,12 @@ async def test_another_owners_rows_in_the_same_file_stay(store, tmp_path):
         conn.execute("UPDATE conversations SET client_id='8' WHERE id=?", (chat,))
         _insert(conn, "workspace_chat_startup_receipts", owner_user_id="8", key_digest="a" * 64,
                 request_fingerprint="b" * 64, binding_digest="c" * 64, workspace_id="ws", conversation_id=chat)
+        # The other owner also deleted a chat for good.
+        conn.execute("UPDATE sync_log SET client_id='8' WHERE payload LIKE '%secretword8%'")
     before = {
         table: db.execute_query(f"SELECT * FROM {table}").fetchall()  # nosec B608
         for table in ("voice_sessions", "chat_macro_runs", "buddy_turns", "persona_memory_entries",
-                      "persona_session_transcripts", "native_chat_operations")
+                      "persona_session_transcripts", "native_chat_operations", "sync_log")
     }
     db.close_connection()
 
@@ -357,3 +363,18 @@ async def test_copies_are_locked_before_their_chats(store, tmp_path, monkeypatch
     first_chat = next(i for i, query in enumerate(locks) if "FROM conversations c" in query and "feedback" not in query)
     for table in ("native_chat_operations", "feedback_idempotency", "buddy_turns"):
         assert any(f"FROM {table}" in query for query in locks[:first_chat]), table
+
+
+@pytest.mark.parametrize("store", ["postgresql"], indirect=True)
+async def test_sync_log_created_by_media_is_cleaned_too(store, tmp_path):
+    """Media names the record in entity_uuid, and either product can create the shared table."""
+    with scoped_context(user_id=7), chacha_operation(independent=True):
+        db = _open(tmp_path, 7, store)
+        _seed(db, 7)
+        db.execute_query("ALTER TABLE sync_log RENAME COLUMN entity_id TO entity_uuid", commit=True)
+        db.close_connection()
+    with scoped_context(user_id=7):
+        assert store.execute("SELECT 1 FROM sync_log WHERE payload=?", ("secretword7",)).rows
+    await service._erase_chat_messages(7, require_existing=True)
+    with scoped_context(user_id=7):
+        assert not store.execute("SELECT 1 FROM sync_log WHERE payload=?", ("secretword7",)).rows
