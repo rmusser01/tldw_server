@@ -56,3 +56,18 @@ surfaces are outside this decision's first implementation scope.
 The builder check found no blocking questions, and the requester approved the
 complete design on 2026-11-02. Write an incremental implementation plan with
 compatibility, process-lifecycle, privacy, and caller integration tests.
+
+## Amendment: extra checks wait for a worker (2026-12-28, TASK-16558)
+
+The first design refused a fifth simultaneous check at once, so a few chats sent
+together could get a 503 although a worker was free again within a fraction of a
+second. The owner approved waiting instead. A check beyond four now waits for a
+free worker, inside the same 2-second deadline that covers the whole operation.
+Async callers are served in arrival order and give up with half a second left,
+because a worker that arrives at the deadline is wasted; under steady overload
+that would happen to nearly every worker. A check that gets no worker in time
+still fails closed as `capacity_exhausted`, and a closing server still refuses at
+once. So does a child that could not be reaped, except that async checks wait
+their time out first when such children hold all four places. The limits of four workers and 2
+seconds are unchanged, and there is no retry. The queue holds only requests the
+server has already accepted, each for at most 2 seconds.

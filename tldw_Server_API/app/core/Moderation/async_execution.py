@@ -17,11 +17,15 @@ from tldw_Server_API.app.core.Moderation.execution_models import ExecutionScope,
 from tldw_Server_API.app.core.Moderation.execution_runner import _scope_is_owned
 
 T = TypeVar("T")
-_lock = threading.Lock()
+# Reentrant: a dropped waiter is cleaned up by the garbage collector, maybe while this thread holds it.
+_lock = threading.RLock()
 _active = 0
 _closed = False
 # Checks waiting for one of the four slots, oldest first, each with its own event loop.
 _waiting: dict[concurrent.futures.Future[bool], asyncio.AbstractEventLoop] = {}
+# Time kept for the check itself. A slot that arrives at the deadline is wasted, and under
+# steady overload that happens to nearly every slot.
+_CHECK_TIME_S = 0.5
 _IN_MODERATION_OFFLOAD: contextvars.ContextVar[bool] = contextvars.ContextVar("moderation_in_offload", default=False)
 
 
@@ -49,7 +53,7 @@ async def run_moderation_async(call: Callable[[], T], *, metadata: FailureMetada
 
 def _after_fork() -> None:
     global _lock, _active, _closed, _waiting
-    _lock, _active, _closed, _waiting = threading.Lock(), 0, False, {}
+    _lock, _active, _closed, _waiting = threading.RLock(), 0, False, {}
 
 
 if hasattr(os, "register_at_fork"):
@@ -78,7 +82,7 @@ def prepare_moderation_execution() -> bool:
 
 
 async def _acquire_slot(scope: ExecutionScope) -> None:
-    """Take one of the four slots, waiting in arrival order until the scope's deadline."""
+    """Take one of the four slots, waiting in arrival order while time for the check remains."""
     global _active
     with _lock:
         if _closed:
@@ -90,9 +94,10 @@ async def _acquire_slot(scope: ExecutionScope) -> None:
         slot: concurrent.futures.Future[bool] = concurrent.futures.Future()
         _waiting[slot] = asyncio.get_running_loop()
     try:
-        await asyncio.wait({asyncio.wrap_future(slot)}, timeout=max(0, scope.deadline - time.monotonic()))
-    except asyncio.CancelledError:
-        if not _stop_waiting(slot) and slot.result():
+        patience = max(0, scope.deadline - _CHECK_TIME_S - time.monotonic())
+        await asyncio.wait({asyncio.wrap_future(slot)}, timeout=patience)
+    except BaseException:  # Cancelled, or collected after its event loop died.
+        if not _stop_waiting(slot) and slot.done() and slot.result():
             _release_slot()
         raise
     if _stop_waiting(slot):
@@ -102,7 +107,7 @@ async def _acquire_slot(scope: ExecutionScope) -> None:
 
 
 def _stop_waiting(slot: concurrent.futures.Future[bool]) -> bool:
-    """Leave the queue; False means the slot was already answered."""
+    """Leave the queue; False means the slot was answered, or dropped because its loop closed."""
     with _lock:
         return _waiting.pop(slot, None) is not None
 
@@ -113,7 +118,8 @@ def _release_slot() -> None:
     with _lock:
         while _waiting:
             slot = next(iter(_waiting))
-            if not _waiting.pop(slot).is_closed():
+            loop = _waiting.pop(slot, None)
+            if loop is not None and not loop.is_closed():
                 slot.set_result(True)
                 return
         _active -= 1

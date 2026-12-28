@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import contextvars
+import gc
 import threading
 import time
 
@@ -282,15 +283,15 @@ async def test_cancelled_offloads_retain_four_thread_slots_until_finished():
 
 @contextlib.asynccontextmanager
 async def four_busy_slots():
-    """Hold every offload slot; the yielded event frees them."""
+    """Hold every offload slot; each yielded event frees one."""
     from tldw_Server_API.app.core.Moderation import async_execution as execution
 
-    release = threading.Event()
+    release = [threading.Event() for _ in range(4)]
     entered = [threading.Event() for _ in range(4)]
 
     def call(index):
         entered[index].set()
-        release.wait(2)
+        release[index].wait(5)
 
     tasks = [
         asyncio.create_task(execution._run_moderation_offload(lambda i=i: call(i), scope=scope())) for i in range(4)
@@ -301,7 +302,8 @@ async def four_busy_slots():
                 await asyncio.sleep(0.001)
         yield release
     finally:
-        release.set()
+        for event in release:
+            event.set()
         await asyncio.gather(*tasks, return_exceptions=True)
         async with asyncio.timeout(2):
             while execution._active:
@@ -329,10 +331,46 @@ async def test_checks_beyond_four_wait_for_a_slot_in_arrival_order():
             )
             await _queued(index + 1)
         assert not order
-        release.set()
+        release[0].set()  # one free slot, so the checks run one after another
         assert await asyncio.gather(*late) == list(range(8))
-    # Four slots run at once, so neighbours can swap; a later group cannot overtake an earlier one.
-    assert max(abs(position - index) for position, index in enumerate(order)) < 4
+    assert order == list(range(8))
+
+
+async def test_a_waiting_check_gives_up_while_a_late_slot_could_still_be_used():
+    """A slot that arrives with no time left is wasted, and under load every slot would be."""
+    from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+    from tldw_Server_API.app.core.Moderation import async_execution as execution
+
+    async with four_busy_slots():
+        waiting = scope()
+        with pytest.raises(ModerationExecutionError, match="capacity_exhausted"):
+            await execution._run_moderation_offload(lambda: None, scope=waiting)
+        assert waiting.deadline - time.monotonic() > 0
+
+
+async def test_a_slot_granted_to_a_dead_event_loop_comes_back():
+    from tldw_Server_API.app.core.Moderation import async_execution as execution
+
+    async with four_busy_slots() as release:
+        dead = asyncio.new_event_loop()
+        waiter = dead.create_task(execution._acquire_slot(scope()))
+
+        def start_then_stop():
+            dead.call_soon(dead.stop)
+            dead.run_forever()
+
+        await asyncio.to_thread(start_then_stop)
+        assert len(execution._waiting) == 1
+        release[0].set()
+        async with asyncio.timeout(2):
+            while execution._waiting:
+                await asyncio.sleep(0.001)
+        assert execution._active == 4  # granted to a loop that never runs again
+        dead.close()
+        waiter._log_destroy_pending = False
+        del waiter
+        gc.collect()
+        assert execution._active == 3
 
 
 async def test_a_cancelled_waiter_gives_its_place_to_the_next():
@@ -347,7 +385,7 @@ async def test_a_cancelled_waiter_gives_its_place_to_the_next():
         gone.cancel()
         with pytest.raises(asyncio.CancelledError):
             await gone
-        release.set()
+        release[0].set()
         await kept
     assert entered == ["kept"]
 
@@ -359,7 +397,7 @@ async def test_a_waiter_cancelled_as_its_slot_arrives_returns_the_slot():
     async with four_busy_slots() as release:
         waiter = asyncio.create_task(execution._run_moderation_offload(lambda: entered.append(True), scope=scope()))
         await _queued(1)
-        release.set()
+        release[0].set()
         while execution._waiting:  # Block the loop: the slot is granted, the waiter has not seen it.
             time.sleep(0.001)
         waiter.cancel()
@@ -390,7 +428,7 @@ async def test_quarantined_injected_runner_keeps_offload_admission_owned(inciden
     owners = [runner(lambda *a, child=child, **k: child) for child in children]
     scopes = [scope() for _ in range(4)]
     for shared in scopes:
-        shared.deadline = time.monotonic() + 0.05
+        shared.deadline = time.monotonic() + 0.5
     tasks = [
         asyncio.create_task(
             _run_moderation_offload(
