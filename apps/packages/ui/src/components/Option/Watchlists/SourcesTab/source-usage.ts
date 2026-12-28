@@ -5,16 +5,27 @@ export interface SourceUsage {
   name: string
 }
 
-type Monitor = Pick<WatchlistJob, "id" | "name" | "active" | "scope">
+type Monitor = Pick<WatchlistJob, "id" | "name" | "active" | "scope" | "watchlist_id">
 type ScheduledMonitor = Monitor & { schedule_expr?: string | null }
-type Feed = Pick<WatchlistSource, "id" | "group_ids" | "tags"> | number
+type Feed = Pick<WatchlistSource, "id" | "group_ids" | "tags" | "watchlist_ids"> | number
 const tagKey = (tag: string) => tag.trim().normalize("NFC").toLowerCase()
 
-const normalizeFeed = (source: Feed): { id: number; group_ids?: number[]; tags: Set<string> } => {
-  const feed = typeof source === "number" ? { id: source, tags: [], group_ids: [] } : source
+interface NormalizedFeed {
+  id: number
+  group_ids?: number[]
+  watchlist_ids?: number[]
+  tags: Set<string>
+}
+
+const normalizeFeed = (source: Feed): NormalizedFeed => {
+  const feed =
+    typeof source === "number"
+      ? { id: source, tags: [], group_ids: [], watchlist_ids: undefined }
+      : source
   return {
     id: feed.id,
     group_ids: feed.group_ids,
+    watchlist_ids: feed.watchlist_ids,
     tags: new Set((feed.tags ?? []).map(tagKey))
   }
 }
@@ -22,10 +33,14 @@ const normalizeFeed = (source: Feed): { id: number; group_ids?: number[]; tags: 
 // The pipeline unions all watchlist feeds, explicit feeds, any selected group, and the intersection of all tags.
 const matchesScope = (
   scope: WatchlistJob["scope"] | undefined,
-  feed: { id: number; group_ids?: number[]; tags: Set<string> }
+  jobWatchlistId: WatchlistJob["watchlist_id"],
+  feed: NormalizedFeed
 ): boolean =>
   Boolean(
-    scope?.all_watchlist_sources ||
+    (scope?.all_watchlist_sources &&
+      (jobWatchlistId == null ||
+        !Array.isArray(feed.watchlist_ids) ||
+        feed.watchlist_ids.includes(jobWatchlistId))) ||
     scope?.sources?.includes(feed.id) ||
     scope?.groups?.some((id) => feed.group_ids?.includes(id)) ||
     (scope?.tags?.length && scope.tags.every((tag) => feed.tags.has(tagKey(tag))))
@@ -34,7 +49,7 @@ const matchesScope = (
 export const findActiveSourceUsage = (jobs: Monitor[], source: Feed): SourceUsage[] => {
   const feed = normalizeFeed(source)
   return jobs
-    .filter(({ active, scope }) => active && matchesScope(scope, feed))
+    .filter(({ active, scope, watchlist_id }) => active && matchesScope(scope, watchlist_id, feed))
     .map(({ id, name }) => ({ id, name }))
 }
 
@@ -51,8 +66,8 @@ export const findScheduledSourceUsage = (
   const feed = normalizeFeed(source)
   return jobs
     .filter(
-      ({ active, schedule_expr, scope }) =>
-        active && Boolean(schedule_expr?.trim()) && matchesScope(scope, feed)
+      ({ active, schedule_expr, scope, watchlist_id }) =>
+        active && Boolean(schedule_expr?.trim()) && matchesScope(scope, watchlist_id, feed)
     )
     .map(({ id, name }) => ({ id, name }))
 }

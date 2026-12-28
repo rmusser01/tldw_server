@@ -153,4 +153,36 @@ describe("all_watchlist_sources and scheduled source usage", () => {
     ])
     expect(usageMap.get(99)).toEqual([{ id: 1, name: "Scheduled All" }])
   })
+
+  it("scopes all_watchlist_sources matching to feeds belonging to the job's watchlist", () => {
+    const jobs = [
+      {
+        id: 1,
+        name: "Watchlist 1 All Feeds",
+        active: true,
+        watchlist_id: 1,
+        schedule_expr: "0 8 * * *",
+        scope: { all_watchlist_sources: true }
+      }
+    ]
+    const matchingFeed = { id: 10, group_ids: [], tags: [], watchlist_ids: [1, 2] }
+    const otherWatchlistFeed = { id: 11, group_ids: [], tags: [], watchlist_ids: [2] }
+    const unscopedFeed = { id: 12, group_ids: [], tags: [] }
+
+    expect(findActiveSourceUsage(jobs, matchingFeed)).toEqual([
+      { id: 1, name: "Watchlist 1 All Feeds" }
+    ])
+    expect(findActiveSourceUsage(jobs, otherWatchlistFeed)).toEqual([])
+    expect(findActiveSourceUsage(jobs, unscopedFeed)).toEqual([
+      { id: 1, name: "Watchlist 1 All Feeds" }
+    ])
+
+    expect(findScheduledSourceUsage(jobs, matchingFeed)).toEqual([
+      { id: 1, name: "Watchlist 1 All Feeds" }
+    ])
+    expect(findScheduledSourceUsage(jobs, otherWatchlistFeed)).toEqual([])
+    expect(findScheduledSourceUsage(jobs, unscopedFeed)).toEqual([
+      { id: 1, name: "Watchlist 1 All Feeds" }
+    ])
+  })
 })
