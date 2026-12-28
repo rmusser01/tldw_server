@@ -232,6 +232,51 @@ describe('Notes editor save state machine', () => {
     document.body.innerHTML = ''
   })
 
+  it('keeps editorCursorIndex across first save of a focused draft and clears it on unfocused load', async () => {
+    const view = renderEditor()
+    const source = '## First\nbody\n## Middle\nmid\n## End\ntail'
+    const textarea = document.createElement('textarea')
+    textarea.value = source
+    document.body.appendChild(textarea)
+    view.result.current.contentTextareaRef.current = textarea
+
+    act(() => {
+      view.result.current.setTitle('Sprint Plan')
+      view.result.current.setContentDirty(source)
+    })
+
+    textarea.focus()
+    const endOffset = source.indexOf('tail')
+    textarea.setSelectionRange(endOffset, endOffset)
+    act(() => {
+      view.result.current.setEditorCursorIndex(endOffset)
+    })
+    expect(view.result.current.editorCursorIndex).toBe(endOffset)
+
+    await act(async () => {
+      await view.result.current.saveNote({ showSuccessMessage: false })
+    })
+    expect(view.result.current.selectedId).toBeTruthy()
+    expect(document.activeElement).toBe(textarea)
+    expect(view.result.current.editorCursorIndex).toBe(endOffset)
+
+    // Unfocused detail reload of the same note must not highlight a section.
+    textarea.blur()
+    await act(async () => {
+      await view.result.current.loadDetail(view.result.current.selectedId!)
+    })
+    expect(view.result.current.editorCursorIndex).toBeNull()
+
+    // Switching to another note clears the caret even if the textarea is focused.
+    textarea.focus()
+    textarea.setSelectionRange(5, 5)
+    act(() => {
+      view.result.current.setEditorCursorIndex(5)
+    })
+    await openNote(view, 'one')
+    expect(view.result.current.editorCursorIndex).toBeNull()
+  })
+
   it('saves content without requesting an unchanged keyword collection', async () => {
     const note = server.notes.get('one')!
     server.notes.set('one', { ...note, metadata: { keywords: ['already linked'] } })

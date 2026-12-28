@@ -442,6 +442,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   }, [])
   const [wysiwygSessionDirty, setWysiwygSessionDirty] = React.useState(false)
   const [editorCursorIndex, setEditorCursorIndex] = React.useState<number | null>(null)
+  const promotedDraftIdRef = React.useRef<string | number | null>(null)
   const [titleSuggestionLoading, setTitleSuggestionLoading] = React.useState(false)
   const [assistLoadingAction, setAssistLoadingAction] = React.useState<NotesAssistAction | null>(null)
   const [editProvenance, setEditProvenance] = React.useState<EditProvenanceState>({ mode: 'manual' })
@@ -947,7 +948,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       const documentContent = stripKnowledgeNoteProvenance(String(d?.content || ''))
       const documentKeywords = extractKeywords(d)
       savedTitleRef.current = { noteId: String(id), title: String(d?.title || '') }
-      if (String(selectedIdRef.current) !== String(id)) setAnnounceSavedStatus(true)
+      const switchingNotes = String(selectedIdRef.current) !== String(id)
+      if (switchingNotes) setAnnounceSavedStatus(true)
       selectedIdRef.current = id
       setSelectedId(id)
       setTitle(documentTitle)
@@ -978,7 +980,12 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       setMonitoringNotice(null)
       clearTaskState()
       setRemoteVersionInfo(null)
-      setEditorCursorIndex(0)
+      const activeTextarea = contentTextareaRef.current
+      setEditorCursorIndex(
+        !switchingNotes && activeTextarea && document.activeElement === activeTextarea
+          ? Math.min(activeTextarea.selectionStart ?? 0, documentContent.length)
+          : null
+      )
       replaceWysiwygHtml(markdownToWysiwygHtml(String(d?.content || '')))
       setWysiwygSessionDirty(false)
       markdownBeforeWysiwygRef.current = String(d?.content || '')
@@ -2019,6 +2026,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           if (created?.id != null) {
             savedTitleRef.current = { noteId: String(created.id), title: toNoteTitle(created) ?? snapshot.title }
             selectedIdRef.current = created.id
+            promotedDraftIdRef.current = created.id
             setSelectedId(created.id)
             acknowledgeOfflineDraft(created.id, createdVersion, knowledgeNoteHead(created))
           }
@@ -2918,7 +2926,14 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     setEditorMode('edit')
     setManualLinkTargetId(null)
     setRemoteVersionInfo(null)
-    setEditorCursorIndex(null)
+    const activeTextarea = contentTextareaRef.current
+    const keepDraftCaret =
+      promotedDraftIdRef.current != null &&
+      String(promotedDraftIdRef.current) === String(selectedId) &&
+      activeTextarea &&
+      document.activeElement === activeTextarea
+    promotedDraftIdRef.current = null
+    if (!keepDraftCaret) setEditorCursorIndex(null)
   }, [selectedId])
 
   // Wysiwyg sync

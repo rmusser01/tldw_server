@@ -471,6 +471,10 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
     await waitFor(() => expect(current()).toBe(screen.getByTestId("notes-toc-item-end")))
     fireEvent.blur(textarea)
     expect(current()).toBeNull()
+    move(source.indexOf("first"))
+    expect(current()).toBe(screen.getByTestId("notes-toc-item-section"))
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    expect(current()).toBeNull()
     expect(textarea.value).toBe(source)
   })
 

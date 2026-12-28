@@ -2030,7 +2030,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 >
                   <div
                     className="mt-2 max-h-48 overflow-auto space-y-1 [overflow-wrap:anywhere] [&>button]:text-caption
-                      [&>[aria-current]]:bg-primary/10 [&>[aria-current]]:font-semibold [&>[aria-current]]:text-primary"
+                      [&>[aria-current=location]]:bg-primary/10 [&>[aria-current=location]]:font-semibold [&>[aria-current=location]]:text-primary"
                   >
                     {tocEntries.map((entry) => (
                       <button
