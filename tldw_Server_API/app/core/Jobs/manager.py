@@ -174,6 +174,7 @@ from .pg_migrations import (
     slides_archive_indexes_ready_pg,
     slides_archive_projection_ready_pg,
 )
+from .poller_claims import current_poller_claims
 from .resource_contracts import RESOURCE_METADATA_FIELDS, ResourceAdmission, ResourceAdmissionRequest, ResourceAttempt
 from .resource_policy import (
     reject_dedicated_work,
@@ -5508,9 +5509,20 @@ class JobManager:
         """Recover an expired post-dispatch attempt for reconciliation only."""
         from .operations.vector_recovery import acquire_vector_reconciliation
 
-        return acquire_vector_reconciliation(
-            self, worker_id=worker_id, queue=queue, deployment_id=deployment_id, lease_seconds=lease_seconds
-        )
+        acquired: dict[str, Any] | None = None
+        poller = current_poller_claims.get()
+        if poller is not None:
+            poller.begin()
+        try:
+            # Shutdown waits for this lease too, so none may start once the gate has closed.
+            if not JobManager._ACQUIRE_GATE_ENABLED:
+                acquired = acquire_vector_reconciliation(
+                    self, worker_id=worker_id, queue=queue, deployment_id=deployment_id, lease_seconds=lease_seconds
+                )
+            return acquired
+        finally:
+            if poller is not None:
+                poller.finish(self, worker_id, acquired)
 
     def mark_vector_dispatched(self, attempt: ResourceAttempt) -> bool:
         """Record provider dispatch once, before crossing the provider boundary."""
@@ -6354,6 +6366,12 @@ class JobManager:
             created_before is None or sort_col != "created_at" or sort_ord != "DESC"
         ):
             raise BadRequestError("before_id requires created_before with created_at DESC ordering")  # noqa: TRY003
+        if offset < 0:
+            raise BadRequestError("offset must be non-negative")
+        # The reading API accepts arbitrary non-negative Python integers.
+        # Both databases require a signed 64-bit SQL offset.
+        if offset > 2**63 - 1:
+            return []
         conn = self._connect()
         try:
             if self.backend == "postgres":
@@ -7421,7 +7439,13 @@ class JobManager:
         cooperative_option: dict[str, Any] = {"cooperative": True} if cooperative else {}
         if _vector_deployment_id:
             cooperative_option["vector_deployment_id"] = _vector_deployment_id
+        poller = current_poller_claims.get()
+        if poller is not None:
+            poller.begin()
         try:
+            # The gate may have closed during the earlier queue maintenance.
+            if JobManager._ACQUIRE_GATE_ENABLED:
+                return None
             if self.backend == "postgres":
                 result = _postgres_acquire_job(
                     conn,
@@ -7534,6 +7558,8 @@ class JobManager:
         except VectorClaimUnavailable:
             return None
         finally:
+            if poller is not None:
+                poller.finish(self, worker_id, acquired)
             conn.close()
 
     def renew_job_lease(

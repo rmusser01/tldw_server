@@ -14,6 +14,7 @@ from tldw_Server_API.app.api.v1.endpoints import jobs_admin
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Jobs import admin_operations
 from tldw_Server_API.app.core.Jobs.audit_bridge import shutdown_jobs_audit_bridge
+from tldw_Server_API.app.core.Jobs.poller_claims import PollerClaims, count_live_poller_claims, current_poller_claims
 from tldw_Server_API.app.core.workspace_vector_contract import vector_queue
 from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import sql
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import (
@@ -95,6 +96,32 @@ def test_restricted_expiry_skips_vectors_but_recovers_ordinary_jobs(vector_manag
 
     assert manager._recover_expired_processing_jobs(domain="media_ingest", queue=vector_queue("default")) == 1
     assert manager.get_job(reserved.job_id)["retry_count"] == 1
+
+
+def test_shutdown_waits_for_a_reconciliation_and_admits_no_new_one(vector_manager, monkeypatch):
+    """A drain counts this process's reconciliation lease like any other claim."""
+    manager = vector_manager
+    monkeypatch.setattr(type(manager), "_ACQUIRE_GATE_ENABLED", False)
+    admit(manager)
+    attempt = acquire(manager)
+    assert manager.mark_vector_dispatched(attempt)
+    claims = PollerClaims()
+    token = current_poller_claims.set(claims)
+    try:
+        assert _recover(manager) is None  # Nothing has expired, and no pending marker may remain.
+        assert claims.snapshot() == (0, [])
+        _expire(manager, attempt)
+        manager.set_acquire_gate(True)
+        assert _recover(manager) is None
+        assert count_live_poller_claims([claims]) == 0
+        manager.set_acquire_gate(False)
+        recovered = _recover(manager)
+        assert recovered is not None
+        assert count_live_poller_claims([claims]) == 1
+        sql(manager, "UPDATE jobs SET leased_until='2000-01-01' WHERE uuid=?", (recovered["uuid"],))
+        assert count_live_poller_claims([claims]) == 0
+    finally:
+        current_poller_claims.reset(token)
 
 
 def test_reserved_expiry_redelivers_only_once(vector_manager, monkeypatch):
