@@ -1856,7 +1856,11 @@ export const markdownToWysiwygHtml = (markdown: string): string => {
   blocks[0].attrs += mdAttr('bof', lines.slice(0, first).map((line) => `${line}\n`).join(''), '')
   blocks[blocks.length - 1].attrs += mdAttr('eof', lines.slice(last + 1).map((line) => `\n${line}`).join(''), '')
   return out
-    .map((item) => (typeof item === 'string' ? item : item.html.replace(/^<([a-z0-9]+)/, `<$1${item.attrs}`)))
+    .map((item) =>
+      typeof item === 'string'
+        ? item
+        : item.html.replace(/^<([a-z0-9]+)/, (_, tag: string) => `<${tag}${item.attrs}`)
+    )
     .join('')
 }
 

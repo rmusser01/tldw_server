@@ -549,10 +549,10 @@ describe("richEditKeepsMarkdown (ADR-031 lossless guard)", () => {
     expect(richEditKeepsMarkdown("| a | b |\n| --- | --- |\n| 1 | 2 |")).toBe(true)
   })
 
-  it("still rejects a changed trailing space inside a code fence", () => {
-    expect(richEditKeepsMarkdown("## Run\n```sh\nls \n```")).toBe(
-      wysiwygHtmlToMarkdown(markdownToWysiwygHtml("## Run\n```sh\nls \n```")).includes("ls \n")
-    )
+  it("accepts a trailing space inside a code fence, now that the bridge preserves it (TASK-16452)", () => {
+    const source = "## Run\n```sh\nls \n```"
+    expect(wysiwygHtmlToMarkdown(markdownToWysiwygHtml(source))).toBe(source)
+    expect(richEditKeepsMarkdown(source)).toBe(true)
   })
 
   it("accepts a fenced code block, now that the bridge keeps its spacing (TASK-16452)", () => {
