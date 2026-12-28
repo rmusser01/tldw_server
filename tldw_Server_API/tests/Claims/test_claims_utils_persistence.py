@@ -200,14 +200,12 @@ def test_saved_claims_are_never_reported_as_lost(monkeypatch, failing_step):
         def fetchone(self):
             return {"owner_user_id": 1, "client_id": "1"}
 
+        def list_claim_review_rules(self, *_args, **_kwargs):
+            return [{"predicate_json": "{}", "reviewer_id": 7, "review_group": None}]
+
     def fail_delivery(**_kwargs):
         raise sqlite3.OperationalError("delivery failed")
 
-    monkeypatch.setattr(
-        ingestion_claims,
-        "apply_review_rules",
-        lambda *, db, claims: [{**row, "reviewer_id": 7} for row in claims],
-    )
     monkeypatch.setattr(claims_notifications, "record_review_assignment_notifications", lambda **_kwargs: [1])
     monkeypatch.setattr(claims_notifications, "dispatch_claim_review_notifications", fail_delivery)
     monkeypatch.setattr(claims_jobs, "claims_jobs_enabled", lambda: False)
@@ -385,7 +383,9 @@ async def test_reviewers_are_notified_only_after_the_replacement_is_committed(re
         delivered.append((len(db.get_claim_notifications_by_ids(notification_ids)), reprocessing.active()))
 
     monkeypatch.setattr(claims_notifications, "dispatch_claim_review_notifications", deliver)
-    await reprocessing.save("New")
+    result = await reprocessing.save("New")
+    assert result["claims_details"]["stored_in_db"] == 1
+    assert reprocessing.active() == ["New"]
     assert delivered == [(1, ["New"])]
 
 
@@ -433,15 +433,20 @@ async def test_overlapping_replacements_leave_only_the_last_claims(reprocessing)
     """SQLite allows one writer at a time; PostgreSQL has to make the second replacement wait."""
     await reprocessing.save("Old")
     waiting_for_us = "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
-    with reprocessing.db.transaction():
-        _replace(reprocessing, "First")
-        second = asyncio.create_task(reprocessing.save("Second"))
-        for _ in range(600):
-            await asyncio.sleep(0.05)
-            if second.done() or reprocessing.db.execute_query(waiting_for_us).fetchone():
-                break
-        else:
-            pytest.fail("the second replacement never waited for the first")
-        assert not second.done()
-    assert (await second)["claims_details"]["stored_in_db"] == 1
-    assert reprocessing.active() == ["Second"]
+    second: asyncio.Task[dict[str, object]] | None = None
+    try:
+        with reprocessing.db.transaction():
+            _replace(reprocessing, "First")
+            second = asyncio.create_task(reprocessing.save("Second"))
+            for _ in range(600):
+                await asyncio.sleep(0.05)
+                if second.done() or reprocessing.db.execute_query(waiting_for_us).fetchone():
+                    break
+            else:
+                pytest.fail("the second replacement never waited for the first")
+            assert not second.done()
+        assert (await second)["claims_details"]["stored_in_db"] == 1
+        assert reprocessing.active() == ["Second"]
+    finally:
+        if second is not None and not second.done():
+            await asyncio.gather(second, return_exceptions=True)
