@@ -1774,4 +1774,107 @@ describe("JobFormModal live summary", () => {
 
     trigger.remove()
   })
+
+  it("defaults new monitors in a Watchlist to all_watchlist_sources and passes scope validation", async () => {
+    servicesMock.createWatchlistJob.mockResolvedValueOnce({ id: 201 })
+    render(<JobFormModal open watchlistId={42} onClose={vi.fn()} onSuccess={vi.fn()} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("job-form-summary-scope")).toHaveTextContent(
+        "All feeds in this Watchlist"
+      )
+    })
+
+    fireEvent.change(screen.getByPlaceholderText("e.g., Daily Tech News"), {
+      target: { value: "Dynamic Watchlist Monitor" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Create" }))
+
+    await waitFor(() => {
+      expect(servicesMock.createWatchlistJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Dynamic Watchlist Monitor",
+          watchlist_id: 42,
+          scope: { all_watchlist_sources: true }
+        })
+      )
+    })
+  })
+
+  it("shows an inline banner to switch explicit-ID monitors with unmonitored active feeds to all feeds", async () => {
+    servicesMock.fetchWatchlistSources.mockResolvedValue({
+      items: [
+        {
+          id: 1,
+          name: "Source One",
+          url: "https://example.com/1.xml",
+          source_type: "rss",
+          active: true,
+          tags: [],
+          created_at: "2026-01-15T00:00:00Z",
+          updated_at: "2026-01-15T00:00:00Z",
+          last_scraped_at: null,
+          status: "healthy"
+        },
+        {
+          id: 2,
+          name: "Source Two",
+          url: "https://example.com/2.xml",
+          source_type: "rss",
+          active: true,
+          tags: [],
+          created_at: "2026-01-15T00:00:00Z",
+          updated_at: "2026-01-15T00:00:00Z",
+          last_scraped_at: null,
+          status: "healthy"
+        }
+      ],
+      total: 2,
+      page: 1,
+      size: 200,
+      has_more: false
+    })
+    servicesMock.updateWatchlistJob.mockResolvedValueOnce({ id: 95 })
+
+    render(
+      <JobFormModal
+        open
+        watchlistId={42}
+        onClose={vi.fn()}
+        onSuccess={vi.fn()}
+        initialValues={{
+          id: 95,
+          name: "Partial Monitor",
+          description: null,
+          watchlist_id: 42,
+          scope: { sources: [1] },
+          schedule_expr: "0 8 * * *",
+          timezone: "UTC",
+          active: true,
+          created_at: "2026-01-15T00:00:00Z"
+        }}
+      />
+    )
+
+    const banner = await screen.findByTestId("job-form-unmonitored-feeds-banner")
+    expect(banner).toHaveTextContent("1 active feed(s)")
+
+    fireEvent.click(screen.getByTestId("job-form-switch-to-all-feeds"))
+    await waitFor(() => {
+      expect(screen.queryByTestId("job-form-unmonitored-feeds-banner")).not.toBeInTheDocument()
+      expect(screen.getByTestId("job-form-summary-scope")).toHaveTextContent(
+        "All feeds in this Watchlist"
+      )
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => {
+      expect(servicesMock.updateWatchlistJob).toHaveBeenCalledWith(
+        95,
+        expect.objectContaining({
+          scope: { all_watchlist_sources: true }
+        })
+      )
+    })
+  })
 })

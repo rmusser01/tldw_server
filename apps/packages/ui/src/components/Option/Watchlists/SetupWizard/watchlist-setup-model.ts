@@ -1,4 +1,5 @@
 import type {
+  JobScope,
   SourceType,
   WatchlistCreate,
   WatchlistDomain,
@@ -197,23 +198,53 @@ export const buildWatchlistSetupPlan = (
   }
 }
 
-export const buildWatchlistSetupJobPayload = (
-  values: WatchlistSetupValues,
-  sourceIds: number[]
-): WatchlistJobCreate => {
-  const normalizedSourceIds = Array.from(
+export interface WatchlistSetupJobScopeOptions {
+  allWatchlistSources?: boolean
+  availableSourceIds?: number[]
+}
+
+const normalizeSourceIds = (ids: readonly number[] | undefined): number[] =>
+  Array.from(
     new Set(
-      (Array.isArray(sourceIds) ? sourceIds : [])
+      (Array.isArray(ids) ? ids : [])
         .map((id) => Number(id))
         .filter((id) => Number.isFinite(id) && id > 0)
     )
   )
+
+const resolveSetupJobScope = (
+  selectedIds: number[],
+  options?: WatchlistSetupJobScopeOptions
+): JobScope => {
+  if (options?.allWatchlistSources === true) {
+    return { all_watchlist_sources: true }
+  }
+  if (options?.allWatchlistSources === false) {
+    return { sources: selectedIds }
+  }
+  const availableIds = normalizeSourceIds(options?.availableSourceIds)
+  if (availableIds.length > 0) {
+    const selectedSet = new Set(selectedIds)
+    if (selectedSet.size === availableIds.length && availableIds.every((id) => selectedSet.has(id))) {
+      return { all_watchlist_sources: true }
+    }
+  }
+  return { sources: selectedIds }
+}
+
+export const buildWatchlistSetupJobPayload = (
+  values: WatchlistSetupValues,
+  sourceIds: number[],
+  options?: WatchlistSetupJobScopeOptions
+): WatchlistJobCreate => {
+  const normalizedSourceIds = normalizeSourceIds(sourceIds)
+  const scope = resolveSetupJobScope(normalizedSourceIds, options)
   const reportGoal = trimText(values.reportGoal)
   const schedule = resolveSchedule(values.schedulePreset)
   const payload: WatchlistJobCreate = {
     name: trimText(values.monitorName) || `${trimText(values.name) || "Watchlist"} monitor`,
     description: reportGoal ? `Report goal: ${reportGoal}` : undefined,
-    scope: { sources: normalizedSourceIds },
+    scope,
     active: true,
     ...schedule
   }

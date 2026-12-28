@@ -343,4 +343,46 @@ describe("watchlists pipeline contract", () => {
       ).scheduleLabel
     ).toBe("localized 1 hours")
   })
+
+  it("emits all_watchlist_sources when all available feeds are selected and preserves subsets", () => {
+    expect(
+      validateBriefingPipelineDraft({
+        ...baseDraft,
+        sourceIds: [],
+        allWatchlistSources: true
+      })
+    ).toEqual({ valid: true, errors: [] })
+
+    expect(
+      toPipelineJobCreatePayload({
+        ...baseDraft,
+        sourceIds: [10, 11],
+        availableSourceIds: [10, 11]
+      }).scope
+    ).toEqual({ all_watchlist_sources: true })
+
+    expect(
+      toPipelineJobCreatePayload({
+        ...baseDraft,
+        sourceIds: [10],
+        availableSourceIds: [10, 11]
+      }).scope
+    ).toEqual({ sources: [10] })
+
+    expect(
+      toPipelineJobCreatePayload({
+        ...baseDraft,
+        sourceIds: [],
+        allWatchlistSources: true
+      }).scope
+    ).toEqual({ all_watchlist_sources: true })
+
+    expect(
+      toPipelineJobCreatePayload({
+        ...baseDraft,
+        sourceIds: [10, 11, 99],
+        availableSourceIds: [10, 11]
+      }).scope
+    ).toEqual({ sources: [10, 11, 99] })
+  })
 })

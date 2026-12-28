@@ -40,6 +40,11 @@ const mocks = vi.hoisted(() => ({
   deleteWatchlistSourceMock: vi.fn(),
   restoreWatchlistSourceMock: vi.fn(),
   updateWatchlistSourceMock: vi.fn(),
+  updateWatchlistJobMock: vi.fn(),
+  messageSuccessMock: vi.fn(),
+  messageInfoMock: vi.fn(),
+  messageWarningMock: vi.fn(),
+  messageErrorMock: vi.fn(),
   sourceFormModalProps: { current: null as any },
   groupsTreeProps: { current: null as any },
   showUndoNotificationMock: vi.fn(),
@@ -154,6 +159,12 @@ vi.mock("antd", () => {
     ),
     Input: { Search },
     Modal: { confirm: (...args: unknown[]) => mocks.modalConfirmMock(...args) },
+    Popover: ({ children, content, open, onOpenChange }: any) => (
+      <span data-testid="mock-popover">
+        <span onClick={() => onOpenChange?.(!open)}>{children}</span>
+        {open ? <div data-testid="mock-popover-content">{content}</div> : null}
+      </span>
+    ),
     Select,
     Space: ({ children }: any) => <>{children}</>,
     Switch: ({ checked, onChange, ...rest }: any) => (
@@ -169,9 +180,10 @@ vi.mock("antd", () => {
     Tag: ({ children }: any) => <span>{children}</span>,
     Tooltip: ({ children }: any) => <>{children}</>,
     message: {
-      success: vi.fn(),
-      warning: vi.fn(),
-      error: vi.fn()
+      success: (...args: unknown[]) => mocks.messageSuccessMock(...args),
+      info: (...args: unknown[]) => mocks.messageInfoMock(...args),
+      warning: (...args: unknown[]) => mocks.messageWarningMock(...args),
+      error: (...args: unknown[]) => mocks.messageErrorMock(...args)
     }
   }
 })
@@ -198,6 +210,7 @@ vi.mock("@/services/watchlists", () => ({
   fetchWatchlistSources: (...args: any[]) => mocks.fetchWatchlistSourcesMock(...args),
   fetchWatchlistGroups: (...args: any[]) => mocks.fetchWatchlistGroupsMock(...args),
   fetchWatchlistTags: (...args: any[]) => mocks.fetchWatchlistTagsMock(...args),
+  updateWatchlistJob: (...args: any[]) => mocks.updateWatchlistJobMock(...args),
   updateWatchlistSource: (...args: any[]) => mocks.updateWatchlistSourceMock(...args)
 }))
 
@@ -307,6 +320,7 @@ const baseState = (overrides: Record<string, unknown> = {}) => ({
       sourceFormEditId: editId ?? null
     }
   }),
+  openJobForm: vi.fn(),
   closeSourceForm: vi.fn(() => {
     mocks.storeStateRef.current = {
       ...mocks.storeStateRef.current,
@@ -366,6 +380,7 @@ describe("SourcesTab advanced details disclosure", () => {
     mocks.deleteWatchlistSourceMock.mockResolvedValue({})
     mocks.restoreWatchlistSourceMock.mockResolvedValue({})
     mocks.updateWatchlistSourceMock.mockResolvedValue(buildSource(101))
+    mocks.updateWatchlistJobMock.mockResolvedValue({ id: 1 })
   })
 
   afterEach(() => {
@@ -789,6 +804,192 @@ describe("SourcesTab advanced details disclosure", () => {
         expect.objectContaining({ health_status: "error", watchlist_id: 9 }),
         expect.any(AbortSignal)
       )
+    })
+  })
+
+  it("exposes Check all feeds, renames Feed tools Refresh to Reload list, and navigates to Updates", async () => {
+    const sources = [buildSource(101), buildSource(102)]
+    mocks.storeStateRef.current = baseState({ sources, sourcesTotal: 2, selectedWatchlistId: 42 })
+    mocks.fetchWatchlistSourcesMock.mockResolvedValue({
+      items: sources,
+      total: 2,
+      page: 1,
+      size: 20,
+      has_more: false
+    })
+    mocks.checkWatchlistSourcesNowMock.mockResolvedValue({
+      total: 2,
+      success: 2,
+      failed: 0,
+      ingested: 4,
+      items: []
+    })
+
+    render(<SourcesTab />)
+
+    const checkAllBtn = await screen.findByTestId("watchlists-sources-check-all")
+    expect(checkAllBtn).toHaveTextContent("Check all feeds")
+    await waitFor(() => {
+      expect(checkAllBtn).not.toBeDisabled()
+    })
+
+    fireEvent.click(screen.getByTestId("watchlists-sources-tools-menu"))
+    expect(await screen.findByText("Reload list")).toBeInTheDocument()
+
+    fireEvent.click(checkAllBtn)
+    expect(mocks.modalConfirmMock).toHaveBeenCalledTimes(1)
+    await mocks.modalConfirmMock.mock.calls[0][0].onOk()
+
+    await waitFor(() => {
+      expect(mocks.checkWatchlistSourcesNowMock).toHaveBeenCalledWith([], {
+        watchlist_id: 42,
+        all_watchlist_sources: true
+      })
+    })
+    await waitFor(() => {
+      expect(mocks.messageSuccessMock).toHaveBeenCalled()
+    })
+    const toastArg = mocks.messageSuccessMock.mock.calls.at(-1)?.[0] as {
+      content?: React.ReactNode
+    }
+    const { container } = render(<>{toastArg?.content}</>)
+    expect(container).toHaveTextContent("4 new updates")
+    fireEvent.click(screen.getByRole("button", { name: "View in Updates" }))
+    expect(mocks.storeStateRef.current.setActiveTab).toHaveBeenCalledWith("items")
+  })
+
+  it("shows Not scheduled badge with Set up schedule when no active scheduled monitors exist", async () => {
+    mocks.fetchWatchlistJobsMock.mockResolvedValue({ items: [], total: 0, has_more: false })
+
+    render(<SourcesTab />)
+
+    const badge = await screen.findByTestId("watchlists-source-not-scheduled-101")
+    expect(badge).toHaveTextContent("Not scheduled")
+
+    fireEvent.click(screen.getByRole("button", { name: "Set up schedule" }))
+    expect(mocks.storeStateRef.current.setActiveTab).toHaveBeenCalledWith("jobs")
+    expect(mocks.storeStateRef.current.openJobForm).toHaveBeenCalled()
+  })
+
+  it("attaches an unscheduled feed directly when exactly one explicit scheduled monitor exists", async () => {
+    mocks.fetchWatchlistJobsMock.mockResolvedValue({
+      items: [
+        {
+          id: 55,
+          name: "Morning News",
+          watchlist_id: 42,
+          active: true,
+          schedule_expr: "0 8 * * *",
+          scope: { sources: [200] },
+          created_at: "2026-02-01T00:00:00Z"
+        }
+      ],
+      total: 1,
+      has_more: false
+    })
+
+    render(<SourcesTab />)
+
+    expect(await screen.findByTestId("watchlists-source-not-scheduled-101")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Include in monitor" }))
+
+    await waitFor(() => {
+      expect(mocks.updateWatchlistJobMock).toHaveBeenCalledWith(55, {
+        scope: { sources: [200, 101] }
+      })
+    })
+  })
+
+  it("opens a monitor picker popover when multiple explicit scheduled monitors exist", async () => {
+    mocks.fetchWatchlistJobsMock.mockResolvedValue({
+      items: [
+        {
+          id: 55,
+          name: "Morning News",
+          watchlist_id: 42,
+          active: true,
+          schedule_expr: "0 8 * * *",
+          scope: { sources: [200] },
+          created_at: "2026-02-01T00:00:00Z"
+        },
+        {
+          id: 56,
+          name: "Evening Digest",
+          watchlist_id: 42,
+          active: true,
+          schedule_expr: "0 18 * * *",
+          scope: { sources: [201] },
+          created_at: "2026-02-01T00:00:00Z"
+        }
+      ],
+      total: 2,
+      has_more: false
+    })
+
+    render(<SourcesTab />)
+
+    expect(await screen.findByTestId("watchlists-source-not-scheduled-101")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Include in monitor" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Evening Digest" }))
+
+    await waitFor(() => {
+      expect(mocks.updateWatchlistJobMock).toHaveBeenCalledWith(56, {
+        scope: { sources: [201, 101] }
+      })
+    })
+  })
+
+  it("hides Not scheduled badge when covered by an active scheduled all_watchlist_sources monitor", async () => {
+    const source = { ...buildSource(101), watchlist_ids: [42] }
+    mocks.storeStateRef.current = baseState({ sources: [source], sourcesTotal: 1, selectedWatchlistId: 42 })
+    mocks.fetchWatchlistSourcesMock.mockResolvedValue({
+      items: [source],
+      total: 1,
+      page: 1,
+      size: 20,
+      has_more: false
+    })
+    mocks.fetchWatchlistJobsMock.mockResolvedValue({
+      items: [
+        {
+          id: 77,
+          name: "All Feeds Daily",
+          watchlist_id: 42,
+          active: true,
+          schedule_expr: "0 8 * * *",
+          scope: { all_watchlist_sources: true },
+          created_at: "2026-02-01T00:00:00Z"
+        }
+      ],
+      total: 1,
+      has_more: false
+    })
+
+    render(<SourcesTab />)
+
+    await screen.findByText("Feed 101")
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistJobsMock).toHaveBeenCalled()
+    })
+    expect(screen.queryByTestId("watchlists-source-not-scheduled-101")).not.toBeInTheDocument()
+  })
+
+  it("shows a follow-up not-scheduled note after creating a feed when no all-feeds schedule exists", async () => {
+    mocks.fetchWatchlistJobsMock.mockResolvedValue({ items: [], total: 0, has_more: false })
+    const { rerender } = render(<SourcesTab />)
+
+    await screen.findByText("Feed 101")
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistJobsMock).toHaveBeenCalled()
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Feed" }))
+    rerender(<SourcesTab />)
+    fireEvent.click(await screen.findByTestId("source-form-submit"))
+
+    await waitFor(() => {
+      expect(mocks.createWatchlistSourceMock).toHaveBeenCalledTimes(1)
+      expect(mocks.messageSuccessMock).toHaveBeenCalledWith("Added · Not on a schedule yet")
     })
   })
 })

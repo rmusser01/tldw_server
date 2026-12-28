@@ -8113,5 +8113,62 @@
   },
   "overview_latest_checkFeeds_noActiveFeeds": {
     "message": "No active feeds to check"
+  },
+  "sources_checkAllFeeds": {
+    "message": "Check all feeds"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "Check all {{count}} feeds now?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "This will check every active feed in this Watchlist for new updates."
+  },
+  "sources_checkAllError": {
+    "message": "Failed to check feeds"
+  },
+  "sources_viewInUpdates": {
+    "message": "View in Updates"
+  },
+  "sources_reloadList": {
+    "message": "Reload list"
+  },
+  "sources_notScheduled": {
+    "message": "Not scheduled"
+  },
+  "sources_includeInMonitor": {
+    "message": "Include in monitor"
+  },
+  "sources_includedInMonitor": {
+    "message": "Added {{source}} to {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "Failed to add feed to monitor"
+  },
+  "sources_setUpSchedule": {
+    "message": "Set up schedule"
+  },
+  "sources_createdNotScheduled": {
+    "message": "Added · Not on a schedule yet"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "All feeds in this Watchlist"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "Automatically includes every active feed currently in this Watchlist and any feeds you add later."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "Monitor dynamically tracks all active feeds in this Watchlist."
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "{{count}} active feed(s) in this Watchlist are not included in this monitor."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "Switch to all feeds in this Watchlist"
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "Create daily monitor"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "Newly added feeds will auto-update on your existing scheduled monitor."
   }
 }

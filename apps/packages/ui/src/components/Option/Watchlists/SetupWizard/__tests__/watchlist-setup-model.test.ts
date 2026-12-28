@@ -142,4 +142,33 @@ describe("watchlist setup model", () => {
       )
     ).toEqual(["https://example.com/feed.xml", "http://example.org/rss"])
   })
+
+  it("emits all_watchlist_sources when all available feeds are selected and preserves subsets", () => {
+    const baseValues = {
+      preset: "general" as const,
+      startMode: "sources" as const,
+      name: "Research",
+      objective: "",
+      trackedScopeText: "",
+      sourceUrlsText: "https://example.com/feed.xml",
+      monitorName: "Research monitor",
+      schedulePreset: "daily" as const
+    }
+
+    expect(
+      buildWatchlistSetupJobPayload(baseValues, [1, 2], { availableSourceIds: [1, 2] }).scope
+    ).toEqual({ all_watchlist_sources: true })
+
+    expect(
+      buildWatchlistSetupJobPayload(baseValues, [1], { availableSourceIds: [1, 2] }).scope
+    ).toEqual({ sources: [1] })
+
+    expect(
+      buildWatchlistSetupJobPayload(baseValues, [], { allWatchlistSources: true }).scope
+    ).toEqual({ all_watchlist_sources: true })
+
+    expect(
+      buildWatchlistSetupJobPayload(baseValues, [1, 2, 99], { availableSourceIds: [1, 2] }).scope
+    ).toEqual({ sources: [1, 2, 99] })
+  })
 })

@@ -1777,7 +1777,19 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "Check all feeds",
+    "checkAllConfirmTitle": "Check all {{count}} feeds now?",
+    "checkAllConfirmDescription": "This will check every active feed in this Watchlist for new updates.",
+    "checkAllError": "Failed to check feeds",
+    "viewInUpdates": "View in Updates",
+    "reloadList": "Reload list",
+    "notScheduled": "Not scheduled",
+    "includeInMonitor": "Include in monitor",
+    "includedInMonitor": "Added {{source}} to {{monitor}}",
+    "includeInMonitorError": "Failed to add feed to monitor",
+    "setUpSchedule": "Set up schedule",
+    "createdNotScheduled": "Added · Not on a schedule yet"
   },
   "groups": {
     "title": "Groups",
@@ -2039,7 +2051,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "{{count}} active feed(s) in this Watchlist are not included in this monitor.",
+      "switchToAllWatchlistFeeds": "Switch to all feeds in this Watchlist"
     },
     "noFeeds": "No feeds selected",
     "scope": {
@@ -2053,6 +2067,7 @@
       "groupsHelp": "Monitor will fetch from all feeds in selected groups",
       "tagsHelp": "Monitor will fetch from all feeds with selected tags",
       "summary": {
+        "allWatchlistFeeds": "All feeds in this Watchlist",
         "feedCount_one": "{{count}} feed",
         "feedCount_other": "{{count}} feeds",
         "groupCount_one": "{{count}} group",
@@ -2060,6 +2075,8 @@
         "tagCount_one": "{{count}} tag",
         "tagCount_other": "{{count}} tags"
       },
+      "allWatchlistFeedsDescription": "Automatically includes every active feed currently in this Watchlist and any feeds you add later.",
+      "allWatchlistFeedsHelp": "Monitor dynamically tracks all active feeds in this Watchlist.",
       "incomplete": "Some feeds could not be loaded. The list may be incomplete.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -3739,7 +3756,9 @@
     "appliedSummaryWithExisting_one": "Added {{count}} new feed ({{existing}} already tracked) to {{name}}.",
     "appliedSummaryWithExisting_other": "Added {{count}} new feeds ({{existing}} already tracked) to {{name}}.",
     "discoverMoreWithAi": "Discover more with AI",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "Create daily monitor",
+    "autoUpdateNote": "Newly added feeds will auto-update on your existing scheduled monitor."
   },
   "setup": {
     "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",

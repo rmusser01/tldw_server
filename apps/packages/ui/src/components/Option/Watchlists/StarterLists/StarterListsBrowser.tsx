@@ -38,6 +38,7 @@ import {
 } from "@/hooks/useWatchlistsQuery"
 import {
   applyWatchlistStarterList,
+  fetchWatchlistJobs,
   fetchWatchlistStarterLists
 } from "@/services/watchlists"
 import type {
@@ -193,6 +194,30 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
         activeWatchlist ? { watchlist_id: activeWatchlist.id } : undefined,
         signal
       )
+  )
+
+  const activeWatchlistJobsParams = {
+    watchlist_id: activeWatchlist?.id ?? undefined,
+    page: 1,
+    size: 50
+  }
+  const activeWatchlistJobsQuery = useWatchlistsQuery(
+    "jobs",
+    activeWatchlistJobsParams,
+    ({ signal }) => fetchWatchlistJobs(activeWatchlistJobsParams, signal),
+    { enabled: canTargetCurrent && activeWatchlist != null }
+  )
+  const activeWatchlistJobs = Array.isArray(activeWatchlistJobsQuery.data?.items)
+    ? activeWatchlistJobsQuery.data.items
+    : []
+  const hasActiveScheduledMonitor = activeWatchlistJobs.some(
+    (job) => job.active && Boolean(job.schedule_expr?.trim())
+  )
+  const hasActiveScheduledAllFeedsMonitor = activeWatchlistJobs.some(
+    (job) =>
+      job.active &&
+      Boolean(job.schedule_expr?.trim()) &&
+      Boolean(job.scope?.all_watchlist_sources)
   )
 
   const packs = useMemo(
@@ -409,6 +434,17 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
       selectedUrls.length === 0 ||
       (effectiveTargetMode === "create" && watchlistName.trim().length === 0)
 
+    const showCurrentMonitorToggle =
+      effectiveTargetMode === "current" &&
+      activeWatchlist != null &&
+      activeWatchlistJobsQuery.isSuccess &&
+      !hasActiveScheduledMonitor
+    const showCurrentAutoUpdateNote =
+      effectiveTargetMode === "current" &&
+      activeWatchlist != null &&
+      activeWatchlistJobsQuery.isSuccess &&
+      hasActiveScheduledAllFeedsMonitor
+
     const handleApply = async () => {
       if (applying || applyDisabled) return
       setApplying(true)
@@ -420,7 +456,13 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
             ? {
                 target_watchlist_id: activeWatchlist.id,
                 selected_urls: selectedUrls,
-                create_monitor: false
+                create_monitor: showCurrentMonitorToggle ? createMonitor : false,
+                ...(showCurrentMonitorToggle && createMonitor
+                  ? {
+                      schedule_preset: schedulePreset,
+                      timezone: timezone.trim() || resolveBrowserTimezone()
+                    }
+                  : {})
               }
             : {
                 watchlist_name: watchlistName.trim(),
@@ -587,49 +629,63 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
           </div>
         )}
 
-        {effectiveTargetMode === "create" && (
+        {(effectiveTargetMode === "create" || showCurrentMonitorToggle) && (
           <div className="space-y-3 rounded-lg border border-border bg-surface2/40 p-3">
-            <div className="space-y-1">
-              <label
-                htmlFor={watchlistNameId}
-                className="block text-xs font-medium text-text"
-              >
-                {t(
-                  "watchlists:starterLists.watchlistNameLabel",
-                  "Watchlist name"
-                )}
-              </label>
-              <Input
-                id={watchlistNameId}
-                disabled={applying}
-                value={watchlistName}
-                onChange={(event) => {
-                  setWatchlistName(event.target.value)
-                  setApplyError(null)
-                }}
-                placeholder={t(
-                  "watchlists:starterLists.watchlistNamePlaceholder",
-                  "Enter a Watchlist name"
-                )}
-                data-testid="starter-pack-watchlist-name"
-              />
-            </div>
+            {effectiveTargetMode === "create" && (
+              <div className="space-y-1">
+                <label
+                  htmlFor={watchlistNameId}
+                  className="block text-xs font-medium text-text"
+                >
+                  {t(
+                    "watchlists:starterLists.watchlistNameLabel",
+                    "Watchlist name"
+                  )}
+                </label>
+                <Input
+                  id={watchlistNameId}
+                  disabled={applying}
+                  value={watchlistName}
+                  onChange={(event) => {
+                    setWatchlistName(event.target.value)
+                    setApplyError(null)
+                  }}
+                  placeholder={t(
+                    "watchlists:starterLists.watchlistNamePlaceholder",
+                    "Enter a Watchlist name"
+                  )}
+                  data-testid="starter-pack-watchlist-name"
+                />
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-text">
-                {t(
-                  "watchlists:starterLists.scheduleStarterMonitor",
-                  "Schedule starter monitor"
-                )}
+                {effectiveTargetMode === "current"
+                  ? t(
+                      "watchlists:starterLists.createDailyMonitor",
+                      "Create daily monitor"
+                    )
+                  : t(
+                      "watchlists:starterLists.scheduleStarterMonitor",
+                      "Schedule starter monitor"
+                    )}
               </span>
               <Switch
                 checked={createMonitor}
                 disabled={applying}
                 onChange={(checked) => setCreateMonitor(checked)}
-                aria-label={t(
-                  "watchlists:starterLists.scheduleStarterMonitor",
-                  "Schedule starter monitor"
-                )}
+                aria-label={
+                  effectiveTargetMode === "current"
+                    ? t(
+                        "watchlists:starterLists.createDailyMonitor",
+                        "Create daily monitor"
+                      )
+                    : t(
+                        "watchlists:starterLists.scheduleStarterMonitor",
+                        "Schedule starter monitor"
+                      )
+                }
                 data-testid="starter-pack-create-monitor"
               />
             </div>
@@ -740,6 +796,18 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
               </div>
             )}
           </div>
+        )}
+
+        {showCurrentAutoUpdateNote && (
+          <Alert
+            variant="info"
+            data-testid="starter-pack-auto-update-note"
+          >
+            {t(
+              "watchlists:starterLists.autoUpdateNote",
+              "Newly added feeds will auto-update on your existing scheduled monitor."
+            )}
+          </Alert>
         )}
 
         <div className="space-y-2">

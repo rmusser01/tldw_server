@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => {
   const listeners = new Set<() => void>()
   return {
     fetchWatchlistStarterLists: vi.fn(),
+    fetchWatchlistJobs: vi.fn(),
     applyWatchlistStarterList: vi.fn(),
     trackWatchlistsOnboardingTelemetry: vi.fn(),
     notificationSuccess: vi.fn(),
@@ -51,6 +52,8 @@ vi.mock("react-i18next", () => ({
 vi.mock("@/services/watchlists", () => ({
   fetchWatchlistStarterLists: (...args: unknown[]) =>
     mocks.fetchWatchlistStarterLists(...args),
+  fetchWatchlistJobs: (...args: unknown[]) =>
+    mocks.fetchWatchlistJobs(...args),
   applyWatchlistStarterList: (...args: unknown[]) =>
     mocks.applyWatchlistStarterList(...args)
 }))
@@ -246,6 +249,7 @@ describe("StarterListsBrowser", () => {
     vi.clearAllMocks()
     mocks.resetGeneration()
     mocks.fetchWatchlistStarterLists.mockResolvedValue(CATALOG)
+    mocks.fetchWatchlistJobs.mockResolvedValue({ items: [], total: 0, has_more: false })
     mocks.applyWatchlistStarterList.mockResolvedValue(makeApplyResponse())
     mocks.trackWatchlistsOnboardingTelemetry.mockResolvedValue(undefined)
   })
@@ -644,6 +648,69 @@ describe("StarterListsBrowser", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("starter-pack-back")).not.toBeDisabled()
+    })
+  })
+
+  it("offers Create daily monitor when adding a pack to an unscheduled existing Watchlist", async () => {
+    const resolvedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+    mocks.fetchWatchlistJobs.mockResolvedValue({ items: [], total: 0, has_more: false })
+
+    render(<StarterListsBrowser activeWatchlist={{ id: 7, name: "Daily Briefing" }} />)
+
+    fireEvent.click(await screen.findByTestId("starter-pack-card-world-news"))
+
+    const monitorSwitch = await screen.findByTestId("starter-pack-create-monitor")
+    expect(monitorSwitch).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByText("Create daily monitor")).toBeInTheDocument()
+    expect(screen.queryByTestId("starter-pack-auto-update-note")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("starter-pack-apply-button"))
+
+    await waitFor(() => {
+      expect(mocks.applyWatchlistStarterList).toHaveBeenCalledWith("world-news", {
+        target_watchlist_id: 7,
+        selected_urls: ["https://feeds.npr.org/1001/rss.xml"],
+        create_monitor: true,
+        schedule_preset: "daily",
+        timezone: resolvedTz
+      })
+    })
+  })
+
+  it("shows an auto-update note and skips creating a duplicate monitor when an all-feeds schedule already exists", async () => {
+    mocks.fetchWatchlistJobs.mockResolvedValue({
+      items: [
+        {
+          id: 91,
+          name: "Daily All Feeds",
+          watchlist_id: 7,
+          active: true,
+          schedule_expr: "0 8 * * *",
+          scope: { all_watchlist_sources: true },
+          created_at: "2026-12-07T00:00:00Z"
+        }
+      ],
+      total: 1,
+      has_more: false
+    })
+
+    render(<StarterListsBrowser activeWatchlist={{ id: 7, name: "Daily Briefing" }} />)
+
+    fireEvent.click(await screen.findByTestId("starter-pack-card-world-news"))
+
+    expect(await screen.findByTestId("starter-pack-auto-update-note")).toHaveTextContent(
+      "auto-update"
+    )
+    expect(screen.queryByTestId("starter-pack-create-monitor")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("starter-pack-apply-button"))
+
+    await waitFor(() => {
+      expect(mocks.applyWatchlistStarterList).toHaveBeenCalledWith("world-news", {
+        target_watchlist_id: 7,
+        selected_urls: ["https://feeds.npr.org/1001/rss.xml"],
+        create_monitor: false
+      })
     })
   })
 })
