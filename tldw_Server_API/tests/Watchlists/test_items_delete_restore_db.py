@@ -392,8 +392,17 @@ def test_batch_delete_and_restore_over_1000_ids_on_sqlite_and_expiry_purge(tmp_p
     assert restored["expired_ids"] == expired_ids
     assert restored["unknown_ids"] == [999999999]
 
-    # Lazy hard purge removes only this user's expired rows.
-    db._purge_expired_deleted_records()
+    # Lazy hard purge triggered by a subsequent item delete removes only this user's expired rows.
+    sentinel = _record_item(
+        db,
+        run_id=int(run.id),
+        job_id=int(job.id),
+        source_id=int(source.id),
+        url="https://example.com/bulk/sentinel",
+        title="Bulk purge sentinel",
+        status="ingested",
+    )
+    db.soft_delete_item(int(sentinel.id), undo_window_seconds=60)
     remaining_expired = db.backend.execute(
         "SELECT id FROM scraped_items WHERE id IN (?, ?)",
         (expired_ids[0], expired_ids[1]),
@@ -405,6 +414,86 @@ def test_batch_delete_and_restore_over_1000_ids_on_sqlite_and_expiry_purge(tmp_p
         (int(other_expired.id),),
     ).rows
     assert len(other_still_present) == 1
+
+
+def test_legacy_scraped_items_migration_adds_deleted_columns_and_index(tmp_path) -> None:
+    db_path = tmp_path / "legacy_watchlists.db"
+    backend = DatabaseBackendFactory.create_backend(
+        DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(db_path))
+    )
+    backend.execute(
+        """
+        CREATE TABLE scraped_items (
+            id INTEGER PRIMARY KEY,
+            run_id INTEGER NOT NULL,
+            job_id INTEGER NOT NULL,
+            source_id INTEGER NOT NULL,
+            media_id INTEGER,
+            media_uuid TEXT,
+            url TEXT,
+            title TEXT,
+            summary TEXT,
+            content TEXT,
+            published_at TEXT,
+            tags_json TEXT,
+            status TEXT NOT NULL,
+            reviewed INTEGER NOT NULL DEFAULT 0,
+            queued_for_briefing INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+
+    db = WatchlistsDatabase(user_id=123, backend=backend)
+
+    columns = {str(col["name"]) for col in db.backend.get_table_info("scraped_items")}
+    assert {"deleted_at", "restore_expires_at"}.issubset(columns)
+    index_row = db.backend.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
+        ("idx_scraped_items_deleted",),
+    ).first
+    assert index_row is not None
+    assert index_row["name"] == "idx_scraped_items_deleted"
+
+
+def test_batch_delete_lazily_purges_expired_deleted_items(tmp_path) -> None:
+    db = _make_db(tmp_path)
+    wl, source, job = _seed_watchlist_job_source(db, name="LazyPurge")
+    run = db.create_run(int(job.id), status="finished")
+    expired = _record_item(
+        db,
+        run_id=int(run.id),
+        job_id=int(job.id),
+        source_id=int(source.id),
+        url="https://example.com/lazy/expired",
+        title="Expired item",
+    )
+    victim = _record_item(
+        db,
+        run_id=int(run.id),
+        job_id=int(job.id),
+        source_id=int(source.id),
+        url="https://example.com/lazy/victim",
+        title="Victim item",
+    )
+    db.soft_delete_item(int(expired.id), undo_window_seconds=10)
+    past_iso = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    db.backend.execute(
+        "UPDATE scraped_items SET restore_expires_at = ? WHERE id = ?",
+        (past_iso, int(expired.id)),
+    )
+
+    db.batch_delete_items(
+        watchlist_id=int(wl.id),
+        item_ids=[int(victim.id)],
+        dry_run=False,
+        undo_window_seconds=30,
+    )
+    remaining = db.backend.execute(
+        "SELECT id FROM scraped_items WHERE id = ?",
+        (int(expired.id),),
+    ).rows
+    assert remaining == []
 
 
 def test_batch_update_supports_older_than_days_and_include_noise(tmp_path) -> None:

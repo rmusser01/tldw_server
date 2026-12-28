@@ -1230,7 +1230,6 @@ class WatchlistsDatabase:
             CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_deleted ON scraped_items(deleted_at, restore_expires_at);
 
             CREATE TABLE IF NOT EXISTS watchlist_content_alert_rules (
                 id BIGSERIAL PRIMARY KEY,
@@ -1606,7 +1605,6 @@ class WatchlistsDatabase:
             CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_deleted ON scraped_items(deleted_at, restore_expires_at);
 
             CREATE TABLE IF NOT EXISTS watchlist_content_alert_rules (
                 id INTEGER PRIMARY KEY,
@@ -7301,6 +7299,7 @@ class WatchlistsDatabase:
         return siblings_by_seed, queued_seeds
 
     def soft_delete_item(self, item_id: int, *, undo_window_seconds: int = 10) -> dict[str, Any]:
+        self._purge_expired_deleted_records()
         target_id = int(item_id)
         restore_window = max(1, int(undo_window_seconds))
         now = _utcnow_iso()
@@ -7351,6 +7350,7 @@ class WatchlistsDatabase:
         limit: int = 5000,
         undo_window_seconds: int = 10,
     ) -> dict[str, Any]:
+        self._purge_expired_deleted_records()
         self.get_watchlist(int(watchlist_id))
         if not item_ids and scope is None:
             raise ValueError("batch_delete_scope_required")
