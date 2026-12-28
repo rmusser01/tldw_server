@@ -161,6 +161,12 @@ Protocol-level prompt access does not require `modules.read`.
 
 Library prompts are read from the authenticated user's per-user Prompt Library
 database. Persona prompt scopes filter library list and get results.
+Both methods return the prompt's active library keywords in alphabetical
+order under `_meta.tldw.tags`. An untagged prompt has an empty array.
+
+For the `prompts.search` tool, `offset` counts matching prompts visible in
+the caller's scope. Use `next_offset` when `has_more` is true. The
+`total_estimated` value counts only those visible matches.
 
 Allowlisted config prompts are visible to authenticated callers with
 `prompts.read`.
