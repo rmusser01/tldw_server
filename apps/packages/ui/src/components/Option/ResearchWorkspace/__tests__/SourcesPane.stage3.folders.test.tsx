@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { createStore } from "zustand/vanilla"
 import commonEn from "@/assets/locale/en/common.json"
 import { SourcesPane } from "../SourcesPane"
 import { SourceFolderTree } from "../SourcesPane/SourceFolderTree"
@@ -24,6 +25,7 @@ const mockCreateSourceFolder = vi.fn()
 const mockRenameSourceFolder = vi.fn()
 
 const workspaceStoreState = {
+  workspaceId: "workspace-1",
   sources: [
     {
       id: "s1",
@@ -89,6 +91,8 @@ const workspaceStoreState = {
   getEffectiveSelectedMediaIds: mockGetEffectiveSelectedMediaIds
 }
 
+const fixtureWorkspaceStore = createStore(() => workspaceStoreState)
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (
@@ -123,14 +127,31 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("@/store/workspace", () => ({
-  useWorkspaceStore: (
-    selector: (state: typeof workspaceStoreState) => unknown
-  ) => selector(workspaceStoreState)
+  useWorkspaceStore: Object.assign(
+    (selector: (state: typeof workspaceStoreState) => unknown) => selector(workspaceStoreState),
+    {
+      getState: () => fixtureWorkspaceStore.getState(),
+      subscribe: (listener: Parameters<typeof fixtureWorkspaceStore.subscribe>[0]) =>
+        fixtureWorkspaceStore.subscribe(listener)
+    }
+  )
+}))
+
+vi.mock("@/services/service-prompts", () => ({
+  resolveServicePromptScope: async () => ({ scopeKey: "workspace-owner-7", userId: 7 })
 }))
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    getWorkspaceSourcePreview: vi.fn().mockResolvedValue({ content_available: false, snippets: [] })
+    getWorkspaceSourcePreview: vi.fn().mockResolvedValue({
+      workspace_id: "workspace-1",
+      source_id: "s1",
+      media_id: 101,
+      title: "Source One",
+      source_type: "pdf",
+      content_available: false,
+      snippets: []
+    })
   }
 }))
 

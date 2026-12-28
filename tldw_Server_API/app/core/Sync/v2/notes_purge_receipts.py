@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import re
 from collections.abc import Iterator, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -23,30 +22,24 @@ from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import (
     LedgerStamp,
     NotePurgeSelection,
 )
-from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync_Contracts.notes_purge import (
+    _DIGEST,
+    FEATURE,
+    PurgeError,
+    _device_feature,
+    _proof_commitment,
+)
 
 if TYPE_CHECKING:
-    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
-    from tldw_Server_API.app.core.Sync.v2.models import SyncDataset, SyncDevice, SyncDeviceUpsert
+    from tldw_Server_API.app.core.Sync.v2.models import SyncDataset, SyncDevice
     from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 
 
-FEATURE = "notes.purge.v1"
-_DIGEST = re.compile(r"[a-f0-9]{64}")
 BACKUPS = [
     {"class": "managed_snapshot", "state": "unknown", "expires_by": None},
     {"class": "offline_backup", "state": "unknown", "expires_by": None},
     {"class": "external_export", "state": "external_unmanaged", "expires_by": None},
 ]
-
-
-class PurgeError(SyncStoreError):
-    """A stable, content-free refusal code and its public HTTP classification."""
-
-    def __init__(self, code: str, http: int = 409) -> None:
-        self.code = code
-        self.http = http
-        super().__init__(code)
 
 
 def _not_found() -> PurgeError:
@@ -59,54 +52,6 @@ def _json(value: object) -> str:
 
 def _keyed(key: bytes, value: object) -> str:
     return hmac.new(key, _json(value).encode(), hashlib.sha256).hexdigest()
-
-
-def _device_feature(capabilities: Mapping[str, Any]) -> object:
-    features = capabilities.get("features")
-    return features.get(FEATURE) if isinstance(features, dict) else None
-
-
-def _proof_commitment(feature: object) -> str | None:
-    """Read only authenticated-version fields understood by this release."""
-    if not isinstance(feature, dict) or set(feature) != {"available", "version", "proof_sha256"}:
-        return None
-    pin = feature["proof_sha256"]
-    if (
-        feature["available"] is not True
-        or type(feature["version"]) is not int
-        or feature["version"] != 1
-        or not isinstance(pin, str)
-        or not _DIGEST.fullmatch(pin)
-    ):
-        return None
-    return pin
-
-
-def record_registration(db: SyncDatabase, device: SyncDeviceUpsert, *, fresh: bool, connection: Any) -> None:
-    """Keep the trusted first capability write distinct from historical self-reported metadata."""
-    feature = _device_feature(device.capabilities)
-    if feature is None:
-        return
-    pin = _proof_commitment(feature)
-    if pin is None:
-        raise PurgeError("notes_purge_invalid_request", 422)
-    if fresh:
-        result = db.execute(
-            """INSERT INTO sync_notes_purge_replicas (owner_id,device_id,incarnation)
-                            VALUES (?,?,?) ON CONFLICT DO NOTHING""",
-            (device.user_id, device.device_id, pin),
-            connection=connection,
-        )
-        if result.rowcount != 1:
-            raise PurgeError("notes_purge_replica_mismatch")
-    else:
-        rows = db.execute(
-            "SELECT incarnation FROM sync_notes_purge_replicas WHERE owner_id=? AND device_id=?",
-            (device.user_id, device.device_id),
-            connection=connection,
-        ).rows
-        if not rows or rows[0]["incarnation"] != pin:
-            raise PurgeError("notes_purge_replica_mismatch")
 
 
 def protect_replica_binding(
@@ -123,29 +68,6 @@ def protect_replica_binding(
         raise PurgeError("notes_purge_replica_mismatch")
     features = updated.get("features")
     updated["features"] = {**(features if isinstance(features, dict) else {}), FEATURE: previous or submitted}
-
-
-def ensure_schema(db: SyncDatabase, connection: Any) -> None:
-    """Create the per-device credential, expiring offer and content-free receipt tables."""
-    for ddl in (
-        """CREATE TABLE IF NOT EXISTS sync_notes_purge_replicas (
-        owner_id TEXT NOT NULL, device_id TEXT NOT NULL, incarnation TEXT NOT NULL,
-        PRIMARY KEY(owner_id,device_id), UNIQUE(owner_id,incarnation))""",
-        """CREATE TABLE IF NOT EXISTS sync_notes_purge_plans (
-        plan_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, dataset_id TEXT NOT NULL, device_id TEXT NOT NULL,
-        consent_id TEXT NOT NULL, expires BIGINT NOT NULL, plan TEXT NOT NULL)""",
-        """CREATE INDEX IF NOT EXISTS sync_notes_purge_expiry ON sync_notes_purge_plans(expires)""",
-        """CREATE TABLE IF NOT EXISTS sync_notes_purge_progress (
-        owner_id TEXT NOT NULL, dataset_id TEXT NOT NULL, generation TEXT NOT NULL,
-        purge_id TEXT NOT NULL, roster TEXT NOT NULL, backups TEXT NOT NULL, PRIMARY KEY(owner_id,dataset_id,generation,purge_id))""",
-        """CREATE TABLE IF NOT EXISTS sync_notes_purge_ack (
-        owner_id TEXT NOT NULL, dataset_id TEXT NOT NULL, generation TEXT NOT NULL, purge_id TEXT NOT NULL,
-        device_id TEXT NOT NULL, incarnation TEXT NOT NULL, sequence BIGINT NOT NULL,
-        PRIMARY KEY(owner_id,dataset_id,generation,purge_id,device_id,incarnation))""",
-        """CREATE INDEX IF NOT EXISTS sync_notes_purge_device_receipts
-        ON sync_notes_purge_ack(owner_id,dataset_id,generation,device_id,incarnation,sequence)""",
-    ):
-        db.execute(ddl, connection=connection)
 
 
 def _qualified_native_home(service: SyncV2Service, dataset: SyncDataset | None) -> bool:
@@ -192,7 +114,7 @@ def _qualified_native_home(service: SyncV2Service, dataset: SyncDataset | None) 
 
 def capability(service: SyncV2Service, dataset: SyncDataset | None) -> dict[str, dict[str, object]]:
     """Advertise the external authority only for an eligible, permanently stored default Notes home."""
-    if not _qualified_native_home(service, dataset):
+    if dataset is None or service.notes_deletion_home is None or not _qualified_native_home(service, dataset):
         return {}
     row = service.notes_deletion_home._row(dataset.owner_user_id, dataset.dataset_id)
     if not row:
@@ -270,14 +192,17 @@ class NotesPurgeAuthority:
         dataset = self.db.get_dataset(dataset_id, owner_user_id=owner)
         if not dataset or dataset.archived_at or dataset.scope_type != "personal":
             raise _not_found()
-        self.home = service.notes_deletion_home
-        if not _qualified_native_home(service, dataset):
+        home = service.notes_deletion_home
+        if home is None or not _qualified_native_home(service, dataset):
             raise PurgeError("notes_purge_unavailable")
+        self.home = home
         self.binding = _bindings(owner).get(dataset_id)
         self.row = self.home._row(owner, dataset_id)
         if self.binding is None and self.row is None:
             raise PurgeError("notes_purge_unavailable")
         self.stamp, _ = _verify_scope(self.row, self.binding, self.db.backend.config.sqlite_path)
+        if self.binding is None or self.row is None:
+            raise PurgeError("notes_purge_scope_unverified")
         self.ledger = _ledger(self.binding, self.db.backend.config.sqlite_path)
         self.scope = {
             "authority_id": self.row["authority_id"],
@@ -395,7 +320,7 @@ class NotesPurgeAuthority:
             "retention_revision": 1,
             "backups": BACKUPS,
         }
-        signed = ["consent/v1", public, roster]
+        signed: list[object] = ["consent/v1", public, roster]
         if "_attachment_witness" in counts:
             signed.append(counts["_attachment_witness"])
         if "_placement_witness" in counts:

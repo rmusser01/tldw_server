@@ -127,7 +127,7 @@ The sort order uses `COALESCE(accessed_at, created_at)`.
 ## Background Cleanup Worker
 
 The cleanup worker handles three things per cycle:
-- Expired files: hard delete via the quota service (usage updates).
+- Expired files: permanent deletion via the quota service (usage updates). Bytes that another registration still uses are kept. A file that can't be removed stays in trash as `purge_pending`, and the trash purge retries it after the trash retention period.
   - Anchor: `tldw_Server_API/app/services/storage_cleanup_service.py:55`
 - Old trash: remove from disk (if present) and hard delete the row without touching usage.
   - Anchor: `tldw_Server_API/app/services/storage_cleanup_service.py:104`

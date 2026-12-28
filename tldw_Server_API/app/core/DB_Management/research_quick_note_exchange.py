@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.DB_Management import managed_media_originals as media_originals
 from tldw_Server_API.app.core.DB_Management import notes_purge_cleanup as purge
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
 from tldw_Server_API.app.core.DB_Management import research_chat_exchange as chat
@@ -14,21 +14,17 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha import research_quick_note_tags
 from tldw_Server_API.app.core.DB_Management.chacha.research_quick_note_origin import origin_namespace, portable_origin
 from tldw_Server_API.app.core.DB_Management.notes_deletion_home import _bindings, _ledger
-from tldw_Server_API.app.core.Sync.v2 import media_originals
-from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
-from tldw_Server_API.app.core.Sync.v2.materializers.satisfied_tombstone import held_by_another_dataset
-from tldw_Server_API.app.core.Sync.v2.notes_first_link import capture_existing_note_head
-from tldw_Server_API.app.core.Sync.v2.notes_provenance import source_note_payload
-from tldw_Server_API.app.core.Sync.v2.server_origin import canonical_payload_hash
-from tldw_Server_API.app.core.Sync_Contracts.owned_workspaces import encoded, fingerprint
-from tldw_Server_API.app.core.Sync_Contracts.research_quick_notes import (
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
+from tldw_Server_API.app.core.Utils.sync_wire.owned_workspaces import encoded, fingerprint
+from tldw_Server_API.app.core.Utils.sync_wire.research_quick_notes import (
     FEATURE,
     MAX_BYTES,
     MAX_NOTES,
     validate_link,
     validate_record,
 )
-from tldw_Server_API.app.core.Sync_Contracts.research_sources import canonical_id
+from tldw_Server_API.app.core.Utils.sync_wire.research_sources import canonical_id
 
 
 def _scope(db, conn, dataset, device, epoch, *, enroll=False, require=True):
@@ -77,7 +73,7 @@ def _native_rows(conn, owner, ws):
     ).fetchall()
 
 
-def _promote(service, db, dataset, device, epoch, uid):
+def _promote(service, db, dataset, device, epoch, uid, *, media_for_owner):
     """Adopt each validated legacy native row exactly once alongside its new canonical Note."""
     owner = db.owner_user_id
     with parents._transaction(db) as conn:
@@ -96,7 +92,7 @@ def _promote(service, db, dataset, device, epoch, uid):
     )
     if all(row["note_id"] is not None for row in inventory):
         return
-    with _session(service, db, dataset, device, epoch, uid) as (conn, _, workspace, targets):
+    with _session(service, db, dataset, device, epoch, uid, media_for_owner=media_for_owner) as (conn, _, workspace, targets):
         ws = workspace["id"]
         existing = _native_rows(conn, owner, ws)
         if len(existing) > MAX_NOTES:
@@ -135,11 +131,7 @@ def _promote(service, db, dataset, device, epoch, uid):
                     raise BookmarkConflict
                 entry = validate_link({"note_id": uid, "tags": sorted(tags), "sources": [], "messages": messages})
                 _references(db, conn, dataset, device, ws, entry, targets)
-                _, size = canonical_payload_hash(
-                    source_note_payload({"title": row["title"], "content": row["content"]})
-                )
-                if size > service.settings.max_envelope_payload_bytes:
-                    raise ValueError
+                service.require_note_payload_fits({"title": row["title"], "content": row["content"]})
             except (ValueError, TypeError) as exc:
                 raise BookmarkConflict from exc
             native.append((row, entry))
@@ -187,8 +179,8 @@ def _publish_native(service, db, dataset, workspace, links):
         if note is None:
             raise BookmarkConflict
         try:
-            result = capture_existing_note_head(
-                service=service, note_db=db, dataset=dataset, user_id=db.owner_user_id, note=note
+            result = service.capture_existing_note_head(
+                note_db=db, dataset=dataset, user_id=db.owner_user_id, note=note
             )
         except SyncStoreError as exc:
             if str(exc) == "notes_first_link_source_changed":
@@ -215,7 +207,7 @@ def _note_target(service, db, conn, dataset, note_id):
         or state.object_revision != row["version"]
         or state.object_hash != head.payload_hash
         or any(row[k] != head.payload.get(k) for k in ("content", "title", "conversation_id", "message_id"))
-        or held_by_another_dataset(service.store, dataset_id=dataset, domain="notes.note", object_id=note_id)
+        or service.note_held_by_another_dataset(dataset_id=dataset, note_id=note_id)
     ):
         raise BookmarkConflict
     roots = purge._roots(service.store.db, None, dataset, note_id)
@@ -225,17 +217,15 @@ def _note_target(service, db, conn, dataset, note_id):
 
 
 @contextmanager
-def _with_media(db, required):
+def _with_media(db, required, media_for_owner):
     if not required:
         yield None
         return
-    from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import managed_media_db_for_owner
-
     try:
         owner = int(db.owner_user_id)
     except (TypeError, ValueError) as exc:
         raise BookmarkConflict from exc
-    with managed_media_db_for_owner(owner) as media, media_originals.owner_session(media, db.owner_user_id) as targets:
+    with media_for_owner(owner) as media, media_originals.owner_session(media, db.owner_user_id) as targets:
         yield targets
 
 
@@ -262,7 +252,7 @@ def _references(db, conn, dataset, device, ws, link, targets):
 
 
 @contextmanager
-def _session(service, db, dataset, device, epoch, uid, incoming=None):
+def _session(service, db, dataset, device, epoch, uid, incoming=None, *, media_for_owner):
     # Acquire the Media owner before the workspace owner, matching the source exchange.
     with parents._transaction(db) as conn:
         _scope(db, conn, dataset.dataset_id, device, epoch)
@@ -275,7 +265,7 @@ def _session(service, db, dataset, device, epoch, uid, incoming=None):
                 (db.owner_user_id, ws["id"]),
             ).fetchone()
         ) or any(link["sources"] for link in (incoming or {}).get("notes", []))
-    with _with_media(db, needed) as targets, parents._transaction(db) as conn:
+    with _with_media(db, needed, media_for_owner) as targets, parents._transaction(db) as conn:
         scope = _scope(db, conn, dataset.dataset_id, device, epoch)
         scope.pop("selected")
         yield conn, scope, _workspace(db, conn, uid), targets
@@ -332,7 +322,7 @@ def _cursor(scope, lower, upper):
     return f"{fingerprint([FEATURE, scope, lower, upper])}.{lower}.{upper}"
 
 
-def scan(service, db, dataset, device, epoch, after, limit):
+def scan(service, db, dataset, device, epoch, after, limit, *, media_for_owner):
     if not 1 <= limit <= 100:
         raise ValueError("Invalid page size")
     with parents._transaction(db) as conn:
@@ -362,8 +352,8 @@ def scan(service, db, dataset, device, epoch, after, limit):
             break
         uid = parent["portable_id"]
         try:
-            _promote(service, db, dataset, device, epoch, uid)
-            with _session(service, db, dataset, device, epoch, uid) as (conn, _, ws, targets):
+            _promote(service, db, dataset, device, epoch, uid, media_for_owner=media_for_owner)
+            with _session(service, db, dataset, device, epoch, uid, media_for_owner=media_for_owner) as (conn, _, ws, targets):
                 item = _read(service, db, conn, dataset, device, uid, ws, targets)
         except BookmarkConflict:
             held.append(uid)
@@ -379,9 +369,9 @@ def scan(service, db, dataset, device, epoch, after, limit):
     return {**scope, "items": items, "next": following, "held": len(held), "held_ids": held}
 
 
-def ancestry(service, db, dataset, device, epoch, uid, head, ancestor):
+def ancestry(service, db, dataset, device, epoch, uid, head, ancestor, *, media_for_owner):
     canonical_id(uid)
-    with _session(service, db, dataset, device, epoch, uid) as (conn, scope, ws, targets):
+    with _session(service, db, dataset, device, epoch, uid, media_for_owner=media_for_owner) as (conn, scope, ws, targets):
         current = _read(service, db, conn, dataset, device, uid, ws, targets)
         if not current or current["head"] != head:
             raise BookmarkConflict
@@ -445,12 +435,12 @@ def _apply(db, conn, ws, before, after):
             )
 
 
-def put(service, db, dataset, device, epoch, uid, mutation, expected_head, record):
+def put(service, db, dataset, device, epoch, uid, mutation, expected_head, record, *, media_for_owner):
     canonical_id(uid)
     canonical_id(mutation)
     validate_record(record)
     intent = fingerprint([epoch, uid, expected_head, record])
-    with _session(service, db, dataset, device, epoch, uid, record) as (conn, scope, ws, targets):
+    with _session(service, db, dataset, device, epoch, uid, record, media_for_owner=media_for_owner) as (conn, scope, ws, targets):
         key = (db.owner_user_id, dataset.dataset_id, device, mutation)
         # Never replay a stale reference after its original Note has been purged or replaced.
         for link in record["notes"]:

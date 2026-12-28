@@ -1,12 +1,15 @@
 from typing import Any
 
 import pytest
-from fastapi import HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.main import app
-from tldw_Server_API.app.api.v1.endpoints.admin import admin_budgets
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_db_transaction
+from tldw_Server_API.app.api.v1.endpoints import admin
+from tldw_Server_API.app.api.v1.endpoints.admin import admin_budgets
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.main import app
+from tldw_Server_API.app.services import admin_budgets_service
 
 pytestmark = pytest.mark.unit
 
@@ -108,6 +111,19 @@ async def test_admin_list_budgets_returns_canonical_pagination(
     assert payload["next_offset"] == 20
 
 
+def _build_budget_forecast_app(*, principal: AuthPrincipal, db: object) -> FastAPI:
+    scoped_router = APIRouter(
+        prefix="/api/v1/admin",
+        dependencies=list(admin.router.dependencies),
+    )
+    scoped_router.include_router(admin_budgets.router)
+    mounted = FastAPI()
+    mounted.include_router(scoped_router)
+    mounted.dependency_overrides[admin_budgets.get_auth_principal] = lambda: principal
+    mounted.dependency_overrides[get_db_transaction] = lambda: db
+    return mounted
+
+
 @pytest.mark.parametrize(
     ("settings", "limit", "reason"),
     [
@@ -121,10 +137,6 @@ def test_forecast_distinguishes_configuration_from_measurements(
     monkeypatch: pytest.MonkeyPatch, settings: dict[str, float] | None, limit: float | None, reason: str
 ) -> None:
     """A limit alone cannot establish observed spend or a trailing average."""
-    from fastapi import FastAPI
-
-    from tldw_Server_API.app.api.v1.endpoints import admin
-
     db = object()
 
     async def list_for_org(connection, *, org_ids, page, limit):
@@ -142,12 +154,9 @@ def test_forecast_distinguishes_configuration_from_measurements(
             }
         ], 1
 
-    monkeypatch.setattr(admin_budgets.admin_budgets_service, "list_org_budgets", list_for_org)
-    mounted = FastAPI()
-    mounted.include_router(admin.router, prefix="/api/v1")
-    mounted.dependency_overrides[admin.router.dependencies[0].dependency] = lambda: None
-    mounted.dependency_overrides[admin_budgets.get_auth_principal] = lambda: object()
-    mounted.dependency_overrides[get_db_transaction] = lambda: db
+    monkeypatch.setattr(admin_budgets_service, "list_org_budgets", list_for_org)
+    principal = AuthPrincipal(kind="user", user_id=1, roles=["admin"], is_admin=True)
+    mounted = _build_budget_forecast_app(principal=principal, db=db)
     with TestClient(mounted) as client:
         response = client.get("/api/v1/admin/budgets/forecast", params={"org_id": 7})
 
@@ -159,3 +168,14 @@ def test_forecast_distinguishes_configuration_from_measurements(
         "monthly_limit_usd": limit,
         "note": None,
     }
+
+
+def test_forecast_requires_admin_role() -> None:
+    """Non-admin principals must be rejected by the admin router guard."""
+    principal = AuthPrincipal(kind="user", user_id=2, roles=["user"], is_admin=False)
+    mounted = _build_budget_forecast_app(principal=principal, db=object())
+    with TestClient(mounted) as client:
+        response = client.get("/api/v1/admin/budgets/forecast", params={"org_id": 7})
+
+    assert response.status_code == 403
+    assert "admin" in str(response.json().get("detail", "")).lower()

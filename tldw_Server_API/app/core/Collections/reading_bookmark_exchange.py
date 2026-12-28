@@ -3,121 +3,37 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid5
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    BookmarkConflict as BookmarkConflict,
+)
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    BookmarkEpochError as BookmarkEpochError,
+)
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    BookmarkSelectionError as BookmarkSelectionError,
+)
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    _record as _record,
+)
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    capture_native as capture_native,
+)
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    check_collections_actor as check_collections_actor,
+)
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    ledger_schema as ledger_schema,
+)
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    retire_native as retire_native,
+)
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    writer_barrier as writer_barrier,
+)
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import fingerprint, validate_record
-from tldw_Server_API.app.core.Utils.keyword_identity import casefold_keyword_spelling
-
-
-class BookmarkConflict(ValueError):
-    """The native object changed or cannot represent the requested edit exactly."""
-
-
-class BookmarkSelectionError(ValueError):
-    """The database owner or selected device differs from the request."""
-
-
-class BookmarkEpochError(ValueError):
-    """A request refers to a different Collections database incarnation."""
-
-
-def ledger_schema(postgres: bool) -> str:
-    scan_key = "BIGSERIAL" if postgres else "INTEGER"
-    # Only the migration role may establish the store generation. Product roles read the constant.
-    seed = f"""INSERT INTO reading_bookmark_store(singleton,generation) SELECT 1,'{uuid4()}'
-               WHERE NOT EXISTS (SELECT 1 FROM reading_bookmark_store);"""
-    if postgres:
-        seed = (
-            "ALTER TABLE reading_bookmark_store DISABLE ROW LEVEL SECURITY;"
-            + seed
-            + "ALTER TABLE reading_bookmark_store ENABLE ROW LEVEL SECURITY;"
-            "ALTER TABLE reading_bookmark_store FORCE ROW LEVEL SECURITY;"
-            "DROP POLICY IF EXISTS reading_generation_read ON reading_bookmark_store;"
-            "CREATE POLICY reading_generation_read ON reading_bookmark_store FOR SELECT USING (TRUE);"
-        )
-    return f"""
-    CREATE TABLE IF NOT EXISTS reading_bookmark_store (
-        singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL
-    );
-    {seed}
-    CREATE TABLE IF NOT EXISTS reading_bookmark_devices (
-        user_id TEXT NOT NULL, dataset_id TEXT NOT NULL, device_id TEXT NOT NULL,
-        PRIMARY KEY(user_id,dataset_id,device_id)
-    );
-    CREATE TABLE IF NOT EXISTS reading_bookmark_items (
-        scan_id {scan_key} PRIMARY KEY, user_id TEXT NOT NULL, portable_id TEXT NOT NULL,
-        native_id BIGINT, revision BIGINT NOT NULL DEFAULT 1,
-        UNIQUE(user_id,portable_id), UNIQUE(user_id,native_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_reading_bookmark_scan ON reading_bookmark_items(user_id,scan_id);
-    CREATE TABLE IF NOT EXISTS reading_bookmark_receipts (
-        user_id TEXT NOT NULL, dataset_id TEXT NOT NULL, device_id TEXT NOT NULL, mutation_id TEXT NOT NULL,
-        request_hash TEXT NOT NULL, accepted_head TEXT NOT NULL,
-        PRIMARY KEY(user_id,dataset_id,device_id,mutation_id)
-    );
-    """
-
-
-def writer_barrier(db, conn, *, exclusive=False) -> None:
-    """Order first enrollment and device writes against native saves, including cross-origin deduplication."""
-    if db.backend_type == BackendType.POSTGRESQL:
-        sql = (
-            "SELECT pg_advisory_xact_lock(hashtextextended(?,0))"
-            if exclusive
-            else "SELECT pg_advisory_xact_lock_shared(hashtextextended(?,0))"
-        )
-        db.backend.execute(sql, ("reading-bookmarks/" + db.user_id,), connection=conn)
-
-
-def _record(row) -> dict:
-    return {
-        "url": row.url,
-        "canonical_url": row.canonical_url,
-        "title": row.title,
-        "summary": row.summary,
-        "note": row.notes,
-        "status": row.status,
-        "favorite": row.favorite,
-        "tags": sorted(row.tags, key=casefold_keyword_spelling),
-        "published_at": row.published_at,
-        "read_at": row.read_at,
-        "created_at": row.created_at,
-    }
-
-
-def retire_native(db, conn, native_id: int) -> None:
-    from .reading_content_exchange import retire_parent
-
-    retire_parent(db, conn, native_id)
-    # Release the local INTEGER PRIMARY KEY; SQLite can reuse it for an unrelated item.
-    db.backend.execute(
-        "UPDATE reading_bookmark_items SET native_id=NULL, revision=revision+1 WHERE user_id=? AND native_id=?",
-        (db.user_id, native_id),
-        connection=conn,
-    )
-
-
-def capture_native(db, conn, previous, row) -> None:
-    if row.origin != "reading":
-        if previous is not None and previous.origin == "reading":
-            retire_native(db, conn, row.id)
-        return
-    if previous is not None and previous.origin == "reading":
-        if _record(previous) != _record(row):
-            db.backend.execute(
-                "UPDATE reading_bookmark_items SET revision=revision+1 WHERE user_id=? AND native_id=?",
-                (db.user_id, row.id),
-                connection=conn,
-            )
-        return
-    db.backend.execute(
-        """INSERT INTO reading_bookmark_items(user_id,portable_id,native_id) SELECT ?,?,?
-           WHERE EXISTS (SELECT 1 FROM reading_bookmark_devices WHERE user_id=?)
-           ON CONFLICT(user_id,native_id) DO NOTHING""",
-        (db.user_id, str(uuid4()), row.id, db.user_id),
-        connection=conn,
-    )
 
 
 def available(settings, dataset=None) -> bool:
@@ -158,16 +74,6 @@ def check_owner_binding(service, owner_id: str, user: str, dataset_id: str, devi
         or default is None
         or default.dataset_id != dataset_id
         or not available(service.settings, dataset)
-    ):
-        raise BookmarkSelectionError
-
-
-def check_collections_actor(db, conn) -> None:
-    """Require the native PostgreSQL transaction to carry the authenticated Collections owner."""
-    if (
-        db.backend_type == BackendType.POSTGRESQL
-        and db.backend.execute("SELECT current_setting('app.current_user_id',true)", connection=conn).scalar
-        != db.user_id
     ):
         raise BookmarkSelectionError
 

@@ -105,6 +105,8 @@ class StreamClaims:
         """Resolve once on the request's event loop for an admitted gateway call."""
         if self.stopped:
             raise asyncio.CancelledError
+        if self.runtime is None:
+            raise RuntimeError("Claims credential runtime unavailable")
         if self._resolution is None:
             self._resolution = asyncio.create_task(self.runtime.resolve(self.provider, model=self.model))
         self.handle = await self._resolution

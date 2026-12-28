@@ -16,6 +16,8 @@ from uuid import UUID
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, encode_assistant_startup
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
+)
+from tldw_Server_API.app.core.DB_Management.backends.base import (
     UniqueConstraintError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
@@ -435,7 +437,7 @@ class ConversationStore:
                         "settings_version": record.get("settings_version"),
                         "last_modified": record.get("last_modified"),
                     }
-            return settings_by_conversation_id  # noqa: TRY300
+            return settings_by_conversation_id
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(f"get_conversation_settings_for_ids failed: {exc}")
             return settings_by_conversation_id
@@ -1631,8 +1633,60 @@ class ConversationStore:
         Returns rows with keys ``bucket_date`` (``YYYY-MM-DD``), ``state``,
         ``topic_label`` and ``cnt``.
         """
+        query = self._grouped_conversation_counts_sql(group_expr) + (
+            " ORDER BY bucket_date, (topic_label IS NULL), topic_label, state"
+        )
+        params: tuple[Any, ...] = (client_id, start_date, end_date)
+        try:
+            cursor = self._ctx.execute_query(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+        except CharactersRAGDBError as exc:
+            logger.error("Database error grouping conversations for client_id {}: {}", client_id, exc)
+            raise
+
+    def get_conversation_analytics_page(
+        self,
+        *,
+        client_id: str,
+        start_date: str,
+        end_date: str,
+        group_expr: str,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return one ordered bucket page and the full bucket count in one snapshot."""
+        if limit < 1 or offset < 0:
+            raise InputError("Analytics requires a positive limit and non-negative offset")
+
+        grouped = self._grouped_conversation_counts_sql(group_expr)
+        # Match Python's code-point order even when PostgreSQL uses a locale.
+        collation = ' COLLATE "C"' if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+        order = f"bucket_date, (topic_label IS NULL), topic_label{collation}, state{collation}"
+        # The count side always yields one row. A left join keeps its total
+        # available for empty ranges and offsets beyond the last bucket.
+        query = (
+            f"WITH grouped AS ({grouped}), "  # nosec B608 - internal SQL fragments only, all values bound
+            f"page AS (SELECT * FROM grouped ORDER BY {order} LIMIT ? OFFSET ?) "
+            "SELECT page.bucket_date, page.topic_label, page.state, page.cnt, totals.total "
+            "FROM (SELECT COUNT(*) AS total FROM grouped) totals "
+            f"LEFT JOIN page ON TRUE ORDER BY {order}"
+        )
+        # HTTP offsets are unbounded, but neither database can count or
+        # address more buckets than the maximum signed 64-bit integer.
+        params = (client_id, start_date, end_date, limit, min(offset, 2**63 - 1))
+        cursor = self._ctx.execute_query(query, params, read_only=True)
+        rows = [dict(row) for row in cursor.fetchall()]
+        total = int(rows[0]["total"])
+        if rows[0]["cnt"] is None:
+            return [], total
+        for row in rows:
+            del row["total"]
+        return rows, total
+
+    def _grouped_conversation_counts_sql(self, group_expr: str) -> str:
+        """Share owner, visibility and UTC grouping semantics across analytics reads."""
         if group_expr not in {"day", "week"}:
-            raise InputError("group_expr must be 'day' or 'week'")  # noqa: TRY003
+            raise InputError("group_expr must be 'day' or 'week'")
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             eff_ts = "COALESCE(c.last_modified, c.created_at)"
@@ -1663,25 +1717,15 @@ class ConversationStore:
             range_clause = f"datetime({eff_ts}) >= datetime(?) AND datetime({eff_ts}) <= datetime(?)"
             deleted_false = "0"
 
-        query = (
+        return (
             f"SELECT {bucket_expr} AS bucket_date, "  # nosec B608 - expressions are internal constants
             "COALESCE(NULLIF(c.state, ''), 'in-progress') AS state, "
             "c.topic_label AS topic_label, COUNT(*) AS cnt "
             "FROM conversations c "
             "WHERE c.client_id = ? AND c.deleted = " + deleted_false + " "
             f"AND {range_clause} "
-            "GROUP BY 1, 2, 3 "
-            "ORDER BY bucket_date, (topic_label IS NULL), COALESCE(topic_label, ''), state"
+            "GROUP BY 1, 2, 3"
         )
-        params: tuple[Any, ...] = (client_id, start_date, end_date)
-        try:
-            cursor = self._ctx.execute_query(query, params)
-            return [dict(row) for row in cursor.fetchall()]
-        except CharactersRAGDBError as exc:
-            logger.error(
-                "Database error grouping conversations for client_id {}: {}", client_id, exc
-            )
-            raise
 
     def assign_cluster_to_conversations(
         self,
@@ -2319,117 +2363,78 @@ class ConversationStore:
         offset: int = 0,
         client_id: str | None = None,
     ) -> list[dict[str, Any]]:
+        """Page live title hits, normalizing each score against the full filtered set."""
         if not title_query.strip():
             logger.warning("Empty title_query provided for conversation search. Returning empty list.")
             return []
 
         client_filter = self._ctx.client_id if client_id is None else client_id
-        normalized_character_scope = self._normalize_conversation_character_scope(character_scope)
-
-        def _title_search_sort_key(row: dict[str, Any]) -> tuple[float, float, str]:
-            sort_value = row.get("last_modified") or row.get("created_at")
-            sort_dt: datetime | None = None
-            if isinstance(sort_value, datetime):
-                sort_dt = sort_value
-            elif isinstance(sort_value, str):
-                try:
-                    sort_dt = datetime.fromisoformat(sort_value.replace("Z", "+00:00"))
-                except ValueError:
-                    sort_dt = None
-            if sort_dt is not None and sort_dt.tzinfo is None:
-                sort_dt = sort_dt.replace(tzinfo=timezone.utc)
-            recency_key = -(sort_dt.astimezone(timezone.utc).timestamp()) if sort_dt is not None else 0.0
-            return (-(row.get("bm25_norm") or 0), recency_key, row.get("id") or "")
+        scope = self._conversation_character_scope_clause(character_scope, column="c.character_id")
+        if limit <= 0 or offset < 0:
+            return []
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             tsquery = self._postgres_tsquery(title_query)
             if not tsquery:
-                logger.debug("Conversation title query normalized to empty tsquery for input '{}'", title_query)
                 return []
-
-            base_query = """
-                SELECT c.*, ts_rank(c.conversations_fts_tsv, to_tsquery('english', ?)) AS bm25_raw
+            candidates = """
+                SELECT c.id AS hit_id, COALESCE(c.last_modified, c.created_at) AS modified,
+                       ts_rank(c.conversations_fts_tsv, to_tsquery('english', ?)) AS bm25_raw
                 FROM conversations c
-                WHERE c.deleted = FALSE
-                  AND c.conversations_fts_tsv @@ to_tsquery('english', ?)
+                WHERE c.deleted = FALSE AND c.conversations_fts_tsv @@ to_tsquery('english', ?)
             """
-            params_list: list[Any] = [tsquery, tsquery]
-            filters: list[str] = []
-            if character_id is not None:
-                filters.append("c.character_id = ?")
-                params_list.append(character_id)
-            elif normalized_character_scope != "all":
-                filters.append(
-                    self._conversation_character_scope_clause(
-                        normalized_character_scope,
-                        column="c.character_id",
-                    )
+            params: list[Any] = [tsquery, tsquery]
+            strongest = "MAX"
+            ordering = 'bm25_raw DESC, modified DESC, hit_id COLLATE "C" ASC'
+        else:
+            if uses_search_operators(title_query):
+                match = self._resolve_sqlite_fts_match_query(
+                    "conversations_fts", FTSQueryTranslator.normalize_query(title_query, "sqlite")
                 )
-            if client_filter is not None:
-                filters.append("c.client_id = ?")
-                params_list.append(client_filter)
-            if filters:
-                base_query += " AND " + " AND ".join(filters)
-
-            cursor = self._ctx.execute_query(base_query, tuple(params_list), read_only=True)
-            rows = [dict(row) for row in cursor.fetchall()]
-            if not rows:
+            else:
+                match = sqlite_note_search_match(title_query) if note_search_phrases(title_query)[0] else ""
+            if not match:
                 return []
-            max_score = max([row.get("bm25_raw", 0) or 0 for row in rows]) or 0
-            for row in rows:
-                raw = row.get("bm25_raw", 0) or 0
-                row["bm25_norm"] = (raw / max_score) if max_score else 0
-            rows.sort(key=_title_search_sort_key)
-            return rows[offset: offset + limit]
+            candidates = """
+                SELECT c.id AS hit_id,
+                       COALESCE(tldw_utc_timestamp(COALESCE(NULLIF(c.last_modified, ''), c.created_at)),
+                                '1970-01-01T00:00:00.000000+00:00') AS modified,
+                       bm25(conversations_fts) AS bm25_raw
+                FROM conversations_fts JOIN conversations c ON conversations_fts.rowid = c.rowid
+                WHERE conversations_fts MATCH ? AND c.deleted = 0
+            """
+            params = [match]
+            # SQLite BM25 scores are negative. Preserve their sign in the public raw score.
+            strongest = "MIN"
+            ordering = "bm25_raw ASC, modified DESC, hit_id ASC"
 
-        if uses_search_operators(title_query):  # Syntax the index rejects searches as a literal.
-            sqlite_fts_query = self._resolve_sqlite_fts_match_query(
-                "conversations_fts", FTSQueryTranslator.normalize_query(title_query, "sqlite")
-            )
-        else:  # Plain text by the search box rules; no words means no query.
-            sqlite_fts_query = sqlite_note_search_match(title_query) if note_search_phrases(title_query)[0] else ""
-        if not sqlite_fts_query:
-            logger.debug(
-                "Conversation title query normalized to empty sqlite FTS query for input '{}'",
-                title_query,
-            )
-            return []
-
-        filters: list[str] = ["conversations_fts MATCH ?", "c.deleted = 0"]
-        params_filters: list[Any] = [sqlite_fts_query]
         if character_id is not None:
-            filters.append("c.character_id = ?")
-            params_filters.append(character_id)
-        elif normalized_character_scope != "all":
-            filters.append(
-                self._conversation_character_scope_clause(
-                    normalized_character_scope,
-                    column="c.character_id",
-                )
-            )
+            candidates += " AND c.character_id = ?"
+            params.append(character_id)
+        elif scope:
+            candidates += " AND " + scope
         if client_filter is not None:
-            filters.append("c.client_id = ?")
-            params_filters.append(client_filter)
+            candidates += " AND c.client_id = ?"
+            params.append(client_filter)
 
-        where_clause = " AND ".join(filters)
-        select_query = """
-            SELECT c.*, bm25(conversations_fts) AS bm25_raw
-            FROM conversations_fts
-            JOIN conversations c ON conversations_fts.rowid = c.rowid
-            WHERE {where_clause}
-        """.format_map(locals())  # nosec B608
-
-        cursor = self._ctx.execute_query(select_query, tuple(params_filters), read_only=True)
+        # Materialize only the ranking keys. SQLite FTS5 needs bm25() evaluated
+        # in the MATCH query before the window function can consume its result.
+        query = f"""
+            WITH hits AS MATERIALIZED ({candidates}),
+            page AS (
+                SELECT hits.*, {strongest}(bm25_raw) OVER () AS top_score
+                FROM hits ORDER BY {ordering} LIMIT ? OFFSET ?
+            )
+            SELECT c.*, page.bm25_raw, page.top_score
+            FROM page JOIN conversations c ON c.id = page.hit_id
+            ORDER BY {ordering}
+        """  # nosec B608 - only fixed dialect and scope fragments, values are bound
+        cursor = self._ctx.execute_query(query, (*params, limit, offset), read_only=True)
         rows = [dict(row) for row in cursor.fetchall()]
-        if not rows:
-            return []
-        max_bm25 = max([-1 * (row.get("bm25_raw", 0) or 0) for row in rows]) or 0
         for row in rows:
-            raw = -1 * (row.get("bm25_raw", 0) or 0)
-            row["bm25_norm"] = (raw / max_bm25) if max_bm25 else 0
-
-        rows.sort(key=_title_search_sort_key)
-        return rows[offset: offset + limit]
+            top = row.pop("top_score")
+            row["bm25_norm"] = (row["bm25_raw"] or 0) / top if top else 0
+        return rows
 
     def _normalize_conversation_search_order(self, order_by: str | None) -> str:
         if order_by is None:
@@ -2767,7 +2772,7 @@ class ConversationStore:
                 if not col_name:
                     continue
                 if col_name not in _CONVERSATION_PROJECTION_COLUMNS:
-                    raise InputError(f"Unsupported conversation projection column: {col_name!r}")  # noqa: TRY003
+                    raise InputError(f"Unsupported conversation projection column: {col_name!r}")
                 validated_cols.append(f"c.{col_name}")
             select_columns = ", ".join(validated_cols) if validated_cols else "c.*"
         else:
