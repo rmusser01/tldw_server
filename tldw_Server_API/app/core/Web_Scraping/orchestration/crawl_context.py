@@ -69,7 +69,7 @@ class CrawlContext:
 
     def _notify_stop_locked(self) -> None:
         """Hand off a latched stop once; no waiter list or cross-thread mutation."""
-        if self._stop_future is None or self._stop_notified:
+        if self._stop_future is None or self._stop_loop is None or self._stop_notified:
             return
         self._stop_notified = True
         try:

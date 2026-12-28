@@ -71,7 +71,7 @@ describe("RbacEditorPage matrix pagination (C-S4)", () => {
     expect(screen.queryByText("permission-51")).toBeNull()
 
     // Page 2 mounts the next 50 rows and drops page 1's rows.
-    fireEvent.click(screen.getByTitle("2"))
+    fireEvent.click(screen.getByRole("button", { name: "Page 2" }))
 
     expect(await screen.findByText("permission-51")).toBeTruthy()
     await waitFor(() => {

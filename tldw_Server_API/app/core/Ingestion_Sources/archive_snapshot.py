@@ -14,8 +14,9 @@ import zipfile
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import IO, Any
 from uuid import uuid4
 
 from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
@@ -187,6 +188,34 @@ async def mark_snapshot_failed(candidate: dict[str, Any]) -> dict[str, Any]:
     return candidate
 
 
+def _archive_entries(
+    archive: zipfile.ZipFile | tarfile.TarFile, max_members: int,
+) -> Iterator[tuple[str, int, Callable[[], IO[bytes] | None]]]:
+    """Validate entries in order, counting directories and deferring payload reads."""
+    if isinstance(archive, zipfile.ZipFile):
+        for index, entry in enumerate(archive.infolist(), 1):
+            if index > max_members:
+                raise ValueError(f"Archive exceeds archive member count limit of {max_members} files")
+            if entry.is_dir():
+                continue
+            if getattr(entry, "flag_bits", 0) & 0x1:
+                raise ValueError("Encrypted ZIP archives are not supported.")
+            if stat.S_ISLNK((entry.external_attr >> 16) & 0xFFFF):
+                raise ValueError(f"Archive contains symbolic link: {entry.filename}")
+            yield entry.filename, int(entry.file_size), partial(archive.open, entry, "r")
+    else:
+        for index, member in enumerate(archive, 1):
+            if index > max_members:
+                raise ValueError(f"Archive exceeds archive member count limit of {max_members} files")
+            if member.isdir():
+                continue
+            if member.issym() or member.islnk():
+                raise ValueError(f"Archive contains symbolic link: {member.name}")
+            if not member.isfile():
+                raise ValueError(f"Archive contains unsupported member type: {member.name}")
+            yield member.name, int(member.size), partial(archive.extractfile, member)
+
+
 def _archive_members(
     source: Path | io.BytesIO,
     *,
@@ -202,6 +231,7 @@ def _archive_members(
             source.seek(0)
     max_members, member_limit, total_limit = _archive_limits()
     used = 0
+    container: zipfile.ZipFile | tarfile.TarFile
     try:
         if kind == "zip":
             container = zipfile.ZipFile(source, "r")
@@ -210,26 +240,7 @@ def _archive_members(
         else:
             container = tarfile.open(fileobj=source, mode="r|*")
         with container as archive:
-            members = archive.infolist() if kind == "zip" else iter(archive)
-            for index, member in enumerate(members, 1):
-                if index > max_members:
-                    raise ValueError(f"Archive exceeds archive member count limit of {max_members} files")
-                if kind == "zip":
-                    if member.is_dir():
-                        continue
-                    name, size = member.filename, int(member.file_size)
-                    if getattr(member, "flag_bits", 0) & 0x1:
-                        raise ValueError("Encrypted ZIP archives are not supported.")
-                    if stat.S_ISLNK((member.external_attr >> 16) & 0xFFFF):
-                        raise ValueError(f"Archive contains symbolic link: {name}")
-                else:
-                    if member.isdir():
-                        continue
-                    name, size = member.name, int(member.size)
-                    if member.issym() or member.islnk():
-                        raise ValueError(f"Archive contains symbolic link: {name}")
-                    if not member.isfile():
-                        raise ValueError(f"Archive contains unsupported member type: {name}")
+            for name, size, open_member in _archive_entries(archive, max_members):
                 if not _is_safe_archive_member_name(name):
                     raise ValueError(f"Archive contains unsafe path: {name}")
                 if size > member_limit:
@@ -241,7 +252,7 @@ def _archive_members(
                     continue
                 content = b""
                 if read_content:
-                    stream = archive.open(member, "r") if kind == "zip" else archive.extractfile(member)
+                    stream = open_member()
                     if stream is None:
                         raise ValueError(f"Archive member could not be read: {name}")
                     with stream:

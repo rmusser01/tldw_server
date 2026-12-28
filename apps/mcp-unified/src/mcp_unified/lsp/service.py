@@ -6,10 +6,10 @@ import inspect
 from pathlib import Path
 from typing import Literal
 
-from .backends import LSP_OPERATION_TOOLS, LspBackend
+from .backends import LSP_OPERATION_TOOLS
 from .errors import redact_lsp_detail
 from .models import LspDiagnostic, LspPosition, LspRange
-from .router import LspCapabilityRouter, ToolPayload
+from .router import LspCapabilityRouter, PylspBackend, RoutedBackend, RuffBackend, ToolPayload
 
 BackendName = Literal["ruff", "pylsp"]
 
@@ -24,8 +24,8 @@ class LspCodeIntelligenceService:
     def from_backends(
         cls,
         *,
-        ruff: LspBackend | None = None,
-        pylsp: LspBackend | None = None,
+        ruff: RuffBackend | None = None,
+        pylsp: PylspBackend | None = None,
     ) -> LspCodeIntelligenceService:
         """Build a service from explicit backend instances."""
 
@@ -43,10 +43,11 @@ class LspCodeIntelligenceService:
                 continue
             backend_status = await _safe_backend_status(backend_name, backend, workspace_root=workspace_root)
             backends[backend_name] = backend_status
-            if backend_status.get("healthy") is True:
+            capabilities = backend_status.get("capabilities")
+            if backend_status.get("healthy") is True and isinstance(capabilities, (list, tuple, set, frozenset)):
                 available_capabilities.update(
                     capability
-                    for capability in backend_status.get("capabilities", [])
+                    for capability in capabilities
                     if isinstance(capability, str) and capability in LSP_OPERATION_TOOLS
                 )
 
@@ -133,7 +134,7 @@ class LspCodeIntelligenceService:
 
 async def _safe_backend_status(
     backend_name: str,
-    backend: LspBackend,
+    backend: RoutedBackend,
     *,
     workspace_root: Path | None,
 ) -> dict[str, object]:

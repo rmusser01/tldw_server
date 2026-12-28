@@ -46,7 +46,7 @@ def _date_from_message(msg: dict[str, Any]) -> str | None:
             if len(arr) >= 3:
                 return f"{arr[0]:04d}-{arr[1]:02d}-{arr[2]:02d}"
             if len(arr) == 2:
-                return f"{arr[0]:04d}-{arr[1]:02d}-01"
+                return f"{arr[0]:04d}-{arr[1]:02d}"
             if len(arr) == 1:
                 return f"{arr[0]:04d}"
     return None

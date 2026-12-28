@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import init_db 
 def testing_env(monkeypatch, tmp_path):
     os.environ['TESTING'] = 'true'
     from tldw_Server_API.app.core import config as cfg
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setitem(cfg.settings, 'USER_DB_BASE_DIR', tmp_path)
     yield
     os.environ.pop('TESTING', None)
@@ -46,6 +47,22 @@ def client_admin():
     app.dependency_overrides[auth_deps.get_auth_principal] = override_principal
     with TestClient(app) as c:
         yield c
+
+
+def test_registry_reads_match_listing_and_stay_in_the_owners_database() -> None:
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    init_meta_db("1")
+    init_meta_db("2")
+    assert registry.count_stores("1") == 0
+    assert registry.get_store_by_id("1", "missing") is None
+    for owner, label in (("1", "Owner One"), ("2", "Owner Two")):
+        register_store(owner, "store's key", label)
+    register_store("2", "second", "Second")
+    assert registry.get_store_by_id("1", "store's key") == registry.list_stores("1")[0]
+    assert registry.get_store_by_id("2", "store's key")["name"] == "Owner Two"
+    assert registry.get_store_by_id("1", "second") is None
+    assert (registry.count_stores("1"), registry.count_stores("2")) == (1, 2)
 
 
 def test_admin_users_list(client_admin, tmp_path):
