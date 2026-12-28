@@ -25,6 +25,42 @@ Clients that captured an account for a request can send `X-TLDW-Expected-User-ID
 - V1 supports one `primary_character_id` per pack.
 - Generated variants start as `draft` and must be approved before they appear in the runtime manifest.
 
+## Two-character scenes
+
+Leave the guest field empty to keep the existing v1 pack and manifest. For two
+actors, enter a second character ID in the workbench or send this pack creation
+body with two different characters from the authenticated user's library.
+
+```json
+{
+  "title": "Orbital library",
+  "primary_character_id": 42,
+  "cast": {"lead": 42, "guest": 73},
+  "apply_starter_matrix": true
+}
+```
+
+The lead stays on the left and the guest on the right. Membership is fixed at
+creation. The starter matrix shares the backgrounds and opening CG. Each actor
+gets a required standing neutral sprite and optional happy and concerned
+expressions. For a custom pose, create a sprite slot with a unique key and
+labels such as `{"member_key":"guest","emotion":"happy","pose":"wave"}`.
+The prompt preview and accepted generation recipe use the guest's character
+card. Subsequent edits to that card do not rewrite a queued prompt.
+
+The approved `vn_asset_manifest.v2` adds `member_keys` and `missing_required`.
+Check readiness before starting play. Missing entries identify the actor and
+slot. Each sprite has a `member_key` and `stage_position`. A scripted
+`show_sprite` can use the exact slot key `sprite.guest.happy`. Model turns can
+send `{"asset_type":"sprite","member_key":"guest","labels":{"emotion":"happy","pose":"standing"}}`.
+A request with neither member nor slot cannot select a cast sprite. An
+unavailable expression leaves the last pose in place. Restoring a scene uses
+the members recorded in the snapshot.
+
+Version 1 pack archives cannot represent two character bindings. Exporting a
+cast pack or merging a v1 archive into it fails with `vn_cast_requires_v2_archive`.
+Keep these packs in the owner database until archive remapping is supported.
+
 ## Idempotency
 
 Side-effecting VN asset commands that create work or delete/upload files support durable idempotency. A repeated request with the same key and same payload returns the original response. Reusing the same key with a different payload returns `409` with a stable VN error detail object whose `code` is `idempotency_key_conflict`.
@@ -55,6 +91,8 @@ Use **Remove staged archive** after validation or restore finishes to free the s
 Redelivery of an interrupted import reuses its journal and staged pack and item IDs. The importer stages hidden items and records their IDs before registering images. It publishes their review state and completes the journal together after the images are attached. The Storage API protects staged files from deletion until publication or restore cleanup. An update keeps the target's existing assets and preferred variants.
 
 The status API reports `import_interrupted` when a terminal job still has staged assets. Job redelivery can resume the restore. To abandon it, call `POST /portability/imports/{import_id}/cleanup` as the owner. Cleanup removes the journal's staged items, registrations and bytes and can resume after another interruption. Earlier imports with incomplete ownership records may require manual recovery.
+
+Cleanup reports which staged items, slots and generated files it removed. If storage refuses a removal, cleanup stays in `discarding` so it can resume. A failed new pack import releases the name of its unused character for a retry and soft-deletes the card. Existing linked characters, edited cards and cards adopted by other records remain available.
 
 The preview's `expires_at` timestamp is the deadline for starting a new restore. An already accepted restore can resume while its archive remains staged. Cleanup of the related interrupted restore and subsequent uploads for the same owner remove eligible expired archives. Replaying an accepted commit request returns its original receipt after preview expiry.
 
@@ -666,8 +704,7 @@ qualify a deployment with its real workers, databases and image provider.
 
 ## Known V1 Limitations
 
-- No VN playback UI or choose-your-own-adventure runtime is included.
 - Each pack has one primary character.
 - Depth companions are experimental and not generated for every background by default.
-- Sprite cutout/background removal is deferred.
+- Sprite cutouts require a flat background or existing transparency.
 - Realtime image generation is out of scope for V1; generation is Jobs-backed and offline-first.

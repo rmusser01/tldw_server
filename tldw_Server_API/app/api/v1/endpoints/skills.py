@@ -925,7 +925,8 @@ async def seed_builtin_skills(
     return {"seeded": seeded, "count": len(seeded)}
 
 
-from pydantic import BaseModel as _BaseModel, Field as _Field
+from pydantic import BaseModel as _BaseModel
+from pydantic import Field as _Field
 
 
 class SkillTrustApprovalRequest(_BaseModel):

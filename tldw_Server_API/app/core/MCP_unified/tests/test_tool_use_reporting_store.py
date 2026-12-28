@@ -8,11 +8,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 import mcp_unified.tool_use_reporting.recorder as recorder_module
 import mcp_unified.tool_use_reporting.store as store_module
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from mcp_unified.tool_use_reporting.models import (
+    FilePolicyDecisionMetadata,
     ToolUseEvent,
     ToolUseEventQuery,
     ToolUseReportQuery,
@@ -24,7 +26,6 @@ from mcp_unified.tool_use_reporting.store import (
     cutoff_epoch_us,
     encode_event_cursor,
 )
-
 
 StoreFactory = Callable[[Path], Any]
 
@@ -352,3 +353,137 @@ async def test_report_discloses_when_event_limit_truncates_aggregates() -> None:
     assert report.events_scanned == 2
     assert report.event_limit == 2
     assert report.truncated is True
+
+
+@pytest.mark.asyncio
+async def test_small_cursor_page_bounds_work_and_copies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dense page should only inspect its rows and logarithmic index probes."""
+    store = InMemoryToolUseEventStore()
+    template = ToolUseEvent(runtime_surface="protocol", requested_tool_name="read", status="success")
+    for i in range(4096):
+        await store.append_event(template.model_copy(update={"event_id": f"{i:04}"}))
+
+    cursor = encode_event_cursor(template.model_copy(update={"event_id": "3000"}))
+    reads = copies = decodes = 0
+    decode = store_module.decode_event_cursor
+    copy_event = ToolUseEvent.model_copy
+    get_attr = ToolUseEvent.__getattribute__
+
+    def count_decode(value: str | None) -> tuple[int, str] | None:
+        nonlocal decodes
+        decodes += 1
+        return decode(value)
+
+    def count_copy(event: ToolUseEvent, **kwargs: Any) -> ToolUseEvent:
+        nonlocal copies
+        copies += 1
+        return copy_event(event, **kwargs)
+
+    def count_read(event: ToolUseEvent, name: str) -> Any:
+        nonlocal reads
+        if name in {"event_id", "status"}:
+            reads += 1
+        return get_attr(event, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_module, "decode_event_cursor", count_decode)
+        patch.setattr(ToolUseEvent, "model_copy", count_copy)
+        patch.setattr(ToolUseEvent, "__getattribute__", count_read)
+        rows = await store.query_events(ToolUseEventQuery(cursor=cursor, status="success", limit=50))
+
+    assert [row.event_id for row in rows] == [str(i) for i in range(2999, 2949, -1)]
+    assert decodes == 1
+    assert copies == 50
+    assert reads < 150
+
+
+@pytest.mark.asyncio
+async def test_tied_pages_and_exact_exports_after_appends(
+    tmp_path: Path,
+    store_factory: StoreFactory,
+) -> None:
+    """Both stores use the same tie break, copy isolation and exact wire format."""
+    store = store_factory(tmp_path)
+    template = ToolUseEvent(
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        runtime_surface="protocol",
+        requested_tool_name="read",
+        status="success",
+        file_policy_decisions=(FilePolicyDecisionMetadata(normalized_path="café\n雪"),),
+    )
+    assert template.file_policy_decisions[0].normalized_path == "café\n雪"
+    events = {key: template.model_copy(update={"event_id": key}) for key in "abcdef"}
+    try:
+        for key in "ecaf":
+            await store.append_event(events[key])
+        first = await store.query_events(ToolUseEventQuery(limit=2))
+        assert [row.event_id for row in first] == ["f", "e"]
+        await store.append_event(events["b"])
+        await store.append_event(events["d"].model_copy(update={"status": "error"}))
+        query = ToolUseEventQuery(cursor=encode_event_cursor(first[-1]), status="success", limit=2)
+        expected = [events["c"], events["b"]]
+        rows = await store.query_events(query)
+        assert rows == expected
+        object.__setattr__(rows[0], "correlation_id", "edited")
+        assert await store.query_events(query) == expected
+        json_export = await store.export_events(query, format="json")
+        jsonl_export = await store.export_events(query, format="jsonl")
+        assert json_export == json.dumps(
+            [row.model_dump(mode="json") for row in expected],
+            separators=(",", ":"),
+        )
+        assert jsonl_export == "\n".join(row.model_dump_json() for row in expected)
+        assert not jsonl_export.endswith("\n")
+        jsonl_lines = jsonl_export.split("\n")
+        assert len(jsonl_lines) == len(expected)
+        assert [json.loads(line) for line in jsonl_lines] == json.loads(json_export)
+        assert json.loads(json_export)[0]["file_policy_decisions"][0]["normalized_path"] == "café\n雪"
+        empty = ToolUseEventQuery(cursor=encode_event_cursor(events["a"]))
+        assert await store.export_events(empty, format="jsonl") == ""
+        assert await store.export_events(empty, format="json") == "[]"
+    finally:
+        await _close_store(store)
+
+
+@pytest.mark.asyncio
+@settings(max_examples=40, deadline=None)
+@given(
+    times=st.lists(st.integers(0, 8), min_size=1, max_size=40),
+    lower=st.integers(0, 8),
+    upper=st.integers(0, 9),
+    limit=st.integers(1, 10),
+)
+async def test_indexed_pages_match_full_filter_with_unordered_timestamps(
+    times: list[int],
+    lower: int,
+    upper: int,
+    limit: int,
+) -> None:
+    """Ties, crossed bounds and out-of-order appends must preserve the scalar filter."""
+    store = InMemoryToolUseEventStore()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    events = [
+        ToolUseEvent(
+            event_id=str(index),
+            created_at=start + timedelta(microseconds=offset),
+            runtime_surface="protocol",
+            requested_tool_name="read",
+            status="success" if index % 3 else "error",
+        )
+        for index, offset in enumerate(times)
+    ]
+    for event in events:
+        await store.append_event(event)
+    query = ToolUseEventQuery(
+        cursor=encode_event_cursor(events[0]),
+        status="success",
+        created_at_epoch_us_gte=cutoff_epoch_us(start) + lower,
+        created_at_epoch_us_lt=cutoff_epoch_us(start) + upper,
+        limit=limit,
+    )
+    expected = sorted(
+        (row for row in events if store_module.event_matches_query(row, query)),
+        key=lambda row: (row.created_at_epoch_us, row.event_id),
+        reverse=True,
+    )
+    assert await store.query_events(query) == expected[:limit]

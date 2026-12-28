@@ -447,7 +447,12 @@ try:  # pragma: no cover - optional integration path
                 config (UnifiedStreamingConfig): Configuration that drives model selection, runtime options, and behavior for the underlying transcriber.
             """
             self._uconf = config
-            self._core = None  # type: ignore
+            self._core: _CoreTranscriber | None = None
+
+        def _require_core(self) -> _CoreTranscriber:
+            if self._core is None:
+                raise RuntimeError("Parakeet core transcriber has not been initialized")
+            return self._core
 
         def initialize(self) -> None:
             # Map Unified config to core config
@@ -504,13 +509,13 @@ try:  # pragma: no cover - optional integration path
             Returns:
                 dict: A transcription result object (partial or final) when available, or `None` if no transcription is produced.
             """
-            return await self._core.process_audio_chunk(audio_data)  # type: ignore
+            return await self._require_core().process_audio_chunk(audio_data)
 
         def iter_audio_frames(self, audio_data: bytes) -> AsyncIterator[dict[str, Any]]:
-            return self._core.iter_audio_frames(audio_data)
+            return self._require_core().iter_audio_frames(audio_data)
 
         async def flush(self) -> Optional[dict[str, Any]]:
-            return await self._core.flush()
+            return await self._require_core().flush()
 
         def get_full_transcript(self) -> str:
             """
@@ -519,7 +524,7 @@ try:  # pragma: no cover - optional integration path
             Returns:
                 full_transcript (str): The combined transcript text of all finalized segments in chronological order.
             """
-            return self._core.get_full_transcript()  # type: ignore
+            return self._require_core().get_full_transcript()
 
         def reset(self) -> None:
             """
@@ -527,7 +532,7 @@ try:  # pragma: no cover - optional integration path
 
             This clears any internal buffers and runtime state held by the adapter by delegating reset to the wrapped core transcriber.
             """
-            self._core.reset()  # type: ignore
+            self._require_core().reset()
 
         def cleanup(self) -> None:
             """
@@ -536,7 +541,7 @@ try:  # pragma: no cover - optional integration path
             This calls the core object's `reset` method if present; exceptions from that call are suppressed to ensure cleanup does not raise.
             """
             try:
-                self._core.reset()  # type: ignore
+                self._require_core().reset()
             except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
                 pass
 
@@ -1009,7 +1014,7 @@ class StreamingDiarizer:
             return {}
         finally:
             if tmp_path:
-                with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                     Path(tmp_path).unlink(missing_ok=True)
 
     def _combined_audio(self) -> np.ndarray:
@@ -1294,7 +1299,7 @@ class _ParakeetRNNTStreamer:
         # Avoid mutating global grad/precision state here; the streaming hot
         # path runs under torch.inference_mode() and model parameters are
         # frozen below. We only tune thread count for performance.
-        with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
             torch_mod.set_num_threads(max(1, torch_mod.get_num_threads() or 1))
 
         self.model = (
@@ -1303,7 +1308,7 @@ class _ParakeetRNNTStreamer:
             .eval()
         )
         for p in self.model.parameters():
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 p.requires_grad_(False)
 
         try:
@@ -1499,7 +1504,7 @@ class _ParakeetRNNTStreamer:
             else []
         )
         for h in outs:
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 h.text = self.model.tokenizer.ids_to_text(h.y_sequence.tolist())
         if not outs:
             return ""
@@ -2504,7 +2509,7 @@ class Qwen3ASRStreamingTranscriber(BaseStreamingTranscriber):
             result = await asyncio.to_thread(_do_http_request)
 
             # Clean up temp file
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 tmp_path.unlink(missing_ok=True)
 
             text = str(result.get("text", "")).strip()
@@ -2982,34 +2987,34 @@ async def handle_unified_websocket(
             logger.info(f"Config acknowledged (not sent to client): {status_msg}")
         except AudioProtocolError as exc:
             await stream.send_json(audio_protocol_error_payload(exc))
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await websocket.close(code=exc.close_code)
             return
         except asyncio.TimeoutError:
             protocol_error = AudioProtocolError("bad_request", "config frame required")
             await stream.send_json(audio_protocol_error_payload(protocol_error))
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await websocket.close(code=protocol_error.close_code)
             return
         except json.JSONDecodeError as e:
             logger.error(f"Failed to parse config message as JSON: {e}")
             protocol_error = AudioProtocolError("bad_request", "config frame required")
             await stream.send_json(audio_protocol_error_payload(protocol_error))
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await websocket.close(code=protocol_error.close_code)
             return
         except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as e:
             logger.exception("Unexpected error receiving config message: {}", e)
             protocol_error = AudioProtocolError("bad_request", "config frame required")
             await stream.send_json(audio_protocol_error_payload(protocol_error))
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await websocket.close(code=protocol_error.close_code)
             return
 
         if not config_received or protocol_config is None:
             protocol_error = AudioProtocolError("bad_request", "config frame required")
             await stream.send_json(audio_protocol_error_payload(protocol_error))
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await websocket.close(code=protocol_error.close_code)
             return
 
@@ -3058,7 +3063,7 @@ async def handle_unified_websocket(
             safe_model_error = "Streaming model initialization failed"
             logger.exception(error_msg)
             # Emit structured warning about model/variant unavailability before fallback attempts
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await stream.send_json({
                     "type": "warning",
                     "state": "model_unavailable",
@@ -3374,7 +3379,7 @@ async def handle_unified_websocket(
         while True:
             try:
                 message = await websocket.receive_text()
-                with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                     stream.mark_activity()
                 data = json.loads(message)
 
@@ -3383,7 +3388,7 @@ async def handle_unified_websocket(
                         decoded = decode_audio_frame(data, protocol_config)
                     except AudioProtocolError as exc:
                         await stream.send_json(audio_protocol_error_payload(exc))
-                        with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                             await websocket.close(code=exc.close_code)
                         return
                     audio_bytes = decoded.float32_bytes
@@ -3391,7 +3396,7 @@ async def handle_unified_websocket(
                     audio_sample_rate = decoded.sample_rate
                     # Optional heartbeat to refresh stream TTL when using Redis counters
                     if on_heartbeat is not None:
-                        with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                             await on_heartbeat()
 
                     if control_session.state == "paused":
@@ -3472,19 +3477,19 @@ async def handle_unified_websocket(
 
                     if decision.should_close:
                         paused_audio_chunks.clear()
-                        with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                             await stream.done()
                         break
 
             except json.JSONDecodeError:
                 await stream.error("validation_error", "Invalid JSON message")
-                with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                     await websocket.close(code=4400)
                 return
             except QuotaExceeded as qe:
                 # Emit a single standardized error and close via the stream abstraction.
                 _quota = getattr(qe, "quota", "daily_minutes")
-                with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                     await stream.error("quota_exceeded", "Streaming transcription quota exceeded", data={"quota": _quota})
                 return
             except ModerationExecutionError:
@@ -3498,7 +3503,7 @@ async def handle_unified_websocket(
 
     except ModerationExecutionError:
         if transcriber:
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 transcriber.reset()
         raise
     except asyncio.TimeoutError:
@@ -3525,7 +3530,7 @@ async def handle_unified_websocket(
                 await diarizer.close()
             except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as diar_err:
                 logger.error(f"Failed to close diarizer: {diar_err}")
-        with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
             await stream.stop()
 
 

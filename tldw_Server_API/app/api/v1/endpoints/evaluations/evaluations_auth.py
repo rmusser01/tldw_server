@@ -17,6 +17,7 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep, User
 
 from tldw_Server_API.app.api.v1.API_Deps.v1_endpoint_deps import oauth2_scheme
+from tldw_Server_API.app.api.v1.utils.evaluation_errors import create_error_response as create_error_response
 from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidTokenError, TokenExpiredError
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
     is_single_user_ip_allowed,
@@ -77,26 +78,6 @@ def sanitize_error_message(error: Exception, context: str = "") -> str:
     if name in mapping:
         return mapping[name]
     return f"An error occurred during {context}" if context else "An internal error occurred. Please try again later"
-
-
-def create_error_response(
-    message: str,
-    error_type: str = "invalid_request_error",
-    param: Optional[str] = None,
-    code: Optional[str] = None,
-    status_code: int = status.HTTP_400_BAD_REQUEST,
-) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail={
-            "error": {
-                "message": message,
-                "type": error_type,
-                "param": param,
-                "code": code,
-            }
-        },
-    )
 
 
 async def verify_api_key(

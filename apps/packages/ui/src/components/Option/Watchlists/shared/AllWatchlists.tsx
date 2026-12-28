@@ -124,7 +124,7 @@ export const AllWatchlists: React.FC<AllWatchlistsProps> = ({
                   className={`min-h-9 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
                     selected
                       ? "border-primary bg-primary/15 text-text"
-                      : "border-border bg-surface text-text-muted hover:bg-surface-hover hover:text-text"
+                      : "border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text"
                   }`}
                 >
                   {pill.label}
@@ -152,7 +152,7 @@ export const AllWatchlists: React.FC<AllWatchlistsProps> = ({
         </div>
       ) : filtered.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border bg-surface p-6 text-center text-sm text-text-muted" data-testid="watchlists-all-empty">
-          {t("watchlists:commandPalette.noResults", "No matching watchlists")}
+          {t("watchlists:allWatchlists.noResults", "No matching watchlists")}
         </div>
       ) : (
         <ul className="m-0 grid list-none gap-3 p-0 sm:grid-cols-2 xl:grid-cols-3" data-testid="watchlists-all-list">

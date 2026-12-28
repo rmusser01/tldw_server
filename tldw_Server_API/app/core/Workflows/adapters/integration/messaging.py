@@ -84,8 +84,9 @@ def _extract_character_chat_response_text(response: Any) -> str:
         content = message.get("content") if isinstance(message, dict) else None
         if isinstance(content, (str, list, dict)):
             return extract_text_from_content(content)
-        if isinstance(first.get("text"), str):
-            return first["text"]
+        text = first.get("text")
+        if isinstance(text, str):
+            return text
     for key in ("response", "content", "text"):
         content = response.get(key)
         if isinstance(content, (str, list, dict)):

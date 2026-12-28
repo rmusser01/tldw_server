@@ -363,17 +363,12 @@ ADMIN_UI_GLOBS = [
 ]
 
 E2E_BACKEND_GLOBS = [
+    "tldw_Server_API/app/api/v1/API_Deps/prompt_access.py",
+    "tldw_Server_API/app/api/v1/API_Deps/vector_store_deps.py",
     "tldw_Server_API/app/api/v1/endpoints/**",
     "tldw_Server_API/app/api/v1/schemas/**",
     "tldw_Server_API/app/api/v1/utils/**",
-    "tldw_Server_API/app/core/Chat/completion_admission.py",
-    "tldw_Server_API/app/core/Chat/completion_errors.py",
-    "tldw_Server_API/app/core/Chat/completion_execution.py",
-    "tldw_Server_API/app/core/Chat/completion_macros.py",
-    "tldw_Server_API/app/core/Chat/completion_persona.py",
-    "tldw_Server_API/app/core/Chat/completion_preparation.py",
-    "tldw_Server_API/app/core/Chat/completion_settings.py",
-    "tldw_Server_API/app/core/Chat/completion_stream_response.py",
+    "tldw_Server_API/app/core/Chat/completion_*.py",
     "tldw_Server_API/app/core/Chat/conversation_scope.py",
     "tldw_Server_API/app/core/Chat/persistence_service.py",
     "tldw_Server_API/app/core/Sandbox/default_service.py",

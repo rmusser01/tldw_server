@@ -25,7 +25,7 @@ def commit_product(receipts, attempt, apply, *, binding, previous, change, polic
         if pending or canonical:
             # Canonical Sync projects through a separate connection. Retain the exact command
             # until its existing idempotent batch and the product handoff have both committed.
-            if not canonical:
+            if coordinator is None:
                 raise RuntimeError("Canonical Notes sync unavailable for a pending ingestion mutation")
             if pending:
                 manifest = load_server_origin_mutation_batch_manifest(

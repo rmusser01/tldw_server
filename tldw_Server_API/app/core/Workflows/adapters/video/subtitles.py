@@ -174,12 +174,13 @@ async def run_subtitle_translate_adapter(config: dict[str, Any], context: dict[s
 
         async def translate(text: str) -> dict[str, Any]:
             # Supply document text as data, bypassing workflow template expansion.
-            return await run_translate_adapter({
+            translated: dict[str, Any] = await run_translate_adapter({
                 "target_lang": target_language,
                 "source_language": config.get("source_language"),
                 "provider": config.get("provider"),
                 "model": config.get("model"),
             }, {**context, "prev": {"text": text}})
+            return translated
 
         if config.get("preserve_timing", True):
             blocks = re.split(r"(\n[ \t]*\n)", content)

@@ -425,7 +425,7 @@ def test_uvicorn_email_request_query_is_redacted_in_actual_loguru_output(uvicorn
     assert_private(captured_logs)
 
 
-def test_unrelated_access_query_is_preserved(uvicorn_capture):
+def test_unrelated_access_query_is_discarded(uvicorn_capture):
     import logging
 
     interceptor, captured_logs = uvicorn_capture
@@ -435,7 +435,8 @@ def test_unrelated_access_query_is_preserved(uvicorn_capture):
         msg='127.0.0.1:54000 - "GET /api/v1/jobs?status=running HTTP/1.1" 200', args=(), exc_info=None,
     )
     interceptor.emit(record)
-    assert any("/api/v1/jobs?status=running" in message.record["message"] for message in captured_logs)
+    assert any("/api/v1/jobs?[REDACTED]" in message.record["message"] for message in captured_logs)
+    assert not any("status=running" in message.record["message"] for message in captured_logs)
 
 
 
