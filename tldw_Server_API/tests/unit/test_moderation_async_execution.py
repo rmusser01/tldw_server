@@ -1,6 +1,7 @@
 """Transport-only offload contract, independent of future incident reporting."""
 
 import asyncio
+import contextlib
 import contextvars
 import threading
 import time
@@ -270,11 +271,114 @@ async def test_cancelled_offloads_retain_four_thread_slots_until_finished():
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        waiting = scope()
+        waiting.deadline = time.monotonic() + 0.1
         with pytest.raises(ModerationExecutionError, match="capacity_exhausted"):
-            await _run_moderation_offload(lambda: None, scope=scope())
+            await _run_moderation_offload(lambda: None, scope=waiting)
     finally:
         release.set()
         await asyncio.sleep(0.05)
+
+
+@contextlib.asynccontextmanager
+async def four_busy_slots():
+    """Hold every offload slot; the yielded event frees them."""
+    from tldw_Server_API.app.core.Moderation import async_execution as execution
+
+    release = threading.Event()
+    entered = [threading.Event() for _ in range(4)]
+
+    def call(index):
+        entered[index].set()
+        release.wait(2)
+
+    tasks = [
+        asyncio.create_task(execution._run_moderation_offload(lambda i=i: call(i), scope=scope())) for i in range(4)
+    ]
+    try:
+        async with asyncio.timeout(2):
+            while not all(event.is_set() for event in entered):
+                await asyncio.sleep(0.001)
+        yield release
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        async with asyncio.timeout(2):
+            while execution._active:
+                await asyncio.sleep(0.001)
+        assert not execution._waiting
+
+
+async def _queued(count):
+    from tldw_Server_API.app.core.Moderation import async_execution as execution
+
+    async with asyncio.timeout(1):
+        while len(execution._waiting) < count:
+            await asyncio.sleep(0.001)
+
+
+async def test_checks_beyond_four_wait_for_a_slot_in_arrival_order():
+    from tldw_Server_API.app.core.Moderation.async_execution import _run_moderation_offload
+
+    order = []
+    async with four_busy_slots() as release:
+        late = []
+        for index in range(8):
+            late.append(
+                asyncio.create_task(_run_moderation_offload(lambda i=index: order.append(i) or i, scope=scope()))
+            )
+            await _queued(index + 1)
+        assert not order
+        release.set()
+        assert await asyncio.gather(*late) == list(range(8))
+    # Four slots run at once, so neighbours can swap; a later group cannot overtake an earlier one.
+    assert max(abs(position - index) for position, index in enumerate(order)) < 4
+
+
+async def test_a_cancelled_waiter_gives_its_place_to_the_next():
+    from tldw_Server_API.app.core.Moderation.async_execution import _run_moderation_offload
+
+    entered = []
+    async with four_busy_slots() as release:
+        gone = asyncio.create_task(_run_moderation_offload(lambda: entered.append("gone"), scope=scope()))
+        await _queued(1)
+        kept = asyncio.create_task(_run_moderation_offload(lambda: entered.append("kept"), scope=scope()))
+        await _queued(2)
+        gone.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await gone
+        release.set()
+        await kept
+    assert entered == ["kept"]
+
+
+async def test_a_waiter_cancelled_as_its_slot_arrives_returns_the_slot():
+    from tldw_Server_API.app.core.Moderation import async_execution as execution
+
+    entered = []
+    async with four_busy_slots() as release:
+        waiter = asyncio.create_task(execution._run_moderation_offload(lambda: entered.append(True), scope=scope()))
+        await _queued(1)
+        release.set()
+        while execution._waiting:  # Block the loop: the slot is granted, the waiter has not seen it.
+            time.sleep(0.001)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+    assert not entered
+
+
+async def test_closing_refuses_waiting_checks_at_once(monkeypatch):
+    from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+    from tldw_Server_API.app.core.Moderation import async_execution as execution
+
+    monkeypatch.setattr(execution, "_closed", False)
+    async with four_busy_slots():
+        waiter = asyncio.create_task(execution._run_moderation_offload(lambda: None, scope=scope()))
+        await _queued(1)
+        execution.close_moderation_offloads()
+        with pytest.raises(ModerationExecutionError, match="worker_unavailable"):
+            await asyncio.wait_for(waiter, 0.5)
 
 
 async def test_quarantined_injected_runner_keeps_offload_admission_owned(incident_store):

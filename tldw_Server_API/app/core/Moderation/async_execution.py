@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextvars
 import functools
 import os
@@ -19,6 +20,8 @@ T = TypeVar("T")
 _lock = threading.Lock()
 _active = 0
 _closed = False
+# Checks waiting for one of the four slots, oldest first, each with its own event loop.
+_waiting: dict[concurrent.futures.Future[bool], asyncio.AbstractEventLoop] = {}
 _IN_MODERATION_OFFLOAD: contextvars.ContextVar[bool] = contextvars.ContextVar("moderation_in_offload", default=False)
 
 
@@ -45,8 +48,8 @@ async def run_moderation_async(call: Callable[[], T], *, metadata: FailureMetada
 
 
 def _after_fork() -> None:
-    global _lock, _active, _closed
-    _lock, _active, _closed = threading.Lock(), 0, False
+    global _lock, _active, _closed, _waiting
+    _lock, _active, _closed, _waiting = threading.Lock(), 0, False, {}
 
 
 if hasattr(os, "register_at_fork"):
@@ -58,6 +61,8 @@ def close_moderation_offloads() -> None:
     global _closed
     with _lock:
         _closed = True
+        while _waiting:
+            _waiting.popitem()[0].set_result(False)
 
 
 def prepare_moderation_execution() -> bool:
@@ -72,19 +77,55 @@ def prepare_moderation_execution() -> bool:
         return True
 
 
+async def _acquire_slot(scope: ExecutionScope) -> None:
+    """Take one of the four slots, waiting in arrival order until the scope's deadline."""
+    global _active
+    with _lock:
+        if _closed:
+            raise ModerationExecutionError("worker_unavailable")
+        if _active < 4:
+            _active += 1
+            return
+        # Only accepted requests wait here, and none longer than the deadline.
+        slot: concurrent.futures.Future[bool] = concurrent.futures.Future()
+        _waiting[slot] = asyncio.get_running_loop()
+    try:
+        await asyncio.wait({asyncio.wrap_future(slot)}, timeout=max(0, scope.deadline - time.monotonic()))
+    except asyncio.CancelledError:
+        if not _stop_waiting(slot) and slot.result():
+            _release_slot()
+        raise
+    if _stop_waiting(slot):
+        raise ModerationExecutionError("capacity_exhausted")
+    if not slot.result():
+        raise ModerationExecutionError("worker_unavailable")
+
+
+def _stop_waiting(slot: concurrent.futures.Future[bool]) -> bool:
+    """Leave the queue; False means the slot was already answered."""
+    with _lock:
+        return _waiting.pop(slot, None) is not None
+
+
+def _release_slot() -> None:
+    """Hand the slot to the oldest waiting check, or free it."""
+    global _active
+    with _lock:
+        while _waiting:
+            slot = next(iter(_waiting))
+            if not _waiting.pop(slot).is_closed():
+                slot.set_result(True)
+                return
+        _active -= 1
+
+
 async def _run_moderation_offload(call: Callable[[], T], *, scope: ExecutionScope) -> T:
     """Copy context into one admitted thread; cancellation signals its scope."""
-    global _active
     if scope.cancelled.is_set():
         raise asyncio.CancelledError
     if time.monotonic() >= scope.deadline:
         raise ModerationExecutionError("deadline_exceeded")
-    with _lock:
-        if _closed:
-            raise ModerationExecutionError("worker_unavailable")
-        if _active >= 4:
-            raise ModerationExecutionError("capacity_exhausted")
-        _active += 1
+    await _acquire_slot(scope)
     loop = asyncio.get_running_loop()
     future: asyncio.Future[T] = loop.create_future()
     context = contextvars.copy_context()
@@ -101,7 +142,6 @@ async def _run_moderation_offload(call: Callable[[], T], *, scope: ExecutionScop
             _IN_MODERATION_OFFLOAD.reset(token)
 
     def run() -> None:
-        global _active
         complete: Callable[[], None]
         try:
             if scope.cancelled.is_set():
@@ -118,8 +158,7 @@ async def _run_moderation_offload(call: Callable[[], T], *, scope: ExecutionScop
             # ownership. Its orchestration slot cannot be recycled yet.
             while _scope_is_owned(scope):
                 time.sleep(0.01)
-            with _lock:
-                _active -= 1
+            _release_slot()
             try:
                 loop.call_soon_threadsafe(deliver, complete)
             except RuntimeError:
@@ -130,8 +169,7 @@ async def _run_moderation_offload(call: Callable[[], T], *, scope: ExecutionScop
         thread = threading.Thread(target=run, name="moderation-offload", daemon=False)
         thread.start()
     except (RuntimeError, OSError):
-        with _lock:
-            _active -= 1
+        _release_slot()
         raise ModerationExecutionError("worker_unavailable") from None
     try:
         done, _ = await asyncio.wait({future}, timeout=max(0, scope.deadline - time.monotonic()))

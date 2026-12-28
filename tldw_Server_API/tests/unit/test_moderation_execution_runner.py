@@ -116,7 +116,7 @@ def test_trusted_restart_retains_quarantined_child_until_actual_settlement():
     assert not owner._closed
 
 
-def test_fifth_active_worker_is_refused_without_queue():
+def test_fifth_active_worker_is_refused_when_no_slot_frees_in_time():
     entered = threading.Barrier(5)
     release = threading.Event()
 
@@ -141,8 +141,12 @@ def test_fifth_active_worker_is_refused_without_queue():
         entered.wait(2)
         start = time.monotonic()
         with pytest.raises(ModerationExecutionError, match="capacity_exhausted"):
-            owner.execute(request(), scope())
-        assert time.monotonic() - start < 0.2
+            owner.execute(request(), scope(0.1))
+        assert 0.1 <= time.monotonic() - start < 0.5
+        cancelled = scope()
+        cancelled.cancelled.set()
+        with pytest.raises(asyncio.CancelledError):
+            owner.execute(request(), cancelled)
     finally:
         owner.close(timeout_s=0)
         release.set()
@@ -199,6 +203,44 @@ def test_cancel_during_spawn_kills_eventual_child():
         release.set()
         thread.join(3)
         owner.close()
+
+
+def test_a_fifth_worker_waits_for_a_slot_even_via_another_runner():
+    entered = threading.Barrier(5)
+    release = threading.Event()
+
+    def slow(*args, **kwargs):
+        entered.wait(2)
+        release.wait(2)
+        return Child()
+
+    owner, other = runner(slow), runner(lambda *a, **k: Child())
+    # The fake child answers "worker_unavailable", which proves that it ran.
+    results = []
+
+    def run(target):
+        try:
+            target.execute(request(), scope())
+        except ModerationExecutionError as error:
+            results.append(error.reason)
+
+    threads = [threading.Thread(target=run, args=(owner,)) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    waiter = threading.Thread(target=run, args=(other,))
+    try:
+        entered.wait(2)
+        waiter.start()
+        waiter.join(0.1)
+        assert waiter.is_alive() and not results
+        release.set()
+    finally:
+        release.set()
+        for thread in [*threads, waiter]:
+            thread.join(3)
+        owner.close()
+        other.close()
+    assert results == ["worker_unavailable"] * 5
 
 
 def test_unreaped_child_keeps_slot_quarantined():

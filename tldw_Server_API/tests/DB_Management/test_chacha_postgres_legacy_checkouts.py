@@ -86,10 +86,17 @@ def _run_in_plain_thread(work):
 
 
 def _run_on_anyio_worker(work):
+    workers = []
+
+    def on_worker():
+        workers.append(threading.current_thread())
+        work()
+
     async def main():
-        await anyio.to_thread.run_sync(work)
+        await anyio.to_thread.run_sync(on_worker)
 
     anyio.run(main)
+    workers[0].join(5)  # anyio tells its worker thread to stop but does not wait for it
 
 
 def _run_on_default_executor(work):

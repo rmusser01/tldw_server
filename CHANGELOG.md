@@ -79,6 +79,7 @@ account and supply the current password for email changes and two-factor enrollm
 - Windows log writers retry brief lock contention, and the audio setup check handles symlink loops.
 - Ticking an article in Watchlists just as the list finishes loading no longer crashes the page (TASK-17761).
 - Admin webhooks no longer wait up to 30 seconds to go out after a quiet period. The delivery worker now checks for new work at least every 5 seconds (TASK-16558).
+- Chats and other AI calls that arrive at the same moment no longer get "Moderation is currently unavailable" just because four content checks are already running. Further checks now wait for a free one, for up to 2 seconds in all (TASK-16558).
 - When a moderation worker process dies, the failure is reported as a crash instead of sometimes as an invalid response. The request was refused either way (TASK-16558).
 - Saving a persona conversation no longer risks erasing it when another conversation was saved in the same instant and the user has reached the limit on kept conversations. Windows was most exposed (TASK-16558).
 - **Windows reads `config.txt` as UTF-8.** Settings with accents or other non-ASCII characters were garbled. A file saved in the Windows system encoding still loads, with a warning to save it as UTF-8 (TASK-16558).

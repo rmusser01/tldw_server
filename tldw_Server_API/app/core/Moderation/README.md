@@ -88,7 +88,7 @@ ceilings; nonfinite, nonpositive and boolean values are rejected:
 | Limit | Default / Ceiling |
 | --- | --- |
 | Execution scope, including admission, serialization, child startup and all batches | 2 seconds |
-| Active owned workers per API process | 4, immediate nonblocking admission |
+| Active owned workers per API process | 4; further checks wait for a free worker within the same 2 seconds, then fail as `capacity_exhausted` |
 | Input / output (aggregate across independent batch fields) | 1,000,000 characters each |
 | Independent redaction fields per batch | 4,096, including empty fields |
 | Rules | 256 |

@@ -65,7 +65,7 @@ class _Owned:
 
 
 class ModerationExecutionRunner:
-    """Immediately admit at most four owned children with one shared deadline."""
+    """Own at most four children; further work waits for one within its shared deadline."""
 
     def __init__(
         self,
@@ -130,18 +130,25 @@ class ModerationExecutionRunner:
         self._check_scope(scope, deadline)
         if threading.current_thread().daemon or multiprocessing.current_process().daemon:
             raise ModerationExecutionError("worker_unavailable")
-        with self._lock:
-            if self._closed:
-                raise ModerationExecutionError("worker_unavailable")
-            if len(self._entries) >= self.bounds.max_workers or any(e.quarantined for e in self._entries):
+        entry = _Owned(scope)
+        while True:
+            with self._lock:
+                if self._closed:
+                    raise ModerationExecutionError("worker_unavailable")
+                with _ownership_lock:
+                    # A child that would not die can hold its slot for good: refuse, don't wait.
+                    if _quarantined_total:
+                        raise ModerationExecutionError("capacity_exhausted")
+                    if len(self._entries) < self.bounds.max_workers and _owned_total < 4:
+                        _owned_total += 1
+                        _owned_scopes[id(scope)] = _owned_scopes.get(id(scope), 0) + 1
+                        self._entries.add(entry)
+                        break
+            # ponytail: polling, so waiting threads are not served in order; async callers queue before this.
+            if scope.cancelled.wait(0.005):
+                raise asyncio.CancelledError
+            if self._clock() >= deadline:
                 raise ModerationExecutionError("capacity_exhausted")
-            entry = _Owned(scope)
-            with _ownership_lock:
-                if _owned_total >= 4 or _quarantined_total:
-                    raise ModerationExecutionError("capacity_exhausted")
-                _owned_total += 1
-                _owned_scopes[id(scope)] = _owned_scopes.get(id(scope), 0) + 1
-            self._entries.add(entry)
         try:
             # Runner ceilings cannot be widened by a supplied request.
             for name, value in vars(self.bounds).items():

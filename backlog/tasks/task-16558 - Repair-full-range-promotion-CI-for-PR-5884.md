@@ -190,6 +190,7 @@ Last leftovers fixed (2026-12-26): one repaired test no longer depends on test o
 Pre-commit failed on e1453312caf: check-yaml allows one document per file and the Kubernetes sample holds several. Those samples now have their own check-yaml entry that reads every document; all other YAML files keep the strict rule.
 CI on bcaeec20147: the type check with aiosqlite 0.22 flagged the audit takeover helper (annotation fixed, no behaviour change), and the test-quality limit flagged one audit test that only read its own stub (it now checks that an urgent event logged during the takeover is saved). Also fixed two random failures: a web scraping test closed a loop that its own thread was closing, and an embeddings timing test counted a throttled core.
 Windows 3.13 CI on bcaeec20147: two personal context activation tests lost their one-second relay lease while the runner's disk stalled. The tests in that file now stop the lease clock; a simulated 1.2 s stall fails the old version and passes the new one.
+2026-12-28: The owner chose to fix the refusal of a fifth simultaneous content check in 0.1.48. Checks beyond four now wait for a slot inside the same 2-second deadline (ADR-097 amendment): async callers in arrival order, threads by polling. Still refused: no slot in time, server closing, unreaped child. Also fixed a test race: the anyio case of test_chacha_postgres_legacy_checkouts did not wait for the worker thread to exit (failed once on 3fc116f3a67, Ubuntu 3.12).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

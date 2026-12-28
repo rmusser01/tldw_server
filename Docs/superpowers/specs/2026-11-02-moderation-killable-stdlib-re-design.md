@@ -130,7 +130,8 @@ dispatch inherits it; concurrent calls cannot steal each other's budget.
 
 Proposed initial defaults for approval: 2 seconds per service operation and at
 most 4 active workers per API process. Admission is immediate and nonblocking;
-no unbounded queue or automatic retry. Deployment-wide capacity is the per-process
+no unbounded queue or automatic retry. (Amended 2026-12-28 in ADR-097: a check
+beyond four waits for a free worker within the same 2 seconds.) Deployment-wide capacity is the per-process
 limit multiplied by API worker count and must be documented.
 
 Proposed safety ceilings: 1,000,000 input characters, 1,000,000 output characters,
