@@ -4,7 +4,7 @@ Surveyed 2026-12-28 at `997588af845` (TASK-18530). The chat database was checked
 
 ## Chat database (ChaChaNotes)
 
-"Linked" rows name an erased chat. Workspace erasure removes linked rows only. Chat erasure also removes the owner's rows that name no chat or one deleted earlier. In a SQLite file, rows of another owner stay when a startup receipt proves that owner.
+"Linked" rows name an erased chat. Workspace erasure removes linked rows only. Chat erasure also removes the owner's rows that name no chat or one deleted earlier. In a SQLite file, rows of another owner stay when a startup receipt proves that owner. SQLite stores no owner on `generation_jobs`, `generated_documents`, `dictionary_transform_activity`, `feedback_idempotency` and `conversation_clusters`, so their rows without a living chat go whoever made them.
 
 | Table | Chat text | Decision |
 |---|---|---|

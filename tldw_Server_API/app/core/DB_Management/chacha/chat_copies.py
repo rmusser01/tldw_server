@@ -79,7 +79,10 @@ def _mine(execute: Callable[..., Any], table: str, owner: str, *, postgres: bool
 
 
 def lock_copies(execute: Callable[..., Any], owner: str) -> None:
-    """On PostgreSQL lock these rows before their chats, in the order that forks, ratings and Buddy turns use."""
+    """On PostgreSQL lock these rows before their chats, in the order that forks, ratings and Buddy turns use.
+
+    A row added after this can still deadlock. PostgreSQL then stops one side, and the erasure can be run again.
+    """
     for query in (
         "SELECT 1 FROM native_chat_operations WHERE client_id = ? ORDER BY operation_kind, operation_id FOR UPDATE",
         "SELECT 1 FROM feedback_idempotency WHERE feedback_id IN (SELECT f.id FROM conversation_feedback f "
@@ -135,7 +138,9 @@ def erase_unlinked_copies(execute: Callable[..., Any], owner: str, *, postgres: 
     if _has(execute, "native_chat_operations", postgres=postgres):
         mine, params = _mine(execute, "native_chat_operations", owner, postgres=postgres)
         execute(
-            f"{_REDACT_FORKS}{mine} AND state <> 'gone' AND NOT EXISTS (SELECT 1 FROM conversations c "  # nosec B608 - fixed SQL
+            # Deleting a fork for good marks it gone but keeps its request, so check the text and not only the state.
+            f"{_REDACT_FORKS}{mine} AND (state <> 'gone' OR canonical_request_json IS NOT NULL "  # nosec B608 - fixed SQL
+            "OR result_json IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM conversations c "
             "WHERE c.id = COALESCE(child_conversation_id, source_conversation_id))",
             (_now(), *params),
         )

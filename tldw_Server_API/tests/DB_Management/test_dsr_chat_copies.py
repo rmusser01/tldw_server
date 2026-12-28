@@ -119,6 +119,17 @@ def _seed(db, owner, *, workspace=None):
                     operation_id=f"preparing-{tag}", owner_key="k", scope_type="global", request_digest="d",
                     canonical_request_json=mark, projection_version="v", state="preparing", created_at="t",
                     updated_at="t")
+            # Deleting a fork for good closes its receipt but leaves the request, which holds the fork's title.
+            _insert(conn, "native_chat_operations", client_id=me, operation_kind="native_fork_v1",
+                    operation_id=f"deleted-{tag}", owner_key="k", scope_type="global", request_digest="d",
+                    canonical_request_json=mark, projection_version="v", state="gone",
+                    terminal_reason="child_deleted", child_conversation_id=f"gone-{tag}", created_at="t",
+                    updated_at="t")
+            # A briefing can be delivered under any provider name. A copied memory can be one the user typed.
+            _insert(conn, "generated_documents", document_type="briefing", title=KEPT, content=KEPT, provider="custom",
+                    model="m", metadata='{"output_id": 5}')
+            _insert(conn, "persona_memory_entries", id=f"copied-{tag}", persona_id=persona, user_id=me,
+                    memory_type="legacy_semantic", content=KEPT)
             if db.backend_type.value == "sqlite":
                 # The chat was renamed since, so no chat uses this cluster now. PostgreSQL cannot tell whose it was.
                 _insert(conn, "conversation_clusters", cluster_id=f"topic-old-{tag}", title=mark, size=0)
@@ -174,7 +185,9 @@ async def test_chat_erasure_leaves_no_copy_of_the_text(store, tmp_path):
         with scoped_context(user_id=owner), chacha_operation(independent=True):
             db = _open(tmp_path, owner, store)
             assert _tables_holding(db, f"secretword{owner}") == expected
-            assert _tables_holding(db, KEPT) == {"persona_memory_entries", "generated_documents"}
+            for table in ("persona_memory_entries", "generated_documents"):
+                rows = db.execute_query(f"SELECT content FROM {table} WHERE content=?", (KEPT,)).fetchall()  # nosec B608
+                assert len(rows) == 2, table
             db.close_connection()
 
 
@@ -189,7 +202,7 @@ async def test_fork_key_stays_used_after_its_text_is_erased(store, tmp_path):
         rows = db.execute_query(
             "SELECT state, canonical_request_json, result_json, updated_at FROM native_chat_operations"
         ).fetchall()
-        assert [tuple(dict(row).values())[:3] for row in rows] == [("gone", None, None)] * 3
+        assert [tuple(dict(row).values())[:3] for row in rows] == [("gone", None, None)] * 4
         assert all(row["updated_at"] != "t" for row in rows)
         owner = SimpleNamespace(client_id="7", owner_key="k", scope=SimpleNamespace(kind="global", workspace_id=None))
         with db.transaction() as conn:
@@ -312,4 +325,25 @@ async def test_every_table_that_names_a_chat_has_a_decision(store, tmp_path):
             naming.add(name)
     db.close_connection()
     assert naming - {"conversations"} - CASCADES - ERASED - NO_TEXT_OR_SEPARATE == set()
-    assert ERASED <= naming
+    assert naming >= ERASED
+
+
+@pytest.mark.parametrize("store", ["postgresql"], indirect=True)
+async def test_copies_are_locked_before_their_chats(store, tmp_path, monkeypatch):
+    """Forks, ratings and Buddy turns lock their own row and then the chat. The other order can deadlock."""
+    with scoped_context(user_id=7), chacha_operation(independent=True):
+        db = _open(tmp_path, 7, store)
+        _seed(db, 7)
+        db.close_connection()
+    locks, execute = [], store.execute
+
+    def record(query, *args, **kwargs):
+        if "FOR UPDATE" in query:
+            locks.append(query)
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(store, "execute", record)
+    await service._erase_chat_messages(7, require_existing=True)
+    first_chat = next(i for i, query in enumerate(locks) if "FROM conversations c" in query and "feedback" not in query)
+    for table in ("native_chat_operations", "feedback_idempotency", "buddy_turns"):
+        assert any(f"FROM {table}" in query for query in locks[:first_chat]), table
