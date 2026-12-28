@@ -1697,6 +1697,8 @@ def _ensure_workspace_vector_schema(cur: Any) -> None:
     # holds a live lease on their own vector Job. They learn of no other worker.
     # Mark the lookup in the body: only a superuser may put a custom setting in a
     # function's SET clause, and this runs at startup even with the feature off.
+    # A heartbeat can commit after the caller's statement began and still be visible
+    # here. Compare it with the current time, or it reads as a future heartbeat.
     cur.execute("""
         DO $install$
         BEGIN
@@ -1722,7 +1724,7 @@ def _ensure_workspace_vector_schema(cur: Any) -> None:
                         AND leased.domain='media_ingest' AND leased.queue=route
                         AND leased.job_type='workspace_source_reindex' AND leased.status='processing'
                         AND leased.worker_id=worker AND leased.leased_until>clock_timestamp()))))
-            AND bool_and(version=1 AND deployment_id=deployment AND heartbeat_at<=statement_timestamp())
+            AND bool_and(version=1 AND deployment_id=deployment AND heartbeat_at<=clock_timestamp())
             AND bool_or(worker IS NULL OR worker_id=worker), false)
           INTO ready
           FROM workspace_vector_capabilities

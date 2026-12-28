@@ -23,14 +23,15 @@ QUEUE = vector_queue(BASE)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("outcome", ["returns", "fails", "cancelled"])
 async def test_shutdown_drain_keeps_a_running_attempt_authorized(
-    vector_manager: JobManager, monkeypatch: pytest.MonkeyPatch, fails: bool
+    vector_manager: JobManager, monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
     """Closing the acquire gate stops new claims, not the attempt that shutdown waits for."""
     manager = vector_manager
     monkeypatch.setattr(JobManager, "_ACQUIRE_GATE_ENABLED", False)
-    monkeypatch.setattr(vector_policy, "vector_deployment_id", lambda: DEPLOYMENT)
+    deployment = [DEPLOYMENT]
+    monkeypatch.setattr(vector_policy, "vector_deployment_id", lambda: deployment[0])
     monkeypatch.setattr(workspace_vector_worker, "_HEARTBEAT_SECONDS", 0.05)
     first = admit(manager).job
     assert first is not None
@@ -43,7 +44,7 @@ async def test_shutdown_drain_keeps_a_running_attempt_authorized(
         served.append(job["uuid"])
         started.set()
         await release.wait()
-        if fails:
+        if outcome == "fails":
             raise RuntimeError("abandoned attempt")
 
     claims = PollerClaims()
@@ -61,14 +62,17 @@ async def test_shutdown_drain_keeps_a_running_attempt_authorized(
         assert manager.vector_worker_available(queue=default, deployment_id=DEPLOYMENT)
         assert count_live_poller_claims([claims]) == 1
         assert admit(manager, owner_user_id="2").kind == "created"
+        if outcome == "cancelled":
+            deployment[0] = "e" * 64  # The next heartbeat cancels the attempt.
+            await asyncio.wait_for(consumer, 10)
     finally:
         release.set()
         await asyncio.wait_for(consumer, 10)
     assert served == [first["uuid"]]
     assert not manager.vector_worker_available(queue=default, deployment_id=DEPLOYMENT)
-    # The unsettled lease is still live, but nobody is working on it.
+    # The unsettled lease is still live. Only a cancelled attempt may still be writing in a thread.
     assert manager.get_job(first["id"])["status"] == "processing"
-    assert count_live_poller_claims([claims]) == 0
+    assert count_live_poller_claims([claims]) == (1 if outcome == "cancelled" else 0)
 
 
 @pytest.mark.parametrize("state", ["absent", "stale", "paused"])

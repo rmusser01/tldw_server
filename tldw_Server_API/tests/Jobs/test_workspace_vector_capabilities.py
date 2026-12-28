@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -108,6 +110,25 @@ def test_epoch_backfill_survives_pointer_loss(vector_manager: JobManager) -> Non
         store.execute("UPDATE workspace_vector_epochs SET source_id='new'")
     with pytest.raises(error), transaction(vector_manager) as store:
         store.execute("INSERT INTO workspace_vector_epochs VALUES ('1','workspace','source')")
+
+
+@pytest.mark.pg_jobs
+@pytest.mark.parametrize("vector_manager", ["postgres"], indirect=True)
+def test_a_heartbeat_during_the_check_keeps_the_worker_available(vector_manager: JobManager) -> None:
+    """A row committed after the statement began must not read as a future heartbeat."""
+    with ThreadPoolExecutor(1) as pool, transaction(vector_manager) as store:
+
+        def heartbeat() -> None:
+            time.sleep(0.3)
+            vector_manager.register_vector_worker(worker_id="indexer", queue=QUEUE, deployment_id=DEPLOYMENT)
+
+        beat = pool.submit(heartbeat)
+        row = store.execute(
+            "SELECT jobs_vector_ready(%s,%s,NULL) AS ready FROM (SELECT pg_sleep(1.5) OFFSET 0) AS wait",
+            (QUEUE, DEPLOYMENT),
+        ).fetchone()
+        beat.result()
+        assert row["ready"]
 
 
 def test_queue_readiness_requires_all_fresh_workers_compatible(vector_manager: JobManager) -> None:
