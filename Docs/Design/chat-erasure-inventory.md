@@ -29,7 +29,7 @@ Two rules for owners apply in a SQLite file. A chat is erased only when it carri
 | `conversation_clusters` | Topic label as title | Erased when no other chat uses the cluster. PostgreSQL rows are shared and name no owner: a topic left behind by a renamed chat stays, and a row another owner also uses can go until their next clustering writes it again |
 | `notes`, `flashcards` | Text the user chose to save | Kept: separate categories (`notes`; study data in PR 5963) |
 | `study_packs`, `flashcard_citations`, `flashcard_review_sessions` and other study tables with sources | The full text of messages the user chose as study sources, and quotes from them | Kept: study data. PR 5963 erases it together with its `sync_log` snapshots |
-| `writing_sessions`, `writing_templates`, `manuscript_*` | None copied by the server, but the user can paste some | Kept: no erasure category covers writing data yet (TASK-18572) |
+| `writing_*`, `manuscript_*` | None copied by the server, but the user can paste some, and `writing_wordclouds` counts its words | Kept: no erasure category covers writing data yet (TASK-18572) |
 | `keywords` | Single words that auto-tagging takes from messages | Kept: shared with notes and other content (TASK-18532) |
 | `native_chat_asset_claims`, candidates | None, but they can keep a fork's files on disk | Kept (TASK-18532) |
 | `workspace_notes`, `workspace_artifacts` | Text saved in a workspace | Kept by chat erasure, erased with the workspace |

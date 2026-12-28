@@ -9,6 +9,11 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.chacha.persona_transcript_limits import (
+    TRANSCRIPT_LOCK,
+    transcript_lock_keys,
+)
+
 # Only persona sessions write these types. Other memories without a chat can be typed by the user.
 _PERSONA_TURNS = "memory_type IN ('summary','usage_event')"
 # Table, column naming the chat, and the rows an account erasure also removes when no chat is named.
@@ -102,10 +107,10 @@ def lock_copies(execute: Callable[..., Any], owner: str) -> None:
         "SELECT 1 FROM feedback_idempotency WHERE feedback_id IN (SELECT f.id FROM conversation_feedback f "
         "JOIN conversations c ON c.id = f.conversation_id WHERE c.client_id = ?) ORDER BY dedupe_key FOR UPDATE",
         "SELECT 1 FROM buddy_turns WHERE user_id = ? ORDER BY id FOR UPDATE",
-        # A persona turn reads its transcript under this lock and writes all of it back, erased turns included.
-        "SELECT 1 FROM persona_sessions WHERE user_id = ? ORDER BY id FOR UPDATE",
     ):
         execute(query, (owner,))
+    # A persona turn reads its transcript under this lock and writes all of it back, erased turns included.
+    execute(TRANSCRIPT_LOCK, transcript_lock_keys(owner))
 
 
 def erase_linked_copies(
@@ -148,8 +153,7 @@ def erase_persona_turns(execute: Callable[..., Any], owner: str, chat_id: str, *
     """Remove what the persona sessions of one chat kept. Those rows name the session, and it forgets the chat."""
     sessions = "SELECT id FROM persona_sessions WHERE conversation_id = ?"
     if postgres:
-        # A persona turn locks its session before it writes the transcript.
-        execute(f"{sessions} ORDER BY id FOR UPDATE", (chat_id,))
+        execute(TRANSCRIPT_LOCK, transcript_lock_keys(owner))
     for table, erase in (
         ("persona_memory_entries", f"DELETE FROM persona_memory_entries WHERE {_PERSONA_TURNS} AND "),  # nosec B608 - fixed SQL
         ("persona_session_transcripts", _UNLINKED_LAST),

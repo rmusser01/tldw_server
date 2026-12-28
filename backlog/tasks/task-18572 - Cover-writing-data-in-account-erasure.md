@@ -7,7 +7,7 @@ status: To Do
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-No account erasure category covers writing_sessions, writing_templates and the manuscript tables of the chat database. Found by the review of TASK-18530, by reading the code.
+No account erasure category covers the writing_* tables (sessions, templates, themes and word clouds, which hold words of the user's text) and the manuscript_* tables of the chat database. Found by the review of TASK-18530, by reading the code.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

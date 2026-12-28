@@ -1,7 +1,10 @@
 """Chat text that other tables keep must go with the chat, on both databases."""
 
+import asyncio
 import json
+import threading
 import uuid
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +13,8 @@ from tldw_Server_API.app.core.Character_Chat.chat_dictionary import ChatDictiona
 from tldw_Server_API.app.core.DB_Management import content_backend
 from tldw_Server_API.app.core.DB_Management.chacha import chat_copies
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+from tldw_Server_API.app.core.DB_Management.chacha.persona_transcript_limits import transcript_lock_keys
+from tldw_Server_API.app.core.DB_Management.chacha.persona_transcript_store import PersonaTranscriptStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.services import admin_data_subject_requests_service as service
@@ -418,28 +423,73 @@ async def test_copies_are_locked_before_their_chats(store, tmp_path, monkeypatch
     locks, execute = [], store.execute
 
     def record(query, *args, **kwargs):
-        if "FOR UPDATE" in query:
-            locks.append(query)
+        if "FOR UPDATE" in query or "pg_advisory_xact_lock" in query:
+            locks.append(f"{query} {args}")
         return execute(query, *args, **kwargs)
 
     monkeypatch.setattr(store, "execute", record)
     await service._erase_chat_messages(7, require_existing=True)
     first_chat = next(i for i, query in enumerate(locks) if "FROM conversations c" in query and "feedback" not in query)
-    # A persona turn reads its transcript under the lock on its session, then writes all of it back.
-    for table in ("native_chat_operations", "feedback_idempotency", "buddy_turns", "persona_sessions"):
+    for table in ("native_chat_operations", "feedback_idempotency", "buddy_turns"):
         assert any(f"FROM {table}" in query for query in locks[:first_chat]), table
+    # A persona turn reads its transcript under this lock, then writes all of it back.
+    assert any("pg_advisory_xact_lock" in q and str(transcript_lock_keys("7")) in q for q in locks[:first_chat])
+    # Focusing a live session, and deleting a chat, lock sessions in another order.
+    assert not any("FROM persona_sessions" in query for query in locks)
+
+
+@pytest.mark.parametrize("store", ["postgresql"], indirect=True)
+async def test_a_running_persona_turn_cannot_restore_the_erased_text(store, tmp_path, monkeypatch):
+    """The turn has read the old transcript when the erasure starts, and then writes all of it back."""
+    read, go_on, snapshot = threading.Event(), threading.Event(), PersonaTranscriptStore._snapshot
+
+    def append(turn_id):
+        with scoped_context(user_id=7), chacha_operation(independent=True):
+            writer = _open(tmp_path, 7, store)
+            writer.persona_transcript_store.append_persona_transcript_turn(
+                session_id=session, user_id="7", persona_id=persona,
+                turn={"turn_id": turn_id, "timestamp": datetime.now(timezone.utc).isoformat(), "role": "user",
+                      "type": "user_message", "content": "secretword7", "metadata": {}},
+            )
+            writer.close_connection()
+
+    def pause(*args, **kwargs):
+        read.set()
+        assert go_on.wait(60)
+        return snapshot(*args, **kwargs)
+
+    with scoped_context(user_id=7), chacha_operation(independent=True):
+        db = _open(tmp_path, 7, store)
+        persona = db.create_persona_profile({"user_id": "7", "name": "Guide"})
+        session = db.persona_state_store.create_persona_session({"user_id": "7", "persona_id": persona})
+        db.close_connection()
+    await asyncio.to_thread(append, "first")
+    monkeypatch.setattr(PersonaTranscriptStore, "_snapshot", staticmethod(pause))
+    turn = asyncio.create_task(asyncio.to_thread(append, "second"))
+    assert await asyncio.to_thread(read.wait, 60)
+    erasure = asyncio.create_task(service._erase_chat_messages(7, require_existing=True))
+    # Without the lock the erasure ends here, before the turn writes. With it the erasure waits for the turn.
+    await asyncio.wait({erasure}, timeout=5)
+    waited = not erasure.done()
+    go_on.set()
+    await asyncio.gather(turn, erasure)
+    with scoped_context(user_id=7), chacha_operation(independent=True):
+        db = _open(tmp_path, 7, store)
+        assert _tables_holding(db, "secretword7") == set()
+        db.close_connection()
+    assert waited
 
 
 @pytest.mark.parametrize("store", ["postgresql"], indirect=True)
 async def test_workspace_copies_are_locked_before_their_workspace(store, tmp_path, monkeypatch):
-    """A retried fork and a Buddy turn lock their own row and then the workspace. A persona turn locks its session."""
+    """A retried fork and a Buddy turn lock their own row and then the workspace. A persona turn has its own lock."""
     with scoped_context(user_id=7), chacha_operation(independent=True):
         db = _open(tmp_path, 7, store)
         _seed(db, 7, workspace="ws-1")
         queries, execute = [], store.execute
 
         def record(query, *args, **kwargs):
-            queries.append(query)
+            queries.append(f"{query} {args}")
             return execute(query, *args, **kwargs)
 
         monkeypatch.setattr(store, "execute", record)
@@ -452,7 +502,7 @@ async def test_workspace_copies_are_locked_before_their_workspace(store, tmp_pat
             f"FROM {table}" in q and "workspace_id = " in q and "FOR UPDATE" in q for q in queries[:last_workspace]
         ), table
     transcript = next(i for i, q in enumerate(queries) if q.startswith("UPDATE persona_session_transcripts"))
-    assert any("FROM persona_sessions" in q and "FOR UPDATE" in q for q in queries[:transcript])
+    assert any("pg_advisory_xact_lock" in q and str(transcript_lock_keys("7")) in q for q in queries[:transcript])
 
 
 @pytest.mark.parametrize("store", ["postgresql"], indirect=True)

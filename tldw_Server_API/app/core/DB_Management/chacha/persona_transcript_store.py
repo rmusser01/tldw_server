@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sqlite3
@@ -10,7 +9,11 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.chacha.persona_transcript_limits import TURN_METADATA_DIAGNOSTIC_CHARS
+from tldw_Server_API.app.core.DB_Management.chacha.persona_transcript_limits import (
+    TRANSCRIPT_LOCK,
+    TURN_METADATA_DIAGNOSTIC_CHARS,
+    transcript_lock_keys,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     ConflictError,
@@ -230,9 +233,7 @@ class PersonaTranscriptStore:
         self, conn: Any, *, session_id: str, user_id: str, persona_id: str, allow_unpersisted: bool = False
     ) -> bool:
         if self.db.backend_type == BackendType.POSTGRESQL:
-            digest = hashlib.sha256(f"persona_transcript_v1\0{user_id}".encode()).digest()
-            keys = tuple(int.from_bytes(digest[i : i + 4], "big", signed=True) for i in (0, 4))
-            self._query(conn, "SELECT pg_advisory_xact_lock(?, ?)", keys).fetchone()
+            self._query(conn, TRANSCRIPT_LOCK, transcript_lock_keys(user_id)).fetchone()
         lock = " FOR UPDATE OF s" if self.db.backend_type == BackendType.POSTGRESQL else ""
         parent = self._query(
             conn,
