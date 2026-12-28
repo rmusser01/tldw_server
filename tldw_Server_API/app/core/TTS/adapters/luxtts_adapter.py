@@ -523,7 +523,7 @@ class LuxTTSAdapter(TTSAdapter):
         """Filter and resample the mono float waveform before quantizing or chunking."""
         from scipy.signal import resample_poly
 
-        return resample_poly(audio, up=target, down=source)
+        return np.asarray(resample_poly(audio, up=target, down=source), dtype=np.float32)
 
     def _native_sample_rate(self, return_smooth: bool, engine: Any = None) -> int:
         """Determine the waveform rate independently of the requested output."""

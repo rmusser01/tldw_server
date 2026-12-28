@@ -394,6 +394,38 @@ async def test_luxtts_rejects_invalid_rates_before_generation(monkeypatch, rate)
 
 
 @pytest.mark.asyncio
+async def test_luxtts_enforces_opus_sample_rate_restrictions(monkeypatch):
+    """Opus only accepts RFC 6716 sample rates; unsupported rates fail before synthesis."""
+    holder = _install_luxtts(monkeypatch, _FakeLuxTTS)
+    adapter = LuxTTSAdapter({"device": "cpu", "validate_reference": False, "convert_reference": False})
+    try:
+        with pytest.raises(TTSValidationError, match="sample rate"):
+            await adapter.generate(
+                TTSRequest(
+                    text="Unsupported Opus rate",
+                    voice_reference=_VOICE_REF,
+                    format=AudioFormat.OPUS,
+                    stream=False,
+                    extra_params={"target_sample_rate": 44100},
+                )
+            )
+        assert not holder["instance"].calls
+        response = await adapter.generate(
+            TTSRequest(
+                text="Supported Opus rate",
+                voice_reference=_VOICE_REF,
+                format=AudioFormat.OPUS,
+                stream=False,
+                extra_params={"target_sample_rate": 24000},
+            )
+        )
+        assert response.sample_rate == 24000
+        assert response.audio_data
+    finally:
+        await adapter.close()
+
+
+@pytest.mark.asyncio
 async def test_luxtts_discards_frequencies_above_the_target_nyquist_limit(monkeypatch):
     """A 16 kHz tone must not alias to 8 kHz after conversion to 24 kHz."""
 
