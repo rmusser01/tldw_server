@@ -904,11 +904,13 @@ export const OverviewTab: React.FC = () => {
 
     assertCurrentAccount(testOptions?.signal)
     const baseDraft = toBriefingPipelineDraft(wizardDraft, sourceIds)
+    const sourceIdSet = new Set(sourceIds)
+    const hasOnlyWizardSources = !pipelineSources.some((source) => !sourceIdSet.has(source.id))
     const draft =
       selectedWatchlistId != null
         ? wizardDraft.sourceMode === "existing"
           ? { ...baseDraft, availableSourceIds: pipelineSources.map((s) => s.id) }
-          : pipelineSources.length === 0
+          : hasOnlyWizardSources
             ? { ...baseDraft, allWatchlistSources: true }
             : baseDraft
         : baseDraft
