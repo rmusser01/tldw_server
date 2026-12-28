@@ -239,6 +239,7 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
                                                     max_tokens=rcfg.generation.max_generation_tokens,
                                                 )
                                             except (
+                                                up.LLMQuotaExceededError,
                                                 AttributeError,
                                                 ConnectionError,
                                                 OSError,

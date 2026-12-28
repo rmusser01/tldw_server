@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
     DaemonCapacityError,
 )
 from tldw_Server_API.app.core.Embeddings import provider_resolution
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.RAG.rag_service import hyde
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import (
@@ -1232,6 +1233,9 @@ async def test_standard_numeric_retry_provider_failure_degrades_and_stops(monkey
     assert "secret endpoint configuration detail" not in repr(result.errors)
 
 
+_LIMIT_REACHED = LLMQuotaExceededError(category="tokens", current=10, limit=10, message="limit reached", retry_after=60)
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -1240,6 +1244,7 @@ async def test_standard_numeric_retry_provider_failure_degrades_and_stops(monkey
         # A canned text or an error must not replace the model's answer, whose [1] counts the first documents.
         ("openai", "fallback", "first 99 [1]", "openai", ["base"]),
         ("openai", RuntimeError("down"), "first 99 [1]", "openai", ["base"]),
+        ("openai", _LIMIT_REACHED, "first 99 [1]", "openai", ["base"]),
         # A real second answer comes with its own provider and documents.
         ("fallback", "openai", "second 99 [1]", "openai", ["better", "base"]),
     ],

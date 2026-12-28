@@ -49,7 +49,7 @@ from tldw_Server_API.app.core.DB_Management.scope_context import (
     content_authorization_cache_scope,  # noqa: F401 - read as up.<name> by pipeline/prepare.py
     get_scope,  # noqa: F401 - read as up.<name> by pipeline/prepare.py
 )
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError  # noqa: F401 - patched here; pipeline/augment.py reads up.LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError  # noqa: F401 - patched here; pipeline/augment.py and verification.py read up.LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputOptions,  # noqa: F401 - patched here; pipeline/augment.py reads up.StructuredOutputOptions
     StructuredOutputParseError,  # noqa: F401 - patched here; pipeline/augment.py reads up.StructuredOutputParseError
