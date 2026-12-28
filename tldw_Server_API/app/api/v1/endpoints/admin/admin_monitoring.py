@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
@@ -36,7 +38,16 @@ from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
 )
 from tldw_Server_API.app.services.admin_monitoring_alerts_service import emit_alert_telemetry
 
-router = APIRouter()
+
+@asynccontextmanager
+async def _monitoring_lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Ensure the monitoring schema is ready before serving requests."""
+    repo = await _get_monitoring_repo()
+    await repo.ensure_schema_ready_once()
+    yield
+
+
+router = APIRouter(lifespan=_monitoring_lifespan)
 
 _RUNTIME_ALERT_ID_PREFIX = "alert:"
 
@@ -164,13 +175,6 @@ async def _require_runtime_alert_identity_for_mutation(
         monitoring_db,
     )
     return f"{_RUNTIME_ALERT_ID_PREFIX}{alert_id}"
-
-
-@router.on_event("startup")
-async def _admin_monitoring_startup() -> None:
-    """Ensure admin monitoring tables exist before request handling begins."""
-    repo = await _get_monitoring_repo()
-    await repo.ensure_schema_ready_once()
 
 
 @router.get("/monitoring/alert-rules", response_model=AdminAlertRuleListResponse)

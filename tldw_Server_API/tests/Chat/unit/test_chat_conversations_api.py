@@ -265,8 +265,12 @@ def test_chat_analytics_buckets(tmp_path):
     )
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assert data["pagination"]["total"] >= 1
+    assert data["pagination"] == {"limit": 100, "offset": 0, "total": 2, "has_more": False}
     assert data["bucket_granularity"] == "day"
+    assert [(bucket["topic_label"], bucket["state"], bucket["count"]) for bucket in data["buckets"]] == [
+        (None, "in-progress", 1),
+        (None, "resolved", 1),
+    ]
 
 
 def test_conversation_endpoints_expose_normalized_assistant_identity(tmp_path):

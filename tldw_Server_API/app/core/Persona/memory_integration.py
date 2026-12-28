@@ -577,13 +577,16 @@ def _reconcile_existing_backfill(
 ) -> bool:
     """Confirm the owned copy and apply a legacy hide without disturbing other edits."""
     scope = {"entry_id": entry_id, "user_id": user_id, "persona_id": persona_id}
-    existing = db.get_persona_memory_entry_by_id(**scope, include_deleted=True)
-    if existing is None:
-        return False
-    if hidden and not existing["archived"] and not existing["deleted"]:
-        if not db.set_persona_memory_archived(**scope, archived=True):
-            raise _PersonaMemoryBackfillError("Could not archive the existing destination memory for backfill")
-    return True
+    # Own the read and the optional archive together. Otherwise PostgreSQL opens
+    # an implicit transaction on the SELECT and the archive only releases its savepoint.
+    with db.transaction():
+        existing = db.persona_state_store.get_persona_memory_entry_by_id(**scope, include_deleted=True)
+        if existing is None:
+            return False
+        if hidden and not existing["archived"] and not existing["deleted"]:
+            if not db.set_persona_memory_archived(**scope, archived=True):
+                raise _PersonaMemoryBackfillError("Could not archive the existing destination memory for backfill")
+        return True
 
 
 def _insert_backfill_entry(db: CharactersRAGDB, entry: dict[str, Any]) -> bool:

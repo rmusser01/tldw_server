@@ -7,6 +7,7 @@ patches only the ``omnivoice`` provider block in ``tts_providers_config.yaml``.
 Pure helpers are kept separate from the CLI flow so the install plan can test
 layout/config logic without creating environments or downloading anything.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -15,14 +16,16 @@ import re
 import shutil
 import subprocess  # nosec B404 - installer intentionally launches vetted local git/pip argv without a shell
 import sys
+import tempfile
 import venv
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Optional
 from urllib.parse import urlparse
 
 from loguru import logger
-
 
 DEFAULT_REPO_URL = "https://github.com/k2-fsa/OmniVoice"
 DEFAULT_RUNTIME_BASE = Path("models") / "omnivoice_sidecar"
@@ -136,14 +139,51 @@ def _resolve_path_from_repo_root(path: Path, repo_root: Path) -> Path:
     return (repo_root / expanded).resolve()
 
 
-def validate_runtime_layout(layout: OmniVoiceRuntimeLayout) -> list[str]:
-    """Return a list of missing required runtime artifacts."""
+def _probe_interpreter(venv_dir: Path, *, check_packages: bool) -> str | None:
+    """Verify the dedicated Python in isolation without loading or fetching weights."""
+    interpreter = resolve_sidecar_python_path(venv_dir)
+    if not (venv_dir / "pyvenv.cfg").is_file() or not interpreter.is_file():
+        return f"missing pyvenv.cfg or interpreter at {interpreter}"
+    probe = """
+import os, sys
+if not os.path.samefile(sys.prefix, sys.argv[1]) or sys.prefix == sys.base_prefix:
+    sys.exit("not the selected virtual environment")
+"""
+    if check_packages:
+        probe += """
+import fastapi, httpx, loguru, pydantic, uvicorn
+from omnivoice import OmniVoice
+if not callable(getattr(OmniVoice, "from_pretrained", None)):
+    sys.exit("missing OmniVoice.from_pretrained")
+"""
+    try:
+        # Use the dedicated interpreter with a fixed script and no shell.
+        result = subprocess.run(  # nosec B603
+            [str(interpreter), "-I", "-c", probe + 'print("ready")', str(venv_dir)],
+            check=True,
+            stdout=subprocess.PIPE,
+            timeout=120,
+        )
+        if result.stdout.splitlines()[-1:] == [b"ready"]:
+            return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("OmniVoice interpreter check failed at {} ({})", interpreter, type(exc).__name__)
+    check = "interpreter or OmniVoice dependency imports" if check_packages else "interpreter"
+    return f"failed {check} at {interpreter}"
 
-    return [
+
+def validate_runtime_layout(layout: OmniVoiceRuntimeLayout) -> list[str]:
+    """Return missing directories or a failed runtime probe before updating config."""
+    missing = [
         str(path)
-        for path in (layout.runtime_base, layout.venv_dir, layout.runtime_dir, layout.logs_dir, layout.interpreter_path)
-        if not path.exists()
+        for path in (layout.runtime_base, layout.venv_dir, layout.runtime_dir, layout.logs_dir)
+        if not path.is_dir()
     ]
+    if not missing:
+        error = _probe_interpreter(layout.venv_dir, check_packages=True)
+        if error:
+            missing.append(error)
+    return missing
 
 
 def _path_for_config(path: Path, repo_root: Optional[Path]) -> str:
@@ -423,10 +463,55 @@ def clone_repository(repo_url: str, source_dir: Path) -> None:
     _run_checked_command([git_executable, "clone", validated_repo_url, str(source_dir)])
 
 
+def _validate_source_checkout(source: Path) -> None:
+    """Identify incomplete clones without removing locally staged files."""
+    packaged = any((source / name).is_file() for name in ("pyproject.toml", "setup.py"))
+    package = any((root / "omnivoice" / "__init__.py").is_file() for root in (source, source / "src"))
+    if not packaged or not package:
+        raise SystemExit(f"Incomplete OmniVoice checkout at {source}. Repair it or pass --source-dir.")
+
+
+@contextmanager
+def _preserve_virtualenv(venv_dir: Path, *, recreate: bool) -> Iterator[None]:
+    """Move only a recognized venv aside and restore it if provisioning fails."""
+    if recreate and any(
+        path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+        for path in (venv_dir.parent, venv_dir)
+    ):
+        raise SystemExit(f"Refusing to recreate a linked runtime or virtual environment at {venv_dir}")
+    if not recreate or not os.path.lexists(venv_dir):
+        yield
+        return
+    marker = venv_dir / "pyvenv.cfg"
+    if (
+        venv_dir.name != ".venv"
+        or marker.is_symlink()
+        or not marker.is_file()
+        or not re.search(r"(?m)^home\s*=\s*\S", marker.read_text(encoding="utf-8"))
+    ):
+        raise SystemExit(f"Refusing to replace an unrecognized virtual environment at {venv_dir}")
+
+    backup = Path(tempfile.mkdtemp(prefix=".omnivoice-backup-", dir=venv_dir.parent))
+    previous = venv_dir.rename(backup / ".venv")
+    logger.info("Preserved previous OmniVoice environment at {}", previous)
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        if not completed:
+            if os.path.lexists(venv_dir):
+                venv_dir.rename(backup / "incomplete")
+            previous.rename(venv_dir)
+
+
 def create_virtualenv(venv_dir: Path) -> None:
     """Create a dedicated virtual environment for the sidecar."""
 
-    if venv_dir.exists():
+    if os.path.lexists(venv_dir):
+        error = _probe_interpreter(venv_dir, check_packages=False)
+        if error:
+            raise SystemExit(f"{error}. Repair the environment or use --recreate-venv.")
         logger.info("Using existing OmniVoice sidecar virtualenv at {}", venv_dir)
         return
     builder = venv.EnvBuilder(with_pip=True)
@@ -497,8 +582,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not args.model_path:
         raise SystemExit("OmniVoice model path is required; pass --model-path")
 
-    _ensure_prerequisites()
-
     repo_root = resolve_repo_root()
     model_path = _resolve_path_from_repo_root(Path(args.model_path), repo_root)
     if not args.skip_model_check:
@@ -511,32 +594,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         source_dir=Path(args.source_dir) if args.source_dir else None,
     )
     layout = build_runtime_layout(runtime_base, repo_root=repo_root)
-    create_runtime_layout(layout)
-
-    if not args.skip_clone:
+    if not args.skip_clone and not source_checkout.exists():
+        _ensure_prerequisites()
         clone_repository(args.repo_url, source_checkout)
+    if not args.skip_clone or source_checkout.exists():
+        _validate_source_checkout(source_checkout)
 
-    create_virtualenv(layout.venv_dir)
-    if not args.skip_install:
-        install_sidecar_runtime(
-            interpreter_path=layout.interpreter_path,
-            repo_root=repo_root,
+    with _preserve_virtualenv(layout.venv_dir, recreate=args.recreate_venv):
+        create_runtime_layout(layout)
+        install = not args.skip_install and source_checkout.is_dir()
+        if install or args.recreate_venv:
+            create_virtualenv(layout.venv_dir)
+        if install:
+            install_sidecar_runtime(
+                interpreter_path=layout.interpreter_path,
+                repo_root=repo_root,
+                source_checkout=source_checkout,
+            )
+
+        missing = validate_runtime_layout(layout)
+        if missing:
+            raise SystemExit(f"OmniVoice runtime layout incomplete: {', '.join(missing)}")
+
+        config_updated = patch_tts_config(
+            config_path=config_path,
+            layout=layout,
             source_checkout=source_checkout,
+            model_path=model_path,
+            repo_root=repo_root,
         )
-
-    missing = validate_runtime_layout(layout)
-    if missing:
-        raise SystemExit(f"OmniVoice runtime layout incomplete: {', '.join(missing)}")
-
-    config_updated = patch_tts_config(
-        config_path=config_path,
-        layout=layout,
-        source_checkout=source_checkout,
-        model_path=model_path,
-        repo_root=repo_root,
-    )
-    if not config_updated:
-        raise SystemExit("OmniVoice provider configuration was not updated")
+        if not config_updated:
+            raise SystemExit("OmniVoice provider configuration was not updated")
     logger.info("OmniVoice sidecar runtime ready at {}", layout.runtime_base)
     return 0
 

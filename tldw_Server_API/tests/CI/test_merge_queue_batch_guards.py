@@ -92,7 +92,7 @@ def test_every_other_ref_write_is_a_queue_branch():
     assert all(prefix.startswith("queue/") for prefix in (mb.LOCK_PREFIX, mb.BUILD_PREFIX, mb.BATCH_BRANCH))
     for writer in (mb.create_branch, mb.delete_branch):
         with pytest.raises(ValueError):
-            writer(None, "dev", *(["a" * 40] if writer is mb.create_branch else []))  # type: ignore[arg-type]
+            writer(None, "dev", *(["a" * 40] if writer is mb.create_branch else []))
     # queue/batch is created and deleted, never moved: no PATCH of any branch but land's.
     assert SOURCE.count('"PATCH", f"repos/{mq.REPO}/git/refs') == 1
 

@@ -27,7 +27,6 @@ from tldw_Server_API.app.core.VN_Play.service import (
     VNPlaySession,
     VNPlayTurnContext,
     VNPlayTurnError,
-    _parent_choice_event_id,
 )
 
 
@@ -734,6 +733,7 @@ async def test_freeform_turn_defers_full_event_history_until_after_input_events(
         *,
         after_sequence: int | None = None,
         limit: int | None = None,
+        owner_user_id: int | None = None,
     ) -> list[dict[str, Any]]:
         if after_sequence is None and limit is None:
             cursor = service.repo.db.execute_query(
@@ -745,6 +745,7 @@ async def test_freeform_turn_defers_full_event_history_until_after_input_events(
             session_id,
             after_sequence=after_sequence,
             limit=limit,
+            owner_user_id=owner_user_id,
         )
 
     monkeypatch.setattr(service.repo, "list_events", tracking_list_events)
@@ -905,37 +906,29 @@ async def test_story_choice_disappearing_after_validation_fails_before_model(
     assert turn["error"]["code"] == "invalid_choice_id"
 
 
-def test_parent_choice_lookup_stays_within_restore_and_scene_state_window() -> None:
-    events = [
-        {
-            "id": 1,
-            "sequence_number": 1,
-            "event_type": "choice_presented",
-            "event_payload": {"choices": [{"id": "stale", "text": "Old door"}]},
-        },
-        {
-            "id": 2,
-            "sequence_number": 2,
-            "event_type": "session_restored",
-            "event_payload": {"scene_version": 1},
-        },
-        {
-            "id": 3,
-            "sequence_number": 3,
-            "event_type": "choice_presented",
-            "event_payload": {"choices": [{"id": "open", "text": "Open"}]},
-        },
-        {
-            "id": 4,
-            "sequence_number": 4,
-            "event_type": "choice_presented",
-            "event_payload": {"choices": [{"id": "future", "text": "Future"}]},
-        },
-    ]
+def test_parent_choice_lookup_stays_within_restore_and_scene_state_window(
+    service: VNPlayService,
+    ready_session: VNPlaySession,
+) -> None:
+    events = []
+    for choice in ("stale", None, "open", "future"):
+        events.append(
+            service.repo.append_event(
+                session_id=ready_session.id,
+                owner_user_id=42,
+                event_type="choice_presented" if choice else "session_restored",
+                event_payload={"choices": [{"id": choice}]} if choice else {"scene_version": 1},
+            )
+        )
 
-    assert _parent_choice_event_id(events, 3, "open") == 3
-    assert _parent_choice_event_id(events, 3, "stale") is None
-    assert _parent_choice_event_id(events, 3, "future") is None
+    def parent(choice_id: str) -> int | None:
+        return service.repo.find_parent_choice_event_id(
+            ready_session.id, owner_user_id=42, scene_last_event_id=events[2]["id"], choice_id=choice_id
+        )
+
+    assert parent("open") == events[2]["id"]
+    assert parent("stale") is None
+    assert parent("future") is None
 
 
 @pytest.mark.asyncio
@@ -1903,6 +1896,7 @@ async def test_scene_enrichment_omits_sprites_missing_from_approved_manifest(
     assert state is not None
     assert state["active_sprite_items"][0]["item_id"] == sprite_item_id
     assert state["active_sprites"] == []
+    assert state["warnings"][-1]["reason"] == "sprite_unavailable"
 
 
 def test_scene_enrichment_warning_uses_safe_error_type(
@@ -1923,6 +1917,9 @@ def test_scene_enrichment_warning_uses_safe_error_type(
         seed="seed-1",
     )
 
+    snapshot = {"active_sprite_items": [{"item_id": 99999, "content_url": "/withdrawn.png"}]}
+    monkeypatch.setattr(service.repo, "get_scene_state", lambda *args, **kwargs: snapshot)
+
     def fail_manifest(self: VNAssetPackService, requested_pack_id: int) -> object:
         raise RuntimeError("/private/path/secret.db")
 
@@ -1931,6 +1928,7 @@ def test_scene_enrichment_warning_uses_safe_error_type(
     state = service.get_enriched_scene_state(session.id)
 
     assert state is not None
+    assert state["active_sprites"] == []
     assert state["warnings"][0]["reason"] == "manifest_unavailable"
     assert state["warnings"][0]["error_type"] == "RuntimeError"
     assert "error" not in state["warnings"][0]

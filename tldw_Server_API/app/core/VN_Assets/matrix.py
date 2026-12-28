@@ -39,6 +39,7 @@ def expand_starter_matrix(
     *,
     primary_character_id: int,
     variant_count: int = 1,
+    cast: dict[str, int] | None = None,
     max_items: int = DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     max_variants_per_slot: int = DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
 ) -> list[VNAssetSlot]:
@@ -62,12 +63,25 @@ def expand_starter_matrix(
         0 if dimension.lazy_depth else variant_count
         for dimension in dimensions
     )
+    if cast:
+        planned_item_count += variant_count * sum(d.asset_type == ASSET_TYPE_SPRITE for d in dimensions)
     if planned_item_count > max_items:
         raise ValueError(ERROR_ITEM_LIMIT_EXCEEDED)
 
     slots: list[VNAssetSlot] = []
     for dimension in dimensions:
         slot_variant_count = 0 if dimension.lazy_depth else variant_count
+        if cast and dimension.asset_type == ASSET_TYPE_SPRITE:
+            emotion = dimension.slot_name.removeprefix("primary_")
+            for key in ("lead", "guest"):
+                slots.append(VNAssetSlot(
+                    asset_type=ASSET_TYPE_SPRITE,
+                    slot_key=f"sprite.{key}.{emotion}",
+                    labels={"member_key": key, "emotion": emotion, "pose": "standing"},
+                    variant_count=variant_count,
+                    required_for_runtime=emotion == "neutral",
+                ))
+            continue
         slot_key = _slot_key(primary_character_id, dimension)
         slots.append(
             VNAssetSlot(

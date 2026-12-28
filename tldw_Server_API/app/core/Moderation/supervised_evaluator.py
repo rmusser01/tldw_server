@@ -23,7 +23,7 @@ def evaluate_supervised(
         if rule.phase != "both" and rule.phase != phase:
             continue
         match = re.compile(rule.pattern, rule.flags).search(text)
-        if match is None or priority.get(rule.action, 0) <= best_priority:
+        if match is None or rule.action is None or priority.get(rule.action, 0) <= best_priority:
             continue
         best_priority = priority[rule.action]
         winner, span = index, match.span()

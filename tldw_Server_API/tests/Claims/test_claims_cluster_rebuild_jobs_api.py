@@ -773,3 +773,14 @@ def test_async_admission_restores_jobs_rls_context_across_threadpool(jobs_pg_dsn
         assert foreign.status_code == 202, foreign.text
         assert foreign.json()["job_uuid"] == own_b.json()["job_uuid"]
     assert observed[-1][1:] == ((False, None, None), (False, None, None))
+
+
+def test_embedding_admission_selects_v2_and_reuses_identical_requests(manager):
+    with TestClient(build_app()) as client:
+        params = {"method": "embeddings", "similarity_threshold": 1.0}
+        response = client.post(PATH, params=params)
+        replay = client.post(PATH, params=params)
+    assert response.status_code == 202, response.text
+    job = manager.get_job(response.json()["job_id"])
+    assert job["payload"]["algorithm_version"] == 2
+    assert replay.json() == {**response.json(), "reused": True}

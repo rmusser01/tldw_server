@@ -51,6 +51,8 @@ def test_postgres_evaluations_crud_unified_if_available(tmp_path, pg_eval_params
     runs, _ = db.list_runs(eval_id, limit=10, return_has_more=True)
     assert any(r["id"] == run_id for r in runs)
 
+    # A definition by itself must prevent another user's first result.
+    assert not db.store_unified_evaluation(eval_id, "other", "geval", {}, {}, user_id="other")
     # Unified upsert path (evaluations_unified exists on PG by default)
     ok = db.store_unified_evaluation(
         evaluation_id=eval_id,
@@ -65,7 +67,16 @@ def test_postgres_evaluations_crud_unified_if_available(tmp_path, pg_eval_params
         embedding_model="text-embedding-3-large",
     )
     assert ok is True
-    unified = db.get_unified_evaluation(eval_id)
+    assert not db.store_unified_evaluation(eval_id, "other", "geval", {}, {}, user_id="other")
+    assert db.get_unified_evaluation(eval_id, user_id="other") is None
+    assert db.upsert_pipeline_preset("shared", {"v": 1}, user_id="tester")
+    assert db.upsert_pipeline_preset("shared", {"v": 2}, user_id="other")
+    assert db.get_pipeline_preset("shared", user_id="tester")["config"] == {"v": 1}
+    assert db.get_pipeline_preset("shared", user_id="other")["config"] == {"v": 2}
+    dataset = db.create_dataset("private", [], created_by="tester")
+    assert not db.delete_dataset(dataset, created_by="other")
+    assert db.get_dataset(dataset, created_by="tester") is not None
+    unified = db.get_unified_evaluation(eval_id, user_id="tester")
     assert unified and (unified.get("evaluation_id") == eval_id or unified.get("id") == eval_id)
 
 

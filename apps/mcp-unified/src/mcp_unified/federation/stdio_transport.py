@@ -12,6 +12,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from mcp_unified.federation.models import (
     BrokeredExternalCredential,
     ExternalToolCallResult,
@@ -30,6 +32,8 @@ from mcp_unified.federation.resource_payloads import (
 from mcp_unified.federation.tool_discovery import discover_tools
 from mcp_unified.federation.transports import ExternalFederationTransport
 from mcp_unified.storage.models import ExternalServerDefinition
+
+from .._stdio_frames import DEFAULT_FRAME_BYTES, draining_rejected_frame, read_frame
 
 _MCP_PROTOCOL_VERSION = "2024-11-05"
 _CLIENT_INFO = {"name": "mcp_unified_external_federation", "version": "0.1.0"}
@@ -130,6 +134,7 @@ class StdioExternalTransport:
                         *self._command,
                         stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE,
+                        limit=DEFAULT_FRAME_BYTES,
                         stderr=asyncio.subprocess.PIPE,
                         cwd=self._cwd,
                         env=self._build_child_env(),
@@ -317,6 +322,15 @@ class StdioExternalTransport:
                     self._read_response(proc, request_id),
                     timeout=timeout_s or self._request_timeout_s,
                 )
+            except asyncio.LimitOverrunError as exc:
+                if self._proc is proc:
+                    async with draining_rejected_frame(proc.stdout):
+                        await self._close_process_unlocked()
+                raise self._error(
+                    f"External stdio response exceeded {DEFAULT_FRAME_BYTES} bytes",
+                    reason_code="response_too_large",
+                    method=method,
+                ) from exc
             except asyncio.TimeoutError as exc:
                 self._schedule_process_cleanup(proc)
                 raise self._error(
@@ -401,7 +415,7 @@ class StdioExternalTransport:
             )
 
         while True:
-            line = await proc.stdout.readline()
+            line = await read_frame(proc.stdout, DEFAULT_FRAME_BYTES)
             if not line:
                 if self._proc is proc:
                     self._initialized = False
@@ -487,11 +501,14 @@ class StdioExternalTransport:
         proc = self._proc
         if proc is None or proc.stderr is None:
             return
-        while True:
-            line = await proc.stderr.readline()
-            if not line:
-                return
-            self._stderr_bytes += len(line)
+        try:
+            # Diagnostics have no framing. Count bytes without retaining their contents.
+            while size := len(await proc.stderr.read(64 * 1024)):
+                self._stderr_bytes += size
+        except Exception:  # noqa: BLE001 - a reader error may include diagnostic content.
+            logger.warning("External stdio stderr drain failed")
+            if self._proc is proc:
+                self._schedule_process_cleanup(proc)
 
     def _build_child_env(self) -> dict[str, str]:
         child_env: dict[str, str] = {}
@@ -537,13 +554,13 @@ class StdioExternalTransport:
                 reason_code="unsupported_transport",
                 server_id=server.id,
             )
-        command = tuple(str(part).strip() for part in server.command if str(part).strip())
-        if not command:
+        if not server.command or not server.command[0].strip():
             raise StdioExternalTransportError(
                 "External stdio transport requires a non-empty command",
                 reason_code="missing_command",
                 server_id=server.id,
             )
+        command = (server.command[0].strip(), *server.command[1:])
         env_names = {str(name).strip() for name in server.env_allowlist}
         if cls._requires_path_lookup(command[0]) and "PATH" not in env_names:
             raise StdioExternalTransportError(

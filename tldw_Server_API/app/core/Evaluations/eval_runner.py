@@ -12,6 +12,7 @@ Handles:
 import asyncio
 import base64
 import inspect
+import json
 import os
 import re
 import statistics
@@ -57,8 +58,8 @@ from tldw_Server_API.app.core.Evaluations.run_state import (
 )
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.Evaluations.webhook_security import webhook_validator
+from tldw_Server_API.app.core.Evaluations.webhook_transport import send_webhook_request
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import ChatProviderRegistry
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
@@ -668,6 +669,36 @@ class EvaluationRunner:
                 grid = grid[:max_trials]
         return grid
 
+    @staticmethod
+    def _rag_custom_metrics(rp: dict[str, Any]) -> tuple[bool, Any, float]:
+        # Metrics helpers (lazy-load only if enabled)
+        enable_custom_metrics = True
+        try:
+            enable_custom_metrics = bool(rp.get("custom_metrics", True))
+        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+            enable_custom_metrics = True
+
+        custom_metrics = None
+        if enable_custom_metrics:
+            try:
+                custom_metrics = get_custom_metrics()
+            except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Custom metrics initialization skipped: {e}")
+                custom_metrics = None
+
+        # Resolve custom metrics timeout (seconds)
+        metrics_timeout: float = 2.0
+        try:
+            if rp.get("custom_metrics_timeout_seconds") is not None:
+                metrics_timeout = float(rp.get("custom_metrics_timeout_seconds"))
+            else:
+                env_val = os.getenv("TLDW_CUSTOM_METRICS_TIMEOUT_SECONDS")
+                if env_val:
+                    metrics_timeout = float(env_val)
+        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+            metrics_timeout = 2.0
+        return enable_custom_metrics, custom_metrics, metrics_timeout
+
     async def _execute_rag_pipeline_run(
         self,
         run_id: str,
@@ -695,32 +726,7 @@ class EvaluationRunner:
         leaderboard = []
         built_collections: list[str] = []
 
-        # Metrics helpers (lazy-load only if enabled)
-        enable_custom_metrics = True
-        try:
-            enable_custom_metrics = bool(rp.get("custom_metrics", True))
-        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-            enable_custom_metrics = True
-
-        custom_metrics = None
-        if enable_custom_metrics:
-            try:
-                custom_metrics = get_custom_metrics()
-            except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Custom metrics initialization skipped: {e}")
-                custom_metrics = None
-
-        # Resolve custom metrics timeout (seconds)
-        metrics_timeout: float = 2.0
-        try:
-            if rp.get("custom_metrics_timeout_seconds") is not None:
-                metrics_timeout = float(rp.get("custom_metrics_timeout_seconds"))
-            else:
-                env_val = os.getenv("TLDW_CUSTOM_METRICS_TIMEOUT_SECONDS")
-                if env_val:
-                    metrics_timeout = float(env_val)
-        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-            metrics_timeout = 2.0
+        enable_custom_metrics, custom_metrics, metrics_timeout = self._rag_custom_metrics(rp)
 
         # Resolve the user scope used by vector-store operations.
         resolved_user_id = self._resolve_rag_pipeline_user_id(run_user_id, eval_config)
@@ -1077,7 +1083,7 @@ class EvaluationRunner:
                 if not scored_samples:
                     config_score = None
 
-                config_summary = {
+                config_summary: dict[str, object] = {
                     "config_id": cfg_id,
                     "config": cfg,
                     "aggregate": {
@@ -1392,8 +1398,8 @@ class EvaluationRunner:
         # Ratios for types
         type_ratios = {}
         if total_chunks > 0:
-            for k, v in type_counts.items():
-                type_ratios[k] = v / total_chunks
+            for kind, frequency in type_counts.items():
+                type_ratios[kind] = frequency / total_chunks
         chunk_stats = {
             "total_chunks": total_chunks,
             "cohesion_mean": statistics.mean(adj_sims) if adj_sims else 0.0,
@@ -2619,21 +2625,13 @@ class EvaluationRunner:
                 "results_url": f"/api/v1/runs/{run_id}/results",
                 "summary": summary,
             }
-            delivery_url, host_headers = await webhook_validator.resolve_safe_delivery_target_async(webhook_url)
-            resp = await afetch(
-                method="POST",
-                url=delivery_url,
-                json=payload,
-                headers=host_headers,
-                timeout=10,
-                allow_redirects=False,
-                retry=RetryPolicy(attempts=1),
+            target = await webhook_validator.resolve_safe_delivery_target_async(webhook_url)
+            response = await send_webhook_request(
+                target, method="POST", headers={"Content-Type": "application/json"},
+                payload=json.dumps(payload, ensure_ascii=False, allow_nan=False), timeout=10,
             )
-            if resp.status_code >= 400:
-                try:
-                    resp.raise_for_status()
-                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-                    raise
+            if not response.acknowledged:
+                raise RuntimeError("Webhook not acknowledged")
             logger.info(f"Webhook sent for run {run_id}")
 
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
