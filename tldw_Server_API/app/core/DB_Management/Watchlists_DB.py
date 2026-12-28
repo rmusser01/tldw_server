@@ -2341,6 +2341,7 @@ class WatchlistsDatabase:
             FROM scrape_jobs sj
             LEFT JOIN scrape_runs r ON r.id = (SELECT MAX(latest.id) FROM scrape_runs latest WHERE latest.job_id = sj.id)
             WHERE sj.user_id = ? AND sj.watchlist_id IN ({placeholders})
+              AND sj.name NOT LIKE '[System] Manual Source Refresh%'
             GROUP BY sj.watchlist_id
             """,
         ):
@@ -2373,6 +2374,28 @@ class WatchlistsDatabase:
             if value is not None:
                 out.append(int(value))
         return out
+
+    def list_active_watchlist_source_ids(self, watchlist_id: int, *, limit: int = 201) -> list[int]:
+        """Return active source IDs linked to a watchlist, ordered newest first."""
+        if int(limit) <= 0:
+            return []
+        rows = self.backend.execute(
+            """
+            SELECT s.id
+            FROM watchlist_sources ws
+            JOIN sources s ON s.id = ws.source_id
+            JOIN watchlists w ON w.id = ws.watchlist_id
+            WHERE w.user_id = ?
+              AND w.deleted_at IS NULL
+              AND ws.watchlist_id = ?
+              AND s.user_id = ?
+              AND s.active = 1
+            ORDER BY s.created_at DESC, s.id DESC
+            LIMIT ?
+            """,
+            (self.user_id, int(watchlist_id), self.user_id, int(limit)),
+        ).rows
+        return [int(row["id"]) for row in rows if row.get("id") is not None]
 
     def ensure_default_watchlist(self) -> WatchlistRow:
         """Resolve the per-owner import destination even after it has been renamed."""
@@ -4586,7 +4609,7 @@ class WatchlistsDatabase:
         ]
 
         # 2. Jobs summary
-        job_where = ["user_id = ?"]
+        job_where = ["user_id = ?", "name NOT LIKE '[System] Manual Source Refresh%'"]
         job_params: list[Any] = [self.user_id]
         if wl_id is not None:
             job_where.append("watchlist_id = ?")

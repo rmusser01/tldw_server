@@ -488,8 +488,8 @@ class SourceSeenResetResponse(BaseModel):
 
 
 class SourcesCheckNowRequest(BaseModel):
-    source_ids: list[int] = Field(
-        ...,
+    source_ids: list[int] | None = Field(
+        default=None,
         min_length=1,
         max_length=200,
         description="One or more source IDs to manually check now.",
@@ -499,6 +499,20 @@ class SourcesCheckNowRequest(BaseModel):
         ge=1,
         description="Optional Watchlist ID to attribute manual refresh items and runs to.",
     )
+    all_watchlist_sources: bool = Field(
+        default=False,
+        description="When true, check active sources belonging to watchlist_id (capped at 200).",
+    )
+
+    @model_validator(mode="after")
+    def _validate_target(self):
+        if self.all_watchlist_sources:
+            if self.watchlist_id is None:
+                raise ValueError("watchlist_id_required_for_all_watchlist_sources")
+            return self
+        if not self.source_ids:
+            raise ValueError("source_ids_required")
+        return self
 
 
 class SourceCheckNowItem(BaseModel):
@@ -514,6 +528,8 @@ class SourcesCheckNowResponse(BaseModel):
     total: int
     success: int
     failed: int
+    ingested: int = 0
+    truncated: bool = False
 
 
 class SourcesBulkCreateRequest(BaseModel):
@@ -943,6 +959,8 @@ class ScrapedItemBatchScope(BaseModel):
     alert_status: WatchlistContentAlertStatus | None = None
     alert_severity: WatchlistContentAlertSeverity | None = None
     alert_rule_id: int | None = Field(default=None, ge=1)
+    older_than_days: int | None = Field(default=None, ge=1, le=3650)
+    include_noise: bool | None = None
 
 
 class ScrapedItemBatchUpdateRequest(BaseModel):
@@ -979,6 +997,54 @@ class ScrapedItemBatchUpdateResponse(BaseModel):
     capped: bool = False
     exhausted: bool = True
     limit: int = 500
+
+
+class ScrapedItemDeleteResponse(ReversibleDeleteResponse):
+    item_id: int
+    deleted_ids: list[int] = Field(default_factory=list)
+    deleted_count: int = Field(default=0, ge=0)
+
+
+class ScrapedItemBatchDeleteRequest(BaseModel):
+    watchlist_id: int = Field(..., ge=1)
+    item_ids: list[int] | None = Field(default=None, description="Explicit selected item IDs to delete")
+    scope: ScrapedItemBatchScope | None = Field(default=None, description="Filter scope for bulk delete")
+    exclude_queued: bool = True
+    dry_run: bool = False
+    limit: int = Field(default=5000, ge=1, le=5000)
+
+    @model_validator(mode="after")
+    def _validate_batch_delete_request(self):
+        has_ids = bool(self.item_ids)
+        has_scope = self.scope is not None
+        if has_ids == has_scope:
+            raise ValueError("provide_exactly_one_item_ids_or_scope")
+        if self.item_ids:
+            self.item_ids = list(dict.fromkeys(int(item_id) for item_id in self.item_ids))
+        return self
+
+
+class ScrapedItemBatchDeleteResponse(BaseModel):
+    dry_run: bool = False
+    matched: int = 0
+    deletable: int = 0
+    deleted_count: int = 0
+    skipped_queued_count: int = 0
+    deleted_ids: list[int] = Field(default_factory=list)
+    capped: bool = False
+    limit: int = 5000
+    restore_window_seconds: int | None = None
+    restore_expires_at: str | None = None
+
+
+class ScrapedItemRestoreRequest(BaseModel):
+    item_ids: list[int] = Field(..., min_length=1, max_length=5000)
+
+
+class ScrapedItemRestoreResponse(BaseModel):
+    restored_count: int = 0
+    restored_ids: list[int] = Field(default_factory=list)
+    expired_ids: list[int] = Field(default_factory=list)
 
 
 class WatchlistItemSavedViewBase(BaseModel):

@@ -229,8 +229,13 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     RunStageRetryResponse,
     RunsListResponse,
     ScrapedItem,
+    ScrapedItemBatchDeleteRequest,
+    ScrapedItemBatchDeleteResponse,
     ScrapedItemBatchUpdateRequest,
     ScrapedItemBatchUpdateResponse,
+    ScrapedItemDeleteResponse,
+    ScrapedItemRestoreRequest,
+    ScrapedItemRestoreResponse,
     ScrapedItemSortMode,
     ScrapedItemSmartCountsResponse,
     ScrapedItemStoriesResponse,
@@ -2560,18 +2565,35 @@ async def check_sources_now(
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
 ):
-    source_ids: list[int] = []
-    seen_ids: set[int] = set()
-    for raw_id in payload.source_ids:
-        source_id = int(raw_id)
-        if source_id in seen_ids:
-            continue
-        seen_ids.add(source_id)
-        source_ids.append(source_id)
-
     requested_watchlist_id = payload.watchlist_id
     if requested_watchlist_id is not None:
         _ensure_watchlist_exists(db, requested_watchlist_id)
+
+    truncated = False
+    if payload.all_watchlist_sources:
+        if requested_watchlist_id is None:
+            raise HTTPException(status_code=422, detail="watchlist_id_required_for_all_watchlist_sources")
+        resolved_ids = db.list_active_watchlist_source_ids(requested_watchlist_id, limit=201)
+        truncated = len(resolved_ids) > 200
+        source_ids = resolved_ids[:200]
+        if not source_ids:
+            return SourcesCheckNowResponse(
+                items=[],
+                total=0,
+                success=0,
+                failed=0,
+                ingested=0,
+                truncated=False,
+            )
+    else:
+        source_ids = []
+        seen_ids: set[int] = set()
+        for raw_id in payload.source_ids or []:
+            source_id = int(raw_id)
+            if source_id in seen_ids:
+                continue
+            seen_ids.add(source_id)
+            source_ids.append(source_id)
 
     manual_job_name = (
         f"[System] Manual Source Refresh (Watchlist #{requested_watchlist_id})"
@@ -2634,6 +2656,7 @@ async def check_sources_now(
 
     active_results: dict[int, SourceCheckNowItem] = {}
     run_id: int | None = None
+    ingested = 0
 
     if active_source_ids:
         try:
@@ -2647,6 +2670,7 @@ async def check_sources_now(
             )
             raw_run_id = run_result.get("run_id") if isinstance(run_result, dict) else None
             run_id = int(raw_run_id) if raw_run_id is not None else None
+            ingested = int(run_result.get("items_ingested") or 0) if isinstance(run_result, dict) else 0
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"watchlists.check_sources_now: run trigger failed for {active_source_ids}: {exc}")
             for source_id in active_source_ids:
@@ -2727,6 +2751,8 @@ async def check_sources_now(
         total=len(items),
         success=success,
         failed=failed,
+        ingested=ingested,
+        truncated=truncated,
     )
 
 
@@ -6735,6 +6761,62 @@ async def batch_update_scraped_items(
     return ScrapedItemBatchUpdateResponse(**result)
 
 
+@router.post(
+    "/items/batch-delete",
+    response_model=ScrapedItemBatchDeleteResponse,
+    summary="Soft-delete scraped items in batch",
+)
+async def batch_delete_scraped_items(
+    payload: ScrapedItemBatchDeleteRequest = Body(...),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    _ = current_user
+    _ensure_watchlist_exists(db, payload.watchlist_id)
+    scope = payload.scope.model_dump(exclude_none=True) if payload.scope is not None else None
+    try:
+        result = db.batch_delete_items(
+            watchlist_id=payload.watchlist_id,
+            item_ids=payload.item_ids,
+            scope=scope,
+            exclude_queued=payload.exclude_queued,
+            dry_run=payload.dry_run,
+            limit=payload.limit,
+            undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="watchlist_not_found") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ScrapedItemBatchDeleteResponse(**result)
+
+
+@router.post(
+    "/items/restore",
+    response_model=ScrapedItemRestoreResponse,
+    summary="Restore recently deleted scraped items",
+)
+async def restore_scraped_items(
+    payload: ScrapedItemRestoreRequest = Body(...),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    _ = current_user
+    result = db.restore_deleted_items(payload.item_ids)
+    restored_count = int(result.get("restored_count") or 0)
+    restored_ids = list(result.get("restored_ids") or [])
+    expired_ids = list(result.get("expired_ids") or [])
+    if restored_count == 0:
+        if expired_ids:
+            raise HTTPException(status_code=410, detail="item_restore_expired")
+        raise HTTPException(status_code=404, detail="item_not_found")
+    return ScrapedItemRestoreResponse(
+        restored_count=restored_count,
+        restored_ids=restored_ids,
+        expired_ids=expired_ids,
+    )
+
+
 @router.get(
     "/items/stories",
     response_model=ScrapedItemStoriesResponse,
@@ -6824,6 +6906,27 @@ async def update_scraped_item(
             event_timestamp=_utcnow_iso(),
         )
     return _row_to_scraped_item(row)
+
+
+@router.delete(
+    "/items/{item_id}",
+    response_model=ScrapedItemDeleteResponse,
+    summary="Soft-delete a scraped item",
+)
+async def delete_scraped_item(
+    item_id: int = Path(..., ge=1),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    _ = current_user
+    try:
+        result = db.soft_delete_item(
+            item_id,
+            undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="item_not_found") from None
+    return ScrapedItemDeleteResponse(success=True, **result)
 
 
 @router.get(
