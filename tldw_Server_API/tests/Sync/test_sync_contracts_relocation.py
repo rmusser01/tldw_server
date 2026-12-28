@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import subprocess
+import sys
 
 import pytest
 
@@ -34,3 +36,27 @@ def test_blob_store_raises_the_contract_error_class() -> None:
     assert LocalSyncBlobStore.namespace_storage_key(namespace, f"sha256:{digest}") == f"blobs/v2/{namespace}/{digest}.blob"
     with pytest.raises(blob_keys.SyncBlobStoreError, match="lowercase hex"):
         blob_keys.namespace_storage_key(namespace, "sha256:" + "A" * 64)
+
+
+def test_shared_wire_contracts_import_in_isolation() -> None:
+    """All portable validators must work without loading Sync, persistence or application services."""
+    code = """
+import importlib
+import pkgutil
+import sys
+
+from tldw_Server_API.app.core.Utils import sync_wire
+
+modules = [module.name for module in pkgutil.iter_modules(sync_wire.__path__)]
+assert {"errors", "blob_keys", "notes_moodboard_studio_contract", "research_studio"} <= set(modules)
+for name in modules:
+    wire = importlib.import_module(f"{sync_wire.__name__}.{name}")
+    public = importlib.import_module(f"tldw_Server_API.app.core.Sync_Contracts.{name}")
+    for symbol in public.__all__:
+        assert getattr(public, symbol) is getattr(wire, symbol), (name, symbol)
+for path in ("core.Sync", "core.DB_Management", "services"):
+    prefix = "tldw_Server_API.app." + path
+    assert not any(key == prefix or key.startswith(prefix + ".") for key in sys.modules), path
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr

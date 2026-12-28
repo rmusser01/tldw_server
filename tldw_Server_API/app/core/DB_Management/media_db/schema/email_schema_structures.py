@@ -49,11 +49,12 @@ class EmailSearchIndexError(SchemaError):
 
 def sqlite_email_fts_current(conn: sqlite3.Connection) -> bool:
     """The complete trigger set is installed atomically with the initial rebuild."""
-    return conn.execute(
+    count: int = conn.execute(
         "SELECT count(*) FROM sqlite_master WHERE (type='table' AND name='email_fts') "
         "OR (type='trigger' AND tbl_name='email_messages' "
         "AND name IN ('email_fts_ai', 'email_fts_au', 'email_fts_ad'))"
-    ).fetchone()[0] == 4
+    ).fetchone()[0]
+    return count == 4
 
 
 def _ensure_sqlite_email_fts(db: Any, conn: sqlite3.Connection) -> None:

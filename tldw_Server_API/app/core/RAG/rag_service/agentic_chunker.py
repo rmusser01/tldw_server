@@ -206,6 +206,41 @@ def _resolve_agentic_request_contract(
     return resolved_request, retrieval_plan
 
 
+def _agentic_chunk_metrics(
+    query: str, chunk_text: str, prov: list[dict[str, Any]] | None,
+) -> dict[str, float | int]:
+    """Measure query coverage and overlapping source spans for the synthetic chunk."""
+    terms = _keyword_terms(query)
+    term_hits = sum(1 for t in terms if t in (chunk_text or "").lower())
+    coverage = (term_hits / max(1, len(terms)))
+    uniq_docs = len({str(p.get("document_id")) for p in (prov or []) if isinstance(p, dict)})
+    per_doc: dict[str, list[tuple[int, int]]] = {}
+    for p in (prov or []):
+        try:
+            per_doc.setdefault(str(p.get("document_id")), []).append((int(p.get("start", 0)), int(p.get("end", 0))))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    raw = 0
+    merged = 0
+    for _doc_id, ranges in per_doc.items():
+        ranges = sorted(ranges, key=lambda x: x[0])
+        raw += sum(end_pos - start_pos for start_pos, end_pos in ranges)
+        merged_ranges: list[tuple[int, int]] = []
+        for start_pos, end_pos in ranges:
+            if not merged_ranges or start_pos > merged_ranges[-1][1]:
+                merged_ranges.append((start_pos, end_pos))
+            else:
+                ps, pe = merged_ranges[-1]
+                merged_ranges[-1] = (ps, max(pe, end_pos))
+        merged += sum(end_pos - start_pos for start_pos, end_pos in merged_ranges)
+    redundancy = 1.0 - (merged / max(1, raw))
+    return {
+        "term_coverage": float(coverage),
+        "unique_docs": int(uniq_docs),
+        "redundancy": float(redundancy),
+    }
+
+
 def _document_ids_from_provenance(
     provenance: list[dict[str, Any]] | None,
 ) -> list[str]:
@@ -253,6 +288,9 @@ def _apply_agentic_citation_gate(
                     "at": time.time(),
                 })
                 if low_confidence_behavior == "ask":
+                    if result.generated_answer is None:
+                        result.errors.append("hard_citations_failed")
+                        return
                     result.generated_answer += "\n\n[Note] Some statements lack supporting citations. Please clarify or provide sources."
                 elif low_confidence_behavior == "decline":
                     result.generated_answer = "Insufficient evidence: missing citations for some statements."
@@ -722,36 +760,8 @@ async def agentic_rag_pipeline(
 
     # Attach lightweight coverage/precision metrics
     try:
-        terms = _keyword_terms(query)
-        term_hits = sum(1 for t in terms if t in (chunk_text or "").lower())
-        coverage = (term_hits / max(1, len(terms)))
-        uniq_docs = len({str(p.get("document_id")) for p in (prov or []) if isinstance(p, dict)})
-        per_doc: dict[str, list[tuple[int, int]]] = {}
-        for p in (prov or []):
-            try:
-                per_doc.setdefault(str(p.get("document_id")), []).append((int(p.get("start", 0)), int(p.get("end", 0))))
-            except (AttributeError, TypeError, ValueError):
-                continue
-        raw = 0
-        merged = 0
-        for _doc_id, ranges in per_doc.items():
-            ranges = sorted(ranges, key=lambda x: x[0])
-            raw += sum(end_pos - start_pos for start_pos, end_pos in ranges)
-            merged_ranges: list[tuple[int, int]] = []
-            for start_pos, end_pos in ranges:
-                if not merged_ranges or start_pos > merged_ranges[-1][1]:
-                    merged_ranges.append((start_pos, end_pos))
-                else:
-                    ps, pe = merged_ranges[-1]
-                    merged_ranges[-1] = (ps, max(pe, end_pos))
-            merged += sum(end_pos - start_pos for start_pos, end_pos in merged_ranges)
-        redundancy = 1.0 - (merged / max(1, raw))
-        result.metadata.setdefault("agentic_metrics", {})
-        result.metadata["agentic_metrics"].update({
-            "term_coverage": float(coverage),
-            "unique_docs": int(uniq_docs),
-            "redundancy": float(redundancy),
-        })
+        metrics = _agentic_chunk_metrics(query, chunk_text, prov)
+        result.metadata.setdefault("agentic_metrics", {}).update(metrics)
     except (AttributeError, KeyError, TypeError, ValueError):
         pass
 

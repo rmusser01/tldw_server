@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -249,3 +250,26 @@ async def test_workspace_root_resolver_falls_back_to_global_shared_registry_entr
     assert result["workspace_root"] == str(Path("/srv/shared/docs-global").resolve())  # nosec B101
     assert result["source"] == "shared_registry"  # nosec B101
     assert result["reason"] is None  # nosec B101
+
+
+def test_workspace_resolver_compatibility_import() -> None:
+    from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import McpHubWorkspaceRootResolver
+    from tldw_Server_API.app.services import mcp_hub_workspace_root_resolver
+
+    assert mcp_hub_workspace_root_resolver.McpHubWorkspaceRootResolver is McpHubWorkspaceRootResolver
+
+
+@pytest.mark.asyncio
+async def test_workspace_resolver_fails_closed_on_acp_storage_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Agent_Orchestration import db_factory
+    from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import McpHubWorkspaceRootResolver
+
+    def unavailable(user_id: int):
+        assert user_id == 7
+        raise sqlite3.OperationalError("workspace registry unavailable")
+
+    monkeypatch.setattr(db_factory, "get_orchestration_db", unavailable)
+    resolver = McpHubWorkspaceRootResolver(sandbox_service=_FakeSandboxService())
+    result = await resolver.resolve_for_context(session_id=None, user_id="7", workspace_id="18")
+    assert result["workspace_root"] is None
+    assert result["reason"] == "workspace_root_unavailable"

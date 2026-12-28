@@ -7,7 +7,7 @@ import html
 import inspect
 import json as _json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -126,6 +126,14 @@ async def apply_output_safety_to_choices(
     )
     refresh_current()
 
+    # Topic watchlists evaluate visible text after self-monitoring and before
+    # moderation redaction, independently of the output moderation policy.
+    req_user_id = _request_state_attr(runtime.request, "user_id")
+    texts = (choice.content_text for choice in choices) if choices else (current_text,)
+    for text in texts:
+        if text:
+            _schedule_output_topic_monitoring(runtime=runtime, req_user_id=req_user_id, text=text)
+
     moderation_result = await _apply_output_moderation(
         choices=choices,
         get_fallback=lambda: current_content,
@@ -153,7 +161,8 @@ async def approve_saved_moonshot_reasoning(reasoning: str, runtime: OutputModera
             choices=[],
             fallback_content=reasoning,
             fallback_content_text=reasoning,
-            runtime=runtime,
+            # A persistence check is not a visible chat reply.
+            runtime=replace(runtime, topic_monitoring_getter=None),
         )
     except HTTPException as exc:
         if exc.status_code == status.HTTP_400_BAD_REQUEST:
@@ -335,11 +344,6 @@ async def _apply_output_moderation(
                 evaluate_target,
                 metadata=FailureMetadata("evaluate", "output", len(target_text)),
             )
-            _schedule_output_topic_monitoring(
-                runtime=runtime,
-                req_user_id=req_user_id,
-                text=target_text,
-            )
 
             if decision.action == "block":
                 await _handle_output_block(
@@ -412,7 +416,7 @@ def _evaluate_output_moderation(
                 category = eval_res[3] if len(eval_res) >= 4 else None
                 match_span = eval_res[4] if len(eval_res) >= 5 else None
             else:
-                action, redacted_value, matched_pattern = eval_res  # type: ignore[misc]
+                action, redacted_value, matched_pattern = eval_res
         except ModerationExecutionError:
             raise
         except _OUTPUT_SAFETY_NONCRITICAL_EXCEPTIONS:
@@ -433,7 +437,7 @@ def _evaluate_output_moderation(
                 action, redacted_value, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
                 category = eval_res[3] if len(eval_res) >= 4 else None
             else:
-                action, redacted_value, matched_pattern = eval_res  # type: ignore[misc]
+                action, redacted_value, matched_pattern = eval_res
         except ModerationExecutionError:
             raise
         except _OUTPUT_SAFETY_NONCRITICAL_EXCEPTIONS:
@@ -629,12 +633,12 @@ def _emit_completion_metric(runtime: OutputModerationRuntime, outcome: str) -> N
         logger.warning("Chat output safety completion metric failed: {}", exc)
 
 
-def _latch_stream_execution_failure(cst: "StreamCall", error: ModerationExecutionError) -> None:
+def _latch_stream_execution_failure(cst: StreamCall, error: ModerationExecutionError) -> None:
     cst.stream_holdback = ""
     cst.stream_mod_state["pending_stop_error"] = error
 
 
-async def _out_transform(cst: "StreamCall", s: str) -> str:
+async def _out_transform(cst: StreamCall, s: str) -> str:
     with execution_scope():
         try:
             return await _out_transform_scoped(cst, s)
@@ -643,7 +647,7 @@ async def _out_transform(cst: "StreamCall", s: str) -> str:
             raise
 
 
-async def _out_transform_scoped(cst: "StreamCall", s: str) -> str:
+async def _out_transform_scoped(cst: StreamCall, s: str) -> str:
     from tldw_Server_API.app.core.Chat.chat_service import _CHAT_NONCRITICAL_EXCEPTIONS
 
     if cst.stream_mod_state.get("pending_stop_error") is not None:
@@ -701,7 +705,7 @@ async def _out_transform_scoped(cst: "StreamCall", s: str) -> str:
     sample = decision.sample
     if resolved_action == "block":
         if not cst.stream_mod_state["block_logged"]:
-            with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                 cst.metrics.track_moderation_stream_block(str(cst.req_user_id or cst.client_id), category=(out_category or "default"))
             cst.mandatory_moderation_audit_tasks.append(
                 asyncio.create_task(
@@ -729,7 +733,7 @@ async def _out_transform_scoped(cst: "StreamCall", s: str) -> str:
         return ""
     if resolved_action == "redact":
         if not cst.stream_mod_state["redact_logged"]:
-            with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                 cst.metrics.track_moderation_output(str(cst.req_user_id or cst.client_id), "redact", streaming=True, category=(out_category or "default"))
             cst.mandatory_moderation_audit_tasks.append(
                 asyncio.create_task(
@@ -790,7 +794,7 @@ def _schedule_final_stream_output_audit(cst: StreamCall, action: str, sample: st
 
 
 async def _apply_stream_output_policies(
-    cst: "StreamCall",
+    cst: StreamCall,
     full_reply: str, *, enforce_resolved_action: bool = False,
 ) -> tuple[str | None, bool]:
     with execution_scope():
@@ -804,7 +808,7 @@ async def _apply_stream_output_policies(
 
 
 async def _apply_stream_output_policies_scoped(
-    cst: "StreamCall",
+    cst: StreamCall,
     full_reply: str, *, enforce_resolved_action: bool = False
 ) -> tuple[str | None, bool]:
     """Run self-monitoring and output moderation on a reply before it is saved.
@@ -882,7 +886,7 @@ async def _apply_stream_output_policies_scoped(
                     category = eval_res[3] if len(eval_res) >= 4 else None
                     match_span = eval_res[4] if len(eval_res) >= 5 else None
                 else:
-                    action, redacted, matched_pattern = eval_res  # type: ignore
+                    action, redacted, matched_pattern = eval_res
                 if match_span and hasattr(moderation, "build_sanitized_snippet"):
                     try:
                         sample = moderation.build_sanitized_snippet(full_reply, eff_policy, match_span, matched_pattern)
@@ -898,7 +902,7 @@ async def _apply_stream_output_policies_scoped(
                     action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
                     category = eval_res[3] if len(eval_res) >= 4 else None
                 else:
-                    action, redacted, matched_pattern = eval_res  # type: ignore
+                    action, redacted, matched_pattern = eval_res
             if action and action != "pass" and sample is None:
                 try:
                     _, sample = await run_moderation_async(
@@ -918,7 +922,7 @@ async def _apply_stream_output_policies_scoped(
 
                 if action == "block":
                     if not cst.stream_mod_state["block_logged"]:
-                        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                             cst.metrics.track_moderation_stream_block(
                                 str(req_user_id or cst.client_id),
                                 category=(category or "default"),
@@ -944,7 +948,7 @@ async def _apply_stream_output_policies_scoped(
                     full_reply_to_save = None
                 elif action == "redact":
                     if not cst.stream_mod_state["redact_logged"]:
-                        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                             cst.metrics.track_moderation_output(
                                 str(req_user_id or cst.client_id),
                                 "redact",

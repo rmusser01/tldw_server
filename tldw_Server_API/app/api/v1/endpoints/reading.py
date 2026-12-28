@@ -16,7 +16,7 @@ from fastapi.responses import Response, StreamingResponse
 from loguru import logger
 
 try:
-    import bleach  # type: ignore
+    import bleach
 except ImportError:  # pragma: no cover - optional dependency fallback
     bleach = None
 import tldw_Server_API.app.core.Collections.reading_import_jobs as _reading_import_jobs
@@ -179,7 +179,7 @@ _READING_NONCRITICAL_EXCEPTIONS = (
 )
 
 try:
-    import psycopg  # type: ignore
+    import psycopg
 
     _READING_DB_BACKEND_EXCEPTIONS: tuple[type[BaseException], ...] = (
         DatabaseError,
@@ -224,10 +224,11 @@ def _derive_processing_status(row: ContentItemRow, metadata: dict[str, object]) 
 def _to_reading_item(row) -> ReadingItem:
     metadata = _parse_metadata(row)
     fetch_error = metadata.get("last_fetch_error") or metadata.get("fetch_error")
+    media_uuid = metadata.get("media_uuid")
     return ReadingItem(
         id=int(row.id),
         media_id=row.media_id,
-        media_uuid=metadata.get("media_uuid") if metadata else None,
+        media_uuid=media_uuid if isinstance(media_uuid, str) else None,
         title=row.title or "Untitled",
         url=row.url or row.canonical_url,
         canonical_url=row.canonical_url,
@@ -944,20 +945,20 @@ async def list_reading_import_jobs(
     current_user: User = Depends(get_request_user),
     jm: JobManager = Depends(get_job_manager),
 ) -> ReadingImportJobsListResponse:
-    fetch_limit = limit + offset
-    rows = jm.list_jobs(
+    jobs = jm.list_jobs(
         domain=READING_IMPORT_DOMAIN,
         owner_user_id=str(current_user.id),
         job_type=READING_IMPORT_JOB_TYPE,
         status=status,
-        limit=fetch_limit,
+        limit=limit,
+        offset=offset,
     )
     total = jm.count_jobs(
         domain=READING_IMPORT_DOMAIN,
         owner_user_id=str(current_user.id),
+        job_type=READING_IMPORT_JOB_TYPE,
         status=status,
     )
-    jobs = rows[offset: offset + limit] if offset else rows[:limit]
     return ReadingImportJobsListResponse(
         jobs=[_to_import_job_status(row) for row in jobs],
         total=total,
@@ -1203,18 +1204,17 @@ async def tts_reading_item(
     if payload.stream:
         return StreamingResponse(_stream_chunks(), media_type=content_type, headers=headers)
 
-    audio_bytes = b""
+    audio_bytes = bytearray()
     try:
         async for chunk in speech_iter:
             if chunk:
-                audio_bytes += chunk
+                audio_bytes.extend(chunk)
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
         _raise_for_tts_error(exc)
 
-    audio_bytes = audio_bytes.replace(b"--final_boundary_for_non_streamed--", b"")
     if not audio_bytes:
         raise HTTPException(status_code=500, detail="reading_tts_no_audio")
-    return Response(content=audio_bytes, media_type=content_type, headers=headers)
+    return Response(content=bytes(audio_bytes), media_type=content_type, headers=headers)
 
 
 @router.patch(

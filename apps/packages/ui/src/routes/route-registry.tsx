@@ -163,6 +163,7 @@ const OptionChatbooksPlayground = lazy(() => import("./option-chatbooks-playgrou
 const OptionWatchlists = lazy(() => import("./option-watchlists"))
 const OptionIntegrations = lazy(() => import("./option-integrations"))
 const OptionAdminIntegrations = lazy(() => import("./option-admin-integrations"))
+const OptionCalendar = lazy(() => import("./option-calendar"))
 const OptionScheduledTasks = lazy(() => import("./option-scheduled-tasks"))
 const OptionCompanion = lazy(() => import("./option-companion"))
 const OptionCompanionConversation = lazy(
@@ -394,6 +395,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     path: "/scheduled-tasks/results",
     element: <OptionScheduledTasks />,
   },
+  { kind: "options", path: "/calendar", element: <OptionCalendar /> },
   { kind: "options", path: "/kanban", element: <OptionKanbanPlayground /> },
   {
     kind: "options",

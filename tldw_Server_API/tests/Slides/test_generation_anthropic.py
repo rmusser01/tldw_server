@@ -9,11 +9,11 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints import slides as routes
 from tldw_Server_API.app.core.AuthNZ import llm_provider_overrides as policy
 from tldw_Server_API.app.core.LLM_Calls import adapter_utils, gateway
 from tldw_Server_API.app.core.LLM_Calls.providers import anthropic_adapter as anthropic
 from tldw_Server_API.app.core.Slides import slides_generator
+from tldw_Server_API.app.core.Slides.slides_db import SlidesDatabase
 from tldw_Server_API.tests.Slides.test_slides_api import slides_client_with_sources as slides_client_with_sources
 
 MODEL = "claude-sonnet-4-6"
@@ -25,7 +25,7 @@ def provider(monkeypatch):
     """Exercise the real chat gateway and adapter with offline credentials and HTTP."""
     monkeypatch.setattr(policy, "_get_healthy_override_snapshot", lambda _provider=None: {})
     monkeypatch.setattr(slides_generator, "is_test_mode", lambda: False)
-    monkeypatch.setattr(routes, "is_test_mode", lambda: True)
+    monkeypatch.setenv("TEST_MODE", "true")
     monkeypatch.setattr(
         gateway, "discover_provider_models", lambda *a, **kw: SimpleNamespace(status="ready", models=(MODEL,))
     )
@@ -174,23 +174,25 @@ def test_generation_releases_loop_and_persists_on_owner_only_after_success(
 ):
     client, _, media = slides_client_with_sources
     created = []
-    create = routes.SlidesDatabase.create_presentation
+    create = SlidesDatabase.create_presentation
 
     def track_create(db, **kwargs):
         created.append((db.client_id, threading.get_ident()))
         return create(db, **kwargs)
 
-    def transcript(db, media_id):
-        assert db is media and media_id == 1  # nosec B101
+    def transcript(db_instance, media_id):
+        assert db_instance is media and media_id == 1  # nosec B101
         return "Transcript marker"
 
     async def rag(config):
         assert config.scope.user_id == "1"  # nosec B101
         return SimpleNamespace(documents=[SimpleNamespace(content="Doc content", metadata={})])
 
-    monkeypatch.setattr(routes.SlidesDatabase, "create_presentation", track_create)
-    monkeypatch.setattr(routes, "get_latest_transcription", transcript)
-    monkeypatch.setattr(routes._unified_pipeline, "run_rag_pipeline", rag)
+    monkeypatch.setattr(SlidesDatabase, "create_presentation", track_create)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.media_db.legacy_reads.get_latest_transcription", transcript
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", rag)
 
     @client.app.get("/loop-thread")
     async def probe() -> int:

@@ -9,9 +9,13 @@ from pathlib import Path
 
 import pytest
 import yaml
+from Helper_Scripts.ci.full_suite_shards import DEFAULT_CI_FILE, load_ci_workflow
 
 
 def _load(path: str) -> dict:
+    """Parse a workflow; ci.yml comes with its shard selections from the data file merged in."""
+    if path == DEFAULT_CI_FILE:
+        return load_ci_workflow(Path("."))
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
@@ -1297,7 +1301,10 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         }
         assert shard_path_sets["media-core-documents"] == {
             "tldw_Server_API/tests/Media/test_document*.py",
+            "tldw_Server_API/tests/Media/test_pdf_parser_selection.py",
+            "tldw_Server_API/tests/Media/test_pdf_resource_cleanup.py",
             "tldw_Server_API/tests/Media/test_pdf_text_normalization.py",
+            "tldw_Server_API/tests/Media/test_pdf_wrapped_lines.py",
         }
         assert shard_path_sets["media-core-api"] == {
             "tldw_Server_API/tests/Media/test_archive_member_cap.py",

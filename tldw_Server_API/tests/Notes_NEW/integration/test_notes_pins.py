@@ -26,7 +26,7 @@ pytestmark = pytest.mark.integration
 
 
 class _AllowRateLimiter:
-    async def check_user_rate_limit(self, *_args, **_kwargs):  # noqa: ANN002, ANN003
+    async def check_user_rate_limit(self, *_args, **_kwargs):
         return True, {}
 
 
@@ -34,7 +34,7 @@ class _DenyRateLimiter:
     def __init__(self) -> None:
         self.actions: list[str] = []
 
-    async def check_user_rate_limit(self, _user_id: int, action: str):  # noqa: ANN201
+    async def check_user_rate_limit(self, _user_id: int, action: str):
         self.actions.append(action)
         return False, {"retry_after": 7}
 
@@ -233,7 +233,7 @@ def test_pinned_first_in_tag_and_text_searches_but_not_relevance(
     _pin(notes_client, ids[0])
     pinned_then_newest = [ids[0], ids[3], ids[2], ids[1]]
 
-    def search(**params) -> list[str]:  # noqa: ANN003
+    def search(**params) -> list[str]:
         response = notes_client.get("/api/v1/notes/search/", params={"limit": 2, **params})
         assert response.status_code == 200, response.text
         return _ids(response.json())
