@@ -47,6 +47,9 @@ def iter_media_item_fields(db: Any, rows: list[dict[str, Any]]) -> Iterator[tupl
             if isinstance(content, str) and content:
                 summary = content[:500] + "..." if len(content) > 500 else content
 
+        raw_published = metadata.get("published_at") or metadata.get("date")
+        published_at = raw_published if isinstance(raw_published, str) else None
+
         yield (
             row,
             {
@@ -55,7 +58,7 @@ def iter_media_item_fields(db: Any, rows: list[dict[str, Any]]) -> Iterator[tupl
                 "url": row.get("url"),
                 "domain": domain_from_url(row.get("url")),
                 "summary": summary or None,
-                "published_at": metadata.get("published_at") or metadata.get("date"),
+                "published_at": published_at,
                 "tags": tags.get(media_id, []),
             },
         )

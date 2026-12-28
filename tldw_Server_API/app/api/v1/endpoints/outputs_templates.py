@@ -30,6 +30,7 @@ from tldw_Server_API.app.api.v1.schemas.outputs_templates_schemas import (
 from tldw_Server_API.app.api.v1.utils.legacy_media_items import iter_media_item_fields
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.DB_Management.media_db.api import search_media
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.services.outputs_service import (
     OutputTemplateError,
@@ -188,7 +189,8 @@ def _build_items_context_from_media_ids(media_db, item_ids: list[int], limit: in
             include_deleted=False,
             include_trash=False,
         )
-    except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+    except (MediaDatabaseError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+        logger.warning("Failed to build output template items context: {}", type(exc).__name__)
         return []
 
     items = []
