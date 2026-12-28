@@ -18,7 +18,9 @@ const state = vi.hoisted(() => ({
   checkpointActive: true, restoring: false,
   restoreError: null as string | null,
   selectionStatus: "ready" as HistorySelectionController["status"],
-  selectionError: null as string | null
+  selectionError: null as string | null,
+  selectedAssistant: null as { kind: "persona" | "character"; id: string; name: string } | null,
+  selectedAssistantSource: "explicit" as "explicit" | "workspace"
 }))
 const turn: HistoryTurnRecovery = {
   persistence: "server", logical_user_message_id: uuid,
@@ -59,7 +61,7 @@ vi.mock("@/hooks/useMessageOption", () => ({
   useMessageOption: () => ({
     messages: state.messages, history: [], historyId: null, serverChatId: state.conversationId, temporaryChat: state.temporaryChat,
     onSubmit: state.onSubmit, streaming: false, isLoading: false, isProcessing: false,
-    selectedModel: "test-model", selectedAssistant: null, selectedAssistantSource: "explicit",
+    selectedModel: "test-model", selectedAssistant: state.selectedAssistant, selectedAssistantSource: state.selectedAssistantSource,
     serverChatAssistantKind: null, serverChatAssistantId: null,
     serverChatLoadState: state.conversationId ? "ready" : "idle", serverChatLoadError: null,
     setMessages: vi.fn(), stopStreamingRequest: vi.fn()
@@ -104,6 +106,8 @@ beforeEach(() => {
   state.restoreError = null
   state.selectionStatus = "ready"
   state.selectionError = null
+  state.selectedAssistant = null
+  state.selectedAssistantSource = "explicit"
   state.recoveries = [{ turn }]
   state.inspectRecovery.mockReset().mockResolvedValue(undefined)
   turn.input_text = "Original recovered question"
@@ -430,4 +434,93 @@ it("keeps legacy recovery available for a temporary chat without a durable turn"
   fireEvent.click(screen.getByRole("button", { name: "Retry same model" }))
   await waitFor(() => expect(state.onSubmit).toHaveBeenCalledTimes(2))
   expect(state.onSubmit.mock.calls[1][0].requestOverrides.tldwTurn).toBeUndefined()
+})
+
+it("transitions unknown recovery to review when admission is verified and clears Turn 2+ sendError when recovery resolves", async () => {
+  state.conversationId = "chat-A"
+  state.messages = [{ id: "prior-user", isBot: false, message: "Earlier turn", name: "You", sources: [] }]
+  state.recoveries = []
+  let activeTurnId = ""
+  state.onSubmit.mockImplementationOnce(async (request: SubmitPayload) => {
+    const durable = request.requestOverrides?.tldwTurn
+    if (!durable || typeof durable !== "object" || !("user_message_id" in durable) ||
+      typeof durable.user_message_id !== "string") throw new Error("Expected durable turn ID")
+    activeTurnId = durable.user_message_id
+    state.recoveries = [{
+      turn: {
+        ...turn,
+        state: "unknown",
+        admission: undefined,
+        input_text: request.message,
+        logical_user_message_id: activeTurnId
+      }
+    }]
+    return { status: "failed", errorMessage: "Response outcome unknown" }
+  })
+  const { rerender } = render(<RuntimeSurface />)
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Follow-up turn" } })
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+  await screen.findByText("Verify the saved outcome in conversation history before trying again.")
+  expectRailStatus("Send failed")
+
+  // Verify saved outcome installs admission while keeping turn.state === "unknown"
+  state.recoveries = [{
+    turn: {
+      ...turn,
+      state: "unknown",
+      admission,
+      input_text: "Follow-up turn",
+      logical_user_message_id: activeTurnId
+    }
+  }]
+  rerender(<RuntimeSurface />)
+  await waitFor(() => expectRailStatus("Review saved outcome"))
+
+  // Resolving/dismissing the owned recovery must clear sendError and return rails to Ready
+  state.recoveries = []
+  rerender(<RuntimeSurface />)
+  await waitFor(() => expectRailStatus("Ready"))
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+})
+
+it("directs inherited workspace persona refusals to Research Workspace and avoids leaking raw preflight codes", async () => {
+  const inheritedDefault = {
+    status: "available" as const,
+    assistantKind: "persona" as const,
+    assistantId: "persona-1",
+    assistantName: "Research Guide",
+    personaMemoryMode: null,
+    degradedReason: null
+  }
+  state.selectedAssistant = { kind: "persona", id: "persona-1", name: "Research Guide" }
+  state.selectedAssistantSource = "workspace"
+  state.recoveries = []
+  state.onSubmit.mockResolvedValueOnce({ status: "failed", errorMessage: "native_history_persona_unsupported" })
+  const { rerender } = render(<WorkspaceChatPanel {...props} effectiveAssistantDefault={inheritedDefault} />)
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Inherited persona test" } })
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This saved chat cannot send with the workspace's default assistant. Review Default assistant in Research Workspace and try again."
+  )
+
+  state.selectedAssistant = { kind: "character", id: "char-1", name: "Tracked Character" }
+  state.selectedAssistantSource = "explicit"
+  state.onSubmit.mockResolvedValueOnce({ status: "failed", errorMessage: "native_history_saved_character_required" })
+  rerender(<WorkspaceChatPanel {...props} />)
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Tracked character test" } })
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This saved chat cannot send with the current selection. Clear the assistant in Chat and try again."
+  )
+
+  state.selectedAssistant = null
+  state.onSubmit.mockResolvedValueOnce({
+    status: "failed",
+    errorMessage: "stale_selection",
+    recoveryMessage: "Refresh conversation history before sending again."
+  })
+  rerender(<WorkspaceChatPanel {...props} />)
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Preflight code test" } })
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent("Refresh conversation history before sending again.")
 })
