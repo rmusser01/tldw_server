@@ -31,7 +31,7 @@ from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_ant
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.Metrics import increment_counter
 
-from .llm_usage_normalizer import normalize_llm_usage
+from .llm_usage_normalizer import has_disjoint_cache_tokens, normalize_llm_usage
 from .pricing_catalog import get_pricing_catalog
 
 try:  # pragma: no cover - ledger optional during upgrades/tests
@@ -422,8 +422,6 @@ async def log_llm_usage(
         resolved_estimate_source = estimate_source
         if resolved_estimate_source is None:
             resolved_estimate_source = "provider_usage" if usage_metadata is not None else "missing_usage"
-        # Normalize provider cache/cost metadata without changing the legacy
-        # prompt/completion/total token columns used by existing callers.
         normalized_usage = normalize_llm_usage(
             provider=provider,
             usage=usage_metadata,
@@ -433,6 +431,12 @@ async def log_llm_usage(
             choice_count=choice_count,
             estimate_source=resolved_estimate_source,
         )
+        # Native Messages callers may supply the uncached input count. Use
+        # the same whole prompt for pricing, persisted usage and daily totals.
+        if has_disjoint_cache_tokens(usage_metadata):
+            pt = normalized_usage.input_tokens
+            ct = normalized_usage.output_tokens
+            tt = normalized_usage.total_tokens
         raw_usage_metadata_json = None
         if usage_metadata is not None:
             raw_usage_metadata_json = json.dumps(

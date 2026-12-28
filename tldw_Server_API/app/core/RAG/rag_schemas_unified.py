@@ -1270,7 +1270,7 @@ class UnifiedRAGRequest(BaseModel):
 
     feedback_user_id: Optional[str] = Field(
         default=None,
-        description="Ignored. Feedback is always read as the signed-in user.",
+        description="Ignored for authenticated requests: feedback is stored for the signed-in user",
         example="user123"
     )
 
@@ -1589,7 +1589,7 @@ class UnifiedRAGRequest(BaseModel):
     # ========== USER CONTEXT ==========
     user_id: Optional[str] = Field(
         default=None,
-        description="Ignored. Requests run as the signed-in user.",
+        description="Ignored for authenticated requests: storage and personalization use the signed-in user",
         example="user123"
     )
 
@@ -2131,7 +2131,9 @@ class UnifiedBatchRequest(BaseModel):
 
     # Feedback
     collect_feedback: bool = Field(default=False)
-    feedback_user_id: Optional[str] = Field(default=None, description="Ignored. Feedback is always read as the signed-in user.")
+    feedback_user_id: Optional[str] = Field(
+        default=None, description="Ignored for authenticated requests: feedback is stored for the signed-in user"
+    )
     apply_feedback_boost: bool = Field(default=False)
 
     # Monitoring
@@ -2165,7 +2167,10 @@ class UnifiedBatchRequest(BaseModel):
     circuit_breaker: bool = Field(default=False)
 
     # User Context
-    user_id: Optional[str] = Field(default=None, description="Ignored. Requests run as the signed-in user.")
+    user_id: Optional[str] = Field(
+        default=None,
+        description="Ignored for authenticated requests: storage and personalization use the signed-in user",
+    )
     session_id: Optional[str] = Field(default=None)
 
     # ========== RETRIEVAL QUALITY METRICS ==========

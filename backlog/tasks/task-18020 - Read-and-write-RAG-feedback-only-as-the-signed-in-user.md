@@ -39,6 +39,8 @@ Verification (2026-12-25, base f452c68d1a1):
 - Ruff, mypy ratchet (with and without Pydantic), static lint suite and Bandit: no new findings. Vitest for the changed UI files: 11 passed; the TypeScript check was not run.
 - Independent Opus review: no important findings, 3 minor and 5 nits, all fixed; the re-review found nothing further.
 
+Merge with dev on 2026-12-27: PR 4817 (TASK-15721.2020) landed first with its own fix for the same routes. Its shared resolve_rag_user_id replaces the resolver changes described above, and its schema descriptions are used, also for the batch request. This task keeps the resume rule for ownerless checkpoints, the remaining UI and /features clean-up, and test_rag_feedback_owner.py.
+
 Known and not changed here:
 - A batch body user_id also picked whose vector index and directory retrieval uses. Fixed in the same PR by TASK-17976, so test_rag_feedback_owner.py::_batch no longer excuses errors.
 - openapi.fingerprint.json stays as on dev, by the owner's decision for this PR. Regenerate it on dev before the next release into main.
