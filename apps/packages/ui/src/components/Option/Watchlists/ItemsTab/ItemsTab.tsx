@@ -66,7 +66,10 @@ import {
   updateScrapedItem
 } from "@/services/watchlists"
 import type { FetchItemsParams } from "@/services/watchlists"
-import { classifyBackendUnreachableError } from "@/services/backend-unreachable"
+import {
+  createWatchlistsUndoScopeChangedError,
+  getWatchlistsErrorStatus
+} from "../shared/watchlists-error"
 import { UndoOutcomeError } from "@/utils/server-error-message"
 import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
 import {
@@ -1882,7 +1885,7 @@ export const ItemsTab: React.FC = () => {
         ),
         duration: undoDuration,
         onUndo: async () => {
-          if (!isCurrentAccount()) return
+          if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
           try {
             const restored = await restoreScrapedItems(deletedIds)
             if (restored.restored_count === 0 && restored.expired_ids.length > 0) {
@@ -1905,7 +1908,7 @@ export const ItemsTab: React.FC = () => {
               )
             }
           } catch (error) {
-            if (classifyBackendUnreachableError(error).status === 410) {
+            if (getWatchlistsErrorStatus(error) === 410) {
               throw new UndoOutcomeError(
                 t("watchlists:items.delete.undoExpired", "Undo window expired")
               )

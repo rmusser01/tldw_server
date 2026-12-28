@@ -72,7 +72,22 @@ export const ItemsCleanupModal: React.FC<ItemsCleanupModalProps> = ({
   t
 }) => {
   const ageSelectId = useId()
-  const activeKey = `${open ? "1" : "0"}:${preset}`
+  const [preview, setPreview] = useState<PreviewState | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [prevOpen, setPrevOpen] = useState(open)
+  const [openSession, setOpenSession] = useState(0)
+  const requestGenRef = useRef(0)
+
+  if (prevOpen !== open) {
+    setPrevOpen(open)
+    if (open) {
+      setOpenSession((current) => current + 1)
+    } else {
+      setPreview(null)
+    }
+  }
+
+  const activeKey = `${openSession}:${open ? "1" : "0"}:${preset}`
   const [draft, setDraft] = useState<{ key: string; options: ItemsCleanupOptions }>(() => ({
     key: activeKey,
     options: getPresetDefaults(preset)
@@ -81,9 +96,6 @@ export const ItemsCleanupModal: React.FC<ItemsCleanupModalProps> = ({
   const { olderThanDays, readOnly, excludeQueued } = options
 
   const requestKey = `${activeKey}:${olderThanDays ?? "any"}:${readOnly ? "1" : "0"}:${excludeQueued ? "1" : "0"}`
-  const [preview, setPreview] = useState<PreviewState | null>(null)
-  const [submitting, setSubmitting] = useState(false)
-  const requestGenRef = useRef(0)
 
   const updateOptions = (patch: Partial<ItemsCleanupOptions>) => {
     setDraft({

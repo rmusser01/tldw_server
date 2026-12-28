@@ -262,4 +262,59 @@ describe("ItemsCleanupModal", () => {
       })
     })
   })
+
+  it("clears stale preview and disables confirm when reopened with the same preset", async () => {
+    const secondPreview = createDeferred<ItemsCleanupPreviewResult>()
+    const onPreview = vi
+      .fn<(options: ItemsCleanupOptions) => Promise<ItemsCleanupPreviewResult>>()
+      .mockResolvedValueOnce(makePreview({ deletable: 12 }))
+      .mockReturnValueOnce(secondPreview.promise)
+
+    const { rerender } = render(
+      <ItemsCleanupModal
+        open
+        preset="read"
+        scopeLabel="All Feeds"
+        onPreview={onPreview}
+        onConfirm={vi.fn(async () => {})}
+        onClose={vi.fn()}
+        t={t}
+      />
+    )
+
+    expect(await screen.findByText("Will delete 12 updates")).toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-items-cleanup-confirm")).toBeEnabled()
+
+    rerender(
+      <ItemsCleanupModal
+        open={false}
+        preset="read"
+        scopeLabel="All Feeds"
+        onPreview={onPreview}
+        onConfirm={vi.fn(async () => {})}
+        onClose={vi.fn()}
+        t={t}
+      />
+    )
+
+    rerender(
+      <ItemsCleanupModal
+        open
+        preset="read"
+        scopeLabel="All Feeds"
+        onPreview={onPreview}
+        onConfirm={vi.fn(async () => {})}
+        onClose={vi.fn()}
+        t={t}
+      />
+    )
+
+    await waitFor(() => expect(onPreview).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText("Will delete 12 updates")).not.toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-items-cleanup-confirm")).toBeDisabled()
+
+    secondPreview.resolve(makePreview({ deletable: 4 }))
+    expect(await screen.findByText("Will delete 4 updates")).toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-items-cleanup-confirm")).toBeEnabled()
+  })
 })

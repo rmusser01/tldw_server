@@ -31,6 +31,11 @@ const serviceMocks = vi.hoisted(() => ({
   updateScrapedItem: vi.fn()
 }))
 
+const accountBoundaryMock = vi.hoisted(() => ({
+  generation: 1,
+  listeners: new Set<() => void>()
+}))
+
 const uiMocks = vi.hoisted(() => ({
   modalConfirm: vi.fn(),
   messageSuccess: vi.fn(),
@@ -99,6 +104,16 @@ vi.mock("antd", async () => {
     }
   }
 })
+
+vi.mock("@/services/watchlists-account-boundary", () => ({
+  getWatchlistsAccountGeneration: () => accountBoundaryMock.generation,
+  watchWatchlistsAccountChanges: (listener: () => void) => {
+    accountBoundaryMock.listeners.add(listener)
+    return () => {
+      accountBoundaryMock.listeners.delete(listener)
+    }
+  }
+}))
 
 vi.mock("@/hooks/useUndoNotification", () => ({
   useUndoNotification: () => ({
@@ -282,6 +297,8 @@ const expectAllFilteredBatchPayload = (expectedScope: Record<string, unknown>) =
 describe("ItemsTab batch throughput controls", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    accountBoundaryMock.generation = 1
+    accountBoundaryMock.listeners.clear()
     itemUpdates.clear()
     window.localStorage.clear()
     useWatchlistsStore.getState().resetStore()
@@ -1965,11 +1982,20 @@ describe("ItemsTab batch throughput controls", () => {
     await undoConfig.onUndo()
     expect(serviceMocks.restoreScrapedItems).toHaveBeenCalledWith([101])
 
-    // HTTP 410 translates to "Undo window expired"
+    // HTTP 410 translates to "Undo window expired" (including nested response.status)
     serviceMocks.restoreScrapedItems.mockRejectedValueOnce(
-      Object.assign(new Error("Gone"), { status: 410 })
+      Object.assign(new Error("Gone"), { response: { status: 410 } })
     )
     await expect(undoConfig.onUndo()).rejects.toThrow("Undo window expired")
+
+    // Changing account rejects with scope-changed AbortError instead of claiming success
+    const restoreCallsBeforeAccountChange = serviceMocks.restoreScrapedItems.mock.calls.length
+    accountBoundaryMock.generation += 1
+    await expect(undoConfig.onUndo()).rejects.toMatchObject({
+      name: "AbortError",
+      details: { detail: { code: "request_config_scope_changed" } }
+    })
+    expect(serviceMocks.restoreScrapedItems).toHaveBeenCalledTimes(restoreCallsBeforeAccountChange)
   })
 
   it("deletes small non-queued selection immediately with exclude_queued false and confirms queued selections", async () => {
