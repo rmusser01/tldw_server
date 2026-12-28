@@ -270,8 +270,9 @@ def test_settings_refuse_a_mangled_database_url(url, mode):
 # "p" looks like a Windows drive.
 @pytest.mark.parametrize("scheme", ["postgresq", "postgressql", "sqlite3", "files", "mysql", "p"])
 def test_multi_user_settings_refuse_an_unknown_scheme(scheme):
+    url = f"{scheme}://app:FAKEone@db.example/app"  # Not in the call: a traceback quotes that line.
     with pytest.raises(ValueError) as error:
-        Settings(AUTH_MODE="multi_user", DATABASE_URL=f"{scheme}://app:FAKEone@db.example/app")
+        Settings(AUTH_MODE="multi_user", DATABASE_URL=url)
     assert_traceback_hidden(error, "DATABASE_URL must be a PostgreSQL or SQLite URL")
 
 

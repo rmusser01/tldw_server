@@ -55,6 +55,9 @@ Merged dev twice on 2026-12-27, first after PR 6035 landed (23e8606b746), then d
 - AuthNZ initialize now says which setting stops the account setup.
 - Multi-user mode compared only the start of the scheme, so postgresq:// and sqlite3:// were accepted, and one letter before "://" was taken for a Windows drive. All are refused now.
 - The refusal no longer says that a file named after a sqlite3:// or postgresq:// URL holds the accounts. The pool used the path after sqlite3://, and did not open postgresq://. The changelog says so.
+- C://data/users.db still counts as a Windows path.
+
+Verification after those merges: real servers refused a quoted PostgreSQL URL and multi-user mysql://, postgresq:// and sqlite3://, and started with PostgreSQL and with single-user mysql://. The migrate command ran up and down with five passwords. No file held a password. Accounts and startup tests on a real PostgreSQL: 2003 passed, 13 skipped, 4 failed in test_startup_openapi.py, which fail the same way on dev. Scheduler, Redis, Jobs and embeddings A/B tests: 1901 passed, 605 skipped, 1 failed because the installed transformers lacks PreTrainedTokenizerFast. Password, log sink and settings tests on 42e28da821a: 652 passed; 6 cases of a new test failed because the traceback quoted the test itself, and pass after correcting that test. Static lint suite 117 passed; ruff and mypy ratchets: nothing new.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
