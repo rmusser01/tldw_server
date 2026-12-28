@@ -209,6 +209,8 @@ _VALID_ITEM_SAVED_VIEW_FILTER_KEYS = {
     "alert_severity",
     "alert_rule_id",
     "smart_filter",
+    "older_than_days",
+    "include_noise",
 }
 _VALID_ITEM_SAVED_VIEW_SMART_FILTERS = {"all", "today", "today_unread", "todayUnread", "unread", "reviewed", "queued"}
 _OUTPUT_PRESET_TEMPLATE_KEYS = {"default_name", "default_version", "default_format"}
@@ -1218,6 +1220,8 @@ class WatchlistsDatabase:
                 status TEXT NOT NULL,
                 reviewed INTEGER NOT NULL DEFAULT 0,
                 queued_for_briefing INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT,
+                restore_expires_at TEXT,
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
@@ -1226,6 +1230,7 @@ class WatchlistsDatabase:
             CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_deleted ON scraped_items(deleted_at, restore_expires_at);
 
             CREATE TABLE IF NOT EXISTS watchlist_content_alert_rules (
                 id BIGSERIAL PRIMARY KEY,
@@ -1591,6 +1596,8 @@ class WatchlistsDatabase:
                 status TEXT NOT NULL,
                 reviewed INTEGER NOT NULL DEFAULT 0,
                 queued_for_briefing INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT,
+                restore_expires_at TEXT,
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
@@ -1599,6 +1606,7 @@ class WatchlistsDatabase:
             CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_deleted ON scraped_items(deleted_at, restore_expires_at);
 
             CREATE TABLE IF NOT EXISTS watchlist_content_alert_rules (
                 id INTEGER PRIMARY KEY,
@@ -1819,6 +1827,17 @@ class WatchlistsDatabase:
                     "ALTER TABLE scraped_items ADD COLUMN queued_for_briefing INTEGER NOT NULL DEFAULT 0",
                     (),
                 )
+        if not _col_exists("scraped_items", "deleted_at"):
+            with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+                self.backend.execute("ALTER TABLE scraped_items ADD COLUMN deleted_at TEXT", ())
+        if not _col_exists("scraped_items", "restore_expires_at"):
+            with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+                self.backend.execute("ALTER TABLE scraped_items ADD COLUMN restore_expires_at TEXT", ())
+        with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+            self.backend.execute(
+                "CREATE INDEX IF NOT EXISTS idx_scraped_items_deleted ON scraped_items(deleted_at, restore_expires_at)",
+                (),
+            )
         if not _col_exists("watchlists", "paused_job_ids_json"):
             with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
                 self.backend.execute(
@@ -1899,6 +1918,17 @@ class WatchlistsDatabase:
             self.backend.execute(
                 "DELETE FROM deleted_jobs WHERE user_id = ? AND expires_at <= ?",
                 (self.user_id, now),
+            )
+        with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+            self.backend.execute(
+                """
+                DELETE FROM scraped_items
+                WHERE deleted_at IS NOT NULL
+                  AND restore_expires_at IS NOT NULL
+                  AND restore_expires_at <= ?
+                  AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)
+                """,
+                (now, self.user_id),
             )
 
     # ------------------------
@@ -2291,6 +2321,7 @@ class WatchlistsDatabase:
             SELECT sj.watchlist_id, COUNT(*) AS unread
             FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
             WHERE sj.user_id = ? AND sj.watchlist_id IN ({placeholders}) AND si.reviewed = 0
+              AND si.deleted_at IS NULL
               AND si.status <> 'filtered' AND NOT {repeated}
             GROUP BY sj.watchlist_id
             """,
@@ -4751,6 +4782,7 @@ class WatchlistsDatabase:
         # 5. Unread scraped items (excluding filtered and duplicate repeated items)
         item_where = [
             "sj.user_id = ?",
+            "si.deleted_at IS NULL",
             "si.reviewed = 0",
             "si.status <> 'filtered'",
             f"NOT {self._repeated_item_clause()}",
@@ -5450,7 +5482,7 @@ class WatchlistsDatabase:
             SELECT 1 FROM scraped_items other JOIN scrape_jobs oj ON oj.id = other.job_id
             WHERE other.source_id = si.source_id
               AND SUBSTR(other.url, 1, 500) = SUBSTR(si.url, 1, 500) AND other.url = si.url
-              AND other.id <> si.id AND oj.user_id = sj.user_id
+              AND other.id <> si.id AND other.deleted_at IS NULL AND oj.user_id = sj.user_id
               AND COALESCE(oj.watchlist_id, 0) = COALESCE(sj.watchlist_id, 0)
               AND ({newer} > {own} OR ({newer} = {own} AND other.id > si.id))
         )"""  # nosec B608
@@ -5467,6 +5499,7 @@ class WatchlistsDatabase:
                 FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
                 JOIN scrape_jobs own ON own.id = ?
                 WHERE si.source_id = ? AND SUBSTR(si.url, 1, 500) = SUBSTR(?, 1, 500) AND si.url = ?
+                  AND si.deleted_at IS NULL
                   AND sj.user_id = own.user_id AND COALESCE(sj.watchlist_id, 0) = COALESCE(own.watchlist_id, 0)
                 ORDER BY {rank} DESC, si.id DESC
                 LIMIT 1
@@ -5532,7 +5565,7 @@ class WatchlistsDatabase:
                    si.summary, si.content, si.published_at, si.tags_json, si.status, si.reviewed, si.queued_for_briefing, si.created_at
             FROM scraped_items si
             JOIN scrape_jobs sj ON sj.id = si.job_id
-            WHERE si.id = ? AND sj.user_id = ?
+            WHERE si.id = ? AND sj.user_id = ? AND si.deleted_at IS NULL
             """,
             (item_id, self.user_id),
         ).first
@@ -5711,6 +5744,26 @@ class WatchlistsDatabase:
             raise ValueError("saved_view_name_too_long")
         return value
 
+    @staticmethod
+    def _validate_older_than_days(value: Any) -> int:
+        if isinstance(value, bool):
+            raise ValueError("invalid_older_than_days")
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError("invalid_older_than_days")
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped or not re.fullmatch(r"-?\d+", stripped):
+                raise ValueError("invalid_older_than_days")
+            days = int(stripped)
+        else:
+            try:
+                days = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("invalid_older_than_days") from exc
+        if days < 1 or days > 3650:
+            raise ValueError("invalid_older_than_days")
+        return days
+
     def _normalize_item_filter_payload(
         self,
         filters: dict[str, Any] | None,
@@ -5732,7 +5785,9 @@ class WatchlistsDatabase:
                 normalized[key] = source_id
             elif key in {"run_id", "job_id", "group_id", "alert_rule_id"}:
                 normalized[key] = int(value)
-            elif key in {"reviewed", "queued_for_briefing", "has_alert"}:
+            elif key == "older_than_days":
+                normalized[key] = self._validate_older_than_days(value)
+            elif key in {"reviewed", "queued_for_briefing", "has_alert", "include_noise"}:
                 normalized[key] = bool(value)
             elif key == "alert_status":
                 normalized[key] = self._validate_content_alert_status(str(value))
@@ -6216,7 +6271,7 @@ class WatchlistsDatabase:
             WITH excluded AS (
                 SELECT si.id, si.created_at
                 FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
-                WHERE sj.user_id = ? AND si.run_id = ?
+                WHERE sj.user_id = ? AND si.run_id = ? AND si.deleted_at IS NULL
                   AND si.id NOT IN ({selected}) {status_filter}
             ), preview AS (
                 SELECT id, created_at FROM excluded ORDER BY created_at DESC, id DESC LIMIT ?
@@ -6255,11 +6310,12 @@ class WatchlistsDatabase:
         alert_rule_id: int | None = None,
         include_alert_summary: bool = False,
         include_noise: bool | None = None,
+        older_than_days: int | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[ScrapedItemRow], int]:
         sort_mode = self._validate_item_sort(sort)
-        where = ["sj.user_id = ?"]
+        where = ["sj.user_id = ?", "si.deleted_at IS NULL"]
         params: list[Any] = [self.user_id]
         if run_id is not None:
             where.append("si.run_id = ?")
@@ -6296,6 +6352,11 @@ class WatchlistsDatabase:
         if until:
             where.append("si.created_at <= ?")
             params.append(until)
+        if older_than_days is not None:
+            days = self._validate_older_than_days(older_than_days)
+            cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+            where.append(f"{_ITEM_PUBLISHED_SQL} <= ?")
+            params.append(cutoff_iso)
         if search:
             like = f"%{_escape_like_literal(str(search))}%"
             where.append(
@@ -7052,7 +7113,7 @@ class WatchlistsDatabase:
         today_since: str | None = None,
         include_noise: bool | None = None,
     ) -> dict[str, int]:
-        where = ["sj.user_id = ?"]
+        where = ["sj.user_id = ?", "si.deleted_at IS NULL"]
         params: list[Any] = [self.user_id]
         if run_id is not None:
             where.append("si.run_id = ?")
@@ -7141,19 +7202,26 @@ class WatchlistsDatabase:
             "queued": int((row or {}).get("queued_count") or 0),
         }
 
+    def _json_id_subquery(self) -> str:
+        """Return a SQL subquery selecting integer IDs from one JSON array parameter."""
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            return "SELECT CAST(value AS BIGINT) FROM jsonb_array_elements_text(CAST(? AS jsonb))"
+        return "SELECT CAST(value AS INTEGER) FROM json_each(?)"
+
     def get_items_by_ids(self, item_ids: list[int]) -> list[ScrapedItemRow]:
         if not item_ids:
             return []
-        placeholders = ",".join("?" for _ in item_ids)
+        unique_ids = list(dict.fromkeys(int(item_id) for item_id in item_ids))
+        id_subquery = self._json_id_subquery()
         rows = self.backend.execute(
-            """
+            f"""
             SELECT si.id, si.run_id, si.job_id, si.source_id, si.media_id, si.media_uuid, si.url, si.title,
                    si.summary, si.content, si.published_at, si.tags_json, si.status, si.reviewed, si.queued_for_briefing, si.created_at
             FROM scraped_items si
             JOIN scrape_jobs sj ON sj.id = si.job_id
-            WHERE si.id IN ({placeholders}) AND sj.user_id = ?
-            """.format_map(locals()),  # nosec B608
-            tuple(item_ids + [self.user_id]),
+            WHERE si.id IN ({id_subquery}) AND sj.user_id = ? AND si.deleted_at IS NULL
+            """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+            (json.dumps(unique_ids), self.user_id),
         ).rows
         return [ScrapedItemRow(**r) for r in rows]
 
@@ -7161,19 +7229,305 @@ class WatchlistsDatabase:
         if not item_ids:
             return []
         unique_ids = list(dict.fromkeys(int(item_id) for item_id in item_ids))
-        placeholders = ",".join("?" for _ in unique_ids)
+        id_subquery = self._json_id_subquery()
         rows = self.backend.execute(
-            """
+            f"""
             SELECT si.id, si.run_id, si.job_id, si.source_id, si.media_id, si.media_uuid, si.url, si.title,
                    si.summary, si.content, si.published_at, si.tags_json, si.status, si.reviewed, si.queued_for_briefing, si.created_at
             FROM scraped_items si
             JOIN scrape_jobs sj ON sj.id = si.job_id
-            WHERE si.id IN ({placeholders}) AND sj.user_id = ? AND sj.watchlist_id = ?
-            """.format_map(locals()),  # nosec B608
-            tuple(unique_ids + [self.user_id, int(watchlist_id)]),
+            WHERE si.id IN ({id_subquery}) AND sj.user_id = ? AND sj.watchlist_id = ? AND si.deleted_at IS NULL
+            """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+            (json.dumps(unique_ids), self.user_id, int(watchlist_id)),
         ).rows
         by_id = {int(row["id"]): ScrapedItemRow(**row) for row in rows}
         return [by_id[item_id] for item_id in unique_ids if item_id in by_id]
+
+    def _expand_sibling_item_ids(
+        self,
+        seed_ids: list[int],
+        *,
+        connection: Any | None = None,
+    ) -> tuple[dict[int, list[int]], set[int]]:
+        """Expand live seed items to live sibling rows sharing (source_id, url, watchlist_id, user_id).
+
+        Rows with NULL urls only match themselves. Also returns seed IDs where either the seed row
+        or any live sibling row has queued_for_briefing = 1.
+        """
+        unique_ids = list(dict.fromkeys(int(item_id) for item_id in seed_ids if int(item_id) > 0))
+        if not unique_ids:
+            return {}, set()
+        id_subquery = self._json_id_subquery()
+        # Use the 500-char URL prefix so both SQLite and PostgreSQL leverage idx_scraped_items_source_url.
+        rows = self.backend.execute(
+            f"""
+            WITH seeds AS (
+                SELECT seed.id, seed.source_id, seed.url, seed.queued_for_briefing,
+                       sj.user_id, COALESCE(sj.watchlist_id, 0) AS wl_id
+                FROM scraped_items seed
+                JOIN scrape_jobs sj ON sj.id = seed.job_id
+                WHERE seed.id IN ({id_subquery})
+                  AND sj.user_id = ?
+                  AND seed.deleted_at IS NULL
+            )
+            SELECT id AS seed_id, id AS sibling_id, queued_for_briefing AS sibling_queued
+            FROM seeds
+            UNION
+            SELECT s.id AS seed_id, sib.id AS sibling_id, sib.queued_for_briefing AS sibling_queued
+            FROM seeds s
+            JOIN scraped_items sib
+              ON sib.source_id = s.source_id
+             AND SUBSTR(sib.url, 1, 500) = SUBSTR(s.url, 1, 500)
+             AND sib.url = s.url
+            JOIN scrape_jobs oj ON oj.id = sib.job_id
+            WHERE s.url IS NOT NULL
+              AND sib.deleted_at IS NULL
+              AND sib.id <> s.id
+              AND oj.user_id = s.user_id
+              AND COALESCE(oj.watchlist_id, 0) = s.wl_id
+            ORDER BY seed_id ASC, sibling_id ASC
+            """,  # nosec B608 - fixed _json_id_subquery helper; seed IDs bound as single JSON parameter
+            (json.dumps(unique_ids), self.user_id),
+            connection=connection,
+        ).rows
+        siblings_by_seed: dict[int, list[int]] = {}
+        queued_seeds: set[int] = set()
+        for row in rows:
+            sid = int(row["seed_id"])
+            sib_id = int(row["sibling_id"])
+            siblings_by_seed.setdefault(sid, []).append(sib_id)
+            if int(row.get("sibling_queued") or 0):
+                queued_seeds.add(sid)
+        return siblings_by_seed, queued_seeds
+
+    def soft_delete_item(self, item_id: int, *, undo_window_seconds: int = 10) -> dict[str, Any]:
+        target_id = int(item_id)
+        restore_window = max(1, int(undo_window_seconds))
+        now = _utcnow_iso()
+        expires_at = self._restore_expires_at(restore_window)
+        id_subquery = self._json_id_subquery()
+        with self.transaction() as conn:
+            row = self.backend.execute(
+                """
+                SELECT si.id
+                FROM scraped_items si
+                JOIN scrape_jobs sj ON sj.id = si.job_id
+                WHERE si.id = ? AND sj.user_id = ? AND si.deleted_at IS NULL
+                """,
+                (target_id, self.user_id),
+                connection=conn,
+            ).first
+            if not row:
+                raise KeyError("item_not_found")
+            siblings_by_seed, _ = self._expand_sibling_item_ids([target_id], connection=conn)
+            deleted_ids = sorted(set(siblings_by_seed.get(target_id, [target_id])))
+            self.backend.execute(
+                f"""
+                UPDATE scraped_items
+                SET deleted_at = ?, restore_expires_at = ?
+                WHERE id IN ({id_subquery})
+                  AND deleted_at IS NULL
+                  AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)
+                """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+                (now, expires_at, json.dumps(deleted_ids), self.user_id),
+                connection=conn,
+            )
+        return {
+            "item_id": target_id,
+            "deleted_ids": deleted_ids,
+            "deleted_count": len(deleted_ids),
+            "restore_window_seconds": restore_window,
+            "restore_expires_at": expires_at,
+        }
+
+    def batch_delete_items(
+        self,
+        *,
+        watchlist_id: int,
+        item_ids: list[int] | None = None,
+        scope: dict[str, Any] | None = None,
+        exclude_queued: bool = True,
+        dry_run: bool = False,
+        limit: int = 5000,
+        undo_window_seconds: int = 10,
+    ) -> dict[str, Any]:
+        self.get_watchlist(int(watchlist_id))
+        if not item_ids and scope is None:
+            raise ValueError("batch_delete_scope_required")
+        if item_ids and scope is not None:
+            raise ValueError("batch_delete_scope_ambiguous")
+        capped_limit = max(1, int(limit))
+        capped = False
+
+        # Resolve candidate rows before opening any write transaction so SQLite does not self-lock.
+        if item_ids is not None:
+            unique_ids = list(dict.fromkeys(int(item_id) for item_id in item_ids))
+            process_ids = unique_ids[:capped_limit]
+            capped = len(unique_ids) > capped_limit
+            rows = self._get_watchlist_items_by_ids(
+                watchlist_id=int(watchlist_id),
+                item_ids=process_ids,
+            )
+        else:
+            clean_scope = self._normalize_item_filter_payload(
+                scope,
+                watchlist_id=int(watchlist_id),
+                allow_smart_filter=False,
+            )
+            rows, _ = self.list_items(
+                run_id=clean_scope.get("run_id"),
+                job_id=clean_scope.get("job_id"),
+                source_id=clean_scope.get("source_id"),
+                group_id=clean_scope.get("group_id"),
+                status=clean_scope.get("status"),
+                reviewed=clean_scope.get("reviewed"),
+                queued_for_briefing=clean_scope.get("queued_for_briefing"),
+                search=clean_scope.get("search") or clean_scope.get("q"),
+                since=clean_scope.get("since"),
+                until=clean_scope.get("until"),
+                watchlist_id=int(watchlist_id),
+                has_alert=clean_scope.get("has_alert"),
+                alert_status=clean_scope.get("alert_status"),
+                alert_severity=clean_scope.get("alert_severity"),
+                alert_rule_id=clean_scope.get("alert_rule_id"),
+                include_noise=clean_scope.get("include_noise"),
+                older_than_days=clean_scope.get("older_than_days"),
+                limit=capped_limit + 1,
+                offset=0,
+            )
+            capped = len(rows) > capped_limit
+            rows = rows[:capped_limit]
+
+        seed_ids = [int(row.id) for row in rows]
+        if dry_run:
+            siblings_by_seed, queued_seeds = self._expand_sibling_item_ids(seed_ids)
+            live_seed_ids = [sid for sid in seed_ids if sid in siblings_by_seed]
+            if exclude_queued:
+                skipped_queued_count = sum(1 for sid in live_seed_ids if sid in queued_seeds)
+                deletable = len(live_seed_ids) - skipped_queued_count
+            else:
+                skipped_queued_count = 0
+                deletable = len(live_seed_ids)
+            return {
+                "dry_run": True,
+                "matched": len(live_seed_ids),
+                "deletable": deletable,
+                "deleted_count": 0,
+                "skipped_queued_count": skipped_queued_count,
+                "deleted_ids": [],
+                "capped": capped,
+                "limit": capped_limit,
+                "restore_window_seconds": None,
+                "restore_expires_at": None,
+            }
+
+        id_subquery = self._json_id_subquery()
+        restore_window = max(1, int(undo_window_seconds))
+        with self.transaction() as conn:
+            siblings_by_seed, queued_seeds = self._expand_sibling_item_ids(seed_ids, connection=conn)
+            live_seed_ids = [sid for sid in seed_ids if sid in siblings_by_seed]
+            if exclude_queued:
+                skipped_queued_count = sum(1 for sid in live_seed_ids if sid in queued_seeds)
+                eligible_seed_ids = [sid for sid in live_seed_ids if sid not in queued_seeds]
+            else:
+                skipped_queued_count = 0
+                eligible_seed_ids = list(live_seed_ids)
+            expanded_ids = sorted(
+                {sib_id for sid in eligible_seed_ids for sib_id in siblings_by_seed.get(sid, [sid])}
+            )
+            if not expanded_ids:
+                return {
+                    "dry_run": False,
+                    "matched": len(live_seed_ids),
+                    "deletable": 0,
+                    "deleted_count": 0,
+                    "skipped_queued_count": skipped_queued_count,
+                    "deleted_ids": [],
+                    "capped": capped,
+                    "limit": capped_limit,
+                    "restore_window_seconds": None,
+                    "restore_expires_at": None,
+                }
+            now = _utcnow_iso()
+            expires_at = self._restore_expires_at(restore_window)
+            self.backend.execute(
+                f"""
+                UPDATE scraped_items
+                SET deleted_at = ?, restore_expires_at = ?
+                WHERE id IN ({id_subquery})
+                  AND deleted_at IS NULL
+                  AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)
+                """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+                (now, expires_at, json.dumps(expanded_ids), self.user_id),
+                connection=conn,
+            )
+        return {
+            "dry_run": False,
+            "matched": len(live_seed_ids),
+            "deletable": len(eligible_seed_ids),
+            "deleted_count": len(expanded_ids),
+            "skipped_queued_count": skipped_queued_count,
+            "deleted_ids": expanded_ids,
+            "capped": capped,
+            "limit": capped_limit,
+            "restore_window_seconds": restore_window,
+            "restore_expires_at": expires_at,
+        }
+
+    def restore_deleted_items(self, item_ids: list[int]) -> dict[str, Any]:
+        positive_ids = list(dict.fromkeys(int(item_id) for item_id in (item_ids or []) if int(item_id) > 0))
+        if not positive_ids:
+            return {
+                "restored_count": 0,
+                "restored_ids": [],
+                "expired_ids": [],
+                "unknown_ids": [],
+            }
+        id_subquery = self._json_id_subquery()
+        restored_ids: list[int] = []
+        expired_ids: list[int] = []
+        unknown_ids: list[int] = []
+        with self.transaction() as conn:
+            rows = self.backend.execute(
+                f"""
+                SELECT si.id, si.deleted_at, si.restore_expires_at
+                FROM scraped_items si
+                JOIN scrape_jobs sj ON sj.id = si.job_id
+                WHERE si.id IN ({id_subquery}) AND sj.user_id = ?
+                """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+                (json.dumps(positive_ids), self.user_id),
+                connection=conn,
+            ).rows
+            now_dt = datetime.now(timezone.utc)
+            by_id = {int(row["id"]): row for row in rows}
+            for item_id in positive_ids:
+                row = by_id.get(item_id)
+                if row is None or not row.get("deleted_at"):
+                    unknown_ids.append(item_id)
+                    continue
+                expires_at = _parse_iso_timestamp_utc(row.get("restore_expires_at"))
+                if expires_at is None or expires_at <= now_dt:
+                    expired_ids.append(item_id)
+                else:
+                    restored_ids.append(item_id)
+            if restored_ids:
+                self.backend.execute(
+                    f"""
+                    UPDATE scraped_items
+                    SET deleted_at = NULL, restore_expires_at = NULL
+                    WHERE id IN ({id_subquery})
+                      AND deleted_at IS NOT NULL
+                      AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)
+                    """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+                    (json.dumps(restored_ids), self.user_id),
+                    connection=conn,
+                )
+        return {
+            "restored_count": len(restored_ids),
+            "restored_ids": restored_ids,
+            "expired_ids": expired_ids,
+            "unknown_ids": unknown_ids,
+        }
 
     @staticmethod
     def _item_patch_changes(
@@ -7245,6 +7599,8 @@ class WatchlistsDatabase:
                 alert_status=clean_scope.get("alert_status"),
                 alert_severity=clean_scope.get("alert_severity"),
                 alert_rule_id=clean_scope.get("alert_rule_id"),
+                include_noise=clean_scope.get("include_noise"),
+                older_than_days=clean_scope.get("older_than_days"),
                 limit=capped_limit + 1,
                 offset=0,
             )
@@ -7310,8 +7666,8 @@ class WatchlistsDatabase:
         params.extend([item_id, self.user_id])
         self.backend.execute(
             (
-                f"UPDATE scraped_items SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)"
+                f"UPDATE scraped_items SET {', '.join(fields)} "  # nosec B608 - fixed allowlisted column assignments
+                "WHERE id = ? AND deleted_at IS NULL AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)"
             ),
             tuple(params),
         )
