@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import threading
 from datetime import datetime, timezone
 
+import psycopg
 import pytest
 
 from tldw_Server_API.app.core.config import settings
@@ -153,8 +156,6 @@ def test_independent_services_have_distinct_lease_ids_even_with_the_same_pid(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("label", [None, "same-pod"])
 async def test_slow_worker_loses_checkpoint_to_same_label_replacement(bridge_db, monkeypatch, label):
-    import asyncio
-
     monkeypatch.setattr("os.getpid", lambda: 777)
     first, other = (
         JobsNotificationsService(consumer_name="takeover", lease_owner_id=label, bridge_state_user_id=21)
@@ -208,8 +209,9 @@ async def test_slow_worker_loses_checkpoint_to_same_label_replacement(bridge_db,
     ]
 
 
+@pytest.mark.parametrize("error", [RuntimeError, psycopg.OperationalError])
 @pytest.mark.asyncio
-async def test_notification_retry_preserves_order_and_preferences_after_partial_delivery(bridge_db, monkeypatch):
+async def test_notification_retry_preserves_order_and_preferences_after_partial_delivery(bridge_db, monkeypatch, error):
     service = JobsNotificationsService(consumer_name="retry", bridge_state_user_id=21)
     bridge_db.update_notification_preferences(job_completed_enabled=False, job_failed_enabled=True)
     source = _events(1, 2, 3, 4)
@@ -226,7 +228,7 @@ async def test_notification_retry_preserves_order_and_preferences_after_partial_
         visited.append(row["id"])
         result = await original(row)
         if visited == [1, 2]:
-            raise RuntimeError("interrupted after notification insert")
+            raise error("interrupted after notification insert")
         return result
 
     monkeypatch.setattr(service, "process_event", interrupted)
@@ -257,8 +259,6 @@ def test_checkpoint_requires_live_owner_and_monotonic_cursor(bridge_db):
 
 @pytest.mark.asyncio
 async def test_cancelled_poller_replays_notification_after_takeover(bridge_db, monkeypatch):
-    import asyncio
-
     first, replacement = (
         JobsNotificationsService(consumer_name="cancelled", bridge_state_user_id=21) for _ in range(2)
     )
@@ -355,8 +355,6 @@ def test_independent_claims_of_an_empty_consumer_have_one_winner(bridge_db):
 @pytest.mark.asyncio
 async def test_bridge_database_work_stays_off_event_loop(jobs_notifications_env, monkeypatch):
     """Claim, fetch, deliver and checkpoint without blocking the request loop."""
-    import threading
-
     service = JobsNotificationsService(bridge_state_user_id=21)
     with CollectionsDatabase.for_user(user_id=21) as db:
         db.update_notification_preferences(job_completed_enabled=True)
@@ -403,9 +401,6 @@ async def test_bridge_database_work_stays_off_event_loop(jobs_notifications_env,
 @pytest.mark.asyncio
 async def test_cancelled_poll_drains_in_flight_fetch_before_reuse(jobs_notifications_env, monkeypatch):
     """An in-flight worker must leave the batch before a new poll reuses its lease."""
-    import asyncio
-    import threading
-
     service = JobsNotificationsService(bridge_state_user_id=21)
     entered = asyncio.Event()
     resume = threading.Event()
@@ -429,3 +424,46 @@ async def test_cancelled_poll_drains_in_flight_fetch_before_reuse(jobs_notificat
         with pytest.raises(asyncio.CancelledError):
             await pending
     assert (await service.run_once())["checkpointed"]
+
+
+@pytest.mark.asyncio
+async def test_bridge_keeps_running_after_a_database_error(monkeypatch):
+    """A PostgreSQL restart during a poll must not end the bridge: nothing restarts it."""
+    stop, polls = asyncio.Event(), []
+    service = object.__new__(JobsNotificationsService)
+    service.poll_interval_seconds = 0.01
+
+    async def run_once():
+        polls.append(1)
+        if len(polls) == 1:
+            raise psycopg.OperationalError("the database system is shutting down")
+        stop.set()
+        return {}
+
+    monkeypatch.setattr(service, "run_once", run_once)
+
+    await asyncio.wait_for(service.run_forever(stop), timeout=5)
+
+    assert len(polls) == 2
+
+
+@pytest.mark.asyncio
+async def test_bridge_claims_its_lease_off_the_event_loop(monkeypatch):
+    """The claim waits up to the pool timeout while the database is down; the server must keep answering."""
+    claimed_on = []
+
+    class StateDb:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+        def try_claim_notification_bridge_lease(self, **_lease):
+            claimed_on.append(threading.get_ident())
+
+    service = JobsNotificationsService(bridge_state_user_id="1", lease_owner_id="off-loop")
+    monkeypatch.setattr(CollectionsDatabase, "for_user", lambda **_kwargs: StateDb())
+
+    assert (await service.run_once())["claimed"] is False
+    assert claimed_on and claimed_on[0] != threading.get_ident()

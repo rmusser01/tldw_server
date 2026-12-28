@@ -8,10 +8,7 @@ import os
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
-    CharactersRAGDB,
-    CharactersRAGDBError,
-)
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Notes.wikilinks import WIKILINK_PARSER_VERSION
 from tldw_Server_API.app.core.Notes_Graph.projection_service import (
     NoteGraphProjectionService,
@@ -39,7 +36,7 @@ def snapshot_cached_chacha_db_instances() -> tuple[CharactersRAGDB, ...]:
     return snapshot()
 
 
-# Cached owner handles outlive each pass, as do the executor threads that use them.
+# Each pass owns its checkout even when asyncio.to_thread copies a parent operation.
 @owns_chacha_checkouts(independent=True)
 def run_notes_graph_projection_maintenance_once(
     db: CharactersRAGDB,
@@ -70,7 +67,7 @@ async def run_notes_graph_projection_worker(
         for db in snapshot_cached_chacha_db_instances():
             try:
                 await asyncio.to_thread(run_notes_graph_projection_maintenance_once, db)
-            except (CharactersRAGDBError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            except Exception as exc:  # noqa: BLE001 - nothing restarts this loop; retry the owner next pass
                 logger.warning(
                     "Notes graph projection maintenance pass failed ({})",
                     type(exc).__name__,

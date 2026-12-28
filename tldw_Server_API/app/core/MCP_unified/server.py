@@ -2273,6 +2273,11 @@ class MCPServer:
 
             self.connections.clear()
 
+    @property
+    def liveness_status(self) -> str:
+        """Report server initialization without refreshing module health."""
+        return "healthy" if self.initialized else "initializing"
+
     async def get_status(self) -> dict[str, Any]:
         """Get server status"""
         uptime = (datetime.now(timezone.utc) - self.startup_time).total_seconds()
@@ -2301,7 +2306,7 @@ class MCPServer:
         }
 
         return {
-            "status": "healthy" if self.initialized else "initializing",
+            "status": self.liveness_status,
             "version": "3.0.0",
             "uptime_seconds": uptime,
             "connections": connection_stats,

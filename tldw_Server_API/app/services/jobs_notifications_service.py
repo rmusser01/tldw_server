@@ -244,7 +244,7 @@ class JobsNotificationsService:
                 continue
             try:
                 notif = await self.process_event(row)
-            except _JOBS_NOTIFICATIONS_NONCRITICAL_EXCEPTIONS as exc:
+            except Exception as exc:  # noqa: BLE001 - keep the events already delivered, whatever stopped this one
                 failed += 1
                 logger.warning(
                     "jobs_notifications_bridge: failed processing event_id={} type={} exception_type={}",
@@ -295,7 +295,7 @@ class JobsNotificationsService:
                 if summary.get("processed", 0):
                     sleep_s = min(0.05, self.poll_interval_seconds)
                 await asyncio.sleep(sleep_s)
-            except _JOBS_NOTIFICATIONS_NONCRITICAL_EXCEPTIONS as exc:
+            except Exception as exc:  # noqa: BLE001 - nothing restarts this bridge, so a database outage must not end it
                 logger.warning("jobs_notifications_bridge loop error exception_type={}", type(exc).__name__)
                 await asyncio.sleep(self.poll_interval_seconds)
 

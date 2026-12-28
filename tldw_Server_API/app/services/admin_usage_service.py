@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import csv
+from collections.abc import Iterable
 from datetime import datetime, timezone
+from io import StringIO
 from typing import Any
 
 from fastapi import HTTPException
@@ -24,6 +27,7 @@ from tldw_Server_API.app.core.AuthNZ.admin_usage_reads import report_columns, re
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
+from tldw_Server_API.app.core.Utils.spreadsheet import spreadsheet_safe
 from tldw_Server_API.app.services import admin_scope_service
 from tldw_Server_API.app.services.llm_usage_aggregator import aggregate_llm_usage_daily
 from tldw_Server_API.app.services.usage_aggregator import aggregate_usage_daily
@@ -80,13 +84,14 @@ def _is_postgres_connection(db: Any) -> bool:
     return callable(getattr(db, "fetchrow", None))
 
 
-def _fmt_csv_value(x: Any) -> str:
-    if x is None:
-        return ""
-    s = str(x)
-    if "," in s or "\n" in s or '"' in s:
-        return '"' + s.replace('"', '""') + '"'
-    return s
+def _usage_csv(header: Iterable[str], rows: Iterable[Iterable[Any]]) -> str:
+    """Quote embedded CR and LF without changing multiline diagnostic text."""
+    output = StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow(spreadsheet_safe(cell) for cell in row)
+    return output.getvalue()
 
 
 def _daily_filter(
@@ -177,19 +182,10 @@ async def export_usage_daily_csv_text(
         limit=limit,
     )
     header = ["user_id", "day", "requests", "errors", "bytes_total", "bytes_in_total", "latency_avg_ms"]
-    lines = [",".join(header)]
-    for r in rows:
-        row = [
-            r.get("user_id"),
-            r.get("day"),
-            r.get("requests"),
-            r.get("errors"),
-            r.get("bytes_total"),
-            (r.get("bytes_in_total") if has_in else None),
-            r.get("latency_avg_ms"),
-        ]
-        lines.append(",".join(_fmt_csv_value(c) for c in row))
-    return "\n".join(lines) + "\n"
+    return _usage_csv(
+        header,
+        ([row.get(key) if has_in or key != "bytes_in_total" else None for key in header] for row in rows),
+    )
 
 
 async def fetch_usage_top(
@@ -231,15 +227,7 @@ async def export_usage_top_csv_text(
 ) -> str:
     rows = await fetch_usage_top(db, start=start, end=end, limit=limit, metric=metric, org_ids=org_ids)
     header = ["user_id", "requests", "errors", "bytes_total", "bytes_in_total", "latency_avg_ms"]
-    out = [",".join(header)]
-    for r in rows:
-        out.append(
-            ",".join(
-                _fmt_csv_value(r.get(k))
-                for k in ["user_id", "requests", "errors", "bytes_total", "bytes_in_total", "latency_avg_ms"]
-            )
-        )
-    return "\n".join(out) + "\n"
+    return _usage_csv(header, ([row.get(key) for key in header] for row in rows))
 
 
 _LLM_COLUMNS = (
@@ -779,7 +767,7 @@ async def export_llm_usage_csv(
         org_ids = await admin_scope_service.get_admin_org_ids(principal)
         if org_id is not None:
             org_ids = [org_id] if org_ids is None else [org_id] if org_id in org_ids else []
-        lines = [",".join(_LLM_COLUMNS)]
+        rows: list[dict[str, Any]] = []
         if org_ids is None or org_ids:
             pg = _is_postgres_connection(db)
             where, params = _llm_filter(
@@ -794,9 +782,7 @@ async def export_llm_usage_csv(
                 status_code=status_code,
             )
             rows = await _llm_rows(db, pg, where, params, limit, 0, csv=True)
-            for row in rows:
-                lines.append(",".join(_fmt_csv_value(row[name]) for name in _LLM_COLUMNS))
-        return "\n".join(lines) + "\n"
+        return _usage_csv(_LLM_COLUMNS, ([row[name] for name in _LLM_COLUMNS] for row in rows))
     except _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("Failed to export llm usage CSV")
         raise HTTPException(status_code=500, detail="Failed to export CSV") from exc
