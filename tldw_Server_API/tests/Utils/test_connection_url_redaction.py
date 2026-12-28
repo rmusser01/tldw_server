@@ -24,7 +24,7 @@ from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import (
     PostgreSQLConnectionPool,
 )
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
-from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_owner_notes_reads
+from tldw_Server_API.app.core.DB_Management.notes_deletion_home import _enroll_from_cli, require_owner_notes_reads
 from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
 from tldw_Server_API.app.core.DB_Management.sync_storage_target import parse_sync_storage_target
 from tldw_Server_API.app.core.DB_Management.UserDatabase_v2 import UserDatabase
@@ -922,24 +922,34 @@ def test_sync_storage_error_hides_password(url, tmp_path):
         ("app_user:FAKEone@db.example/app", "SYNC_V2_DATABASE_URL is malformed"),
         # Everything before the first ":" counts as the scheme.
         ("FAKEone:5432/app", "Unsupported SYNC_V2_DATABASE_URL scheme"),
-        ("postgresql://app:FAKEone@FAKEtwo@127.0.0.1:1/app", "SYNC_V2_DATABASE_URL cannot be used"),
-        # urlparse accepts this URL; reading its port fails and quotes "FAKEone".
-        ("postgresql://app:FAKEone/FAKEtwo@db.invalid/app", "SYNC_V2_DATABASE_URL cannot be used"),
+        *[(url, "SYNC_V2_DATABASE_URL cannot be used") for url in MISREAD_PG_URLS],
     ],
 )
 def test_notes_paused_by_a_refused_sync_url_name_the_setting(url, expected, monkeypatch, log):
-    # The answer to the client only says that Notes are paused.
+    # The answer to the client only says that Notes are paused. Multi-user mode refuses every PostgreSQL Sync URL.
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.settings.is_single_user_mode", lambda: True)
     monkeypatch.setenv("SYNC_V2_DATABASE_URL", url)
     with pytest.raises(LedgerUnavailable):
         require_owner_notes_reads("1")
     assert_hidden("".join(log), expected)
 
 
-@pytest.mark.parametrize("url", MISREAD_PG_URLS)
-def test_sync_storage_refuses_a_misread_url(url, tmp_path):
-    with pytest.raises(SyncStoreConfigurationError) as error:
-        parse_sync_storage_target(url, "", tmp_path / "sync.db")
-    assert_traceback_hidden(error, "SYNC_V2_DATABASE_URL")
+def test_sync_storage_port_error_hides_password(tmp_path):
+    # urlparse accepts this URL; reading its port fails and quotes "FAKEone". Only the connection is refused, as a
+    # DatabaseError: a SyncStoreConfigurationError would keep chats saved meanwhile out of Sync for good.
+    target = parse_sync_storage_target("postgresql://app:FAKEone/FAKEtwo@db.invalid/app", "", tmp_path / "sync.db")
+    with pytest.raises(DatabaseError) as error:
+        target.open_backend().connect()
+    assert_traceback_hidden(error, "malformed")
+
+
+def test_notes_enrollment_names_a_refused_sync_setting(monkeypatch, capsys):
+    monkeypatch.setenv("SYNC_V2_DATABASE_URL", "app_user:FAKEone@db.example/app")
+    monkeypatch.setattr("sys.argv", ["enroll", "enroll", "--owner-id", "1", "--dataset-id", "made-up"])
+    with pytest.raises(SystemExit) as stop:
+        _enroll_from_cli()
+    assert stop.value.code == 1
+    assert_hidden(capsys.readouterr().err, "Enrollment refused. SYNC_V2_DATABASE_URL is malformed")
 
 
 def test_sync_storage_accepts_two_hosts(tmp_path):

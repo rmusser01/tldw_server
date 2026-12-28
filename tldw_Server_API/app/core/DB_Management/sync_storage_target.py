@@ -15,7 +15,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, Da
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.security_utils import check_pg_conninfo, is_mangled_connection_string
+from tldw_Server_API.app.core.security_utils import is_mangled_connection_string
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreConfigurationError, SyncStoreError
 
@@ -52,7 +52,7 @@ class SyncStorageTarget:
             url = urlparse(self.location)
             try:
                 port = int(url.port or 5432)
-            except ValueError:  # Several hosts
+            except ValueError:  # Several hosts, or a misread password that the backend refuses without quoting it.
                 port = 5432
             return DatabaseConfig(
                 backend_type=self.backend,
@@ -92,10 +92,6 @@ def parse_sync_storage_target(database_url: str, sqlite_path: str, default_path:
         url = urlparse(database_url)
         scheme = url.scheme.lower().split("+", 1)[0]
         if scheme in {"postgres", "postgresql"}:
-            try:
-                check_pg_conninfo(database_url)
-            except ValueError as exc:
-                raise SyncStoreConfigurationError(f"SYNC_V2_DATABASE_URL cannot be used: {exc}") from None
             return SyncStorageTarget(BackendType.POSTGRESQL, database_url, True)
         if scheme not in {"sqlite", "file", ""}:
             raise SyncStoreConfigurationError(

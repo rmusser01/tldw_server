@@ -56,7 +56,7 @@ Accepted limits, where a URL reads the same either way:
 - For Redis, unix://:password@/dir@/redis.sock is refused; so is a directory that ends in "@localhost". Both work with "%40".
 - Jobs schema setup still refuses an unescaped "?" in a password, which libpq allows. It never worked there, because normalize_pg_dsn splits the URL at the "?". The error says to percent-encode it.
 
-Sync: reading the port of a misread SYNC_V2_DATABASE_URL raised an error that quoted the password, and refused a valid URL with several hosts. The shared check now runs where the setting is read, and its error names SYNC_V2_DATABASE_URL. A live run had shown Notes answering 503 for a misread URL with no cause in the log. A value with credentials but no usable scheme is refused as well; it used to become a SQLite file name. Notes then answer 503, as they already did for an unsupported scheme, and the log now names the setting.
+Sync: reading the port of a misread SYNC_V2_DATABASE_URL raised an error that quoted the password, and refused a valid URL with several hosts. Such a URL now reaches the shared check. A live run then showed Notes answering 503 for a misread URL with no cause in the log, so the Notes gate runs the check itself and names the setting. Only that gate does: raised where the setting is read, the error would count as permanent, and chats saved meanwhile would never reach Sync. A value with credentials but no usable scheme is refused as well; it used to become a SQLite file name. Notes then answer 503, as they already did for an unsupported scheme, and the log now names the setting. Chats saved while such a value is set do not reach Sync later. The Notes enrollment command prints the refusal instead of a traceback.
 
 Verification at 55835c5eebd, with PR 6035 and dev d9ac7b135ec merged in:
 - Full suites (redaction, Jobs, sandbox stores, shared config keys, Infrastructure, vector stores, database, backup scope, AuthNZ database and pool units, Sync): 10817 passed, 8 failed. The same 8 fail on dev d9ac7b135ec.
@@ -75,7 +75,7 @@ Verification at 5a47e8d7ac8, before PR 6035 was merged in:
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-A PostgreSQL or Redis URL whose password the driver would misread is now refused before connecting, so no part of it reaches a host lookup or the driver's error text. This covers the content database pool and direct connection, the pgvector adapter, Jobs, the sandbox store that the ACP rollback uses, and the Redis factory. Errors about valid URLs keep their cause. Jobs passwords that contain "#" now work.
+A PostgreSQL or Redis URL whose password the driver would misread is now refused before connecting, so no part of it reaches a host lookup or the driver's error text. This covers the content database pool and direct connection, the pgvector adapter, Jobs, Sync, the sandbox store that the ACP rollback uses, and the Redis factory. Errors about valid URLs keep their cause. Jobs passwords that contain "#" now work.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
