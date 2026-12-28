@@ -2919,7 +2919,7 @@ class WorkflowsDatabase:
         query = """
             SELECT * FROM workflow_step_runs
             WHERE run_id = ? AND step_id = ?
-            ORDER BY started_at DESC
+            ORDER BY started_at DESC, step_run_id DESC
             LIMIT 1
         """
         params = (str(run_id), str(step_id))
@@ -3119,7 +3119,7 @@ class WorkflowsDatabase:
     def get_last_failed_step_id(self, run_id: str) -> str | None:
         query = (
             "SELECT step_id FROM workflow_step_runs WHERE run_id = ? AND status = 'failed' "
-            "ORDER BY ended_at DESC LIMIT 1"
+            "ORDER BY ended_at DESC, step_run_id DESC LIMIT 1"
         )
         if self._using_backend():
             with self._postgres_backend.transaction() as conn:
@@ -3142,7 +3142,7 @@ class WorkflowsDatabase:
         if before_ts:
             query += " AND ended_at IS NOT NULL AND ended_at < ?"
             params.append(str(before_ts))
-        query += " ORDER BY ended_at DESC LIMIT 1"
+        query += " ORDER BY ended_at DESC, step_run_id DESC LIMIT 1"
         if self._using_backend():
             with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(query, tuple(params), connection=conn)

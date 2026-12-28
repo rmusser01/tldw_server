@@ -19,6 +19,9 @@ pytestmark = pytest.mark.unit
         pytest.param(r"open \\\\nas01\\jane\\m.gguf: denied", "open [PATH]: denied", id="escaped-unc"),
         pytest.param(r"open \\?\C:\Users\jane\m.gguf: denied", "open [PATH]: denied", id="extended"),
         pytest.param(r"open \\?\UNC\nas01\jane\m.gguf: denied", "open [PATH]: denied", id="extended-unc"),
+        pytest.param(r"open \\nas01@SSL\dav\jane: denied", "open [PATH]: denied", id="webdav"),
+        pytest.param("open \\\\nas01/jane/m.gguf: denied", "open [PATH]: denied", id="unc-slash"),
+        pytest.param(r"open model_C:\Users\jane\m.gguf: denied", "open model_[PATH]: denied", id="after-word"),
         pytest.param(r"copy C:\jane\a to D:\jane\b: denied", "copy [PATH][PATH]: denied", id="two-paths"),
     ],
 )

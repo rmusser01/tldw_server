@@ -190,16 +190,16 @@ _last_step_run_tick = 0
 
 
 def _new_step_run_id(run_id: str, step_id: str) -> str:
-    """Return a unique ID for one execution of a step, sorting after this process's earlier ones.
+    """Return a unique ID for one execution of a step, sorting after the run's earlier ones here.
 
     The wall clock alone repeats when a step runs again within one tick (about 15.6 ms on Windows).
-    Order matters because step rows with equal start times are sorted by this ID. The suffix keeps the
-    13 characters of the millisecond value it replaced, since artifact folder names cut the ID at 80.
+    The tick comes before the step's name because rows with equal times are sorted by this ID, and
+    because artifact folder names keep only its first 80 characters.
     """
     global _last_step_run_tick
     with _step_run_tick_lock:
         _last_step_run_tick = max(_last_step_run_tick + 1, time.time_ns() // 1000)
-        return f"{run_id}:{step_id}:{_last_step_run_tick:013x}"
+        return f"{run_id}:{_last_step_run_tick:013x}:{step_id}"
 
 
 class RunMode(str, Enum):
