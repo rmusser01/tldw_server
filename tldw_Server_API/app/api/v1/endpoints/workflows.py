@@ -3484,6 +3484,12 @@ def _build_step_type_entries(steps: list[Any], schemas: dict[str, dict[str, Any]
     return out
 
 
+_HUMAN_STEP_ASSIGNED_TO_PROP: dict[str, Any] = {
+    "type": ["string", "integer", "null"],
+    "description": "Who can approve. Leave empty to assign the person who starts the run.",
+}
+
+
 @router.get(
     "/step-types",
     # Capability disclosure: the server's step catalogue and shipped templates.
@@ -3861,10 +3867,7 @@ async def list_step_types():
             "type": "object",
             "properties": {
                 "instructions": {"type": "string"},
-                "assigned_to_user_id": {
-                    "type": ["string", "integer", "null"],
-                    "description": "Who can approve. Leave empty to assign the person who starts the run.",
-                }
+                "assigned_to_user_id": _HUMAN_STEP_ASSIGNED_TO_PROP,
             },
             "additionalProperties": True,
             "example": {"instructions": "Review the summary and approve.", "assigned_to_user_id": 1},
@@ -3874,10 +3877,7 @@ async def list_step_types():
             "type": "object",
             "properties": {
                 "instructions": {"type": "string"},
-                "assigned_to_user_id": {
-                    "type": ["string", "integer", "null"],
-                    "description": "Who can approve. Leave empty to assign the person who starts the run.",
-                }
+                "assigned_to_user_id": _HUMAN_STEP_ASSIGNED_TO_PROP,
             },
             "additionalProperties": True,
             "example": {"instructions": "Await approval.", "assigned_to_user_id": 1},

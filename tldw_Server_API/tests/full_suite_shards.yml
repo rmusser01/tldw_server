@@ -1326,6 +1326,7 @@ shards:
       - tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
       - tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
       - tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
+      - tldw_Server_API/tests/Workflows/test_failure_reason_codes.py
   product-workflows-api:
     paths:
       - tldw_Server_API/tests/Workflows/test_workflow_submission_reservation.py
@@ -1342,6 +1343,8 @@ shards:
       - tldw_Server_API/tests/Workflows/test_workflows_config_defaults.py
       - tldw_Server_API/tests/Workflows/test_manual_retry.py
       - tldw_Server_API/tests/Workflows/test_workflow_response_timestamps.py
+      - tldw_Server_API/tests/Workflows/test_human_step_default_approver.py
+      - tldw_Server_API/tests/Workflows/test_workflow_step_outputs_api.py
   product-workflows-storage:
     paths:
       - tldw_Server_API/tests/Workflows/test_workflow_event_sequence_recovery.py

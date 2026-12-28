@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from tldw_Server_API.app.core.exceptions import ChatAuthenticationError, LLMPolicyRefusal, is_missing_credentials_error
 from tldw_Server_API.app.core.Workflows.capabilities import StepCapability, get_step_capability
 
-_CODE_SEPARATORS = re.compile(r"[:;|\n\t]")
+_CODE_SEPARATORS = re.compile(r":(?!//)|[;|\n\t]")
 _CODE_TOKEN = re.compile(r"^[a-z0-9][a-z0-9_.\-]*$")
 _SNAKE_CODE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)+$")
 

@@ -1,8 +1,8 @@
 """A Human Approval step without an approver waits for the person who started the run."""
 
 import time
+from collections.abc import Generator
 from pathlib import Path
-from typing import Generator
 
 import pytest
 from fastapi.testclient import TestClient

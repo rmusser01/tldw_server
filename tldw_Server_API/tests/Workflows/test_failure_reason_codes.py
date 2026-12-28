@@ -34,6 +34,7 @@ _PROSE = "The provider rejected the credential while listing its models."
         ("timeout_exceeded after 30s", "timeout_exceeded"),
         (_PROSE, "runtime_error"),
         ("Could not reach http://host:8080: connection refused", "runtime_error"),
+        ("https://api.example.com/v1 connection reset", "runtime_error"),
         ("Error while rendering the template", "runtime_error"),
         ("", ""),
     ],
