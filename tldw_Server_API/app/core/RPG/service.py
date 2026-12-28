@@ -19,7 +19,12 @@ from tldw_Server_API.app.core.RPG.context import SessionContext, SessionContextB
 from tldw_Server_API.app.core.RPG.custom_rules import custom_check, definition
 from tldw_Server_API.app.core.RPG.dice import DiceRoller
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGValidationError
-from tldw_Server_API.app.core.RPG.events import SUPPORTED_EVENT_TYPES, canonical_request_hash, validate_event_envelope
+from tldw_Server_API.app.core.RPG.events import (
+    SUPPORTED_EVENT_TYPES,
+    canonical_request_hash,
+    journal_payload,
+    validate_event_envelope,
+)
 from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest, resolve_command
 from tldw_Server_API.app.core.RPG.models import (
     RPGCampaign,
@@ -331,7 +336,12 @@ class RPGService:
             )
             for event in events
         ]
-        for event in normalized:
+        for offset, event in enumerate(normalized, start=1):
+            if event["event_type"] == "journal.upserted":
+                event["event_payload"] = journal_payload(
+                    event["event_payload"], session_id, expected_last_event_sequence + offset,
+                    source_type == "user" and participant_id is None and chat_reply is None,
+                )
             if event["event_type"].startswith("board.") and source_type != "user":
                 raise RPGValidationError("board_requires_user")
             if event["event_type"] == "table.message":

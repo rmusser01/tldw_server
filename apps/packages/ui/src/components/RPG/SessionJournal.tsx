@@ -12,19 +12,26 @@ import {
   heading,
   panel,
   useRpgList,
+  useEventWindow,
   useRpgRead,
   useRpgRefresh,
   useRpgWrite
 } from "./workspace-data"
 import { EventContent } from "./SessionTools"
 
-type Props = { session: RpgSession; readOnly: boolean }
+import { ActionChoices } from "./ActionChoices"
+type Props = {
+  session: RpgSession
+  readOnly: boolean
+  opening?: string[]
+  suppressChoices?: boolean
+}
 const historyLimit = 50
 
 export function SessionJournal(props: Props & { hosting: boolean }) {
   const { session, readOnly } = props
   return (
-    <div className="min-w-0 space-y-4">
+    <div id="rpg-log" tabIndex={-1} className="min-w-0 space-y-4">
       {session.pending_proposal_count > 0 && <PendingChanges {...props} />}
       <section className={panel}>
         <h3 className={heading}>
@@ -37,7 +44,7 @@ export function SessionJournal(props: Props & { hosting: boolean }) {
             to share narration.
           </p>
         )}
-        {!readOnly && <NoteForm session={session} />}
+        {!readOnly && <NoteForm opening={props.opening} session={session} />}
         {session.last_event_sequence > 0 ? (
           <JournalEntries key={session.last_event_sequence} session={session} />
         ) : (
@@ -50,7 +57,12 @@ export function SessionJournal(props: Props & { hosting: boolean }) {
   )
 }
 
-export function CharacterChat({ session, readOnly }: Props) {
+export function CharacterChat({
+  session,
+  readOnly,
+  opening,
+  suppressChoices
+}: Props) {
   const [choosing, setChoosing] = useState(false)
   const write = useRpgWrite()
   const refresh = useRpgRefresh()
@@ -79,7 +91,7 @@ export function CharacterChat({ session, readOnly }: Props) {
       () => setChoosing(false)
     )
   return (
-    <section className={panel}>
+    <section id="rpg-play" tabIndex={-1} className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className={heading}>
           <MessageSquare size={17} aria-hidden />
@@ -127,6 +139,8 @@ export function CharacterChat({ session, readOnly }: Props) {
           <RpgTurnComposer
             key={`${session.id}-${id}`}
             defaultGm
+            opening={opening}
+            suppressChoices={suppressChoices || !!history.error}
             readOnly={readOnly}
             history={linked ? history.data : undefined}
             sessionId={session.id}
@@ -233,7 +247,7 @@ function PendingChanges({ session, readOnly }: Props) {
   const pending = useRpgList(["proposals", session.id], (offset, signal) =>
     rpg.proposals(session.id, offset, signal)
   )
-  const write = useRpgWrite()
+  const write = useRpgWrite({ refreshOnSuccess: "review" })
   return (
     <section className={panel}>
       <h3 className={heading}>
@@ -291,7 +305,13 @@ function PendingChanges({ session, readOnly }: Props) {
   )
 }
 
-function NoteForm({ session }: { session: RpgSession }) {
+function NoteForm({
+  session,
+  opening
+}: {
+  session: RpgSession
+  opening?: string[]
+}) {
   const [text, setText] = useState("")
   const [scene, setScene] = useState(false)
   const write = useRpgWrite()
@@ -323,6 +343,9 @@ function NoteForm({ session }: { session: RpgSession }) {
         )
       }}
     >
+      {!write.busy && !scene && (
+        <ActionChoices choices={opening} pick={setText} />
+      )}
       <label className="block font-medium">
         {scene ? "Scene title" : "Session note"}
         <textarea
@@ -364,9 +387,7 @@ function NoteForm({ session }: { session: RpgSession }) {
 function JournalEntries({ session }: { session: RpgSession }) {
   const [end, setEnd] = useState(session.last_event_sequence)
   const after = Math.max(0, end - 20)
-  const entries = useRpgRead(["events", session.id, end], (signal) =>
-    rpg.events(session.id, after, end - after, signal)
-  )
+  const entries = useEventWindow(session.id, end)
   return (
     <>
       <ReadStatus query={entries} label="journal entries" />

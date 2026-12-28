@@ -77,6 +77,7 @@ def test_supported_event_registry_exposes_v1_core_event_types():
             "encounter.spend",
             "clock.updated",
             "faction.upserted",
+            "journal.upserted",
             "inventory.item.upserted",
             "location.upserted",
             "note.added",

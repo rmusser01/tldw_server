@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.RPG.constants import (
     RPG_SOURCE_TYPES,
 )
 from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS
+from tldw_Server_API.app.core.RPG.errors import RPGValidationError
 
 _REQUIRED_EVENT_IDS = {
     **dict.fromkeys(ENCOUNTER_FIELDS, "encounter_id"),
@@ -21,6 +22,7 @@ _REQUIRED_EVENT_IDS = {
     "clock.updated": "clock_id",
     "faction.upserted": "faction_id",
     "inventory.item.upserted": "item_id",
+    "journal.upserted": "entry_id",
     "location.upserted": "location_id",
     "note.added": "note_id",
     "npc.upserted": "npc_id",
@@ -34,6 +36,23 @@ _REQUIRED_EVENT_IDS = {
 }
 
 SUPPORTED_EVENT_TYPES = frozenset(_REQUIRED_EVENT_IDS)
+
+
+JOURNAL_KINDS = ("Fact", "Rumor", "Promise", "Threat", "Relationship", "Milestone")
+
+
+def journal_payload(
+    data: dict[str, Any], session_id: int, sequence: int, owner_action: bool,
+) -> dict[str, Any]:
+    """Stamp reviewed world entries with their actual origin in the committed batch."""
+    if (
+        not owner_action or set(data) != {"entry_id", "kind", "text", "resolved"}
+        or len(data["entry_id"]) > 120 or data["kind"] not in JOURNAL_KINDS
+        or not isinstance(data["resolved"], bool) or not isinstance(data["text"], str)
+        or not data["text"].strip() or len(data["text"]) > 1000
+    ):
+        raise RPGValidationError("invalid_journal_entry")
+    return {**data, "source_session_id": session_id, "sequence_number": sequence}
 
 
 def _canonical_json_bytes(payload: Any) -> bytes:

@@ -108,7 +108,11 @@ type Check = { check_label: string } & (
   | { dc: number; modifier: number }
   | { ladder_target: number; skill_bonus: number }
 )
-type RecordedRoll = { result: Record<string, unknown> }
+export type OracleInput =
+  | { kind: "question"; prompt: string; chance: number; chaos: number }
+  | { kind: "scene"; chaos: number }
+  | { kind: "table"; entries: string[] }
+type RecordedRoll = { roll_id?: string; result: Record<string, unknown> }
 
 function read<T>(path: ClientPathRuntimeWithQuery, abortSignal: AbortSignal) {
   return bgRequest<T>({ path, method: "GET", abortSignal })
@@ -262,6 +266,11 @@ export const rpg = {
       `/api/v1/rpg/sessions/${id}/events?after_sequence=${after}&limit=${limit}`,
       signal
     ),
+  recordBatch: (key: string, session: RpgSessionSummary, events: RpgEvent[]) =>
+    write(`/api/v1/rpg/sessions/${session.id}/events`, key, {
+      expected_last_event_sequence: session.last_event_sequence,
+      events
+    }),
   record: (key: string, session: RpgSession, event: RpgEvent) =>
     write(`/api/v1/rpg/sessions/${session.id}/events`, key, {
       expected_last_event_sequence: session.last_event_sequence,
@@ -270,7 +279,7 @@ export const rpg = {
   roll: (
     key: string,
     session: RpgSession,
-    command: Check | { expression: string }
+    command: Check | { expression: string; oracle?: OracleInput }
   ) =>
     write<RecordedRoll>(
       `/api/v1/rpg/sessions/${session.id}/${"expression" in command ? "rolls" : "checks"}`,

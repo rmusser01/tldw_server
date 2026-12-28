@@ -1,3 +1,9 @@
+import { actionChoices } from "./gm-turn"
+import { AdventureBriefing } from "./AdventureBriefing"
+import { CampaignJournal } from "./CampaignJournal"
+import { SoloOracle } from "./SoloOracle"
+import { SoloDashboard } from "./SoloDashboard"
+import { QuickPlay } from "./QuickPlay"
 import { TabletopScene } from "./TabletopScene"
 import { PartyManager, SharedCampaign } from "./SharedCampaign"
 import { CustomRules } from "./CustomRules"
@@ -22,7 +28,12 @@ import { HostConversation } from "./TableConversation"
 import { record } from "./Roll"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
-import { rpg, type RpgCampaign, type RpgSession } from "@/services/tldw/rpg"
+import {
+  rpg,
+  type RpgCampaign,
+  type RpgSession,
+  type RpgSessionSummary
+} from "@/services/tldw/rpg"
 import {
   ReadStatus,
   field,
@@ -71,17 +82,33 @@ function WorkspaceModes() {
 // selected so a background refetch cannot move the player to another journal.
 function useSelection<T extends { id: number; status: string }>(items: T[]) {
   const [id, setSelected] = useState<number>()
+  // The write receipt arrives before the refetched first page. Keep it selected
+  // so the previous owner's table never mounts while the list catches up.
+  const [created, setCreated] = useState<T>()
+  const confirmed = created && items.some((item) => item.id === created.id)
+  if (confirmed) setCreated(undefined)
+  const options = created && !confirmed ? [created, ...items] : items
   const active =
-    items.find((item) => item.id === id) ??
-    items.find((item) => item.status === "active") ??
-    items[0]
+    options.find((item) => item.id === id) ??
+    options.find((item) => item.status === "active") ??
+    options[0]
   if (id === undefined && active) setSelected(active.id)
-  return { active, setSelected }
+  return {
+    active,
+    options,
+    setSelected,
+    selectCreated: (row: T) => {
+      setCreated(row)
+      setSelected(row.id)
+    }
+  }
 }
 
 function Campaigns({ mode }: { mode: OwnerMode }) {
   const campaigns = useRpgList(["campaigns"], rpg.campaigns)
-  const { active, setSelected } = useSelection(campaigns.items)
+  const { active, options, setSelected, selectCreated } = useSelection(
+    campaigns.items
+  )
   const [creating, setCreating] = useState(false)
   const refresh = useRpgRefresh()
   const write = useRpgWrite()
@@ -92,9 +119,9 @@ function Campaigns({ mode }: { mode: OwnerMode }) {
       <CampaignForm
         mode={mode}
         cancel={active ? () => setCreating(false) : undefined}
-        created={(id) => {
+        created={(row) => {
           setCreating(false)
-          setSelected(id)
+          selectCreated(row)
         }}
       />
     )
@@ -124,7 +151,7 @@ function Campaigns({ mode }: { mode: OwnerMode }) {
             value={active.id}
             onChange={(e) => setSelected(Number(e.target.value))}
           >
-            {campaigns.items.map((c) => (
+            {options.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.title}
                 {c.status === "archived" ? " (archived)" : ""}
@@ -178,78 +205,89 @@ function CampaignForm({
   cancel
 }: {
   mode: OwnerMode
-  created: (id: number) => void
+  created: (row: RpgCampaign) => void
   cancel?: () => void
 }) {
   const adapters = useRpgRead(["adapters"], rpg.adapters)
   const [title, setTitle] = useState("")
-  const write = useRpgWrite()
+  const write = useRpgWrite({ refreshOnSuccess: "lists" })
   return (
-    <form
-      className={panel + " mx-auto max-w-lg sm:mt-12 sm:p-7"}
-      onSubmit={(e) => {
-        e.preventDefault()
-        const adapter = String(
-          new FormData(e.currentTarget).get("adapter") ?? ""
-        )
-        if (title.trim() && adapter)
-          write.save(
-            (key) => rpg.createCampaign(key, title.trim(), adapter),
-            (c) => created(c.id)
-          )
-      }}
+    <div
+      className={
+        mode === "solo"
+          ? "mx-auto grid max-w-4xl items-start gap-4 sm:mt-8 lg:grid-cols-2"
+          : "mx-auto max-w-lg sm:mt-12"
+      }
     >
-      <div className="grid h-14 w-14 place-items-center rounded-full bg-primary/10 text-primary">
-        <BookOpen size={26} aria-hidden />
-      </div>
-      <h2 className="text-xl font-semibold">Start a campaign</h2>
-      <p className="text-text-muted">
-        {mode === "host"
-          ? "Choose a rules system for your group. Start a session, add characters, then invite accounts through Manage party."
-          : "Choose a rules system and start a session. Link a saved roleplay to use the AI GM or begin with your own notes and dice."}
-      </p>
-      <label className="block font-medium">
-        Campaign title
-        <input
-          className={field}
-          placeholder="The Sunken Isles"
-          maxLength={200}
-          required
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-        />
-      </label>
-      <ReadStatus query={adapters} label="rules systems" />
-      {adapters.data && (
-        <label className="block font-medium">
-          Rules system
-          <select name="adapter" required className={field}>
-            {adapters.data.adapters.map((a) => (
-              <option key={a.adapter_key} value={a.adapter_key}>
-                {a.display_name}
-              </option>
-            ))}
-          </select>
-        </label>
+      {mode === "solo" && adapters.data && (
+        <QuickPlay adapters={adapters.data.adapters} created={created} />
       )}
-      {write.issue}
-      <div className="flex flex-wrap justify-end gap-2 pt-2">
-        {cancel && (
-          <Button variant="ghost" onClick={cancel}>
-            Cancel
-          </Button>
+      <form
+        className={panel + " sm:p-7"}
+        onSubmit={(e) => {
+          e.preventDefault()
+          const adapter = String(
+            new FormData(e.currentTarget).get("adapter") ?? ""
+          )
+          if (title.trim() && adapter)
+            write.save(
+              (key) => rpg.createCampaign(key, title.trim(), adapter),
+              created
+            )
+        }}
+      >
+        <div className="grid h-14 w-14 place-items-center rounded-full bg-primary/10 text-primary">
+          <BookOpen size={26} aria-hidden />
+        </div>
+        <h2 className="text-xl font-semibold">Start a campaign</h2>
+        <p className="text-text-muted">
+          {mode === "host"
+            ? "Choose a rules system for your group. Start a session, add characters, then invite accounts through Manage party."
+            : "Choose a rules system and start a session. Link a saved roleplay to use the AI GM or begin with your own notes and dice."}
+        </p>
+        <label className="block font-medium">
+          Campaign title
+          <input
+            className={field}
+            placeholder="The Sunken Isles"
+            maxLength={200}
+            required
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+        </label>
+        <ReadStatus query={adapters} label="rules systems" />
+        {adapters.data && (
+          <label className="block font-medium">
+            Rules system
+            <select name="adapter" required className={field}>
+              {adapters.data.adapters.map((a) => (
+                <option key={a.adapter_key} value={a.adapter_key}>
+                  {a.display_name}
+                </option>
+              ))}
+            </select>
+          </label>
         )}
-        <Button
-          type="submit"
-          variant="primary"
-          disabled={
-            !title.trim() || !adapters.data?.adapters.length || write.busy
-          }
-        >
-          Create campaign
-        </Button>
-      </div>
-    </form>
+        {write.issue}
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          {cancel && (
+            <Button variant="ghost" onClick={cancel}>
+              Cancel
+            </Button>
+          )}
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={
+              !title.trim() || !adapters.data?.adapters.length || write.busy
+            }
+          >
+            Create campaign
+          </Button>
+        </div>
+      </form>
+    </div>
   )
 }
 
@@ -265,7 +303,9 @@ function Sessions({
   const sessions = useRpgList(["sessions", campaign.id], (offset, signal) =>
     rpg.sessions(campaign.id, offset, signal)
   )
-  const { active, setSelected } = useSelection(sessions.items)
+  const { active, options, setSelected, selectCreated } = useSelection(
+    sessions.items
+  )
   const [creating, setCreating] = useState<"fresh" | RpgSession>()
   const detail = useRpgRead(
     ["session", active?.id],
@@ -302,7 +342,7 @@ function Sessions({
                   setSelected(Number(e.target.value))
                 }}
               >
-                {sessions.items.map((s) => (
+                {options.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.title}
                     {s.status === "archived" ? " (archived)" : ""}
@@ -380,8 +420,8 @@ function Sessions({
               latest={session}
               onUseLatest={setCreating}
               cancel={active ? () => setCreating(undefined) : undefined}
-              created={(id) => {
-                setSelected(id)
+              created={(row) => {
+                selectCreated(row)
                 setCreating(undefined)
               }}
             />
@@ -432,6 +472,15 @@ function OwnerTable({
       : session.title
   const hosting = mode === "host"
   const stale = snapshot.isPlaceholderData || snapshot.isError
+  const opening =
+    !hosting &&
+    !stale &&
+    !session.pending_proposal_count &&
+    record(scene) &&
+    scene.scene_id === "opening" &&
+    scene.opening_at === session.last_event_sequence
+      ? actionChoices.safeParse(scene.opening_choices).data
+      : undefined
   return (
     <PlayColumns
       navigation={
@@ -460,6 +509,12 @@ function OwnerTable({
         title={title}
         caption={hosting ? "DM screen" : "Solo adventure"}
       />
+      {!hosting && state && (
+        <AdventureBriefing session={session} state={state} stale={stale} />
+      )}
+      {!hosting && state && !stale && (
+        <SoloDashboard state={state} readOnly={readOnly} />
+      )}
       {hosting ? (
         state && (
           <HostConversation
@@ -470,7 +525,19 @@ function OwnerTable({
           />
         )
       ) : (
-        <CharacterChat session={session} readOnly={readOnly} />
+        <CharacterChat
+          opening={opening}
+          suppressChoices={stale || !!session.pending_proposal_count}
+          session={session}
+          readOnly={readOnly}
+        />
+      )}
+      {!hosting && state && (
+        <SoloOracle
+          session={session}
+          rolls={state.rolls}
+          readOnly={readOnly || stale}
+        />
       )}
       {state && (
         <fieldset className={panel} disabled={stale}>
@@ -483,7 +550,19 @@ function OwnerTable({
           />
         </fieldset>
       )}
-      <SessionJournal session={session} readOnly={readOnly} hosting={hosting} />
+      {!hosting && state && (
+        <CampaignJournal
+          session={session}
+          state={state}
+          readOnly={readOnly || stale}
+        />
+      )}
+      <SessionJournal
+        opening={session.linked_chat_id ? undefined : opening}
+        session={session}
+        readOnly={readOnly}
+        hosting={hosting}
+      />
     </PlayColumns>
   )
 }
@@ -502,10 +581,13 @@ function SessionForm({
   latest?: RpgSession
   onUseLatest: (session: RpgSession) => void
   cancel?: () => void
-  created: (id: number) => void
+  created: (row: RpgSessionSummary) => void
 }) {
   const [title, setTitle] = useState("")
-  const write = useRpgWrite({ preserveRetryOnRefresh: !!source })
+  const write = useRpgWrite({
+    preserveRetryOnRefresh: !!source,
+    refreshOnSuccess: "lists"
+  })
   // Until the original save is reconciled, keep its checkpoint and retry key.
   const newer =
     !write.busy &&
@@ -520,7 +602,7 @@ function SessionForm({
         if (title.trim() && !newer)
           write.save(
             (key) => rpg.createSession(key, campaign, title.trim(), source),
-            (s) => created(s.id)
+            created
           )
       }}
     >

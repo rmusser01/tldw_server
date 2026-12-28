@@ -87,6 +87,7 @@ function State({ session, readOnly, snapshot }: ToolsProps) {
         "actors",
         "encounter",
         "memory",
+        "journal",
         "board"
       ].includes(key) &&
       value &&
@@ -95,7 +96,7 @@ function State({ session, readOnly, snapshot }: ToolsProps) {
   const scene =
     record(data.scene) && Object.keys(data.scene).length ? data.scene : null
   return (
-    <section className={panel}>
+    <section id="rpg-sheets" tabIndex={-1} className={panel}>
       <h3 className={heading}>
         <MapPin size={17} aria-hidden />
         Game state
@@ -168,7 +169,7 @@ function Dice({ session }: { session: RpgSession }) {
   const [result, setResult] = useState<Record<string, unknown>>()
   const write = useRpgWrite()
   return (
-    <section className={panel}>
+    <section id="rpg-dice" tabIndex={-1} className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className={heading}>
           <Dices size={18} aria-hidden />
