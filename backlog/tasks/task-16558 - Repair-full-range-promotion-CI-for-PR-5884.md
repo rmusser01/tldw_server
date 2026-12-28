@@ -189,6 +189,7 @@ Opus check of the pool swap (2026-12-26), all three points fixed: two tests now 
 Last leftovers fixed (2026-12-26): one repaired test no longer depends on test order; the remaining gunicorn commands in the server guides use uvicorn; units that the guides reload define ExecReload. Live check with 300 s AI calls on every worker thread and a forced kill after 120 s: see the commit message.
 Pre-commit failed on e1453312caf: check-yaml allows one document per file and the Kubernetes sample holds several. Those samples now have their own check-yaml entry that reads every document; all other YAML files keep the strict rule.
 CI on bcaeec20147: the type check with aiosqlite 0.22 flagged the audit takeover helper (annotation fixed, no behaviour change), and the test-quality limit flagged one audit test that only read its own stub (it now checks that an urgent event logged during the takeover is saved). Also fixed two random failures: a web scraping test closed a loop that its own thread was closing, and an embeddings timing test counted a throttled core.
+Windows 3.13 CI on bcaeec20147: two personal context activation tests lost their one-second relay lease while the runner's disk stalled. The tests in that file now stop the lease clock; a simulated 1.2 s stall fails the old version and passes the new one.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
