@@ -3049,6 +3049,10 @@ class MessageStore:
         self, conversation_id: str, limit: int, offset: int | None = None
     ) -> list[dict[str, Any]]:
         """Read prompt text and pin IDs without fetching any attachment data."""
+        if offset is not None and offset < 0:
+            raise InputError("offset must be non-negative")
+        if limit <= 0:
+            return []
         query = """
             SELECT m.id, m.sender, m.content
             FROM messages m JOIN conversations c ON c.id = m.conversation_id

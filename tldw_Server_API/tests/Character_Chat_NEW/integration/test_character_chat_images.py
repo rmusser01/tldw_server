@@ -516,7 +516,11 @@ def test_prompt_preview_omits_greeting_without_stored_settings_when_assistant_re
     character_db: CharactersRAGDB,
 ) -> None:
     """Empty-settings chats with an existing assistant reply must not preview a greeting."""
-    chat_id = create_character_chat(test_client, auth_headers)
+    char_id = character_db.add_character_card({"name": "Greeter", "first_message": "Welcome!"})
+    chat_id = character_db.add_conversation(
+        {"character_id": char_id, "title": "Legacy empty settings", "client_id": character_db.client_id}
+    )
+    assert not (character_db.get_conversation_settings(chat_id) or {}).get("settings")
     character_db.add_message({"conversation_id": chat_id, "sender": "user", "content": "Hello"})
     character_db.add_message({"conversation_id": chat_id, "sender": "assistant", "content": "Already replied"})
     response = test_client.post(

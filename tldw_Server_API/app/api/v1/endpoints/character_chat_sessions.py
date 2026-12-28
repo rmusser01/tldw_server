@@ -6486,29 +6486,15 @@ async def prompt_assembly_preview(
         if body.saved_native_lore:
             return _saved_native_lore_preview(chat_id, body, db, str(current_user.id))
 
-
         user_name = conversation.get("user_name", "User")
         include_ctx = bool(body.include_character_context)
-        settings_row = _get_completion_settings_row(
-            db,
-            chat_id,
-            owner_user_id=str(current_user.id),
-        )
+        settings_row = _get_completion_settings_row(db, chat_id, owner_user_id=str(current_user.id))
         settings = _extract_settings(settings_row) if isinstance(settings_row, dict) else {}
-
-        messages = await run_in_threadpool(
-            db.message_store.get_prompt_preview_messages,
-            chat_id,
-            body.limit,
-            body.offset if "offset" in body.model_fields_set else None,
-        )
-
+        history_offset = body.offset if "offset" in body.model_fields_set else None
+        messages = await run_in_threadpool(db.message_store.get_prompt_preview_messages, chat_id, body.limit, history_offset)
         turn_context = await run_in_threadpool(
             _resolve_chat_turn_context,
-            db=db,
-            conversation=conversation,
-            settings_row=settings_row,
-            directed_character_id=body.directed_character_id,
+            db=db, conversation=conversation, settings_row=settings_row, directed_character_id=body.directed_character_id,
         )
         if (
             body.directed_character_id is not None
