@@ -1015,10 +1015,12 @@ class ScrapedItemBatchDeleteRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_batch_delete_request(self):
-        has_ids = bool(self.item_ids)
+        has_ids = self.item_ids is not None
         has_scope = self.scope is not None
         if has_ids == has_scope:
             raise ValueError("provide_exactly_one_item_ids_or_scope")
+        if has_ids and not self.item_ids:
+            raise ValueError("item_ids_must_not_be_empty")
         if self.item_ids:
             self.item_ids = list(dict.fromkeys(int(item_id) for item_id in self.item_ids))
         return self

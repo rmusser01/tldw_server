@@ -274,6 +274,25 @@ def test_batch_delete_dry_run_and_execute_with_scope_filters(client_with_user):
     )
     assert invalid_both.status_code == 422
 
+    invalid_empty_ids_with_scope = client.post(
+        "/api/v1/watchlists/items/batch-delete",
+        json={
+            "watchlist_id": wl_id,
+            "item_ids": [],
+            "scope": {"older_than_days": 30},
+        },
+    )
+    assert invalid_empty_ids_with_scope.status_code == 422
+
+    invalid_empty_ids = client.post(
+        "/api/v1/watchlists/items/batch-delete",
+        json={
+            "watchlist_id": wl_id,
+            "item_ids": [],
+        },
+    )
+    assert invalid_empty_ids.status_code == 422
+
     missing_wl = client.post(
         "/api/v1/watchlists/items/batch-delete",
         json={"watchlist_id": 999999, "scope": {"older_than_days": 30}},
