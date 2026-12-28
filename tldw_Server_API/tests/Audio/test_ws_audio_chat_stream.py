@@ -4131,11 +4131,7 @@ async def test_audio_chat_ws_overlap_buffered_session_handles_many_phrases(
         return _gen()
 
     service = SlowBufferedTTSService()
-
-    async def get_tts_service() -> SlowBufferedTTSService:
-        return service
-
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.core.TTS.tts_service_v2._service_instance", service)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", _long_llm_stub)
 
     await audio.websocket_audio_chat_stream(ws, token=None)
@@ -4208,10 +4204,7 @@ async def test_audio_chat_ws_overlap_aborts_sender_before_tts_done_on_tail_error
         async def open_realtime_session(self, *_args: Any, **_kwargs: Any) -> Any:
             return SimpleNamespace(session=session, provider="openai", warning=None)
 
-    async def get_tts_service() -> FailingTailService:
-        return FailingTailService()
-
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", get_tts_service)
+    monkeypatch.setattr("tldw_Server_API.app.core.TTS.tts_service_v2._service_instance", FailingTailService())
 
     await audio.websocket_audio_chat_stream(ws, token=None)
 

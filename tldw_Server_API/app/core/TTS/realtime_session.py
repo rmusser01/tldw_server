@@ -152,7 +152,7 @@ class BufferedRealtimeSession(RealtimeTTSSession):
         if not isinstance(delta, str):
             return
         remaining = self.MAX_TEXT_BYTES - self._pending_bytes
-        if len(delta) > remaining or (size := len(delta.encode())) > remaining:
+        if len(delta) > remaining or (size := len(delta.encode("utf-8", "surrogatepass"))) > remaining:
             raise RealtimeBackpressureError("Realtime text byte limit reached")
         self._pending_bytes += size
         self._buffer += delta
@@ -201,7 +201,7 @@ class BufferedRealtimeSession(RealtimeTTSSession):
                 text = await self._text_queue.get()
                 if text is None:
                     break
-                self._pending_bytes -= len(text.encode())
+                self._pending_bytes -= len(text.encode("utf-8", "surrogatepass"))
                 if not text.strip():
                     continue
                 extra_params = dict(self._config.extra_params or {})

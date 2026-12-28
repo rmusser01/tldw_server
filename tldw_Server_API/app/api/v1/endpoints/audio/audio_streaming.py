@@ -2866,8 +2866,6 @@ async def websocket_audio_chat_stream(
             tts_scope_stack = contextlib.AsyncExitStack()
             overlap_session = None
             overlap_drained = False
-            overlap_uncommitted = False
-            overlap_text_exhausted = False
             overlap_sender_task = None
             try:
                 raw_transcript_text = transcriber.get_full_transcript()
@@ -3024,59 +3022,29 @@ async def websocket_audio_chat_stream(
                         overlap_chunker = None
                         overlap_sender_task = None
 
+                overlap_feeder = (
+                    _realtime_tts.OverlapSpeechFeeder(overlap_session, overlap_chunker)
+                    if overlap_session is not None and overlap_chunker is not None
+                    else None
+                )
+                def _is_turn_cancelled() -> bool:
+                    return turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id)
+
                 async def _on_overlap_delta(delta: str) -> None:
-                    nonlocal overlap_uncommitted, overlap_text_exhausted
-                    if overlap_session is None or overlap_chunker is None or overlap_text_exhausted:
-                        return
-                    if turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id):
-                        return
-                    phrases = overlap_chunker.push(delta)
-                    for phrase in phrases:
-                        if turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id):
-                            return
-                        text_to_push = f" {phrase}" if overlap_uncommitted else phrase
-                        try:
-                            await overlap_session.push_text(text_to_push)
-                        except RealtimeBackpressureError:
-                            overlap_text_exhausted = True
-                            return
-                        try:
-                            await overlap_session.commit()
-                            overlap_uncommitted = False
-                        except RealtimeBackpressureError:
-                            overlap_uncommitted = True
-                        await asyncio.sleep(0)
+                    if overlap_feeder is not None:
+                        await overlap_feeder.push_delta(delta, is_cancelled=_is_turn_cancelled)
 
                 assistant_text, finish_reason, usage_payload = await _stream_llm(
                     transcript_text,
-                    on_delta=_on_overlap_delta if overlap_session is not None else None,
+                    on_delta=_on_overlap_delta if overlap_feeder is not None else None,
                     turn_id=turn_id,
                 )
 
-                if overlap_session is not None and overlap_chunker is not None:
+                if overlap_feeder is not None:
                     try:
-                        tail = overlap_chunker.flush().strip()
-                        if (
-                            tail
-                            and not overlap_text_exhausted
-                            and not (turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id))
-                        ):
-                            tail_text = f" {tail}" if overlap_uncommitted else tail
-                            try:
-                                await overlap_session.push_text(tail_text)
-                            except RealtimeBackpressureError:
-                                overlap_text_exhausted = True
-                            else:
-                                try:
-                                    await overlap_session.commit()
-                                    overlap_uncommitted = False
-                                except RealtimeBackpressureError:
-                                    overlap_uncommitted = True
-                        if overlap_sender_task is not None:
-                            await _realtime_tts.drain(overlap_session, overlap_sender_task)
-                            overlap_drained = True
-                    except RealtimeBackpressureError as overlap_bp_exc:
-                        logger.debug(f"audio.chat.stream overlap backpressure: {overlap_bp_exc}")
+                        overlap_drained = await overlap_feeder.flush_and_drain(
+                            overlap_sender_task, is_cancelled=_is_turn_cancelled
+                        )
                     except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as overlap_finish_exc:
                         logger.debug(f"audio.chat.stream overlap finish failed: {overlap_finish_exc}")
                     finally:
