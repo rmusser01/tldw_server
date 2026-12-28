@@ -332,17 +332,21 @@ describe("ItemsTab reading layout", () => {
     expect(serviceMocks.updateScrapedItem).not.toHaveBeenCalled()
   })
 
-  it("supports collapsing bulk actions even while items remain checked", async () => {
+  it("shows the selection bar automatically when items are checked and hides it when cleared", async () => {
     render(<ItemsTab />)
     await screen.findByTestId("watchlists-item-row-101")
     const tools = screen.getByTestId("watchlists-items-tools")
-    expect(tools).not.toHaveAttribute("open")
+    expect(tools.tagName).not.toBe("DETAILS")
+    expect(screen.queryByTestId("watchlists-items-selection-bar")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("watchlists-item-select-101"))
-    await waitFor(() => expect(tools).toHaveAttribute("open"))
+    const selectionBar = await screen.findByTestId("watchlists-items-selection-bar")
+    expect(selectionBar).toBeInTheDocument()
 
-    fireEvent.click(within(tools).getByText("Bulk actions"))
-    await waitFor(() => expect(tools).not.toHaveAttribute("open"))
+    fireEvent.click(within(selectionBar).getByTestId("watchlists-items-clear-selected"))
+    await waitFor(() =>
+      expect(screen.queryByTestId("watchlists-items-selection-bar")).not.toBeInTheDocument()
+    )
   })
 
   it("selects a deep-jumped item from the store and resets restrictive filters", async () => {
@@ -361,14 +365,17 @@ describe("ItemsTab reading layout", () => {
     })
   })
 
-  it("keeps views and bulk actions folded until something is selected", async () => {
+  it("keeps the action bar visible and reveals the selection bar when an item is checked", async () => {
     render(<ItemsTab />)
     await screen.findByTestId("watchlists-item-row-101")
-    const tools = screen.getByTestId("watchlists-items-tools")
-    expect(tools).not.toHaveAttribute("open")
+    expect(screen.getByTestId("watchlists-items-tools")).toBeVisible()
+    expect(screen.getByTestId("watchlists-items-check-feeds")).toBeVisible()
+    expect(screen.queryByTestId("watchlists-items-selection-bar")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("watchlists-item-select-101"))
-    await waitFor(() => expect(tools).toHaveAttribute("open"))
+    await waitFor(() =>
+      expect(screen.getByTestId("watchlists-items-selection-bar")).toBeInTheDocument()
+    )
   })
 
   it("explains an update whose article could not be read, and retries its feed", async () => {

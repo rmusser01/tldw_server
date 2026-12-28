@@ -14,12 +14,19 @@ import {
   Tooltip
 } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { useUndoNotification } from "@/hooks/useUndoNotification"
 import { createPortal } from "react-dom"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 import type { InputRef } from "antd"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { sanitizeWatchlistArticleHtml } from "./article-html-sanitize"
+import { ItemsActionBar } from "./ItemsActionBar"
 import { ItemsBulkBar } from "./ItemsBulkBar"
+import {
+  ItemsCleanupModal,
+  type ItemsCleanupOptions,
+  type ItemsCleanupPreset
+} from "./ItemsCleanupModal"
 import { ItemsListRow } from "./ItemsListRow"
 import { ItemsReaderPane } from "./ItemsReaderPane"
 import { ItemsSidebar } from "./ItemsSidebar"
@@ -34,13 +41,13 @@ import {
   Inbox,
   Keyboard,
   Layers,
-  RefreshCw,
   SlidersHorizontal,
   Sun
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import {
+  batchDeleteScrapedItems,
   batchUpdateScrapedItems,
   createWatchlistItemView,
   fetchWatchlists,
@@ -53,15 +60,19 @@ import {
   fetchWatchlistItemViews,
   fetchWatchlistRuns,
   fetchWatchlistSources,
+  restoreScrapedItems,
   saveWatchlistItemToReadingList,
   updateWatchlistItemView,
   updateScrapedItem
 } from "@/services/watchlists"
 import type { FetchItemsParams } from "@/services/watchlists"
+import { classifyBackendUnreachableError } from "@/services/backend-unreachable"
+import { UndoOutcomeError } from "@/utils/server-error-message"
 import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
 import {
   useCancelWatchlistsQuery,
   useInvalidateWatchlists,
+  useIsCurrentWatchlistsAccount,
   useSetWatchlistsQueryData,
   useWatchlistsAccountGeneration,
   useWatchlistsQuery
@@ -457,6 +468,8 @@ export const ItemsTab: React.FC = () => {
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
 
   const invalidateWatchlists = useInvalidateWatchlists()
+  const isCurrentAccount = useIsCurrentWatchlistsAccount()
+  const { showUndoNotification } = useUndoNotification()
   const setWatchlistsQueryData = useSetWatchlistsQueryData()
   const cancelWatchlistsQuery = useCancelWatchlistsQuery()
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null)
@@ -528,8 +541,12 @@ export const ItemsTab: React.FC = () => {
   const [collectingAllFiltered, setCollectingAllFiltered] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const [toolsOpen, setToolsOpen] = useState(false)
-  const previousSelectedCountRef = useRef(selectedItemIds.length)
+  const [checkingFeeds, setCheckingFeeds] = useState(false)
+  const [deletingSelected, setDeletingSelected] = useState(false)
+  const [cleanupModalState, setCleanupModalState] = useState<{
+    open: boolean
+    preset: ItemsCleanupPreset
+  }>({ open: false, preset: "read" })
   const pendingPageJumpRef = useRef<"first" | "last" | null>(null)
   const [retryingSource, setRetryingSource] = useState(false)
   const [shortcutsHintVisible, setShortcutsHintVisible] = useState<boolean>(() => {
@@ -918,7 +935,7 @@ export const ItemsTab: React.FC = () => {
         sourceNameById.get(selectedItem.source_id) ||
         t("watchlists:items.unknownSource", "Unknown source")
       const reviewState = selectedItem.reviewed
-        ? t("watchlists:items.rowStatusReviewed", "Reviewed")
+        ? t("watchlists:items.rowStatusReviewed", "Read")
         : t("watchlists:items.rowStatusUnread", "Unread")
       setItemsLiveAnnouncement(
         t(
@@ -1106,20 +1123,6 @@ export const ItemsTab: React.FC = () => {
     }
     setSelectedItemId((prev) => resolveSelectedItemId(prev, displayedItems))
   }, [displayedItems, itemsLoading, setStoreSelectedItemId, storeSelectedItemId])
-
-  useEffect(() => {
-    const previousCount = previousSelectedCountRef.current
-    previousSelectedCountRef.current = selectedItemIds.length
-    if (previousCount === 0 && selectedItemIds.length > 0) {
-      setToolsOpen(true)
-    }
-  }, [selectedItemIds.length])
-
-  useEffect(() => {
-    if (batchReviewProgress != null || collectingAllFiltered) {
-      setToolsOpen(true)
-    }
-  }, [batchReviewProgress, collectingAllFiltered])
 
   const pageScope = JSON.stringify([
     accountGeneration, selectedWatchlistId, selectedSourceId, smartFilter, statusFilter,
@@ -1668,7 +1671,7 @@ export const ItemsTab: React.FC = () => {
       if (changed > 0 && failed === 0 && !cappedOrIncomplete) {
         const scopeLabel = getBatchScopeLabel(scope, changed)
         const successText = targetReviewed
-          ? t("watchlists:items.batch.completedScoped", "Marked {{count}} {{scope}} as reviewed.", {
+          ? t("watchlists:items.batch.completedScoped", "Marked {{count}} {{scope}} as read.", {
               count: changed,
               scope: scopeLabel
             })
@@ -1689,7 +1692,7 @@ export const ItemsTab: React.FC = () => {
         message.warning(
           t(
             "watchlists:items.batch.incompleteScoped",
-            "Marked {{success}} {{scope}} as reviewed; more matching updates may remain.",
+            "Marked {{success}} {{scope}} as read; more matching updates may remain.",
             {
               success: changed,
               scope: scopeLabel
@@ -1701,7 +1704,7 @@ export const ItemsTab: React.FC = () => {
         message.warning(
           t(
             "watchlists:items.batch.partialScoped",
-            "Marked {{success}} {{scope}} as reviewed; {{failed}} failed.",
+            "Marked {{success}} {{scope}} as read; {{failed}} failed.",
             {
               success: changed,
               scope: scopeLabel,
@@ -1712,7 +1715,7 @@ export const ItemsTab: React.FC = () => {
       } else {
         const scopeLabel = getBatchScopeLabel(scope, matched)
         message.error(
-          t("watchlists:items.batch.failedScoped", "Failed to mark {{scope}} as reviewed.", {
+          t("watchlists:items.batch.failedScoped", "Failed to mark {{scope}} as read.", {
             scope: scopeLabel
           })
         )
@@ -1732,7 +1735,7 @@ export const ItemsTab: React.FC = () => {
           : previous
       )
       message.error(
-        t("watchlists:items.batch.failedScoped", "Failed to mark {{scope}} as reviewed.", {
+        t("watchlists:items.batch.failedScoped", "Failed to mark {{scope}} as read.", {
           scope: scopeLabel
         })
       )
@@ -1789,7 +1792,9 @@ export const ItemsTab: React.FC = () => {
         "Scope: {{scope}}. This will mark {{count}} updates as read.",
         { scope: scopeLabel, count }
       ),
-      okText: t("watchlists:items.markReviewed", "Mark as reviewed"),
+      okText: targetReviewed
+        ? t("watchlists:items.markReviewed", "Mark as read")
+        : t("watchlists:items.markUnreviewed", "Mark as unread"),
       cancelText: t("common:cancel", "Cancel"),
       onOk: () => markItemsReviewed(itemIds, scope, count, batchScopeParams, targetReviewed)
     })
@@ -1798,7 +1803,7 @@ export const ItemsTab: React.FC = () => {
   const handleMarkSelectedReviewed = useCallback(() => {
     if (selectedUnreviewedItemIds.length === 0) {
       message.info(
-        t("watchlists:items.batch.noSelected", "Select one or more items to review.")
+        t("watchlists:items.batch.noSelected", "Select one or more unread updates.")
       )
       return
     }
@@ -1807,7 +1812,7 @@ export const ItemsTab: React.FC = () => {
       "selected",
       selectedUnreviewedItemIds,
       selectedUnreviewedItemIds.length,
-      t("watchlists:items.batch.confirmSelectedTitle", "Mark selected updates as reviewed?")
+      t("watchlists:items.batch.confirmSelectedTitle", "Mark selected updates as read?")
     )
   }, [openBatchConfirm, selectedUnreviewedItemIds, t])
 
@@ -1857,6 +1862,481 @@ export const ItemsTab: React.FC = () => {
     }
   }, [invalidateWatchlists, selectedUnqueuedItemIds, selectedWatchlistId, t])
 
+  const showDeleteUndoNotification = useCallback(
+    (deletedIds: number[], deletedCount: number, restoreWindowSeconds?: number | null) => {
+      if (deletedIds.length === 0 || deletedCount <= 0) return
+      const undoDuration = Math.min(
+        Math.max(Number(restoreWindowSeconds ?? 15) || 15, 5),
+        30
+      )
+      showUndoNotification({
+        title:
+          deletedCount === 1
+            ? t("watchlists:items.delete.undoTitleOne", "Deleted 1 update")
+            : t("watchlists:items.delete.undoTitleMany", "Deleted {{count}} updates", {
+                count: deletedCount
+              }),
+        description: t(
+          "watchlists:items.delete.undoDescription",
+          "Undo restores deleted updates."
+        ),
+        duration: undoDuration,
+        onUndo: async () => {
+          if (!isCurrentAccount()) return
+          try {
+            const restored = await restoreScrapedItems(deletedIds)
+            if (restored.restored_count === 0 && restored.expired_ids.length > 0) {
+              throw new UndoOutcomeError(
+                t("watchlists:items.delete.undoExpired", "Undo window expired")
+              )
+            }
+            await invalidateWatchlists("items", "items-counts", "overview", "containers")
+            if (restored.expired_ids.length > 0) {
+              throw new UndoOutcomeError(
+                t(
+                  "watchlists:items.delete.undoPartial",
+                  "Restored {{restored}} updates; {{expired}} expired.",
+                  {
+                    restored: restored.restored_count,
+                    expired: restored.expired_ids.length
+                  }
+                ),
+                true
+              )
+            }
+          } catch (error) {
+            if (classifyBackendUnreachableError(error).status === 410) {
+              throw new UndoOutcomeError(
+                t("watchlists:items.delete.undoExpired", "Undo window expired")
+              )
+            }
+            throw error
+          }
+        }
+      })
+    },
+    [invalidateWatchlists, isCurrentAccount, showUndoNotification, t]
+  )
+
+  const advanceSelectionAfterDelete = useCallback(
+    (deletedIdSet: ReadonlySet<number>) => {
+      if (selectedItemId == null || !deletedIdSet.has(selectedItemId)) return
+      const currentIndex = displayedItems.findIndex((item) => item.id === selectedItemId)
+      const nextRemaining = displayedItems
+        .slice(currentIndex + 1)
+        .find((item) => !deletedIdSet.has(item.id))
+      const previousRemaining = displayedItems
+        .slice(0, Math.max(0, currentIndex))
+        .reverse()
+        .find((item) => !deletedIdSet.has(item.id))
+      setSelectedItemId(nextRemaining?.id ?? previousRemaining?.id ?? null)
+    },
+    [displayedItems, selectedItemId]
+  )
+
+  const runCheckFeedsRequest = useCallback(
+    async (
+      sourceIds: number[],
+      options?: { watchlist_id?: number; all_watchlist_sources?: boolean },
+      fallbackCount = 0
+    ) => {
+      setCheckingFeeds(true)
+      try {
+        const result = await checkWatchlistSourcesNow(sourceIds, options)
+        void invalidateWatchlists("items", "items-counts", "sources", "overview")
+        const checkedCount =
+          typeof result.total === "number"
+            ? result.total
+            : Array.isArray(result.items)
+              ? result.items.length
+              : fallbackCount
+        const ingestedCount = typeof result.ingested === "number" ? result.ingested : 0
+        const failedCount = typeof result.failed === "number" ? result.failed : 0
+        if (failedCount > 0) {
+          message.warning(
+            ingestedCount > 0
+              ? t(
+                  "watchlists:items.checkFeeds.partialWithNew",
+                  "Checked {{count}} feeds · {{ingested}} new updates · {{failed}} failed",
+                  { count: checkedCount, ingested: ingestedCount, failed: failedCount }
+                )
+              : t(
+                  "watchlists:items.checkFeeds.partial",
+                  "Checked {{count}} feeds · {{failed}} failed",
+                  { count: checkedCount, failed: failedCount }
+                )
+          )
+        } else if (ingestedCount > 0) {
+          message.success(
+            t(
+              "watchlists:items.checkFeeds.successWithNew",
+              "Checked {{count}} feeds · {{ingested}} new updates",
+              { count: checkedCount, ingested: ingestedCount }
+            )
+          )
+        } else {
+          message.success(
+            t(
+              "watchlists:items.checkFeeds.successUpToDate",
+              "Checked {{count}} feeds · All up to date",
+              { count: checkedCount }
+            )
+          )
+        }
+      } catch (error) {
+        console.error("Failed to check feeds:", error)
+        message.error(
+          t("watchlists:items.checkFeeds.error", "Could not check feeds. Try again later.")
+        )
+      } finally {
+        setCheckingFeeds(false)
+      }
+    },
+    [invalidateWatchlists, message, t]
+  )
+
+  const handleCheckFeeds = useCallback(() => {
+    if (checkingFeeds) return
+    if (selectedSourceId != null) {
+      void runCheckFeedsRequest(
+        [selectedSourceId],
+        selectedWatchlistId != null ? { watchlist_id: selectedWatchlistId } : undefined,
+        1
+      )
+      return
+    }
+    const activeSources = sources.filter((source) => source.active)
+    if (selectedWatchlistId != null) {
+      if (sources.length > 0 && activeSources.length === 0) {
+        message.info(
+          t(
+            "watchlists:items.checkFeeds.noActiveFeeds",
+            "No active feeds in this watchlist. Enable or add feeds in the Feeds tab."
+          )
+        )
+        return
+      }
+      const invoke = () =>
+        runCheckFeedsRequest(
+          [],
+          { watchlist_id: selectedWatchlistId, all_watchlist_sources: true },
+          activeSources.length
+        )
+      if (activeSources.length > 20) {
+        modal.confirm({
+          rootClassName: "watchlists-portal",
+          title: t(
+            "watchlists:items.checkFeeds.confirmTitle",
+            "Check {{count}} active feeds?",
+            { count: activeSources.length }
+          ),
+          content: t(
+            "watchlists:items.checkFeeds.confirmContent",
+            "Checking many feeds at once may take a minute."
+          ),
+          okText: t("watchlists:items.actionBar.checkFeeds", "Check feeds"),
+          cancelText: t("common:cancel", "Cancel"),
+          onOk: invoke
+        })
+        return
+      }
+      void invoke()
+      return
+    }
+    const activeIds = activeSources.map((source) => source.id).slice(0, 200)
+    if (activeIds.length === 0) {
+      message.info(
+        t(
+          "watchlists:items.checkFeeds.noActiveFeedsGlobal",
+          "No active feeds to check. Enable or add feeds in the Feeds tab."
+        )
+      )
+      return
+    }
+    const invoke = () => runCheckFeedsRequest(activeIds, undefined, activeIds.length)
+    if (activeIds.length > 20) {
+      modal.confirm({
+        rootClassName: "watchlists-portal",
+        title: t(
+          "watchlists:items.checkFeeds.confirmTitle",
+          "Check {{count}} active feeds?",
+          { count: activeIds.length }
+        ),
+        content: t(
+          "watchlists:items.checkFeeds.confirmContent",
+          "Checking many feeds at once may take a minute."
+        ),
+        okText: t("watchlists:items.actionBar.checkFeeds", "Check feeds"),
+        cancelText: t("common:cancel", "Cancel"),
+        onOk: invoke
+      })
+      return
+    }
+    void invoke()
+  }, [
+    checkingFeeds,
+    message,
+    modal,
+    runCheckFeedsRequest,
+    selectedSourceId,
+    selectedWatchlistId,
+    sources,
+    t
+  ])
+
+  const handleMarkOlderThanDaysRead = useCallback(
+    async (days: number) => {
+      if (selectedWatchlistId == null) {
+        message.error(t("watchlists:items.batch.watchlistRequired", "Select a Watchlist first."))
+        return
+      }
+      const scopeDraft: BatchScopeDraft = {
+        ...buildBaseFilterParams({}, searchQuery),
+        older_than_days: days,
+        reviewed: false,
+        include_noise: includeNoise
+      }
+      delete scopeDraft.watchlist_id
+      delete scopeDraft.include_alert_summary
+      delete scopeDraft.page
+      delete scopeDraft.size
+      delete scopeDraft.sort
+
+      setBatchReviewScope("allFiltered")
+      try {
+        const result = await batchUpdateScrapedItems({
+          watchlist_id: selectedWatchlistId,
+          scope: scopeDraft,
+          reviewed: true
+        })
+        const changedIdsList = Array.isArray(result.changed_ids) ? result.changed_ids : []
+        const changed = Number(result.changed || 0)
+        const failed = Number(result.failed || 0)
+        const cappedOrIncomplete = result.capped === true || result.exhausted === false
+
+        if (changedIdsList.length > 0) {
+          const changedIds = new Set(changedIdsList)
+          setSelectedItemIds((prev) => prev.filter((id) => !changedIds.has(id)))
+        }
+
+        if (Number(result.matched || 0) === 0 || (changed === 0 && failed === 0)) {
+          message.info(
+            t(
+              "watchlists:items.cleanup.noOlderUnread",
+              "No unread updates older than {{days}} days.",
+              { days }
+            )
+          )
+        } else if (changed > 0 && failed === 0 && !cappedOrIncomplete) {
+          const successText = t(
+            "watchlists:items.cleanup.markedOlderRead",
+            "Marked {{count}} updates older than {{days}} days as read.",
+            { count: changed, days }
+          )
+          if (changedIdsList.length > 0 && changed < BULK_CONFIRM_THRESHOLD) {
+            setUndoBatch({
+              itemIds: changedIdsList,
+              previousReviewed: false,
+              messageText: successText
+            })
+          }
+          message.success(successText)
+        } else if (changed > 0) {
+          message.warning(
+            cappedOrIncomplete
+              ? t(
+                  "watchlists:items.cleanup.markedOlderIncomplete",
+                  "Marked {{count}} updates older than {{days}} days as read; more may remain.",
+                  { count: changed, days }
+                )
+              : t(
+                  "watchlists:items.cleanup.markedOlderPartial",
+                  "Marked {{count}} updates older than {{days}} days as read; {{failed}} failed.",
+                  { count: changed, days, failed }
+                )
+          )
+        } else {
+          message.error(
+            t("watchlists:items.batch.failed", "Failed to mark updates as read.")
+          )
+        }
+        void invalidateWatchlists("items", "items-counts", "overview")
+      } catch (error) {
+        console.error("Failed to mark older updates as read:", error)
+        message.error(t("watchlists:items.batch.failed", "Failed to mark updates as read."))
+      } finally {
+        setBatchReviewScope(null)
+      }
+    },
+    [
+      buildBaseFilterParams,
+      includeNoise,
+      invalidateWatchlists,
+      message,
+      searchQuery,
+      selectedWatchlistId,
+      t
+    ]
+  )
+
+  const buildCleanupScope = useCallback(
+    (options: ItemsCleanupOptions): ScrapedItemBatchScope => {
+      const scope: ScrapedItemBatchScope = {
+        include_noise: includeNoise
+      }
+      if (selectedSourceId != null) {
+        scope.source_id = selectedSourceId
+      } else if (selectedGroupId != null) {
+        scope.group_id = selectedGroupId
+      }
+      if (effectiveSearchQuery) {
+        scope.q = effectiveSearchQuery
+      }
+      if (statusFilter !== "all") {
+        scope.status = statusFilter
+      }
+      if (options.olderThanDays != null) {
+        scope.older_than_days = options.olderThanDays
+      }
+      if (options.readOnly) {
+        scope.reviewed = true
+      }
+      return scope
+    },
+    [effectiveSearchQuery, includeNoise, selectedGroupId, selectedSourceId, statusFilter]
+  )
+
+  const handleCleanupPreview = useCallback(
+    async (options: ItemsCleanupOptions) => {
+      if (selectedWatchlistId == null) {
+        throw new Error("Select a Watchlist first.")
+      }
+      return batchDeleteScrapedItems({
+        watchlist_id: selectedWatchlistId,
+        scope: buildCleanupScope(options),
+        exclude_queued: options.excludeQueued,
+        dry_run: true
+      })
+    },
+    [buildCleanupScope, selectedWatchlistId]
+  )
+
+  const handleCleanupConfirm = useCallback(
+    async (options: ItemsCleanupOptions) => {
+      if (selectedWatchlistId == null) {
+        message.error(t("watchlists:items.batch.watchlistRequired", "Select a Watchlist first."))
+        return
+      }
+      try {
+        const result = await batchDeleteScrapedItems({
+          watchlist_id: selectedWatchlistId,
+          scope: buildCleanupScope(options),
+          exclude_queued: options.excludeQueued,
+          dry_run: false
+        })
+        const deletedIds = Array.isArray(result.deleted_ids) ? result.deleted_ids : []
+        const deletedIdSet = new Set(deletedIds)
+        if (deletedIdSet.size > 0) {
+          setSelectedItemIds((prev) => prev.filter((id) => !deletedIdSet.has(id)))
+          advanceSelectionAfterDelete(deletedIdSet)
+        }
+        setCleanupModalState((prev) => ({ ...prev, open: false }))
+        void invalidateWatchlists("items", "items-counts", "overview", "containers")
+        showDeleteUndoNotification(
+          deletedIds,
+          result.deleted_count,
+          result.restore_window_seconds
+        )
+      } catch (error) {
+        console.error("Failed to clean up updates:", error)
+        message.error(t("watchlists:items.cleanup.error", "Failed to clean up updates."))
+        throw error
+      }
+    },
+    [
+      advanceSelectionAfterDelete,
+      buildCleanupScope,
+      invalidateWatchlists,
+      message,
+      selectedWatchlistId,
+      showDeleteUndoNotification,
+      t
+    ]
+  )
+
+  const runDeleteSelected = useCallback(
+    async (idsToDelete: number[]) => {
+      if (selectedWatchlistId == null || idsToDelete.length === 0) return
+      setDeletingSelected(true)
+      try {
+        const result = await batchDeleteScrapedItems({
+          watchlist_id: selectedWatchlistId,
+          item_ids: idsToDelete,
+          exclude_queued: false,
+          dry_run: false
+        })
+        const deletedIds = Array.isArray(result.deleted_ids) ? result.deleted_ids : []
+        const deletedIdSet = new Set(deletedIds)
+        setSelectedItemIds((prev) => prev.filter((id) => !deletedIdSet.has(id)))
+        advanceSelectionAfterDelete(deletedIdSet)
+        void invalidateWatchlists("items", "items-counts", "overview", "containers")
+        showDeleteUndoNotification(
+          deletedIds,
+          result.deleted_count,
+          result.restore_window_seconds
+        )
+      } catch (error) {
+        console.error("Failed to delete selected updates:", error)
+        message.error(t("watchlists:items.delete.error", "Failed to delete updates."))
+      } finally {
+        setDeletingSelected(false)
+      }
+    },
+    [
+      advanceSelectionAfterDelete,
+      invalidateWatchlists,
+      message,
+      selectedWatchlistId,
+      showDeleteUndoNotification,
+      t
+    ]
+  )
+
+  const handleDeleteSelected = useCallback(() => {
+    if (selectedWatchlistId == null) {
+      message.error(t("watchlists:items.batch.watchlistRequired", "Select a Watchlist first."))
+      return
+    }
+    if (selectedItemIds.length === 0) return
+    const idsToDelete = [...selectedItemIds]
+    const hasQueuedSelected = checkedUpdates.some((item) => Boolean(item.queued_for_briefing))
+    if (idsToDelete.length >= 10 || hasQueuedSelected) {
+      modal.confirm({
+        rootClassName: "watchlists-portal",
+        title: t(
+          "watchlists:items.delete.confirmSelectedTitle",
+          "Delete {{count}} selected updates?",
+          { count: idsToDelete.length }
+        ),
+        content: hasQueuedSelected
+          ? t(
+              "watchlists:items.delete.confirmSelectedQueuedContent",
+              "This includes updates queued for a briefing. You can undo right after deleting."
+            )
+          : t(
+              "watchlists:items.delete.confirmSelectedContent",
+              "You can undo right after deleting."
+            ),
+        okText: t("common:delete", "Delete"),
+        okButtonProps: { danger: true },
+        cancelText: t("common:cancel", "Cancel"),
+        onOk: () => runDeleteSelected(idsToDelete)
+      })
+      return
+    }
+    void runDeleteSelected(idsToDelete)
+  }, [checkedUpdates, message, modal, runDeleteSelected, selectedItemIds, selectedWatchlistId, t])
+
   const handleMarkStoryRead = useCallback((storyItems: ScrapedItem[]) => {
     const unreadIds = storyItems.filter((entry) => !entry.reviewed).map((entry) => entry.id)
     if (unreadIds.length === 0) return
@@ -1866,7 +2346,7 @@ export const ItemsTab: React.FC = () => {
   const handleMarkPageReviewed = useCallback(() => {
     if (pageUnreviewedItemIds.length === 0) {
       message.info(
-        t("watchlists:items.batch.noPage", "All updates on this page are already reviewed.")
+        t("watchlists:items.batch.noPage", "All updates on this page are already read.")
       )
       return
     }
@@ -1875,7 +2355,7 @@ export const ItemsTab: React.FC = () => {
       "page",
       pageUnreviewedItemIds,
       pageUnreviewedItemIds.length,
-      t("watchlists:items.batch.confirmPageTitle", "Mark this page of updates as reviewed?")
+      t("watchlists:items.batch.confirmPageTitle", "Mark this page of updates as read?")
     )
   }, [openBatchConfirm, pageUnreviewedItemIds, t])
 
@@ -1885,7 +2365,7 @@ export const ItemsTab: React.FC = () => {
       message.info(
         t(
           "watchlists:items.batch.noFiltered",
-          "No matching unread updates to review."
+          "No unread updates match."
         )
       )
       return
@@ -1898,7 +2378,7 @@ export const ItemsTab: React.FC = () => {
         message.info(
           t(
             "watchlists:items.batch.noFiltered",
-            "No matching unread updates to review."
+            "No unread updates match."
           )
         )
         return
@@ -1908,7 +2388,7 @@ export const ItemsTab: React.FC = () => {
         "allFiltered",
         null,
         totalEstimate,
-        t("watchlists:items.batch.confirmAllFilteredTitle", "Mark all filtered updates as reviewed?"),
+        t("watchlists:items.batch.confirmAllFilteredTitle", "Mark all filtered updates as read?"),
         batchParams.batchScope
       )
     } catch (error) {
@@ -2558,7 +3038,7 @@ export const ItemsTab: React.FC = () => {
     },
     {
       key: "reviewed",
-      label: t("watchlists:items.reviewedOnly", "Reviewed"),
+      label: t("watchlists:items.reviewedOnly", "Read"),
       count: smartCounts.reviewed,
       icon: <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />,
       tier: "secondary"
@@ -2778,15 +3258,6 @@ export const ItemsTab: React.FC = () => {
                       data-testid="watchlists-items-shortcuts-help"
                     />
                   </Tooltip>
-                  <Tooltip title={t("common:refresh", "Refresh")}>
-                    <Button
-                      type="text"
-                      icon={<RefreshCw className="h-4 w-4" aria-hidden />}
-                      aria-label={t("common:refresh", "Refresh")}
-                      onClick={refreshItemsView}
-                      loading={sourcesQuery.isFetching || itemsQuery.isFetching}
-                    />
-                  </Tooltip>
                 </div>
               </div>
 
@@ -2833,15 +3304,7 @@ export const ItemsTab: React.FC = () => {
                   type={pipelineFiltersOpen || activeListFilterCount > 0 ? "default" : "text"}
                   icon={<SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />}
                   aria-expanded={pipelineFiltersOpen || statusFilter !== "all"}
-                  onClick={() =>
-                    setPipelineFiltersOpen((open) => {
-                      const next = !open
-                      if (next && selectedItemIds.length === 0) {
-                        setToolsOpen(false)
-                      }
-                      return next
-                    })
-                  }
+                  onClick={() => setPipelineFiltersOpen((open) => !open)}
                   data-testid="watchlists-items-pipeline-filters-toggle"
                 >
                   <span>{t("watchlists:items.filtersAndDisplay", "Filters")}</span>
@@ -3006,36 +3469,52 @@ export const ItemsTab: React.FC = () => {
                   nothing to triage: no feeds AND no (historical) items -
                   deleting all sources does not delete collected items. */}
               {!(trulyEmptyWatchlists && !itemsLoading && items.length === 0) ? (
-                <ItemsBulkBar
-                  toolsOpen={toolsOpen}
-                  onToggleToolsOpen={() => setToolsOpen((open) => !open)}
-                  allPageItemsSelected={allPageItemsSelected}
-                  somePageItemsSelected={somePageItemsSelected}
-                  selectedCount={selectedItemIds.length}
-                  isConstrained={isConstrained}
-                  reportAction={reportAction}
-                  canReport={canReport}
-                  selectedUnreviewedCount={selectedUnreviewedItemIds.length}
-                  selectedReviewedCount={selectedReviewedItemIds.length}
-                  selectedUnqueuedCount={selectedUnqueuedItemIds.length}
-                  pageUnreviewedCount={pageUnreviewedItemIds.length}
-                  allFilteredUnreadEstimate={allFilteredUnreadEstimate}
-                  batchReviewScope={batchReviewScope}
-                  collectingAllFiltered={collectingAllFiltered}
-                  batchReviewProgress={batchReviewProgress}
-                  batchProgressPercent={batchProgressPercent}
-                  batchProgressSummary={batchProgressSummary}
-                  onToggleSelectPage={handleToggleSelectPage}
-                  onMarkSelectedReviewed={handleMarkSelectedReviewed}
-                  onMarkSelectedUnread={handleMarkSelectedUnread}
-                  onQueueSelectedForBriefing={() => void handleQueueSelectedForBriefing()}
-                  onMarkPageReviewed={handleMarkPageReviewed}
-                  onMarkAllFilteredReviewed={() => void handleMarkAllFilteredReviewed()}
-                  onChatAboutSelected={handleChatAboutSelected}
-                  onRetryFailedBatchReview={retryFailedBatchReview}
-                  onDismissBatchProgress={() => setBatchReviewProgress(null)}
-                  t={t}
-                />
+                <>
+                  <ItemsActionBar
+                    allPageItemsSelected={allPageItemsSelected}
+                    somePageItemsSelected={somePageItemsSelected}
+                    singleFeedSelected={selectedSourceId != null}
+                    checkingFeeds={checkingFeeds}
+                    checkFeedsDisabled={sourcesLoading || checkingFeeds}
+                    pageUnreviewedCount={pageUnreviewedItemIds.length}
+                    allFilteredUnreadEstimate={allFilteredUnreadEstimate}
+                    busy={batchReviewScope !== null || collectingAllFiltered || deletingSelected}
+                    canCleanup={selectedWatchlistId != null}
+                    onToggleSelectPage={handleToggleSelectPage}
+                    onCheckFeeds={handleCheckFeeds}
+                    onMarkPageRead={handleMarkPageReviewed}
+                    onMarkAllFilteredRead={() => void handleMarkAllFilteredReviewed()}
+                    onMarkOlderThanDaysRead={(days) => void handleMarkOlderThanDaysRead(days)}
+                    onOpenCleanup={(preset) => setCleanupModalState({ open: true, preset })}
+                    t={t}
+                  />
+                  <ItemsBulkBar
+                    selectedCount={selectedItemIds.length}
+                    isConstrained={isConstrained}
+                    reportAction={reportAction}
+                    canReport={canReport}
+                    selectedUnreviewedCount={selectedUnreviewedItemIds.length}
+                    selectedReviewedCount={selectedReviewedItemIds.length}
+                    selectedUnqueuedCount={selectedUnqueuedItemIds.length}
+                    pageUnreviewedCount={pageUnreviewedItemIds.length}
+                    allFilteredUnreadEstimate={allFilteredUnreadEstimate}
+                    batchReviewScope={batchReviewScope}
+                    collectingAllFiltered={collectingAllFiltered}
+                    deletingSelected={deletingSelected}
+                    batchReviewProgress={batchReviewProgress}
+                    batchProgressPercent={batchProgressPercent}
+                    batchProgressSummary={batchProgressSummary}
+                    onMarkSelectedReviewed={handleMarkSelectedReviewed}
+                    onMarkSelectedUnread={handleMarkSelectedUnread}
+                    onQueueSelectedForBriefing={() => void handleQueueSelectedForBriefing()}
+                    onDeleteSelected={handleDeleteSelected}
+                    onChatAboutSelected={handleChatAboutSelected}
+                    onClearSelection={() => setSelectedItemIds([])}
+                    onRetryFailedBatchReview={retryFailedBatchReview}
+                    onDismissBatchProgress={() => setBatchReviewProgress(null)}
+                    t={t}
+                  />
+                </>
               ) : null}
             </div>
 
@@ -3389,6 +3868,15 @@ export const ItemsTab: React.FC = () => {
           ))}
         </div>
       </Modal>
+      <ItemsCleanupModal
+        open={cleanupModalState.open}
+        preset={cleanupModalState.preset}
+        scopeLabel={selectedSourceName}
+        onPreview={handleCleanupPreview}
+        onConfirm={handleCleanupConfirm}
+        onClose={() => setCleanupModalState((prev) => ({ ...prev, open: false }))}
+        t={t}
+      />
     </div>
   )
 }

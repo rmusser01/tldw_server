@@ -3,7 +3,7 @@
 import React from "react"
 import i18next from "i18next"
 import { beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest"
-import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import userEvent from "@testing-library/user-event"
 import { ItemsTab } from "../ItemsTab"
@@ -254,15 +254,28 @@ describe("ItemsTab accessibility baseline", () => {
     })
 
     expect(
-      screen.getByRole("button", { name: "Mark selected as read" })
+      screen.getByRole("button", { name: "Check feeds" })
     ).toBeInTheDocument()
     expect(
-      screen.getByRole("button", { name: "Mark page as read" })
+      screen.getByRole("button", { name: "Mark page read" })
     ).toBeInTheDocument()
     expect(
-      screen.getByRole("button", { name: "Mark all matching as read" })
+      screen.getByRole("button", { name: "Mark all filtered read" })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Clean up" })
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Shortcuts" })).toBeInTheDocument()
+
+    // Selection bar controls appear and remain keyboard-discoverable once an item is selected.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select update: BBC title" }))
+    const selectionBar = screen.getByTestId("watchlists-items-selection-bar")
+    expect(within(selectionBar).getByRole("button", { name: "Mark read" })).toBeInTheDocument()
+    expect(within(selectionBar).getByRole("button", { name: "Mark unread" })).toBeInTheDocument()
+    expect(within(selectionBar).getByRole("button", { name: "Queue for report" })).toBeInTheDocument()
+    expect(within(selectionBar).getByRole("button", { name: "Delete selected" })).toBeInTheDocument()
+    expect(within(selectionBar).getByRole("button", { name: "Chat" })).toBeInTheDocument()
+    expect(within(selectionBar).getByRole("button", { name: "Clear" })).toBeInTheDocument()
 
     expect(screen.getByRole("complementary", { name: "Feed filters" })).toBeInTheDocument()
     expect(screen.getByRole("region", { name: "Feeds list" })).toBeInTheDocument()
