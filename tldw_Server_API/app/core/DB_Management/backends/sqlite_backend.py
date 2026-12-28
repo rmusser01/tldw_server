@@ -91,6 +91,8 @@ def _sqlite_allows_creation(db_path: str) -> bool:
 class _ThreadOwner:
     """A weak-referenceable token owned solely by one thread-local slot."""
 
+    __slots__ = ("__weakref__",)
+
 
 class SQLiteConnectionPool(ConnectionPool):
     """SQLite-specific connection pool using thread-local storage."""
@@ -299,8 +301,9 @@ class SQLiteConnectionPool(ConnectionPool):
         current_thread_id = threading.get_ident()
         with self._lock:
             self._closed = True
-            for thread_id, owner in tuple(self._thread_refs.items()):
-                if thread_id == current_thread_id or owner() is None:
+            for thread_id in tuple({*self._connections, *self._thread_refs}):
+                owner = self._thread_refs.get(thread_id)
+                if thread_id == current_thread_id or owner is None or owner() is None:
                     self._close_owner_locked(thread_id)
             self._local.connection = None
             self._local.owner = None

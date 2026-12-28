@@ -54,18 +54,55 @@ def test_warm_checkouts_do_not_probe_every_owner(pool, monkeypatch):
             ready.wait()
             current = pool.get_connection()
             probes = 0
+            lock_acquires = 0
+            ref_scans = 0
             original = threading.Thread.is_alive
+            real_lock = pool._lock
 
             def count_probes(thread):
                 nonlocal probes
                 probes += 1
                 return original(thread)
 
+            class CountedLock:
+                def __enter__(self):
+                    nonlocal lock_acquires
+                    lock_acquires += 1
+                    return real_lock.__enter__()
+
+                def __exit__(self, *args):
+                    return real_lock.__exit__(*args)
+
+            class CountedRefs(dict):
+                def __iter__(self):
+                    nonlocal ref_scans
+                    ref_scans += 1
+                    return super().__iter__()
+
+                def items(self):
+                    nonlocal ref_scans
+                    ref_scans += 1
+                    return super().items()
+
+                def values(self):
+                    nonlocal ref_scans
+                    ref_scans += 1
+                    return super().values()
+
+                def get(self, *args, **kwargs):
+                    nonlocal ref_scans
+                    ref_scans += 1
+                    return super().get(*args, **kwargs)
+
             with monkeypatch.context() as patch:
                 patch.setattr(threading.Thread, "is_alive", count_probes)
+                patch.setattr(pool, "_lock", CountedLock())
+                patch.setattr(pool, "_thread_refs", CountedRefs(pool._thread_refs))
                 for _ in range(64):
                     assert pool.get_connection() is current
-            assert probes <= 64
+            assert probes == 0
+            assert lock_acquires == 0
+            assert ref_scans == 0
         finally:
             release.set()
     assert all(future.result().close_count == 1 for future in pending)
@@ -141,6 +178,14 @@ def test_wrapper_release_uses_one_indexed_lookup_and_keeps_borrower_alive(tmp_pa
             self.scans += 1
             return super().values()
 
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+        def items(self):
+            self.scans += 1
+            return super().items()
+
         def get(self, *args):
             self.lookups += 1
             return super().get(*args)
@@ -154,7 +199,7 @@ def test_wrapper_release_uses_one_indexed_lookup_and_keeps_borrower_alive(tmp_pa
             patch.setattr(factory, "_sqlite_backend_registry", registry)
             wrappers[-1].close()
         assert registry.scans == 0
-        assert registry.lookups <= 1
+        assert registry.lookups == 1
         assert existing.execute("SELECT 1").fetchone()[0] == 1
     finally:
         factory.reset_managed_sqlite_backends(backends=managed)
