@@ -97,9 +97,10 @@ async def read_workspace_hub_preview_policy(
 ) -> WorkspaceHubPreviewPolicy | None:
     """Load just the host reader, never the initializing policy factory."""
     module = _load_mcp_hub_policy_resolver_module()
-    return await module.read_workspace_hub_preview_policy(
+    policy: WorkspaceHubPreviewPolicy | None = await module.read_workspace_hub_preview_policy(
         repo, owner_user_id=owner_user_id, metadata=metadata, candidate_profile_id=candidate_profile_id,
     )
+    return policy
 
 
 class TldwEffectivePolicyResolver:

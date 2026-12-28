@@ -1031,9 +1031,9 @@ class PersonalContextService:
 
         eligible_scope_ids: set[str] = set()
         for scope in scopes:
-            if scope.kind is not ScopeKind.WORKSPACE:
-                eligible_scope_ids.add(scope.scope_id)
-            elif workspace_id and getattr(scope, "workspace_id", None) == workspace_id:
+            if scope.kind is not ScopeKind.WORKSPACE or (
+                workspace_id and getattr(scope, "workspace_id", None) == workspace_id
+            ):
                 eligible_scope_ids.add(scope.scope_id)
 
         excluded_counts = {

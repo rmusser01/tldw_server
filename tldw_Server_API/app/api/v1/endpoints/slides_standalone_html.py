@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 
+import tldw_Server_API.app.core.Slides.standalone_html_sources as _standalone_html_sources
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     User,
@@ -56,7 +57,6 @@ from tldw_Server_API.app.core.Slides.standalone_html_service import (
 from tldw_Server_API.app.core.Slides.standalone_html_sources import (
     StandaloneHtmlSourceError,
 )
-import tldw_Server_API.app.core.Slides.standalone_html_sources as _standalone_html_sources
 
 router = APIRouter()
 

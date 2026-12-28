@@ -36,8 +36,9 @@ describe("sidepanel route registry persona parity", () => {
       surface: "extension_sidepanel"
     })
     expect(getRouteMetadata("/chat/agent")).toMatchObject({
-      canonicalPath: "/acp-playground",
-      surface: "legacy_alias",
+      canonicalPath: "/chat",
+      redirectsTo: "/chat?mode=agent",
+      surface: "redirect",
       availability: ["web"]
     })
   })

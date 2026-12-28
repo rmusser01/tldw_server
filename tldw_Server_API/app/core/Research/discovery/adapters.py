@@ -383,7 +383,7 @@ def _normalize_record(record: dict[str, Any], *, provider: str) -> dict[str, Any
     if provider == "arxiv" and not url and arxiv_id:
         url = f"https://arxiv.org/abs/{arxiv_id}"
 
-    normalized = {
+    normalized: dict[str, object] = {
         "title": _text(record.get("title")) or "",
         "authors": _authors(record.get("authors")),
         "published_at": _publication_date(record),

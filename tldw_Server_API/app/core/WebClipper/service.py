@@ -24,6 +24,12 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    LEGACY_ATTACHMENT_META_SUFFIX,
+    legacy_attachment_has_ambiguous_sidecar,
+    legacy_attachment_is_payload_name,
+    legacy_attachment_metadata_path,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError as MediaConflictError,
 )
@@ -35,12 +41,6 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
 from tldw_Server_API.app.core.Notes.attachment_policy import note_attachment_max_bytes
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
-    LEGACY_ATTACHMENT_META_SUFFIX,
-    legacy_attachment_has_ambiguous_sidecar,
-    legacy_attachment_is_payload_name,
-    legacy_attachment_metadata_path,
-)
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
     capture_note_upsert,
@@ -507,7 +507,10 @@ class WebClipperService:
                 if rejected.analysis != analysis:
                     self._write_analysis(conn, document, rejected.analysis, current_version)
                 return self._enrichment_response(payload, rejected, current_version)
-        return self._enrichment_response(payload, projected_update, int(result["version"]))
+        projected_version = result["version"]
+        if not isinstance(projected_version, (int, str)):
+            raise SyncStoreError("WebClipper projection returned an invalid note version")
+        return self._enrichment_response(payload, projected_update, int(projected_version))
 
     def _locked_clip(self, clip_id: str, conn: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         state = self.db.note_clipper_store.lock_note_clipper_state(clip_id, conn=conn)
@@ -997,14 +1000,14 @@ class WebClipperService:
             raise InputError("Invalid attachment path.") from exc  # noqa: TRY003
 
         if legacy_attachment_has_ambiguous_sidecar(target_path):
-            raise InputError("Existing historical attachment metadata prevents updating this slot.")  # noqa: TRY003
+            raise InputError("Existing historical attachment metadata prevents updating this slot.")
         if safe_file_name.casefold().endswith(LEGACY_ATTACHMENT_META_SUFFIX):
             if not (
                 target_path.is_file()
                 and legacy_attachment_is_payload_name(target_path)
                 and self._read_attachment_metadata(target_path).get("slot") == attachment.slot
             ):
-                raise InputError("Attachment names ending in .meta.json are reserved for metadata.")  # noqa: TRY003
+                raise InputError("Attachment names ending in .meta.json are reserved for metadata.")
 
         resolved_media_type = attachment.media_type or mimetypes.guess_type(safe_file_name)[0]
         if any(suffix.lower() in _BLOCKED_ATTACHMENT_SUFFIXES for suffix in Path(safe_file_name).suffixes):

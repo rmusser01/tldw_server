@@ -3,11 +3,12 @@
 import errno
 import os
 import re
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-if os.name == "nt":
+if sys.platform == "win32":
     import ctypes
     import msvcrt
     from ctypes import wintypes
@@ -44,11 +45,11 @@ def audio_studio_artifact_read_lock(root: Path, allocation_id: str, *, exclusive
         raise ValueError("invalid_audio_studio_allocation_id")
     # Keep the sidecar so later callers always acquire the same file identity.
     path = root / f"{allocation_id}.read.lock"
-    if os.name == "nt" and path.resolve() != root.resolve() / path.name:
+    if sys.platform == "win32" and path.resolve() != root.resolve() / path.name:
         raise OSError(errno.EINVAL, "invalid_audio_studio_read_guard")
     fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             handle = msvcrt.get_osfhandle(fd)
             overlapped = _Overlapped()
             flags = 0x1 | (0x2 if exclusive else 0)  # LOCKFILE_FAIL_IMMEDIATELY | LOCKFILE_EXCLUSIVE_LOCK

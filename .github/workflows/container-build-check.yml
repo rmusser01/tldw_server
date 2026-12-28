@@ -45,7 +45,6 @@ jobs:
               NEXT_PUBLIC_API_URL=
               NEXT_PUBLIC_API_BASE_URL=
               NEXT_PUBLIC_API_VERSION=v1
-              NEXT_PUBLIC_X_API_KEY=
               NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE=quickstart
               TLDW_INTERNAL_API_ORIGIN=http://app:8000
           - name: admin-ui

@@ -158,7 +158,9 @@ async def validate_postgres_api_keys_runtime(conn: Any) -> None:
 async def validate_postgres_user_provider_secrets_runtime(conn: Any) -> None:
     """Validate BYOK persistence without running owner DDL on a serving request."""
     from tldw_Server_API.app.core.AuthNZ.profile_candidate_schema import _postgres_generated_id_matches
+    from tldw_Server_API.app.core.DB_Management.provider_credential_scope import validate_user_policy
 
+    await validate_user_policy(conn)
     columns = await conn.fetch(_COLUMNS_SQL)
     indexes = await conn.fetch(_INDEXES_SQL)
     constraints = await conn.fetch(_CONSTRAINTS_SQL)

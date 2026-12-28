@@ -405,7 +405,7 @@ async def scrape_and_summarize_multiple(
         custom_title = custom_titles[i] if i < len(custom_titles) else None
         try:
             if rate_limiter is not None:
-                with suppress(_ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS):
                     await rate_limiter.acquire()
             # Scrape the article
             article = await scrape_article(
@@ -568,7 +568,7 @@ def _scrape_sitemap_urls_concurrently(urls: list) -> list:
 
     workers = min(_sitemap_worker_count(), len(urls))
     if workers <= 1:
-        results = []
+        results: list[dict[str, Any] | None] = []
         for url in urls:
             try:
                 results.append(scrape_article_blocking(url))
@@ -730,7 +730,7 @@ async def _legacy_collector(url: str, *, profile: str, options: dict[str, Any]) 
         profile=profile,
         options=options,
         supplied=frozenset(options),
-        config=load_and_log_configs().get("web_scraper", {}),
+        config=(load_and_log_configs() or {}).get("web_scraper", {}),
         credentials={},
     )
     return to_legacy_crawl(report, profile=profile)
@@ -1220,7 +1220,7 @@ def _configure_sync_crawl_capacity(capacity: int) -> None:
         gate.capacity = capacity
 
 
-def _run_crawl_sync(coroutine: Coroutine[Any, Any, Any]) -> Any:
+def _run_crawl_sync(coroutine: Coroutine[Any, Any, list]) -> list:
     """Return logical completion while a private loop services actual owned drain."""
     try:
         release = _get_sync_crawl_admission().acquire()
@@ -1261,7 +1261,7 @@ def _run_crawl_sync(coroutine: Coroutine[Any, Any, Any]) -> Any:
         release()
 
     try:
-        completion = Future()
+        completion: Future[list] = Future()
         context = contextvars.copy_context()
         thread = threading.Thread(target=lambda: context.run(run), name="crawl-compat-drain", daemon=True)
         thread.start()
@@ -1326,7 +1326,7 @@ async def recursive_scrape(
             "allow_llm_extraction": allow_llm_extraction,
         },
         supplied=frozenset({"max_pages", "max_depth", "delay", "resume_file", "allow_llm_extraction"}),
-        config=load_and_log_configs().get("web_scraper", {}),
+        config=(load_and_log_configs() or {}).get("web_scraper", {}),
         credentials={"user_agent": user_agent, "custom_cookies": custom_cookies},
         checkpoint=checkpoint,
         hooks=CrawlHooks(progress_callback=progress_callback),
