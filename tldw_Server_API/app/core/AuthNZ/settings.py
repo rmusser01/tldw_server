@@ -1309,7 +1309,11 @@ class Settings(BaseSettings):
                 "postgresql://user:password@host:5432/database"
             )
         # A single letter is a Windows drive.
-        elif auth_mode == "multi_user" and len(scheme) > 1 and not scheme.startswith(("postgres", "sqlite", "file")):
+        elif (
+            auth_mode == "multi_user"
+            and len(scheme) > 1
+            and scheme.split("+", 1)[0] not in {"postgres", "postgresql", "sqlite", "file"}
+        ):
             problem = "DATABASE_URL must be a PostgreSQL or SQLite URL"
         if problem:
             # Before this check, the accounts went into that file. With any scheme, single-user mode used users.db.
