@@ -1,11 +1,17 @@
 """Voice workflow routing and event replay with real SQLite workflow storage."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import WebSocketDisconnect
+from starlette.websockets import WebSocketState
 
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as chacha_db_deps
+import tldw_Server_API.app.core.AuthNZ.websocket_principal as websocket_principal
+import tldw_Server_API.app.core.VoiceAssistant as voice_assistant_core
 from tldw_Server_API.app.api.v1.endpoints import voice_assistant as voice
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.VoiceAssistant.router import VoiceCommandRouter
@@ -35,7 +41,7 @@ def workflows(tmp_path, monkeypatch):
         session_manager=VoiceSessionManager(),
         parser=SimpleNamespace(parse=AsyncMock()),
     )
-    monkeypatch.setattr(voice._VoiceAssistant, "get_voice_command_router", lambda: router)
+    monkeypatch.setattr(voice_assistant_core, "get_voice_command_router", lambda: router)
     try:
         yield db, router
     finally:
@@ -51,11 +57,13 @@ async def validate_and_run(router, monkeypatch, actor, config):
         action_type=ActionType.WORKFLOW,
         action_config=config,
     )
-    monkeypatch.setattr(voice, "get_voice_command_db", lambda *args, **kwargs: command)
+    registry = SimpleNamespace(load_defaults=lambda: None, get_command=lambda *args, **kwargs: command)
+    monkeypatch.setattr(voice_assistant_core, "get_voice_command_registry", lambda: registry)
+    empty_db = SimpleNamespace(execute_query=lambda *args, **kwargs: [])
     router.parser.parse.return_value = ParsedIntent(
         intent=VoiceIntent(action_type=command.action_type, action_config=config, raw_text="play")
     )
-    validation = await voice.validate_voice_command("play", None, actor, None)
+    validation = await voice.validate_voice_command("play", None, actor, empty_db)
     try:
         result = await voice.process_voice_command(
             voice.VoiceCommandRequest(text="play", include_tts=False), actor, None
@@ -138,10 +146,14 @@ async def test_legacy_serialized_progress_payload(workflows, monkeypatch):
     db, router = workflows
     db.create_run("run", "default", "7", {})
     db.update_run_status("run", "succeeded")
-    event = {"event_type": "step_completed", "event_seq": 4, "payload_json": '{"step_id":"finish"}'}
-    monkeypatch.setattr(db, "get_events", lambda *args, **kwargs: [event])
-    progress, terminal = [item async for item in router.stream_workflow_progress("run", 7)]
-    assert (progress.message, progress.data) == ("Completed finish.", {"step_id": "finish"})
+    events = [
+        {"event_type": "step_completed", "event_seq": 4, "payload_json": '{"step_id":"finish"}'},
+        {"event_type": "step_completed", "event_seq": 5, "payload_json": "{not-valid-json"},
+    ]
+    monkeypatch.setattr(db, "get_events", lambda *args, **kwargs: events)
+    valid_progress, malformed_progress, terminal = [item async for item in router.stream_workflow_progress("run", 7)]
+    assert (valid_progress.message, valid_progress.data) == ("Completed finish.", {"step_id": "finish"})
+    assert (malformed_progress.message, malformed_progress.data) == ("Completed a step.", {})
     assert terminal.is_terminal
 
 
@@ -170,7 +182,7 @@ async def test_websocket_identity_uses_authenticated_workflow_claims(workflows, 
     principal = SimpleNamespace(user_id=7, tenant_id=None, permissions=["workflows.admin"])
     ws = SimpleNamespace(state=SimpleNamespace())
     monkeypatch.setattr(
-        voice._websocket_principal, "resolve_ws_principal_first_frame", AsyncMock(return_value=principal)
+        websocket_principal, "resolve_ws_principal_first_frame", AsyncMock(return_value=principal)
     )
     assert await voice._authenticate_websocket(ws) == 7
     workflow_id = db.create_definition("default", "play", 2, "8", "private", None, [], DEFINITION)
@@ -182,3 +194,65 @@ async def test_websocket_identity_uses_authenticated_workflow_claims(workflows, 
         assert await router.workflow_handler.resolve_saved_definition(workflow_id, 7) is None
     finally:
         voice.workflow_caller.reset(token)
+
+
+async def test_websocket_endpoint_propagates_and_resets_workflow_caller_context(workflows, monkeypatch):
+    db, router = workflows
+    workflow_id = db.create_definition("team", "play", 2, "8", "private", None, [], DEFINITION)
+    principal = SimpleNamespace(user_id=7, tenant_id="team", permissions=["workflows.admin"])
+    monkeypatch.setattr(
+        websocket_principal, "resolve_ws_principal_first_frame", AsyncMock(return_value=principal)
+    )
+    monkeypatch.setattr(voice_assistant_core, "get_voice_session_manager", lambda: router.session_manager)
+    monkeypatch.setattr(
+        chacha_db_deps,
+        "get_chacha_db_for_user_id",
+        AsyncMock(side_effect=RuntimeError("no chacha db")),
+    )
+    router.parser.parse.return_value = ParsedIntent(
+        intent=VoiceIntent(
+            action_type=ActionType.WORKFLOW,
+            action_config={"workflow_id": workflow_id},
+            raw_text="play",
+        )
+    )
+
+    class _ScriptedWebSocket:
+        def __init__(self) -> None:
+            self.state = SimpleNamespace()
+            self.application_state = WebSocketState.CONNECTED
+            self.sent: list[dict] = []
+            self._messages = [{"type": "text", "text": "play"}]
+            self._turn_done = asyncio.Event()
+            self._turn_done.set()
+
+        async def receive_json(self) -> dict:
+            if not self._messages:
+                await asyncio.wait_for(self._turn_done.wait(), timeout=5)
+                raise WebSocketDisconnect(code=1000)
+            frame = self._messages.pop(0)
+            if frame.get("type") == "text":
+                self._turn_done.clear()
+            return frame
+
+        async def send_json(self, payload: dict) -> None:
+            self.sent.append(payload)
+            if payload.get("type") == "state_change" and payload.get("state") == "idle":
+                self._turn_done.set()
+
+        async def close(self, code: int = 1000) -> None:
+            return None
+
+    ws = _ScriptedWebSocket()
+    try:
+        await voice.websocket_voice_assistant(ws)
+    finally:
+        await router.session_manager.stop()
+
+    assert voice.workflow_caller.get() is None
+    action_results = [msg for msg in ws.sent if msg.get("type") == "action_result"]
+    assert len(action_results) == 1
+    assert action_results[0]["success"] is True
+    run = db.get_run(action_results[0]["result_data"]["run_id"])
+    assert run is not None
+    assert (run.tenant_id, run.user_id, run.workflow_id) == ("team", "7", workflow_id)

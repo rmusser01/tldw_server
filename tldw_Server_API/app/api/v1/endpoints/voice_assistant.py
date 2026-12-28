@@ -113,6 +113,7 @@ from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_session_manager as get_voice_session_manager,
 )
 from tldw_Server_API.app.core.VoiceAssistant.workflow_handler import VoiceWorkflowCaller, workflow_caller
+from tldw_Server_API.app.core.Workflows.caller_claims import is_workflows_admin_user, tenant_id_for_user
 
 # REST router
 router = APIRouter(
@@ -131,9 +132,7 @@ ws_router = APIRouter()
 
 def _workflow_identity(actor: Any, user_id: int | str) -> VoiceWorkflowCaller:
     """Apply the workflows route's tenant defaults and explicit admin claims."""
-    from tldw_Server_API.app.api.v1.endpoints.workflows import _is_workflows_admin_user, _tenant_id_for_user
-
-    return VoiceWorkflowCaller(user_id, _tenant_id_for_user(actor), _is_workflows_admin_user(actor))
+    return VoiceWorkflowCaller(user_id, tenant_id_for_user(actor), is_workflows_admin_user(actor))
 
 
 @contextlib.contextmanager
@@ -1097,11 +1096,98 @@ async def websocket_voice_assistant(websocket: WebSocket):
         await socket.cancel_tasks()
 
 
+class _VoiceWsSessionState:
+    """Tracks lazy DB and session persistence state for one voice WebSocket."""
+
+    def __init__(self, user_id: int, session_manager: Any) -> None:
+        self.user_id = user_id
+        self.session_manager = session_manager
+        self.reserved_id = str(uuid.uuid4())
+        self.session_id: Optional[str] = None
+        self.db: Optional[CharactersRAGDB] = None
+        self.session_persisted: Optional[bool] = None
+
+    async def init_db(self) -> None:
+        try:
+            self.db = await _ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id(
+                self.user_id, client_id="voice_assistant"
+            )
+        except Exception:  # noqa: BLE001 - a DB error degrades the session, not the socket
+            logger.warning("Voice assistant DB init failed")
+            self.session_persisted = False
+
+    async def ensure_session(self, requested: str | None = None) -> str:
+        """Resolve CONFIG or lazily start a session for a command without CONFIG."""
+        if self.session_id and (not requested or self.db is None):
+            return self.session_id
+        session, created = await self.session_manager.get_or_create_session(
+            session_id=requested if self.db is not None else None,
+            user_id=self.user_id,
+            db=self.db,
+            reserved_id=self.reserved_id if self.session_id is None else None,
+        )
+        self.session_id = session.session_id
+        if created and self.db is not None:
+            try:
+                await asyncio.to_thread(
+                    chacha_operation(independent=True)(_VoiceAssistant.save_voice_session),
+                    self.db,
+                    session.model_copy(deep=True),
+                )
+            except Exception:  # noqa: BLE001 - keep the socket usable when storage is unavailable
+                logger.warning("Voice assistant session save failed")
+                self.session_persisted = False
+                self.db = None
+            else:
+                try:
+                    registry = _VoiceAssistant.get_voice_command_registry()
+                    registry.load_defaults()
+                    commands = await asyncio.to_thread(
+                        chacha_operation(independent=True)(registry.load_user_commands),
+                        self.db,
+                        self.user_id,
+                        include_disabled=True,
+                    )
+                    registry.apply_user_commands(self.user_id, commands)
+                except Exception:  # noqa: BLE001 - optional command refresh after durable save
+                    logger.warning("Failed to refresh voice commands from DB")
+        return self.session_id
+
+
+def _build_voice_ws_config(
+    message: dict[str, Any],
+    current_config: dict[str, Any],
+    audio_buffer: bytearray,
+) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """Validate and resolve a WebSocket CONFIG payload."""
+    model = message.get("stt_model")
+    if model is None:
+        model = "parakeet"
+    if not isinstance(model, str) or not model.strip():
+        return None, "Unsupported STT model"
+    sample_rate = message.get("sample_rate", 16000)
+    if audio_buffer and sample_rate != current_config.get("sample_rate", 16000):
+        return None, "Commit or cancel this recording before changing its sample rate"
+    resolved_tts = resolve_tts_request_defaults(
+        provider=message.get("tts_provider"),
+        model=message.get("tts_model"),
+        voice=message.get("tts_voice"),
+    )
+    return {
+        "stt_model": model,
+        "stt_language": message.get("stt_language"),
+        "tts_provider": resolved_tts.provider,
+        "tts_model": resolved_tts.model,
+        "tts_voice": resolved_tts.voice,
+        "tts_format": message.get("tts_format", "mp3"),
+        "sample_rate": sample_rate,
+    }, None
+
+
 async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
     """Process control messages while producers share the same serialized writer."""
     user_id: Optional[int] = None
-    session_id: Optional[str] = None
-    db: Optional[CharactersRAGDB] = None
+    ws_session: Optional[_VoiceWsSessionState] = None
     config: dict[str, Any] = {}
     transcriber = None
     caller_token = None
@@ -1125,52 +1211,14 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
         session_manager = _VoiceAssistant.get_voice_session_manager()
         await session_manager.start()
         # Announce a server-generated ID without taking a slot before CONFIG.
-        reserved_id = str(uuid.uuid4())
-        session_persisted = None
-        try:
-            db = await _ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id(user_id, client_id="voice_assistant")
-        except Exception:  # noqa: BLE001 - a DB error degrades the session, not the socket
-            logger.warning("Voice assistant DB init failed")
-            session_persisted = False
-
-        async def ensure_session(requested: str | None = None) -> str:
-            """Resolve CONFIG or lazily start a session for a command without CONFIG."""
-            nonlocal session_id, db, session_persisted
-            if session_id and (not requested or db is None):
-                return session_id
-            session, created = await session_manager.get_or_create_session(
-                session_id=requested if db is not None else None, user_id=user_id, db=db,
-                reserved_id=reserved_id if session_id is None else None,
-            )
-            session_id = session.session_id
-            if created and db is not None:
-                try:
-                    await asyncio.to_thread(
-                        chacha_operation(independent=True)(_VoiceAssistant.save_voice_session),
-                        db, session.model_copy(deep=True),
-                    )
-                except Exception:  # noqa: BLE001 - keep the socket usable when storage is unavailable
-                    logger.warning("Voice assistant session save failed")
-                    session_persisted = False
-                    db = None
-                else:
-                    try:
-                        registry = _VoiceAssistant.get_voice_command_registry()
-                        registry.load_defaults()
-                        commands = await asyncio.to_thread(
-                            chacha_operation(independent=True)(registry.load_user_commands),
-                            db, user_id, include_disabled=True,
-                        )
-                        registry.apply_user_commands(user_id, commands)
-                    except Exception:  # noqa: BLE001 - optional command refresh after durable save
-                        logger.warning("Failed to refresh voice commands from DB")
-            return session_id
+        ws_session = _VoiceWsSessionState(user_id=user_id, session_manager=session_manager)
+        await ws_session.init_db()
 
         await websocket.send_json(
             WSAuthOKMessage(
                 user_id=user_id,
-                session_id=reserved_id,
-                session_persisted=session_persisted,
+                session_id=ws_session.reserved_id,
+                session_persisted=ws_session.session_persisted,
             ).model_dump(exclude_none=True)
         )
 
@@ -1203,44 +1251,16 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                     continue
 
                 if msg_type == WSMessageType.CONFIG.value:
-                    model = message.get("stt_model")
-                    if model is None:
-                        model = "parakeet"
-                    if not isinstance(model, str) or not model.strip():
+                    new_config, config_error = _build_voice_ws_config(message, config, audio_buffer)
+                    if config_error or new_config is None:
                         await websocket.send_json(
-                            WSErrorMessage(error="Unsupported STT model", recoverable=True).model_dump()
+                            WSErrorMessage(error=config_error or "Invalid configuration", recoverable=True).model_dump()
                         )
                         continue
-                    sample_rate = message.get("sample_rate", 16000)
-                    if audio_buffer and sample_rate != config.get("sample_rate", 16000):
-                        await websocket.send_json(
-                            WSErrorMessage(
-                                error="Commit or cancel this recording before changing its sample rate",
-                                recoverable=True,
-                            ).model_dump()
-                        )
-                        continue
-                    # Store configuration
-                    config = {
-                        "stt_model": model,
-                        "stt_language": message.get("stt_language"),
-                        "tts_provider": None,
-                        "tts_model": None,
-                        "tts_voice": None,
-                        "tts_format": message.get("tts_format", "mp3"),
-                        "sample_rate": sample_rate,
-                    }
-                    resolved_tts = resolve_tts_request_defaults(
-                        provider=message.get("tts_provider"),
-                        model=message.get("tts_model"),
-                        voice=message.get("tts_voice"),
-                    )
-                    config["tts_provider"] = resolved_tts.provider
-                    config["tts_model"] = resolved_tts.model
-                    config["tts_voice"] = resolved_tts.voice
+                    config = new_config
 
                     try:
-                        await ensure_session(message.get("session_id"))
+                        await ws_session.ensure_session(message.get("session_id"))
                     except Exception as exc:  # noqa: BLE001 - never fall back to a stale cached confirmation
                         logger.warning("Voice session lookup failed ({})", type(exc).__name__)
                         await websocket.send_json(
@@ -1250,8 +1270,8 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
 
                     await websocket.send_json(
                         WSConfigAckMessage(
-                            session_id=session_id,
-                            session_persisted=session_persisted,
+                            session_id=ws_session.session_id,
+                            session_persisted=ws_session.session_persisted,
                             stt_model=config["stt_model"],
                             tts_provider=config["tts_provider"],
                             tts_model=config["tts_model"],
@@ -1289,10 +1309,10 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                             websocket=websocket,
                             text=text,
                             user_id=user_id,
-                            session_id=await ensure_session(),
+                            session_id=await ws_session.ensure_session(),
                             config=config,
                             router_instance=router_instance,
-                            db=db,
+                            db=ws_session.db,
                         )
                         websocket.command = asyncio.create_task(process)
 
@@ -1305,10 +1325,10 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                             websocket=websocket,
                             audio_bytes=audio_buffer,
                             user_id=user_id,
-                            session_id=await ensure_session(),
+                            session_id=await ws_session.ensure_session(),
                             config=config,
                             router_instance=router_instance,
-                            db=db,
+                            db=ws_session.db,
                         )
                         audio_buffer = bytearray()
                         websocket.command = asyncio.create_task(process)
@@ -1325,9 +1345,11 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                     websocket.command = None
                     audio_buffer.clear()
                     discard_until_boundary = False
-                    if session_id:
+                    if ws_session.session_id:
                         try:
-                            cancelled = await session_manager.cancel_pending(session_id, user_id, db)
+                            cancelled = await session_manager.cancel_pending(
+                                ws_session.session_id, user_id, ws_session.db
+                            )
                         except Exception as exc:  # noqa: BLE001 - keep WebSocket session responsive on storage errors
                             logger.warning("Voice cancellation failed ({})", type(exc).__name__)
                             await websocket.send_json(
@@ -1411,6 +1433,7 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                 )
 
     except WebSocketDisconnect:
+        session_id = ws_session.session_id if ws_session is not None else None
         logger.info(f"Voice assistant WebSocket disconnected: session={session_id}")
 
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError, asyncio.TimeoutError) as e:

@@ -126,6 +126,15 @@ from tldw_Server_API.app.core.Workflows.adapters.research._config import (
     DeepResearchSelectBundleFieldsConfig,
     DeepResearchWaitConfig,
 )
+from tldw_Server_API.app.core.Workflows.caller_claims import (
+    is_workflows_admin_user as _is_workflows_admin_user,
+)
+from tldw_Server_API.app.core.Workflows.caller_claims import (
+    normalize_claim_values as _normalize_claim_values,
+)
+from tldw_Server_API.app.core.Workflows.caller_claims import (
+    tenant_id_for_user as _tenant_id_for_user,
+)
 from tldw_Server_API.app.core.Workflows.capabilities import get_step_capability
 from tldw_Server_API.app.core.Workflows.investigation import build_run_investigation
 from tldw_Server_API.app.core.Workflows.investigation import list_run_steps as build_run_steps
@@ -165,38 +174,6 @@ def _utcnow_iso() -> str:
     return _dt.datetime.utcnow().isoformat()
 
 
-def _normalize_claim_values(raw: Any) -> list[str]:
-    values = raw if isinstance(raw, (list, tuple, set)) else ([raw] if raw is not None else [])
-    out: list[str] = []
-    for value in values:
-        text = str(value).strip().lower()
-        if text:
-            out.append(text)
-    return out
-
-
-def _is_workflows_admin_user(current_user: User) -> bool:
-    """
-    Resolve workflows admin authorization from explicit role/permission claims.
-
-    Legacy profile booleans/columns like ``is_admin`` are intentionally not
-    trusted for cross-user workflows access.
-    """
-    try:
-        if "admin" in _normalize_claim_values(getattr(current_user, "roles", [])):
-            return True
-        permission_values = _normalize_claim_values(getattr(current_user, "permissions", []))
-        if WORKFLOWS_ADMIN.lower() in permission_values:
-            return True
-        if "*" in permission_values:
-            return True
-        if "system.configure" in permission_values:
-            return True
-    except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
-        return False
-    return False
-
-
 def _get_authorized_run_or_404(
     *,
     run_id: str,
@@ -213,15 +190,6 @@ def _get_authorized_run_or_404(
     if str(run.user_id) != str(current_user.id) and not is_admin:
         raise HTTPException(status_code=404, detail="Run not found")
     return run, is_admin
-
-
-def _tenant_id_for_user(current_user: User) -> str:
-    """Resolve absent or blank single-user tenant claims to the default tenant."""
-    tenant_id = getattr(current_user, "tenant_id", None)
-    if tenant_id is None:
-        return "default"
-    normalized = str(tenant_id).strip()
-    return normalized or "default"
 
 
 router = APIRouter(prefix="/api/v1/workflows", tags=["workflows"])

@@ -36,7 +36,7 @@ class VoiceWorkflowCaller:
 workflow_caller: ContextVar[Optional[VoiceWorkflowCaller]] = ContextVar("voice_workflow_caller", default=None)
 
 
-def _caller(user_id: int) -> VoiceWorkflowCaller:
+def _caller(user_id: int | str) -> VoiceWorkflowCaller:
     return workflow_caller.get() or VoiceWorkflowCaller(user_id)
 
 
@@ -120,7 +120,7 @@ class VoiceWorkflowHandler:
             return False
 
     async def resolve_saved_definition(
-        self, workflow_id: object, user_id: int,
+        self, workflow_id: object, user_id: int | str,
     ) -> Optional["WorkflowDefinition"]:
         """Look up the active saved definition for both dry runs and execution."""
         try:
@@ -141,10 +141,10 @@ class VoiceWorkflowHandler:
 
     async def execute_workflow(
         self,
-        workflow_id: Optional[int],
+        workflow_id: Optional[int | str],
         workflow_definition: Optional[dict[str, Any]],
         inputs: dict[str, Any],
-        user_id: int,
+        user_id: int | str,
         session: VoiceSessionContext,
         sync: bool = True,
         timeout_seconds: float = 60.0,
@@ -293,7 +293,7 @@ class VoiceWorkflowHandler:
     async def stream_workflow_progress(
         self,
         run_id: str,
-        user_id: int,
+        user_id: int | str,
         poll_interval: float = 0.5,
         timeout_seconds: float = 300.0,
     ) -> AsyncGenerator[WorkflowProgressEvent, None]:
@@ -354,7 +354,10 @@ class VoiceWorkflowHandler:
                         event_type = event.get("event_type", "unknown")
                         payload = event.get("payload_json")
                         if isinstance(payload, str):
-                            payload = json.loads(payload or "{}")
+                            try:
+                                payload = json.loads(payload or "{}")
+                            except ValueError:
+                                payload = {}
                         data = dict(payload) if isinstance(payload, Mapping) else {}
                         yield WorkflowProgressEvent(
                             event_type=event_type,
@@ -409,7 +412,7 @@ class VoiceWorkflowHandler:
     async def get_workflow_status(
         self,
         run_id: str,
-        user_id: int,
+        user_id: int | str,
     ) -> Optional[dict[str, Any]]:
         """
         Get current workflow status.
@@ -442,7 +445,7 @@ class VoiceWorkflowHandler:
     async def cancel_workflow(
         self,
         run_id: str,
-        user_id: int,
+        user_id: int | str,
     ) -> bool:
         """
         Cancel a running workflow.
