@@ -714,13 +714,13 @@ class FileValidator:
 
         if is_html:
             # Offset-zero signatures can miss HTML with leading whitespace or a BOM.
-            if self.magic_available and detected_mime_type in (None, "", "text/plain"):
+            if self.magic_available and puremagic is not None and detected_mime_type in (None, "", "text/plain"):
                 with contextlib.suppress(*_UPLOAD_SINK_NONCRITICAL_EXCEPTIONS):
                     with current_file_path.open("rb") as source:
                         prefix = source.read(4096).lstrip(b" \t\r\n\f")
                     if prefix.startswith(b"\xef\xbb\xbf"):
                         prefix = prefix[3:].lstrip(b" \t\r\n\f")
-                    if getattr(puremagic, "from_string")(prefix, mime=True) == "text/html":  # noqa: B009
+                    if puremagic.from_string(prefix, mime=True) == "text/html":
                         detected_mime_type = "text/html"
                         mime_detection_source = "magic"
         elif not detected_mime_type and fallback_mime_type:
@@ -1151,7 +1151,7 @@ class FileValidator:
                 strip=strip,
                 filters=[_AnchorTargetRelFilter],
             )
-            cleaned_html = cleaner.clean(preprocessed)
+            cleaned_html: str = cleaner.clean(preprocessed)
             logging.info("HTML content sanitized")
             return cleaned_html
         except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS as e:

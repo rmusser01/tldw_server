@@ -8,6 +8,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.DB_Management import admin_storage
 
 
 @dataclass
@@ -31,13 +32,6 @@ class AdminUptimeHistoryService:
             return self._pool
         return await get_db_pool()
 
-    @staticmethod
-    def _is_postgres(pool: Any) -> bool:
-        sqlite_hint = getattr(pool, "_is_sqlite", None)
-        if isinstance(sqlite_hint, bool):
-            return not sqlite_hint
-        return bool(getattr(pool, "pool", None) is not None)
-
     async def record_probe(
         self,
         *,
@@ -48,15 +42,7 @@ class AdminUptimeHistoryService:
     ) -> None:
         """Write a health probe result to the time-series table."""
         pool = await self._get_pool()
-        now = datetime.now(timezone.utc).isoformat()
-        await pool.execute(
-            """
-            INSERT INTO admin_dependency_health_history
-                (service_name, status, latency_ms, error_message, checked_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (service_name, status, latency_ms, error_message, now),
-        )
+        await admin_storage.insert_probe(pool, service_name, status, latency_ms, error_message)
 
     async def get_uptime_history(
         self,
@@ -67,45 +53,18 @@ class AdminUptimeHistoryService:
     ) -> list[dict[str, Any]]:
         """Return uptime percentage per bucket for a service.
 
-        Returns a list of ``{"bucket": "YYYY-MM-DD", "uptime_pct": float, "probes": int}``
+        Returns a list of ``{"bucket": "YYYY-MM-DD HH:MM:SS", "uptime_pct": float, "probes": int}``
         entries ordered oldest-first.
         """
         pool = await self._get_pool()
-        if self._is_postgres(pool):
-            rows = await pool.fetchall(
-                """
-                SELECT
-                    DATE_BIN(($2)::interval, checked_at, TIMESTAMPTZ '1970-01-01T00:00:00+00:00') AS bucket,
-                    COUNT(*) AS probes,
-                    SUM(CASE WHEN status = 'healthy' THEN 1 ELSE 0 END) AS healthy_count
-                FROM admin_dependency_health_history
-                WHERE service_name = $1
-                  AND checked_at >= NOW() - make_interval(days => $3)
-                GROUP BY bucket
-                ORDER BY bucket ASC
-                """,
-                (service_name, f"{bucket_hours} hours", range_days),
-            )
-        else:
-            rows = await pool.fetchall(
-                """
-                SELECT
-                    datetime((CAST(strftime('%s', checked_at) AS INTEGER) / ?2) * ?2, 'unixepoch') AS bucket,
-                    COUNT(*) AS probes,
-                    SUM(CASE WHEN status = 'healthy' THEN 1 ELSE 0 END) AS healthy_count
-                FROM admin_dependency_health_history
-                WHERE service_name = ?1
-                  AND checked_at >= DATETIME('now', ?3)
-                GROUP BY bucket
-                ORDER BY bucket ASC
-                """,
-                (service_name, bucket_hours * 3600, f"-{range_days} days"),
-            )
+        rows = await admin_storage.probe_buckets(pool, service_name, bucket_hours, range_days)
         result = []
         for row in rows:
             probes = row["probes"] if isinstance(row, dict) else row[1]
             healthy = row["healthy_count"] if isinstance(row, dict) else row[2]
             bucket = row["bucket"] if isinstance(row, dict) else row[0]
+            if isinstance(bucket, datetime):
+                bucket = bucket.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             pct = (healthy / probes * 100) if probes > 0 else 0
             result.append({
                 "bucket": bucket,
@@ -119,18 +78,7 @@ class AdminUptimeHistoryService:
     ) -> dict[str, list[dict[str, Any]]]:
         """Return uptime history for all tracked services."""
         pool = await self._get_pool()
-        rows = await pool.fetchall(
-            """
-            SELECT DISTINCT service_name
-            FROM admin_dependency_health_history
-            WHERE checked_at >= DATETIME('now', ?)
-            """,
-            (f"-{range_days} days",),
-        )
-        services = [
-            (row["service_name"] if isinstance(row, dict) else row[0])
-            for row in rows
-        ]
+        services = await admin_storage.recent_services(pool, range_days)
         result = {}
         for svc in services:
             result[svc] = await self.get_uptime_history(svc, range_days=range_days)
@@ -139,11 +87,7 @@ class AdminUptimeHistoryService:
     async def cleanup_old_probes(self, *, keep_days: int = 90) -> int:
         """Delete probes older than *keep_days*. Returns count deleted."""
         pool = await self._get_pool()
-        result = await pool.execute(
-            "DELETE FROM admin_dependency_health_history WHERE checked_at < DATETIME('now', ?)",
-            (f"-{keep_days} days",),
-        )
-        count = getattr(result, "rowcount", 0) or 0
+        count = await admin_storage.delete_old_probes(pool, keep_days)
         if count:
             logger.info("Cleaned up {} old health probe records", count)
         return count

@@ -43,6 +43,12 @@ Storage defines shared storage abstractions and local filesystem helpers used by
   the async `StorageBackend` protocol instead of constructing paths directly.
 - `FileSystemStorage` sanitizes path components, resolves paths under the
   configured root, writes bytes, and streams reads back to endpoint helpers.
+  Keys must be relative and cannot contain parent references or symlink
+  components, even when a link points to another file inside the root.
+  Invalid keys return false from `exists` and raise `StorageError` elsewhere.
+- Ingestion computes SHA-256 as the backend reads each original. The filesystem
+  backend copies and hashes bounded chunks off the event loop. A backend that
+  inspects a header can rewind before copying the complete stream.
 - Retained media originals use a fresh storage key for each upload. The new
   registration and retirement of earlier originals commit together. A cleanup
   failure leaves the superseded registration available for a later cleanup.
@@ -59,6 +65,30 @@ Storage defines shared storage abstractions and local filesystem helpers used by
 - Before accepting quota-bound writes, endpoints and feature modules should call
   `check_storage_quota()` with the user/org/team context and projected byte
   delta.
+
+### Retained upload quotas
+
+For all supported uploads with `keep_original_file`, ingestion
+checks storage per saved item. A quota refusal keeps the processed media,
+sets `original_file_stored` to false and adds the warning
+`Original file not stored: storage quota exceeded`. Other items continue.
+Replacing an original frees the previous active version's allowance.
+
+The API copies each file to a unique private key before taking the AuthNZ
+user lock. It measures the stored bytes, checks the current owner allowance,
+and registers the file in Media while holding that lock. Rejection or a
+failed registration removes the unregistered copy. A cleanup failure can
+leave an orphan for storage maintenance.
+
+AuthNZ startup adds `users.retained_media_bytes`. The field tracks the
+part of `storage_used_mb` already charged for originals. Run the owner
+migration before starting restricted PostgreSQL processes. Directory
+recalculation preserves this component, including when `FILE_STORAGE_PATH`
+points at the user-data root. Each admission reconciles active MediaFiles,
+including files registered before upgrade and any Media commit that
+survived an interrupted AuthNZ transaction. For immediate repair with a
+user-scoped Media database, call
+`await service.reconcile_media_originals(user_id, media_db)`.
 
 ### Persistent Root And Upgrades
 
@@ -91,6 +121,18 @@ reclaim files for verified owners. Owner discovery failures preserve the entire
 tree. Directory traversal requires descriptor-relative filesystem access with
 no-follow support. On platforms without it the service reports degraded and
 preserves the files. The periodic scheduler remains opt-in.
+
+### Permanent deletion
+
+An ordinary soft deletion leaves bytes available for restore. A permanent deletion
+first commits the file to trash with the internal `purge_pending` policy. This
+releases active usage once and blocks restore and retention edits. The service
+then removes bytes under the owner's storage root unless another registration
+still references them. After the row is removed, it updates TTS history.
+
+Retry a failed purge with the same IDs. A retry tolerates missing bytes and skips
+completed bulk items. The trash cleanup job also retries old entries. Each item
+commits independently, so a failed batch may have completed earlier items.
 
 ### State And Operations
 
@@ -129,3 +171,11 @@ preserves the files. The periodic scheduler remains opt-in.
 - Path handling is implemented by component sanitization and a resolved-path prefix check; callers should use the storage backend/helpers instead of assembling stored paths manually.
 - Quota enforcement intentionally blocks hard-limit and remaining-space violations, but logs and allows soft-limit cases.
 - Generated-file helpers usually need to write bytes and register database metadata; doing only one side leaves orphaned state.
+
+## Generated-file accounting
+
+Treat preflight checks as advisory. During registration, the service locks the user and applicable shared quota owners, rechecks enabled limits, and commits the file record and usage changes in one AuthNZ transaction. Each shared pool's admission decision and reported status use the same snapshot. Disabling enforcement still records usage.
+
+The caller owns any staged bytes. If registration fails, the database rolls back the record and counters, and the caller must remove the staged file before retrying. See `save_and_register_image` for an example.
+
+Bulk soft deletion deduplicates selected IDs and reads records in batches before and after locking the quota owners. It debits only records returned by the conditional update, so retries leave previously deleted files out of the totals.

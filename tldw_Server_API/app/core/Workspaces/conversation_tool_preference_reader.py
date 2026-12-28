@@ -24,7 +24,7 @@ def read_conversation_tool_disables(
         return None
     revision, payload = stored
     if payload is None:
-        names = frozenset()
+        names: frozenset[str] = frozenset()
     else:
         try:
             data = json.loads(payload)

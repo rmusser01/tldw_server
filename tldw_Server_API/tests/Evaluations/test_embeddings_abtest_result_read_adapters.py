@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -69,7 +69,7 @@ def client(request, monkeypatch):
     monkeypatch.setattr(
         unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda _: SimpleNamespace(db=db)
     )
-    monkeypatch.setattr(audit_adapter, "log_evaluation_exported", lambda **_: None)
+    monkeypatch.setattr(audit_adapter, "log_evaluation_exported_async", AsyncMock())
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(

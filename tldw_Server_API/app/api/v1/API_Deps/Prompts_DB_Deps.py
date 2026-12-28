@@ -44,20 +44,22 @@ except (OSError, ValueError, RuntimeError):
 # --- Configuration ---
 SERVER_CLIENT_ID = settings.get("SERVER_CLIENT_ID")
 if not SERVER_CLIENT_ID:
-    SERVER_CLIENT_ID = "default_server_client_id_prompts" # Unique default
+    SERVER_CLIENT_ID = "default_server_client_id_prompts"  # Unique default
     logger.warning(f"SERVER_CLIENT_ID not set for prompts, using placeholder: {SERVER_CLIENT_ID}")
 
-# --- Global Cache for Prompts DB Instances (managed by prompts_interop, but we track paths) ---
+# --- Per-user prompt library cache ---
 MAX_CACHED_PROMPTS_DB_INSTANCES = settings.get("MAX_CACHED_PROMPTS_DB_INSTANCES", 20)
-_prompts_cache_lock = asyncio.Lock()
-# INVARIANT: All mutations to _user_db_instances and _user_db_locks MUST be
-# performed while holding _prompts_cache_lock. The eviction callbacks
-# cross-reference each other's caches and assume this lock is held.
-_pending_close_queue: asyncio.Queue[tuple[tuple[int, str], PromptsDatabase, str]] | None = None
+# These mappings are owned by the event loop. Only published instances enter the
+# bounded LRU. One independent task owns each construction through publication.
+_initializations: dict[tuple[int, str], asyncio.Task[None]] = {}
+_readers: dict[int, set[asyncio.Event]] = {}
+_pending_close_queue: asyncio.Queue[tuple[tuple[int, str], PromptsDatabase, str] | None] | None = None
+_pending_close_stopping = False
 _pending_close_loop: asyncio.AbstractEventLoop | None = None
 _pending_close_task: asyncio.Task | None = None
 
 # --- Helper Functions ---
+
 
 def _get_prompts_db_path_for_user(user_id: int, salt: Optional[str] = None) -> Path:
     """
@@ -70,10 +72,44 @@ def _get_prompts_db_path_for_user(user_id: int, salt: Optional[str] = None) -> P
     logger.info(f"Ensured Prompts DB directory for user {user_id}: {db_file.parent}")
     return db_file
 
+
 # --- Main Dependency Function ---
 
-_user_db_instances: LRUCache | None = None
-_user_db_locks: LRUCache | None = None
+
+def _borrow_for_request(request: Request, database: PromptsDatabase) -> None:
+    """Keep the awaitable dependency usable by direct callers and nested dependencies."""
+    # Both Depends and direct calls inside a route share FastAPI's request exit
+    # stack, which outlives streaming and any background response work.
+    stack = getattr(request, "scope", {}).get("fastapi_inner_astack")
+    if stack is None:
+        return
+    key = id(database)
+    readers = _readers.setdefault(key, set())
+    done = asyncio.Event()
+    readers.add(done)
+
+    def release() -> None:
+        readers.remove(done)
+        if not readers:
+            del _readers[key]
+        done.set()
+
+    stack.callback(release)
+
+
+async def _wait_for_readers(database: PromptsDatabase) -> None:
+    """Once removed from the cache the instance cannot acquire new borrowers."""
+    readers = _readers.get(id(database))
+    if readers:
+        await asyncio.gather(*(done.wait() for done in readers))
+
+
+def _close_handles(database: PromptsDatabase) -> None:
+    """Retire all handles, supporting older single-connection adapters."""
+    close = getattr(database, "close_all_connections", None)
+    if close is None:
+        close = database.close_connection
+    close()
 
 
 def _close_prompts_db_instance_sync(
@@ -83,9 +119,9 @@ def _close_prompts_db_instance_sync(
     reason: str,
 ) -> None:
     try:
-        db_instance.close_connection()
+        _close_handles(db_instance)
         logger.info(
-            'Closed PromptsDatabase instance for cache_key={} (reason={}).',
+            "Closed PromptsDatabase instance for cache_key={} (reason={}).",
             cache_key,
             reason,
         )
@@ -102,7 +138,7 @@ def _enqueue_prompts_db_close(
     *,
     reason: str,
 ) -> None:
-    if not _ensure_pending_close_worker():
+    if not _ensure_pending_close_worker() or _pending_close_queue is None:
         _close_prompts_db_instance_sync(cache_key, db_instance, reason=reason)
         return
     try:
@@ -114,30 +150,17 @@ def _enqueue_prompts_db_close(
         )
 
 
-def _close_prompts_db_instance(
-    cache_key: tuple[int, str],
-    db_instance: PromptsDatabase,
-    *,
-    reason: str,
-    run_sync: bool = False,
-) -> None:
-    if run_sync:
-        _close_prompts_db_instance_sync(cache_key, db_instance, reason=reason)
-        return
-    _enqueue_prompts_db_close(cache_key, db_instance, reason=reason)
-
-
 async def _process_pending_closes() -> None:
-    global _pending_close_queue
     queue = _pending_close_queue
     if queue is None:
         return
     while True:
+        item = await queue.get()
         try:
-            cache_key, db_instance, reason = await queue.get()
-        except asyncio.CancelledError:
-            return
-        try:
+            if item is None:
+                return
+            cache_key, db_instance, reason = item
+            await _wait_for_readers(db_instance)
             await asyncio.to_thread(
                 _close_prompts_db_instance_sync,
                 cache_key,
@@ -157,6 +180,8 @@ async def _process_pending_closes() -> None:
 
 def _ensure_pending_close_worker() -> bool:
     global _pending_close_loop, _pending_close_queue, _pending_close_task
+    if _pending_close_stopping:
+        return False
     if _pending_close_task is not None and not _pending_close_task.done():
         return True
     if _pending_close_task is not None and _pending_close_task.done():
@@ -174,7 +199,8 @@ def _ensure_pending_close_worker() -> bool:
 
 
 def start_prompts_pending_close_worker(
-    *, on_started: Callable[[asyncio.Task], None] | None = None,
+    *,
+    on_started: Callable[[asyncio.Task], None] | None = None,
 ) -> bool:
     """Start the async close worker when called from an active event loop."""
     previous = _pending_close_task
@@ -182,52 +208,47 @@ def start_prompts_pending_close_worker(
     if on_started is not None and _pending_close_task is not None and _pending_close_task is not previous:
         on_started(_pending_close_task)
     if not started:
-        logger.debug("Prompts close worker startup deferred: no running event loop.")
+        logger.debug("Prompts close worker startup deferred.")
     return started
 
 
 async def stop_prompts_pending_close_worker(*, expected_task: asyncio.Task | None = None) -> None:
-    """Cancel the async close worker and clear the task reference."""
-    global _pending_close_loop, _pending_close_queue, _pending_close_task
+    """Seal the queue and wait for all previously accepted closes in FIFO order."""
+    global _pending_close_stopping
     task = _pending_close_task
     if expected_task is not None and task is not expected_task:
         return
-    if task is None:
+    if task is not None and not task.done():
+        if not _pending_close_stopping:
+            if _pending_close_queue is None:
+                raise RuntimeError("Active prompt close worker has no queue")
+            _pending_close_queue.put_nowait(None)
+            _pending_close_stopping = True
+            task.add_done_callback(_release_close_worker)
+        await asyncio.shield(task)
+    else:
+        _release_close_worker(task)
+
+
+def _release_close_worker(task: asyncio.Task | None) -> None:
+    """Release state when the worker exits even if the shutdown waiter was cancelled."""
+    global _pending_close_loop, _pending_close_queue, _pending_close_task, _pending_close_stopping
+    if _pending_close_task is task:
+        _pending_close_task = None
         _pending_close_queue = None
         _pending_close_loop = None
-        return
-    _pending_close_task = None
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
-    finally:
-        if _pending_close_task is None:
-            _pending_close_queue = None
-            _pending_close_loop = None
+        _pending_close_stopping = False
 
 
 def _on_prompts_db_eviction(cache_key: tuple[int, str], db_instance: PromptsDatabase) -> None:
-    if _user_db_locks is not None:
-        # NOTE: LRUCache.pop() does not trigger eviction callbacks; safe while holding _prompts_cache_lock.
-        _user_db_locks.pop(cache_key, None)
     _enqueue_prompts_db_close(cache_key, db_instance, reason="evicted")
-
-
-def _on_prompts_lock_eviction(cache_key: tuple[int, str], _lock: asyncio.Lock) -> None:
-    if _user_db_instances is None:
-        return
-    # NOTE: LRUCache.pop() does not trigger eviction callbacks; safe while holding _prompts_cache_lock.
-    db_instance = _user_db_instances.pop(cache_key, None)
-    if db_instance:
-        _enqueue_prompts_db_close(cache_key, db_instance, reason="lock-evicted")
 
 
 class _EvictingLRUCache(LRUCache):
     def __init__(self, *args, on_evict=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._on_evict = on_evict
+        self.closing = False
 
     def popitem(self):
         cache_key, value = super().popitem()
@@ -246,22 +267,6 @@ _user_db_instances = _EvictingLRUCache(
     maxsize=MAX_CACHED_PROMPTS_DB_INSTANCES,
     on_evict=_on_prompts_db_eviction,
 )
-_user_db_locks = _EvictingLRUCache(
-    maxsize=MAX_CACHED_PROMPTS_DB_INSTANCES,
-    on_evict=_on_prompts_lock_eviction,
-)
-
-
-def _is_db_instance_alive(db_instance: PromptsDatabase) -> bool:
-    """Probe the cached database and release this worker's connection."""
-    try:
-        conn = db_instance.get_connection()
-        conn.execute("SELECT 1")
-        return True
-    except (DatabaseError, OSError, RuntimeError, ValueError):
-        return False
-    finally:
-        db_instance.close_connection()
 
 
 def _create_prompts_db_instance(
@@ -279,29 +284,69 @@ def _create_prompts_db_instance(
     return db_instance, db_path
 
 
-async def get_prompts_db_for_user(
-        request: Request,
-        current_user: User = Depends(get_request_user),
-) -> PromptsDatabase:
-    """
-    FastAPI dependency to get the PromptsDatabase instance for the identified user,
-    managed via the prompts_interop layer.
-    """
-    start_prompts_pending_close_worker()
-    if _user_db_instances is None or _user_db_locks is None:
-        logger.error("Prompts DB caches are not initialized.")
+async def _initialize_database(cache_key: tuple[int, str]) -> None:
+    """Own the off-thread constructor until its result is published or fails."""
+    user_id, salt = cache_key
+    try:
+        database, _ = await asyncio.to_thread(_create_prompts_db_instance, user_id, salt or None, SERVER_CLIENT_ID)
+        _user_db_instances[cache_key] = database
+    except (DatabaseError, SchemaError, InputError, ConflictError) as e:
+        logger.error(
+            "Failed to initialize PromptsDatabase",
+            user_id=user_id,
+            error_type=type(e).__name__,
+        )
+        raise map_db_error_to_http(
+            e,
+            default_detail="Prompts DB unavailable",
+            input_status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            conflict_status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            conflict_detail="Prompts DB unavailable",
+        ) from e
+    except OSError as e:
+        logger.error(
+            "Failed to get PromptsDatabase path",
+            user_id=user_id,
+            error_type=type(e).__name__,
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Prompts DB cache unavailable.",
+            detail="Prompts DB unavailable",
+        ) from e
+    except Exception as e:
+        logger.error(
+            "Unexpected error initializing PromptsDatabase",
+            user_id=user_id,
+            error_type=type(e).__name__,
         )
-    # More robust check for User object and its id
-    if not isinstance(current_user, User) or not hasattr(current_user, 'id') or not isinstance(current_user.id, int):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An unexpected error occurred during prompts database setup.",
+        ) from e
+    finally:
+        _initializations.pop(cache_key, None)
+
+
+def _observe_initialization(task: asyncio.Task[None]) -> None:
+    """Consume logged errors even when every waiter cancelled."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def get_prompts_db_for_user(
+    request: Request,
+    current_user: User = Depends(get_request_user),
+) -> PromptsDatabase:
+    """Borrow the user's cached prompt library through the end of the request."""
+    if not isinstance(current_user, User) or not hasattr(current_user, "id") or not isinstance(current_user.id, int):
         logger.error(
             f"get_prompts_db_for_user called with an invalid User object. "
             f"Expected User model with int id. Got type: {type(current_user)}, value: {current_user}"
         )
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail="User identification failed for Prompts DB (Invalid User object).")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="User identification failed for Prompts DB (Invalid User object).",
+        )
 
     user_id = current_user.id
 
@@ -317,120 +362,28 @@ async def get_prompts_db_for_user(
 
     cache_key = (user_id, salt)
 
-    # Get or create a lock for this specific user_id, then verify we hold
-    # the current lock stored in the cache before proceeding.
     while True:
-        async with _prompts_cache_lock:
-            user_specific_lock = _user_db_locks.get(cache_key)
-            if user_specific_lock is None:
-                user_specific_lock = asyncio.Lock()
-                _user_db_locks[cache_key] = user_specific_lock
-
-        await user_specific_lock.acquire()
-        async with _prompts_cache_lock:
-            if _user_db_locks.get(cache_key) is user_specific_lock:
-                break
-        user_specific_lock.release()
-
-    try:
-        # Check if an instance for this user_id already exists (cached for this request/app lifetime if persistent)
-        # The prompts_interop itself doesn't manage multiple DBs, it manages ONE.
-        # So, we need a way to tell prompts_interop WHICH db to use, or manage instances here.
-        # Let's manage instances here and pass the db_path to prompts_interop.
-        # This means prompts_interop's global _db_instance is less useful in a multi-user, multi-db context.
-        #
-        # REVISED APPROACH:
-        # The `prompts_interop` as written manages a SINGLE global instance.
-        # For a multi-user system where each user has their OWN DB, we cannot use
-        # the interop's global instance directly.
-        #
-        # Option 1: Modify `prompts_interop` to NOT use a global singleton, but return instances. (More work)
-        # Option 2: Instantiate `PromptsDatabase` directly here, and wrap its calls.
-        #           This bypasses the benefit of the interop being a single point of call.
-        # Option 3: (Chosen for simplicity given current interop)
-        #           The interop layer is more of a "wrapper" for the DB methods.
-        #           We will instantiate PromptsDatabase directly here, per user.
-        #           The `prompts_interop.py` utility functions that take `db_instance` can still be used.
-        #           The interop's own instance-based methods will be bypassed.
-
-        async with _prompts_cache_lock:
-            try:
-                db_instance = _user_db_instances[cache_key]
-            except KeyError:
-                db_instance = None
-        if db_instance:
-            is_alive = await asyncio.to_thread(_is_db_instance_alive, db_instance)
-            if is_alive:
-                logger.debug(f"Using cached PromptsDatabase instance for user_id: {user_id}")
-                return db_instance
-            logger.warning(f"Cached PromptsDatabase for user {user_id} inactive. Re-creating.")
-            async with _prompts_cache_lock:
-                _user_db_instances.pop(cache_key, None)
-            _close_prompts_db_instance(cache_key, db_instance, reason="inactive")
-
-        # If not cached or cache was bad, create a new one
-        db_path: Optional[Path] = None
-        try:
-            # Call with positional args to be compatible with test monkeypatches
-            db_instance, db_path = await asyncio.to_thread(
-                _create_prompts_db_instance,
-                user_id,
-                salt or None,
-                SERVER_CLIENT_ID,
-            )
-            logger.info(f"Initializing PromptsDatabase instance for user {user_id} at path: {db_path}")
-
-            # Instantiate PromptsDatabase directly
-            # The client_id for the PromptsDatabase should be the SERVER_CLIENT_ID,
-            # as it's the server application making changes on behalf of the user.
-            # If you need to track the specific end-user initiating the change,
-            # that would be a different field, or SERVER_CLIENT_ID could be user-specific.
-            # For now, using a global server client ID.
-            async with _prompts_cache_lock:
-                _user_db_instances[cache_key] = db_instance # Cache it for this user/app salt
-            logger.info(f"PromptsDatabase instance created and cached for user {user_id} (salt={salt or 'none'}) at {db_path}")
-            return db_instance
-
-        except (DatabaseError, SchemaError, InputError, ConflictError) as e:
-            logger.error(
-                "Failed to initialize PromptsDatabase",
-                user_id=user_id,
-                error_type=type(e).__name__,
-            )
-            raise map_db_error_to_http(
-                e,
-                default_detail="Prompts DB unavailable",
-                input_status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                conflict_status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                conflict_detail="Prompts DB unavailable",
-            ) from e
-        except OSError as e:
-            logger.error(
-                "Failed to get PromptsDatabase path",
-                user_id=user_id,
-                error_type=type(e).__name__,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Prompts DB unavailable",
-            ) from e
-        except Exception as e:
-            logger.error(
-                "Unexpected error initializing PromptsDatabase",
-                user_id=user_id,
-                error_type=type(e).__name__,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="An unexpected error occurred during prompts database setup."
-            ) from e
-    finally:
-        user_specific_lock.release()
+        if _user_db_instances.closing or _pending_close_stopping:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Prompts DB shutting down")
+        start_prompts_pending_close_worker()
+        database = _user_db_instances.get(cache_key)
+        if database is not None:
+            # The accessor checks and repairs the caller's own thread-local handle.
+            _borrow_for_request(request, database)
+            return database
+        task = _initializations.get(cache_key)
+        if task is None:
+            task = asyncio.create_task(_initialize_database(cache_key))
+            _initializations[cache_key] = task
+            task.add_done_callback(_observe_initialization)
+        # Cancelling a waiter must not abandon the to_thread result. Recheck the
+        # cache after waking in case another publication already evicted it.
+        await asyncio.shield(task)
 
 
 async def try_get_prompts_db_for_user(
-        request: Request,
-        current_user: User = Depends(get_request_user),
+    request: Request,
+    current_user: User = Depends(get_request_user),
 ) -> Optional[PromptsDatabase]:
     """Optional Prompts DB dependency for routes that support mixed resource types."""
     try:
@@ -446,29 +399,21 @@ async def try_get_prompts_db_for_user(
 
 
 async def close_all_cached_prompts_db_instances() -> None:
-    """Closes all cached PromptsDatabase connections. Useful for application shutdown."""
-    if _user_db_instances is None or _user_db_locks is None:
-        return
-    async with _prompts_cache_lock:
-        logger.info(f"Closing all cached PromptsDatabase instances ({len(_user_db_instances)})...")
-        for cache_key, db_instance in list(_user_db_instances.items()):
+    """Finish owned constructors, detach the cache, then close after borrowers exit."""
+    _user_db_instances.closing = True
+    try:
+        if _initializations:
+            await asyncio.gather(*(asyncio.shield(task) for task in _initializations.values()), return_exceptions=True)
+        # LRUCache.clear may call popitem and schedule duplicate closes.
+        for key in list(_user_db_instances):
+            db_instance = _user_db_instances.pop(key)
             try:
-                await asyncio.to_thread(db_instance.close_connection)
-                logger.info(f"Closed PromptsDatabase connection for cache_key {cache_key}.")
-            except (DatabaseError, OSError, RuntimeError, ValueError, TypeError) as e:
+                await _wait_for_readers(db_instance)
+                await asyncio.to_thread(_close_handles, db_instance)
+            except (DatabaseError, OSError, RuntimeError, ValueError, TypeError) as exc:
                 logger.error(
                     "Failed to close cached PromptsDatabase instance",
-                    error_type=type(e).__name__,
+                    error_type=type(exc).__name__,
                 )
-        _user_db_instances.clear()
-        _user_db_locks.clear()  # Clear user-specific locks as well
-        logger.info("All PromptsDatabase instances cleared from cache and locks removed.")
-
-# Register for shutdown in your main FastAPI app:
-# @app.on_event("shutdown")
-# async def shutdown_event():
-#     await close_all_cached_prompts_db_instances()
-
-#
-# End of Prompts_DB_Deps.py
-########################################################################################################################
+    finally:
+        _user_db_instances.closing = False

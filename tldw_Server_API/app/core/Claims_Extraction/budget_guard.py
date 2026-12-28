@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -150,7 +151,7 @@ class ClaimsJobBudget:
 
 def resolve_claims_job_budget(
     *,
-    settings: dict[str, Any] | None = None,
+    settings: Mapping[str, object] | None = None,
     max_cost_usd: float | None = None,
     max_tokens: int | None = None,
     strict: bool | None = None,

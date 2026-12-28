@@ -20,7 +20,11 @@
   - Cache clear — `clear_cache`
   - Collections (create/list/delete/stats) — `create_collection`, `list_collections`, `delete_collection`, `get_collection_stats`
   - Health — `health_check`
+  - A single or bulk DLQ requeue returns the new Redis `live_entry_id`. The source stream and entry ID identify one publication. Retry with the same overrides after a lost response. Changed overrides or destinations return HTTP 409 or a bulk `conflict` result.
+  - Records with a quarantine state require explicit approval. A successful delete removes the source and its state together and keeps a replay receipt for 24 hours. Retained entries keep their state and receipt. To remove one later, request deletion with the same overrides. Cleanup rechecks quarantine and does not republish. A retry returns the original live ID even if the worker already consumed it. Recover a subsequent failure using its new DLQ entry ID.
   - DLQ/state/control — `list_dlq_items`, `requeue_dlq_item`, `requeue_dlq_bulk`, `get_dlq_stats`, `set_dlq_state`, `control_stage`
+  - Workers and admin routes use `EMBEDDINGS_REDIS_STREAM_<STAGE>` for each live stream. Its dead-letter stream defaults to the live name plus `:dlq`. With `EMBEDDINGS_REDIS_DLQ_PREFIX` set, failures go to `<prefix>:<stage>`. Use matching settings for the API and workers.
+  - To recover failures written to `embeddings:dlq:<stage>` before upgrading, temporarily set `EMBEDDINGS_REDIS_DLQ_PREFIX=embeddings:dlq` on the admin service. Review, approve and requeue those entries into the configured live streams. Restore the normal prefix to see current failures. The two sets of streams stay separate and no entries are moved automatically.
   - Media embeddings — tldw_Server_API/app/api/v1/endpoints/media_embeddings.py (`generate_embeddings`, `get_embeddings_status`, `delete_embeddings`)
 - Related Schemas:
   - `CreateEmbeddingRequest` — tldw_Server_API/app/api/v1/schemas/embeddings_models.py
@@ -40,6 +44,8 @@
   - Circuit breaker and registry — `tldw_Server_API/app/core/Infrastructure/circuit_breaker.py`
   - Connection pooling — `connection_pool.py` (aiohttp clients)
   - Request batching — `request_batching.py`
+    - In-process local batches call the sentence-transformer encoder once per ordered batch. The model uses the same device and vector settings as individual requests.
+    - Each `AsyncLocalProvider` counts loads in progress toward `resources.max_models_in_memory`. Requests for another model wait when every slot is busy. Eviction considers idle models only, starting with expired or least recently used entries. Cancellation during a load or encode keeps the slot occupied until the worker exits.
   - Cache — `multi_tier_cache.py` (TTL, size, hit/miss metrics)
   - Rate limiting/backpressure — `rate_limiter.py`, per-endpoint limiters
   - Services — `services/redis_worker.py` (media + content stages), `services/jobs_worker.py` (legacy Jobs worker), `services/vector_compactor.py`

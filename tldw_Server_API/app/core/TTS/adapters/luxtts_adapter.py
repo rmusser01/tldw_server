@@ -202,7 +202,7 @@ class LuxTTSAdapter(TTSAdapter):
             await self._register_managed_model(
                 resource_manager,
                 provider=self.PROVIDER_KEY,
-                model_instance=self._engine,
+                model_instance=engine,
                 cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
                 model_key=str(self.model_path),
             )
@@ -212,6 +212,8 @@ class LuxTTSAdapter(TTSAdapter):
                 _safe_exception_label(registration_error),
             )
         self._capabilities = await self.get_capabilities()
+        if self._engine is not engine:
+            return False
         self._status = ProviderStatus.AVAILABLE
         self._initialized = True
         logger.info(
@@ -244,7 +246,8 @@ class LuxTTSAdapter(TTSAdapter):
         )
 
     async def generate(self, request: TTSRequest) -> TTSResponse:
-        if not await self.ensure_initialized():
+        engine = self._engine if await self.ensure_initialized() else None
+        if engine is None:
             raise TTSProviderNotConfiguredError(
                 "LuxTTS adapter not initialized",
                 provider=self.PROVIDER_KEY,
@@ -293,13 +296,13 @@ class LuxTTSAdapter(TTSAdapter):
         try:
             async with hold_tts_engine(self._engine_lock) as run:
                 encode_dict = await run(
-                    self._engine.encode_prompt,  # type: ignore[union-attr]
+                    engine.encode_prompt,
                     voice_path,
                     duration=prompt_duration,
                     rms=prompt_rms,
                 )
                 wav = await run(
-                    self._engine.generate_speech,  # type: ignore[union-attr]
+                    engine.generate_speech,
                     request.text,
                     encode_dict,
                     num_steps=num_steps,
@@ -311,7 +314,7 @@ class LuxTTSAdapter(TTSAdapter):
 
             audio_np = self._coerce_audio_array(wav)
             audio_i16 = self._audio_normalizer.normalize(audio_np, target_dtype=np.int16)
-            sample_rate = self._resolve_output_sample_rate(return_smooth, extras)
+            sample_rate = self._resolve_output_sample_rate(return_smooth, extras, engine)
 
             if request.stream:
                 return TTSResponse(
@@ -463,31 +466,17 @@ class LuxTTSAdapter(TTSAdapter):
         if not (validate_ref or convert_ref):
             return voice_bytes
 
-        from tldw_Server_API.app.core.TTS.audio_utils import AudioProcessor
+        from tldw_Server_API.app.core.TTS.audio_utils import process_voice_reference_async
 
-        processor = AudioProcessor()
-        if validate_ref:
-            is_valid, error_msg, _ = processor.validate_audio(
-                voice_bytes,
-                provider=self.PROVIDER_KEY,
-                check_duration=True,
-                check_quality=False,
+        prepared, error = await process_voice_reference_async(
+            voice_bytes, self.PROVIDER_KEY, validate=validate_ref, convert=convert_ref,
+            check_quality=False, target_sample_rate=self.reference_sample_rate,
+        )
+        if error or prepared is None:
+            raise TTSInvalidVoiceReferenceError(
+                error or "Voice reference preparation failed", provider=self.PROVIDER_KEY,
             )
-            if not is_valid:
-                raise TTSInvalidVoiceReferenceError(
-                    error_msg or "LuxTTS voice reference validation failed",
-                    provider=self.PROVIDER_KEY,
-                )
-
-        if convert_ref:
-            voice_bytes = await processor.convert_audio_async(
-                voice_bytes,
-                target_format="wav",
-                target_sample_rate=self.reference_sample_rate,
-                provider=self.PROVIDER_KEY,
-            )
-
-        return voice_bytes
+        return prepared
 
     def _write_temp_audio(self, audio_bytes: bytes) -> str:
         try:
@@ -505,14 +494,15 @@ class LuxTTSAdapter(TTSAdapter):
                 details={"error": str(exc)},
             ) from exc
 
-    def _resolve_output_sample_rate(self, return_smooth: bool, extras: dict[str, Any]) -> int:
+    def _resolve_output_sample_rate(
+        self, return_smooth: bool, extras: dict[str, Any], engine: Any = None,
+    ) -> int:
         for key in ("sample_rate", "output_sample_rate"):
             if key in extras:
                 coerced = self._coerce_int(extras.get(key), default=None)
                 if coerced:
                     return coerced
-        engine = self._engine
-        vocos = getattr(engine, "vocos", None) if engine else None
+        vocos = getattr(engine if engine is not None else self._engine, "vocos", None)
         if vocos is not None:
             try:
                 return self.DEFAULT_SAMPLE_RATE if vocos.return_48k else self.DEFAULT_PROMPT_SAMPLE_RATE
