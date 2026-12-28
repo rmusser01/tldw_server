@@ -48,7 +48,7 @@ from typing import NamedTuple
 if sys.version_info < (3, 12):  # R22: f-string tokenization and AST positions are 3.12+
     raise SystemExit("split.py needs Python 3.12+")
 
-from tldw_Server_API.tests.lint import test_charactersragdb_delegated_callers_ratchet as receivers  # noqa: E402
+from tldw_Server_API.tests.lint import test_charactersragdb_delegated_callers_ratchet as receivers
 
 CLASS = "CharactersRAGDB"
 DB_MODULE = "tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py"
@@ -243,10 +243,10 @@ def _edits(hits: list[Hit], attr: str) -> list[tuple[int, int, str]]:
         if not hit.rewritable:
             continue
         if hit.kind == "load":
-            recv = hit.node.value  # type: ignore[attr-defined]
+            recv = hit.node.value  # type: ignore[attr-defined]  # the selected call shape identifies the store receiver
             out.append((recv.end_lineno, recv.end_col_offset, f".{attr}"))
         else:
-            recv = hit.node.args[0]  # type: ignore[attr-defined]
+            recv = hit.node.args[0]  # type: ignore[attr-defined]  # the selected call shape identifies the store receiver
             out.append((recv.lineno, recv.col_offset, "getattr("))
             out.append((recv.end_lineno, recv.end_col_offset, f', "{attr}", None)'))
     return out
@@ -306,7 +306,7 @@ def _store_ids(tree: ast.Module, attr: str) -> tuple[str, ...]:
             and node.value.attr == attr
             and all(isinstance(t, ast.Name) for t in node.targets)
         ):
-            ids += [t.id for t in node.targets]  # type: ignore[attr-defined]
+            ids += [t.id for t in node.targets]  # type: ignore[attr-defined]  # only simple name targets are collected here
     return tuple(ids)
 
 
@@ -547,7 +547,7 @@ def _span(lines: list[str], node: ast.AST) -> tuple[int, int]:
     start = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))]) - 1
     while start > 0 and lines[start - 1].lstrip().startswith("#"):
         start -= 1
-    return start, node.end_lineno  # type: ignore[attr-defined]
+    return start, node.end_lineno  # type: ignore[attr-defined]  # parsed source nodes carry end positions needed for the text splice
 
 
 def _moved_index(root: Path, manifests: list[dict]) -> dict[str, str]:
@@ -642,8 +642,8 @@ def _store_edits(
         ):
             problems.append(f"{n.lineno}: the body binds a name ctx")
     for n in ast.walk(node):
-        if _is_self(n) and isinstance(n.ctx, ast.Load) and id(n) not in handled:  # type: ignore[attr-defined]
-            edits.append((n.lineno, n.col_offset, n.end_lineno, n.end_col_offset, "self._ctx.db"))  # type: ignore[attr-defined]
+        if _is_self(n) and isinstance(n.ctx, ast.Load) and id(n) not in handled:  # type: ignore[attr-defined]  # the self predicate selects a name with a load context
+            edits.append((n.lineno, n.col_offset, n.end_lineno, n.end_col_offset, "self._ctx.db"))  # type: ignore[attr-defined]  # parsed source nodes carry end positions needed for the text splice
     return edits, problems
 
 
@@ -723,7 +723,7 @@ def _import_line(name: str, stmt: ast.stmt) -> str:
 def _after_imports(tree: ast.Module) -> int:
     """The 1-based line after the last top-level import of a module."""
     last = max((n.end_lineno for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))), default=0)
-    return last  # type: ignore[return-value]
+    return last  # type: ignore[return-value]  # parsed source nodes carry end positions needed for the text splice
 
 
 def _move_into_store(root: Path, manifest: dict, index: dict[str, str], renames: dict[str, str]) -> int:
@@ -831,7 +831,7 @@ def _rename_edits(tree: ast.Module, renames: dict[str, str], in_class: bool) -> 
     edits: list[tuple[int, int, int, int, str]] = []
     for n in ast.walk(tree):
         if isinstance(n, ast.Attribute) and n.attr in renames:
-            edits.append((n.end_lineno, n.end_col_offset - len(n.attr), n.end_lineno, n.end_col_offset, renames[n.attr]))  # type: ignore[arg-type]
+            edits.append((n.end_lineno, n.end_col_offset - len(n.attr), n.end_lineno, n.end_col_offset, renames[n.attr]))  # type: ignore[arg-type]  # parsed source nodes carry end positions needed for the text splice
     if in_class:
         for n in _class_node(tree, CLASS).body:
             if isinstance(n, ast.FunctionDef) and n.name in renames:
@@ -875,7 +875,7 @@ class _Rewriter(ast.NodeTransformer):
         self.manifest, self.index, self.renames = manifest, index, renames
         self.unmapped: list[str] = []
 
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:  # noqa: N802
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
         if isinstance(node.value, ast.Name) and node.value.id in {"cls", CLASS}:
             try:
                 new = class_receiver_replacement(node.value.id, node.attr, self.manifest, self.index)
@@ -892,7 +892,7 @@ class _Rewriter(ast.NodeTransformer):
             return node if new is None else ast.parse(new, mode="eval").body
         return self.generic_visit(node)
 
-    def visit_Name(self, node: ast.Name) -> ast.AST:  # noqa: N802
+    def visit_Name(self, node: ast.Name) -> ast.AST:
         if node.id == "self" and isinstance(node.ctx, ast.Load):
             return ast.parse("self._ctx.db", mode="eval").body
         return node
@@ -904,7 +904,7 @@ class _CallSites(ast.NodeTransformer):
     def __init__(self, moved: dict[str, str], renames: dict[str, str]) -> None:
         self.moved, self.renames = moved, renames
 
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:  # noqa: N802
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
         self.generic_visit(node)
         if _is_self(node.value) and node.attr in self.moved:
             return ast.Attribute(ast.Attribute(node.value, self.moved[node.attr], ast.Load()), node.attr, node.ctx)
@@ -1006,7 +1006,7 @@ def _const_value(tree: ast.Module, name: str, module_only: bool = False) -> ast.
     for body in bodies:
         for n in body:
             if _const_name(n) == name:
-                return n.value  # type: ignore[attr-defined]
+                return n.value  # type: ignore[attr-defined]  # the selected node has a value expression
     return None
 
 
@@ -1667,7 +1667,7 @@ class _FnMoved(ast.NodeTransformer):
         self.env, self.recv = env, recv
         self.unmapped: list[str] = []
 
-    def visit_Call(self, node: ast.Call) -> ast.AST:  # noqa: N802
+    def visit_Call(self, node: ast.Call) -> ast.AST:
         func = node.func
         wants = (
             isinstance(func, ast.Attribute)
@@ -1683,10 +1683,10 @@ class _FnMoved(ast.NodeTransformer):
             node.args.insert(0, ast.Name("ctx", ast.Load()))
         return node
 
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:  # noqa: N802
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
         if isinstance(node.value, ast.Name) and node.value.id == self.recv and not isinstance(node.ctx, ast.Load) and node.attr in self.env.manifest["rewrites"]:
             assigned = ast.parse(self.env.manifest["rewrites"][node.attr], mode="eval").body
-            assigned.ctx = node.ctx  # type: ignore[attr-defined]
+            assigned.ctx = node.ctx  # type: ignore[attr-defined]  # the assignment target supplies the replacement store context
             return assigned
         if isinstance(node.value, ast.Name) and node.value.id == self.recv and isinstance(node.ctx, ast.Load):
             try:
@@ -1697,7 +1697,7 @@ class _FnMoved(ast.NodeTransformer):
             return ast.parse(new, mode="eval").body
         return self.generic_visit(node)
 
-    def visit_Name(self, node: ast.Name) -> ast.AST:  # noqa: N802
+    def visit_Name(self, node: ast.Name) -> ast.AST:
         if isinstance(node.ctx, ast.Load) and node.id == self.recv:
             if self.recv == "cls":
                 self.unmapped.append("cls")
@@ -1729,7 +1729,7 @@ class _FnClass(ast.NodeTransformer):
         self.env = env
         self.problems: list[str] = []
 
-    def visit_Call(self, node: ast.Call) -> ast.AST:  # noqa: N802
+    def visit_Call(self, node: ast.Call) -> ast.AST:
         hit = None
         if isinstance(node.func, ast.Attribute):
             try:
@@ -1745,7 +1745,7 @@ class _FnClass(ast.NodeTransformer):
         node.func = ast.parse(hit[0], mode="eval").body
         return node
 
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:  # noqa: N802
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
         try:
             hit = fn_callsite(node, self.env, in_class=True, is_call=False)
         except FnProblem as exc:
@@ -1834,14 +1834,14 @@ def _moved_edits(raw: list[bytes], node: ast.FunctionDef | ast.AsyncFunctionDef,
             except Unmapped:
                 unmapped[n.attr] = unmapped.get(n.attr, 0) + 1
                 continue
-            edits.append((n.lineno, n.col_offset, n.end_lineno, n.end_col_offset, new))  # type: ignore[arg-type]
+            edits.append((n.lineno, n.col_offset, n.end_lineno, n.end_col_offset, new))  # type: ignore[arg-type]  # parsed source nodes carry end positions needed for the text splice
             if wants:
                 call = calls.get(id(n))
-                paren = _paren_after(raw, n.end_lineno, n.end_col_offset) if call else None  # type: ignore[arg-type]
+                paren = _paren_after(raw, n.end_lineno, n.end_col_offset) if call else None  # type: ignore[arg-type]  # parsed source nodes carry end positions needed for the text splice
                 if call is None or paren is None:
                     problems.append(f"{n.lineno}: self.{n.attr} is not a plain call (it would need ctx)")
                 else:
-                    edits.append((n.end_lineno, paren + 1, n.end_lineno, paren + 1, _ctx_argument("ctx", raw, n.end_lineno, paren, call)))  # type: ignore[arg-type]
+                    edits.append((n.end_lineno, paren + 1, n.end_lineno, paren + 1, _ctx_argument("ctx", raw, n.end_lineno, paren, call)))  # type: ignore[arg-type]  # parsed source nodes carry end positions needed for the text splice
         elif (isinstance(n, ast.Name) and n.id == "ctx" and not isinstance(n.ctx, ast.Load)) or (isinstance(n, ast.arg) and n.arg == "ctx"):
             problems.append(f"{n.lineno}: the body binds a name ctx")
     for n in ast.walk(node):
@@ -1849,7 +1849,7 @@ def _moved_edits(raw: list[bytes], node: ast.FunctionDef | ast.AsyncFunctionDef,
             if recv == "cls":
                 problems.append(f"{n.lineno}: cls is used other than as cls.<name> (R24)")
             else:
-                edits.append((n.lineno, n.col_offset, n.end_lineno, n.end_col_offset, "ctx.db"))  # type: ignore[arg-type]
+                edits.append((n.lineno, n.col_offset, n.end_lineno, n.end_col_offset, "ctx.db"))  # type: ignore[arg-type]  # parsed source nodes carry end positions needed for the text splice
     params = node.args.posonlyargs + node.args.args
     if kind == "instance":
         if not params or params[0].arg != "self":
@@ -1898,14 +1898,14 @@ def _callsite_edits(text: str, tree: ast.Module, env: FnEnv, in_db: bool, moved_
                 hit = None
             if hit is not None:
                 new, ctx_text = hit
-                edits.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, new))  # type: ignore[arg-type]
+                edits.append((node.lineno, node.col_offset, node.end_lineno, node.end_col_offset, new))  # type: ignore[arg-type]  # parsed source nodes carry end positions needed for the text splice
                 used.add(env.index[node.attr].alias)
                 if ctx_text:
-                    paren = _paren_after(raw, node.end_lineno, node.end_col_offset) if call else None  # type: ignore[arg-type]
+                    paren = _paren_after(raw, node.end_lineno, node.end_col_offset) if call else None  # type: ignore[arg-type]  # parsed source nodes carry end positions needed for the text splice
                     if call is None or paren is None:
                         problems.append(f"{node.lineno}: {node.attr} is not a plain call")
                     else:
-                        edits.append((node.end_lineno, paren + 1, node.end_lineno, paren + 1, _ctx_argument(ctx_text, raw, node.end_lineno, paren, call)))  # type: ignore[arg-type]
+                        edits.append((node.end_lineno, paren + 1, node.end_lineno, paren + 1, _ctx_argument(ctx_text, raw, node.end_lineno, paren, call)))  # type: ignore[arg-type]  # parsed source nodes carry end positions needed for the text splice
         for child in ast.iter_child_nodes(node):
             walk(child, in_class, hand_edited)
 
@@ -1919,9 +1919,9 @@ def _shim_edit(text: str, node: ast.FunctionDef | ast.AsyncFunctionDef, move: Fn
     has_doc = isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str)
     if has_doc and len(body) == 1:
         indent = " " * body[0].col_offset
-        return (body[0].end_lineno, body[0].end_col_offset, body[0].end_lineno, body[0].end_col_offset, f"\n{indent}{text_line}")  # type: ignore[return-value]
+        return (body[0].end_lineno, body[0].end_col_offset, body[0].end_lineno, body[0].end_col_offset, f"\n{indent}{text_line}")  # type: ignore[return-value]  # parsed source nodes carry end positions needed for the text splice
     first = body[1] if has_doc else body[0]
-    return (first.lineno, first.col_offset, node.end_lineno, node.end_col_offset, text_line)  # type: ignore[return-value]
+    return (first.lineno, first.col_offset, node.end_lineno, node.end_col_offset, text_line)  # type: ignore[return-value]  # parsed source nodes carry end positions needed for the text splice
 
 
 def _module_import(alias: str, dotted: str) -> str:
@@ -2017,7 +2017,7 @@ def run_functions(root: Path, manifest_paths: list[Path]) -> int:
         free: set[str] = set()
         for name in manifest["names"]:
             start, end = _span(moved_lines, moved_defs[name])
-            drop = {line for d in moved_defs[name].decorator_list for line in range(d.lineno, d.end_lineno + 1)}  # type: ignore[attr-defined]
+            drop = {line for d in moved_defs[name].decorator_list for line in range(d.lineno, d.end_lineno + 1)}  # type: ignore[attr-defined]  # parsed source nodes carry end positions needed for the text splice
             piece = [line for row, line in enumerate(moved_lines[start:end], start + 1) if row not in drop]
             free |= free_names("\n".join(piece), moved_defs[name])
             pieces[name] = _dedent(piece)
@@ -2269,7 +2269,7 @@ def _verify_constants(root: Path, manifest: dict, base_tree: ast.Module, head_tr
 
     def shape(st: ast.stmt) -> tuple[str, str]:
         note = _unwrap_classvar(st)
-        return (ast.dump(note) if note is not None else "", ast.dump(st.value))  # type: ignore[attr-defined]
+        return (ast.dump(note) if note is not None else "", ast.dump(st.value))  # type: ignore[attr-defined]  # only assignments with values reach the signature comparison
 
     identical = 0
     for name in manifest["constants"]:
@@ -2312,7 +2312,7 @@ def sqlite_snapshot(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[in
         elif isinstance(node, ast.For) and isinstance(node.iter, ast.Tuple):
             for pair in node.iter.elts:
                 if isinstance(pair, ast.Tuple) and len(pair.elts) == 2 and all(isinstance(e, ast.Constant) for e in pair.elts):
-                    found[pair.elts[0].value] = pair.elts[1].value  # type: ignore[attr-defined]
+                    found[pair.elts[0].value] = pair.elts[1].value  # type: ignore[attr-defined]  # the migration table is made of literal pairs
         elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Subscript):
             target, value = node.targets[0], node.value
             if isinstance(target.value, ast.Name) and target.value.id == "steps" and isinstance(target.slice, ast.Constant) and isinstance(value, ast.Call) and value.args and isinstance(value.args[0], ast.Name):
@@ -2332,7 +2332,7 @@ def postgres_snapshot(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[list[
         version = int(m.group(1)) - 1
         if version == 72:
             chains.append([])
-        chains[-1].append((version, calls[0]))  # type: ignore[arg-type]
+        chains[-1].append((version, calls[0]))  # type: ignore[arg-type]  # the migration prefix filter excludes missing method names
     if len(chains) != 2:
         raise SystemExit(f"expected a fast-path and a full-path chain, found {len(chains)}")
     return chains[0], chains[1]

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Badge } from '@web/components/ui/Badge';
 import type { VNPlayEvent, VNPlaySceneAsset, VNPlaySceneState } from '@web/types/vn-play';
 import DepthParallax from './DepthParallax';
@@ -92,6 +92,30 @@ function markSceneAssetLoaded(layer: HTMLElement | null) {
   layer?.setAttribute('data-scene-asset-loaded', '');
 }
 
+function CastSprite({ url, position, alt }: { url: string; position: string; alt: string }) {
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  return (
+    <div data-stage-position={position} className={styles.actor}>
+      {loaded && loaded !== url && <img aria-hidden="true" alt="" src={loaded} className={styles.pose} />}
+      <img
+        key={url}
+        alt={alt}
+        className={styles.pose}
+        src={url}
+        hidden={failed === url}
+        data-scene-asset-loaded={loaded === url ? '' : undefined}
+        onLoad={() => {
+          setFailed(null);
+          setLoaded(url);
+        }}
+        onError={() => setFailed(url)}
+      />
+    </div>
+  );
+}
+
 export default function SceneStage({ events, sceneState, showDialogue = true }: SceneStageProps) {
   const backgroundUrl = assetUrl(sceneState.background);
   const backgroundKey = sceneState.background?.item_id ?? backgroundUrl;
@@ -110,7 +134,7 @@ export default function SceneStage({ events, sceneState, showDialogue = true }: 
 
   return (
     <section className="grid gap-4">
-      <div className="relative aspect-[16/9] min-h-72 w-full overflow-hidden rounded-md border border-border bg-bg">
+      <div className={`${styles.stage} relative aspect-[16/9] min-h-72 w-full overflow-hidden rounded-md border border-border bg-bg`}>
         <div key={backgroundKey ?? 'no-background'} className={`absolute inset-0 ${styles.asset}`}>
           {backgroundUrl ? (
             <img
@@ -144,9 +168,21 @@ export default function SceneStage({ events, sceneState, showDialogue = true }: 
           )}
         </div>
 
-        <div className="absolute inset-x-0 bottom-0 flex items-end justify-center gap-4 px-6 pt-10">
+        <div className="absolute inset-0 flex items-end justify-center gap-4 px-6 pt-10">
           {spriteUrls.map(({ sprite, url }, index) => {
             if (!url) return null;
+            const member = sprite.member_key;
+            const position = sprite.stage_position;
+            if (typeof member === 'string' && (position === 'left' || position === 'right')) {
+              return (
+                <CastSprite
+                  key={JSON.stringify([sceneState.session_id, member])}
+                  position={position}
+                  alt={`Character sprite ${member}: ${assetLabel(sprite) ?? member}`}
+                  url={url}
+                />
+              );
+            }
             const key =
               typeof sprite.item_id === 'number'
                 ? sprite.item_id

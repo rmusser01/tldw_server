@@ -1,19 +1,20 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.api.v1.schemas.admin_schemas import KeyTargetBudgetResponse
-from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
-from tldw_Server_API.app.services.admin_scope_service import enforce_admin_user_scope
-from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
-from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 import tldw_Server_API.app.core.AuthNZ.key_resolution as _key_resolution
 import tldw_Server_API.app.core.AuthNZ.virtual_keys as _virtual_keys
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+from tldw_Server_API.app.api.v1.schemas.admin_schemas import KeyTargetBudgetResponse, KeyTargetUsage
+from tldw_Server_API.app.core.AuthNZ import database
+from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
+from tldw_Server_API.app.services.admin_scope_service import enforce_admin_user_scope
 
 router = APIRouter()
 
@@ -134,7 +135,7 @@ async def debug_budget_summary(
             - day (Any): Daily usage summary as returned by `summarize_usage_for_key_day`.
             - month (Any): Monthly usage summary as returned by `summarize_usage_for_key_month`.
             - over_budget (bool): `true` if the key is over its budget, `false` otherwise.
-            - reasons (Any): Explanation or list of reasons from `is_key_over_budget`.
+            - reasons (Any): Reasons calculated from the displayed usage.
     """
     resolved = await _resolve_api_key_id(request, X_API_KEY)
     key_id = resolved.get("api_key_id")
@@ -144,16 +145,27 @@ async def debug_budget_summary(
     limits = await _virtual_keys.get_key_limits(int(key_id))
     day = await _virtual_keys.summarize_usage_for_key_day(int(key_id))
     month = await _virtual_keys.summarize_usage_for_key_month(int(key_id))
-    decision = await _virtual_keys.is_key_over_budget(int(key_id))
+    reasons = _virtual_keys.budget_exceeded_reasons(limits, day, month)
     return {
         "status": "ok",
         "api_key_id": key_id,
         "limits": limits,
         "day": day,
         "month": month,
-        "over_budget": decision.get("over"),
-        "reasons": decision.get("reasons"),
+        "over_budget": bool(reasons),
+        "reasons": reasons,
     }
+
+
+async def _target_budget_key(
+    pool: Callable[[], Awaitable[database.DatabasePool]], *, key_id: int, user_id: int
+) -> dict[str, Any]:
+    """Load only the key belonging to the authorized target user."""
+    repo = AuthnzApiKeysRepo(await pool())
+    record = await repo.fetch_key_for_user(key_id, user_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Key not found for this user")
+    return record
 
 
 @router.get("/authnz/debug/users/{user_id}/keys/{key_id}/budget", response_model=KeyTargetBudgetResponse)
@@ -164,14 +176,11 @@ async def debug_key_target_budget(
 ) -> KeyTargetBudgetResponse:
     """Inspect a specified key record under the operator's existing authorization."""
     await enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
-    repo = AuthnzApiKeysRepo(await get_db_pool())
-    record = await repo.fetch_key_for_user(key_id, user_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Key not found for this user")
+    record = await _target_budget_key(database.get_db_pool, key_id=key_id, user_id=user_id)
     decision = await _virtual_keys.is_key_over_budget(key_id)
     day = decision["day"] or await _virtual_keys.summarize_usage_for_key_day(key_id)
     month = decision["month"] or await _virtual_keys.summarize_usage_for_key_month(key_id)
     return KeyTargetBudgetResponse(
         api_key_id=key_id, user_id=user_id, name=record.get("name"), limits=decision["limits"],
-        day=day, month=month, over_budget=decision["over"],
+        day=KeyTargetUsage.model_validate(day), month=KeyTargetUsage.model_validate(month), over_budget=decision["over"],
     )

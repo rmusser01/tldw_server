@@ -28,6 +28,7 @@ from mcp_unified.smoke.reporting import (
     summarize_result,
 )
 from mcp_unified.smoke.types import McpSmokeTransport
+from mcp_unified.tool_results import TOOL_RESULT_ERROR, is_tool_result_error
 
 ScenarioMode = Literal["best_effort", "strict"]
 
@@ -513,6 +514,15 @@ async def _step_tools_list(client: McpSmokeClient, state: dict[str, Any]) -> obj
     return {"tools": tools}
 
 
+def _checked_tool_result(result: object, invalid_reason: str) -> dict[str, object] | _StepOutcome:
+    """Reject tool errors before exposing response details or using them as artifact inputs."""
+    if is_tool_result_error(result):
+        return _failure(TOOL_RESULT_ERROR)
+    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
+        return _failure(invalid_reason, detail=result)
+    return result
+
+
 async def _step_safe_tool_call(
     client: McpSmokeClient,
     state: dict[str, Any],
@@ -529,9 +539,7 @@ async def _step_safe_tool_call(
             return _failure("safe_tool_unavailable", detail={"tool": safe_tool_name})
         return _skip("safe_tool_unavailable", detail={"tool": safe_tool_name})
     result = await client.call_tool(safe_tool_name, state["safe_tool_arguments"])
-    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
-        return _failure("invalid_tool_call_result", detail=result)
-    return result
+    return _checked_tool_result(result, "invalid_tool_call_result")
 
 
 async def _step_unknown_tool(transport: McpSmokeTransport) -> object:
@@ -721,9 +729,9 @@ async def _step_artifact_read(
     if unavailable is not None:
         return unavailable
     arguments = _render_artifact_arguments(state["artifact_read_arguments"], state)
-    result = await client.call_tool(tool_name, arguments)
-    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
-        return _failure("invalid_artifact_read_result", detail=result)
+    result = _checked_tool_result(await client.call_tool(tool_name, arguments), "invalid_artifact_read_result")
+    if isinstance(result, _StepOutcome):
+        return result
     text = _extract_tool_text(result)
     if text is None:
         return _failure("invalid_artifact_read_result", detail=result)
@@ -741,9 +749,9 @@ async def _step_artifact_summarize(
     if unavailable is not None:
         return unavailable
     arguments = _render_artifact_arguments(state["artifact_summarize_arguments"], state)
-    result = await client.call_tool(tool_name, arguments)
-    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
-        return _failure("invalid_artifact_summary_result", detail=result)
+    result = _checked_tool_result(await client.call_tool(tool_name, arguments), "invalid_artifact_summary_result")
+    if isinstance(result, _StepOutcome):
+        return result
     summary = _extract_structured_text(result, "summary_markdown") or _extract_tool_text(
         result
     )
@@ -767,9 +775,9 @@ async def _step_artifact_write(
     if unavailable is not None:
         return unavailable
     arguments = _render_artifact_arguments(state["artifact_write_arguments"], state)
-    result = await client.call_tool(tool_name, arguments)
-    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
-        return _failure("invalid_artifact_write_result", detail=result)
+    result = _checked_tool_result(await client.call_tool(tool_name, arguments), "invalid_artifact_write_result")
+    if isinstance(result, _StepOutcome):
+        return result
     return _artifact_step_detail(result, path=state["output_path"])
 
 
@@ -783,9 +791,9 @@ async def _step_artifact_verification(
     if unavailable is not None:
         return unavailable
     arguments = _render_artifact_arguments(state["artifact_stat_arguments"], state)
-    result = await client.call_tool(tool_name, arguments)
-    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
-        return _failure("invalid_artifact_verification_result", detail=result)
+    result = _checked_tool_result(await client.call_tool(tool_name, arguments), "invalid_artifact_verification_result")
+    if isinstance(result, _StepOutcome):
+        return result
     structured = result.get("structuredContent")
     if not isinstance(structured, dict):
         return _failure("invalid_artifact_verification_result", detail=result)
@@ -816,7 +824,7 @@ async def _step_real_llm(state: dict[str, Any], mode: ScenarioMode) -> object:
             return _failure("real_llm_env_missing", detail={"env": api_key_env})
         return _skip("real_llm_env_missing", detail={"env": api_key_env})
 
-    from mcp_unified.smoke.real_llm import call_openai_compatible
+    from mcp_unified.smoke.real_llm import InvalidCompletionError, call_openai_compatible
 
     try:
         result = await call_openai_compatible(
@@ -826,6 +834,8 @@ async def _step_real_llm(state: dict[str, Any], mode: ScenarioMode) -> object:
             model=state.get("real_llm_model"),
             http_client=state.get("real_llm_http_client"),
         )
+    except InvalidCompletionError:
+        return _failure("real_llm_invalid_response")
     except Exception as exc:  # noqa: BLE001 - reports must capture provider failures.
         return _failure(
             "real_llm_call_failed",
@@ -957,7 +967,7 @@ async def _call_lsp_tool(
         )
     if not isinstance(result, dict) or not isinstance(result.get("content"), list):
         return _failure("invalid_lsp_tool_result", detail=result)
-    if result.get("isError") is True:
+    if is_tool_result_error(result):
         return _lsp_tool_error_outcome(tool_name, result, mode)
     return result
 
@@ -1005,10 +1015,12 @@ def _lsp_step_detail(tool_name: str, structured: dict[str, object]) -> dict[str,
     detail: dict[str, object] = {"tool": tool_name}
     if isinstance(structured.get("status"), str):
         detail["status"] = structured["status"]
-    if isinstance(structured.get("diagnostics"), list):
-        detail["diagnostic_count"] = len(structured["diagnostics"])
-    if isinstance(structured.get("symbols"), list):
-        detail["symbol_count"] = len(structured["symbols"])
+    diagnostics = structured.get("diagnostics")
+    if isinstance(diagnostics, list):
+        detail["diagnostic_count"] = len(diagnostics)
+    symbols = structured.get("symbols")
+    if isinstance(symbols, list):
+        detail["symbol_count"] = len(symbols)
     capabilities = structured.get("capabilities")
     if isinstance(capabilities, dict):
         available = capabilities.get("available")

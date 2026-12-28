@@ -2442,25 +2442,27 @@ async def test_runtime_egress_tripwires_and_inert_result_urls_receive_zero_reque
     from tldw_Server_API.app.core.Security import http_hop
     from tldw_Server_API.app.core.Third_Party import Semantic_Scholar
 
-    monkeypatch.setattr(socket, "create_connection", forbidden)
-    monkeypatch.setattr(socket.socket, "__new__", forbidden)
-    monkeypatch.setattr(http.client, "HTTPConnection", forbidden)
-    monkeypatch.setattr(http.client, "HTTPSConnection", forbidden)
-    monkeypatch.setattr(urllib.request, "urlopen", forbidden)
-    monkeypatch.setattr(http_client, "fetch", forbidden)
-    monkeypatch.setattr(http_client, "fetch_json", forbidden)
-    monkeypatch.setattr(http_hop, "request_http_hop", forbidden)
-    monkeypatch.setattr(Semantic_Scholar, "search_papers_semantic_scholar", forbidden)
+    # Restore socket construction before pytest starts its cleanup event loop.
+    with monkeypatch.context() as guard:
+        guard.setattr(socket, "create_connection", forbidden)
+        guard.setattr(socket.socket, "__new__", forbidden)
+        guard.setattr(http.client, "HTTPConnection", forbidden)
+        guard.setattr(http.client, "HTTPSConnection", forbidden)
+        guard.setattr(urllib.request, "urlopen", forbidden)
+        guard.setattr(http_client, "fetch", forbidden)
+        guard.setattr(http_client, "fetch_json", forbidden)
+        guard.setattr(http_hop, "request_http_hop", forbidden)
+        guard.setattr(Semantic_Scholar, "search_papers_semantic_scholar", forbidden)
 
-    result, dispatch, _group = await _invoke(
-        provider,
-        [_fixture_bytes(provider, "success")],
-    )
+        result, dispatch, _group = await _invoke(
+            provider,
+            [_fixture_bytes(provider, "success")],
+        )
 
-    assert len(result.candidates) == 1
-    assert result.candidates[0].record["url"]
-    if provider in {"semantic_scholar", "crossref", "zenodo"}:
-        assert result.candidates[0].record["pdf_url"]
-    else:
-        assert result.candidates[0].record["pdf_url"] is None
-    assert len(dispatch.calls) == 1
+        assert len(result.candidates) == 1
+        assert result.candidates[0].record["url"]
+        if provider in {"semantic_scholar", "crossref", "zenodo"}:
+            assert result.candidates[0].record["pdf_url"]
+        else:
+            assert result.candidates[0].record["pdf_url"] is None
+        assert len(dispatch.calls) == 1

@@ -89,7 +89,7 @@ class ChatbooksJobsAdapter:
         self._jm = _jobs_manager()
 
     def apply_export_status(self, job, job_row: dict[str, Any] | None = None) -> None:
-        if getattr(job, "status", None) == ExportStatus.CANCELLED:
+        if getattr(job, "status", None) in {ExportStatus.CANCELLED, ExportStatus.EXPIRED}:
             return
         if job_row is None:
             job_row = self._get_job(job.job_id, job_type="export")

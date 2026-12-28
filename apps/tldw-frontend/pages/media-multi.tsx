@@ -1,4 +1,5 @@
 import dynamic from "next/dynamic"
+import { withPageTitle } from "@web/components/navigation/withPageTitle"
 
 const RouteRedirect = dynamic(
   () =>
@@ -8,6 +9,8 @@ const RouteRedirect = dynamic(
   { ssr: false }
 )
 
-export default function MediaMultiRedirectPage() {
+function MediaMultiRedirectPage() {
   return <RouteRedirect to="/media?view=compare" />
 }
+
+export default withPageTitle("Media", MediaMultiRedirectPage)

@@ -1607,7 +1607,7 @@ class TestGuardianModerationProxySanitizers:
         base_policy = ModerationPolicy(enabled=True)
 
         class Base:
-            def get_effective_policy(self, user_id=None, surface=None):  # noqa: ANN001, ANN202
+            def get_effective_policy(self, user_id=None, surface=None):
                 return base_policy
 
         class Engine:
@@ -1627,3 +1627,23 @@ class TestGuardianModerationProxySanitizers:
         assert result is base_policy
         assert "Guardian policy overlay skipped in proxy" in joined
         assert "guardian-overlay.db" not in joined
+
+
+def test_dispatch_uses_matched_guardian_in_digest_mode(db, engine, monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.Monitoring import notification_service
+
+    monkeypatch.setenv("MONITORING_ALERTS_DB", str(tmp_path / "alerts.db"))
+    monkeypatch.setenv("MONITORING_NOTIFY_ENABLED", "true")
+    monkeypatch.setenv("MONITORING_NOTIFY_DIGEST_MODE", "hourly")
+    svc = notification_service.NotificationService()
+    monkeypatch.setattr(notification_service, "_notify_singleton", svc)
+    for guardian, word in [("guardian1", "first"), ("guardian2", "second")]:
+        rel = _setup_active_relationship(db, guardian=guardian)
+        db.create_policy(
+            relationship_id=rel.id, category="topic", pattern=word, action="notify", severity="critical"
+        )
+    for word in ("first", "second"):
+        result = engine.check_text(word, "child1")
+        assert dispatch_guardian_notification(result, "child1") == "batched"
+    assert svc.get_pending_digest_count("guardian1") == 1
+    assert svc.get_pending_digest_count("guardian2") == 1

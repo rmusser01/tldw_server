@@ -10,7 +10,7 @@ import struct
 import weakref
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, Iterable, List, Optional
-from unittest.mock import create_autospec
+from unittest.mock import AsyncMock, create_autospec
 
 import pytest
 from fastapi import FastAPI, WebSocketException
@@ -37,6 +37,8 @@ class DummyWebSocket:
         self.closed: bool = False
         self.close_code: Optional[int] = None
         self.close_calls: List[int] = []
+        self.text_finished = asyncio.Event()
+        self.text_finished.set()
 
     async def accept(self, subprotocol: Optional[str] = None) -> None:
         """Mark the WebSocket as accepted."""
@@ -46,12 +48,15 @@ class DummyWebSocket:
     async def receive_json(self) -> Dict[str, Any]:
         """Return the next queued JSON message, or raise when exhausted."""
         if not self._messages:
+            # Scripted clients stay connected until their last text turn finishes.
+            await asyncio.wait_for(self.text_finished.wait(), timeout=5)
             from fastapi import WebSocketDisconnect
             raise WebSocketDisconnect(code=1000)
         msg = self._messages.pop(0)
-        if isinstance(msg, str):
-            return json.loads(msg)
-        return msg
+        frame = json.loads(msg)
+        if frame.get("type") == "text":
+            self.text_finished.clear()
+        return frame
 
     async def send_bytes(self, data: bytes) -> None:
         """Record bytes sent over the WebSocket."""
@@ -60,6 +65,8 @@ class DummyWebSocket:
     async def send_json(self, payload: Dict[str, Any]) -> None:
         """Record JSON payloads sent over the WebSocket."""
         self.sent_json.append(payload)
+        if payload.get("state") == "idle":
+            self.text_finished.set()
 
     async def close(self, code: int = 1000, reason: Optional[str] = None) -> None:
         """Record the close code and mark the WebSocket as closed."""
@@ -131,6 +138,10 @@ class DummySessionManager:
         if session_id in self.sessions:
             self.sessions[session_id].pending_intent = intent
 
+    async def cancel_pending(self, session_id: str, user_id: int, db: Any) -> bool:
+        await self.set_pending_intent(session_id, None)
+        return True
+
     async def end_session(self, session_id: str) -> bool:
         """End a session."""
         if session_id in self.sessions:
@@ -201,14 +212,14 @@ def _stub_ws_services(monkeypatch: pytest.MonkeyPatch) -> tuple:
     """Substitute session, routing and TTS services for WebSocket tests."""
 
     # Mock authentication: the first-frame protocol, with "valid-token" as user 1's credential
-    async def _auth(websocket) -> int:
+    async def _auth(websocket, *, required_scope, tokenless_frame) -> SimpleNamespace:
         await websocket.accept()
         frame = await websocket.receive_json()
         if frame.get("type") != "auth":
             raise WebSocketException(code=4400, reason="expected_auth_frame")
         if frame.get("token") != "valid-token":
             raise WebSocketException(code=4401, reason="invalid_token")
-        return 1
+        return SimpleNamespace(user_id=1)
 
     # Create instances
     session_manager = DummySessionManager()
@@ -216,7 +227,7 @@ def _stub_ws_services(monkeypatch: pytest.MonkeyPatch) -> tuple:
     registry = DummyRegistry()
 
     # Mock getters
-    monkeypatch.setattr(voice_assistant, "_authenticate_websocket", _auth)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.websocket_principal.resolve_ws_principal_first_frame", _auth)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.VoiceAssistant.get_voice_session_manager",
         lambda: session_manager,
@@ -230,16 +241,13 @@ def _stub_ws_services(monkeypatch: pytest.MonkeyPatch) -> tuple:
         lambda: registry,
     )
 
-    # Mock TTS generation
-    async def _generate_tts(text, provider=None, model=None, voice=None, response_format="mp3", user_id=None):
-        return b"audio-data", "audio/mpeg"
+    async def generate_speech(**kwargs):
+        yield b"audio-data"
 
-    monkeypatch.setattr(voice_assistant, "_generate_tts_audio", _generate_tts)
-
-    async def _stream_tts_response(websocket, text, config, user_id=None):
-        return None
-
-    monkeypatch.setattr(voice_assistant, "_stream_tts_response", _stream_tts_response)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.TTS.tts_service_v2.get_tts_service_v2",
+        AsyncMock(return_value=SimpleNamespace(generate_speech=generate_speech)),
+    )
 
     return session_manager, command_router
 
@@ -354,7 +362,7 @@ def test_mounted_unsupported_model_is_recoverable(pcm_socket):
     ws.send_json({"type": "config", "stt_model": "not-a-speech-model"})
     _send_pcm(ws, bytes(4))
     ws.send_json({"type": "commit"})
-    ws.send_json({"type": "cancel"})
+    # Wait for the validation outcome without racing it against cancellation.
     events = []
     while (event := ws.receive_json()).get("state") != "idle":
         events.append(event)
@@ -622,11 +630,11 @@ class TestWebSocketAuthentication:
     ) -> None:
         """The voice protocol answers AUTH_ERROR and 4401 for any refused credential (TASK-13950.7)."""
 
-        async def _refuse(websocket) -> int:
+        async def _refuse(websocket, **kwargs) -> int:
             await websocket.accept()
             raise WebSocketException(code=code, reason=reason)
 
-        monkeypatch.setattr(voice_assistant, "_authenticate_websocket", _refuse)
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.websocket_principal.resolve_ws_principal_first_frame", _refuse)
         ws = DummyWebSocket([])
 
         await voice_assistant.websocket_voice_assistant(ws)  # type: ignore[arg-type]
@@ -638,10 +646,10 @@ class TestWebSocketAuthentication:
     async def test_a_cookie_refused_before_accept_closes_with_its_own_code(
         self, monkeypatch: pytest.MonkeyPatch, mock_ws_dependencies
     ) -> None:
-        async def _cross_site(websocket) -> int:
+        async def _cross_site(websocket, **kwargs) -> int:
             raise WebSocketException(code=4403, reason="cookie_auth_rejected")
 
-        monkeypatch.setattr(voice_assistant, "_authenticate_websocket", _cross_site)
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.websocket_principal.resolve_ws_principal_first_frame", _cross_site)
         ws = DummyWebSocket([])
 
         await voice_assistant.websocket_voice_assistant(ws)  # type: ignore[arg-type]

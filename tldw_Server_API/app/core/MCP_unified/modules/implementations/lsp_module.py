@@ -9,6 +9,7 @@ from typing import Any
 from loguru import logger
 from mcp_unified.interfaces.path_scope import PathScopeCandidate
 from mcp_unified.lsp import (
+    LspBackend,
     LspCodeIntelligenceService,
     LspDiagnostic,
     LspExecutableResolver,
@@ -34,7 +35,7 @@ from mcp_unified.lsp.backends import (
     LSP_WORKSPACE_SYMBOLS_TOOL,
 )
 
-from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
     McpHubWorkspaceRootResolver,
 )
 
@@ -184,7 +185,7 @@ class LSPModule(BaseModule):
                 workspace_root=workspace_root,
             )
         except LspToolError as exc:
-            _raise_safe_module_error(exc)  # noqa: B904
+            _raise_safe_module_error(exc)
 
     async def _dispatch(
         self,
@@ -233,10 +234,17 @@ class LSPModule(BaseModule):
         raise ValueError(f"Unknown tool: {tool_name}")
 
     async def _resolve_workspace_root(self, context: Any | None) -> Path:
+        metadata = getattr(context, "metadata", None)
+        scope = metadata if isinstance(metadata, dict) else {}
+        trust_source = str(scope.get("workspace_trust_source") or "").strip()
+        owner_type = str(scope.get("owner_scope_type") or "").strip()
         resolution = await self._workspace_root_resolver.resolve_for_context(
-            context=context,
+            session_id=getattr(context, "session_id", None),
             user_id=getattr(context, "user_id", None),
-            metadata=getattr(context, "metadata", None),
+            workspace_id=scope.get("workspace_id"),
+            workspace_trust_source=trust_source or scope.get("selected_workspace_trust_source"),
+            owner_scope_type=owner_type or scope.get("selected_workspace_scope_type"),
+            owner_scope_id=scope.get("owner_scope_id", scope.get("selected_workspace_scope_id")),
         )
         workspace_root = resolution.get("workspace_root") if isinstance(resolution, dict) else None
         if not isinstance(workspace_root, str) or not workspace_root.strip():
@@ -270,6 +278,10 @@ class LSPModule(BaseModule):
         pylsp = None
         if resolver.resolve("pylsp").available:
             pylsp = (await self._sessions.get_session("pylsp", workspace_root=workspace_root)).backend
+        if ruff is not None and not isinstance(ruff, (RuffLspBackend, LspBackend)):
+            raise LspToolError("config_error", "Invalid Ruff session backend")
+        if pylsp is not None and not isinstance(pylsp, (PylspLspBackend, LspBackend)):
+            raise LspToolError("config_error", "Invalid pylsp session backend")
         return LspCodeIntelligenceService.from_backends(ruff=ruff, pylsp=pylsp)
 
     def _filter_and_serialize(
@@ -321,7 +333,7 @@ _POSITION_SCHEMA = {
     "required": ["line", "character"],
 }
 _RANGE_SCHEMA = {"type": "object", "properties": {"start": _POSITION_SCHEMA, "end": _POSITION_SCHEMA}}
-_TOOL_PARAMETERS = {
+_TOOL_PARAMETERS: dict[str, dict[str, Any]] = {
     LSP_STATUS_TOOL: {"properties": {}},
     LSP_DIAGNOSTICS_TOOL: {"properties": {"path": {"type": "string"}}, "required": ["path"]},
     LSP_DOCUMENT_SYMBOLS_TOOL: {"properties": {"path": {"type": "string"}}, "required": ["path"]},
@@ -553,7 +565,8 @@ def _metadata_allowed_paths(metadata: dict[str, Any]) -> set[str] | None:
 
 
 def _filter_serialized_result(tool_name: str, payload: dict[str, Any], *, is_path_allowed: Any) -> dict[str, Any]:
-    inner = payload.get("result") if isinstance(payload.get("result"), dict) else payload
+    result = payload.get("result")
+    inner = result if isinstance(result, dict) else payload
     filtered = dict(inner)
     if tool_name == LSP_DIAGNOSTICS_TOOL and isinstance(inner.get("diagnostics"), list):
         diagnostics = [item for item in inner["diagnostics"] if isinstance(item, dict) and is_path_allowed(item.get("path"))]
