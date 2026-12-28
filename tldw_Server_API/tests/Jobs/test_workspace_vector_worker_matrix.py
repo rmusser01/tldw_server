@@ -70,9 +70,9 @@ async def test_shutdown_drain_keeps_a_running_attempt_authorized(
         await asyncio.wait_for(consumer, 10)
     assert served == [first["uuid"]]
     assert not manager.vector_worker_available(queue=default, deployment_id=DEPLOYMENT)
-    # The unsettled lease is still live. Only a cancelled attempt may still be writing in a thread.
+    # The unsettled lease is still live. Unless the attempt returned, a thread may still be writing.
     assert manager.get_job(first["id"])["status"] == "processing"
-    assert count_live_poller_claims([claims]) == (1 if outcome == "cancelled" else 0)
+    assert count_live_poller_claims([claims]) == (0 if outcome == "returns" else 1)
 
 
 @pytest.mark.parametrize("state", ["absent", "stale", "paused"])

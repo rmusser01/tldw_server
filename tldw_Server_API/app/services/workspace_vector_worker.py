@@ -122,17 +122,12 @@ async def _consume(sdk: WorkerSDK, route: VectorRoute, stop: asyncio.Event, hand
 
     async def deliver(job: dict[str, Any]) -> None:
         # Trust the claim path, not a phase asserted by the delivered row.
+        await handler(job, route, last_was_recovery)
+        # The attempt ended by itself, so shutdown need not wait for a lease it left behind.
+        # After an error or cancellation a thread may still be writing, so that lease still counts.
         poller = current_poller_claims.get()
-        cancelled = False
-        try:
-            await handler(job, route, last_was_recovery)
-        except asyncio.CancelledError:
-            cancelled = True  # A thread may still be writing. Shutdown waits as long as the lease lasts.
-            raise
-        finally:
-            # An abandoned lease can outlive its attempt. Shutdown must not wait for it.
-            if poller is not None and not cancelled:
-                poller.forget(route.worker_id)
+        if poller is not None:
+            poller.forget(route.worker_id)
 
     await sdk.run(handler=deliver, managed_claim=claim)
 
