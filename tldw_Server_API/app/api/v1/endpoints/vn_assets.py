@@ -2347,7 +2347,7 @@ async def get_generation_preflight(
         preflight,
         items,
         # Looked up per request so tests that patch storage_quota_service.get_storage_service still apply.
-        storage_service_provider=lambda: storage_quota_service.get_storage_service(),
+        storage_service_provider=storage_quota_service.get_storage_service,
         owner_user_id=service.owner_user_id,
         pack_id=pack_id,
     )
