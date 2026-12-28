@@ -103,6 +103,28 @@ def test_last_failed_step_is_the_latest_execution(tmp_path, monkeypatch):
         db.close()
 
 
+def test_step_that_ended_as_the_next_began_is_its_predecessor(tmp_path, monkeypatch):
+    """The orphan reaper resumes after this row, so missing it would repeat a finished step."""
+    _freeze_clock(monkeypatch)
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    try:
+        _create_run(db, ["first", "second", "interrupted"])
+        ids = {}
+        for step_id in ("first", "second", "interrupted"):
+            ids[step_id] = engine_module._new_step_run_id("run", step_id)
+            db.create_step_run(
+                step_run_id=ids[step_id], tenant_id="default", run_id="run", step_id=step_id, name=step_id, step_type="log"
+            )
+            if step_id != "interrupted":
+                db.complete_step_run(step_run_id=ids[step_id], status="succeeded", outputs={})
+        interrupted = db.get_latest_step_run(run_id="run", step_id="interrupted")
+        last = db.get_last_completed_step_run(run_id="run", before_ts=interrupted["started_at"])
+        assert last is not None
+        assert last["step_run_id"] == ids["second"]
+    finally:
+        db.close()
+
+
 def test_long_step_ids_get_an_artifact_folder_per_execution():
     """Folder names cut the ID at 80 characters, so the part that varies must come before the step's name."""
     run_id, step_id = "0" * 36, "s" * 60

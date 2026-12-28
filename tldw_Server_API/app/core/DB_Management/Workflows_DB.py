@@ -3136,11 +3136,14 @@ class WorkflowsDatabase:
         run_id: str,
         before_ts: str | None = None,
     ) -> dict[str, Any] | None:
-        """Return the most recent succeeded step run, optionally before a timestamp."""
+        """Return the most recent succeeded step run, optionally among those ended by a timestamp.
+
+        The bound is inclusive: a step starts as the previous one ends, so on a coarse clock they tie.
+        """
         query = "SELECT * FROM workflow_step_runs WHERE run_id = ? AND status = 'succeeded'"
         params: list[Any] = [str(run_id)]
         if before_ts:
-            query += " AND ended_at IS NOT NULL AND ended_at < ?"
+            query += " AND ended_at IS NOT NULL AND ended_at <= ?"
             params.append(str(before_ts))
         query += " ORDER BY ended_at DESC, step_run_id DESC LIMIT 1"
         if self._using_backend():

@@ -29,6 +29,10 @@ def test_server_paths_are_hidden(raw: str, expected: str) -> None:
     assert _sanitize_error_for_client(raw) == expected
 
 
+def test_url_scheme_ending_like_a_drive_letter_hides_only_the_url() -> None:
+    assert _sanitize_error_for_client("s3a://bucket/key is not reachable") == "s3a:[PATH] is not reachable"
+
+
 @pytest.mark.parametrize("text", ["ratio 3:4 is invalid", r"unknown escape \d in pattern", "field a: required"])
 def test_text_without_a_path_is_unchanged(text: str) -> None:
     assert _sanitize_error_for_client(text) == text
