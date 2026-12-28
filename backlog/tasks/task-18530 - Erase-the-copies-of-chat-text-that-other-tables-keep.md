@@ -1,7 +1,7 @@
 ---
 id: TASK-18530
 title: Erase the copies of chat text that other tables keep
-status: In Progress
+status: Done
 ---
 
 ## Description
@@ -25,19 +25,21 @@ Opus review 2026-12-28: no critical faults. Fixed: other owners' rows in one SQL
 Re-review and live check 2026-12-28: erasure now also removes the fork titles and the sync_log snapshots of chats the user had deleted for good earlier. The live check found the second one. The same question for media and notes is TASK-18534.
 Review round 4: FTS5 optimize kept every erased word for chats of about 85 to 255 messages of 60 words (SQLite 3.49.1, 3.50.4 and 3.51.0). The search indexes are now emptied and filled again from the remaining chats, which left none in any measured case.
 Review round 5: the refill first left out live messages without text, which made their later deletion fail as a damaged file. It now uses the same conditions as the triggers, with a test. The merge problem from round 4 also occurs at other lengths, such as 1,455 and 2,000 messages.
+Verification 2026-12-28 on 9d17c4e27c3: test_dsr_chat_copies.py 16 passed (SQLite, and PostgreSQL with the restricted role). Live SQLite server: a 200-message chat, two forks, a rating and a dictionary run were erased, no table held the text, and the 200 test words left the search index. Wide run of 48 related test files, partly on earlier commits of this branch: 1469 passed, 13 skipped, 6 failed. The six are test_reopen_repairs_compare_normalized_binding[sqlite-*], which also fail on dev 97be8beabe9 without this change. Local CI (compile, ruff, mypy, guards, bandit) passed, and mypy without Pydantic passed on d2afb48ad98.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Chat and workspace erasure now remove the chat text that other tables of the chat database keep: generated documents, jobs, macro runs, Buddy turns, voice sessions, dictionary activity, persona memories and transcripts, fork requests, rating keys, cluster titles, sync snapshots and the SQLite search index. Fork keys stay used, so an erased fork cannot be made again. Not covered, with tasks: synced copies (TASK-18531), other per-user stores and small remainders (TASK-18532), monitoring, jobs, logs and backups (TASK-18533), media and notes snapshots (TASK-18534), unused SQLite pages (TASK-18535).
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
