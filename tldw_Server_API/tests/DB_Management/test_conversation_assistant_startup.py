@@ -593,6 +593,9 @@ def test_reopen_repairs_compare_normalized_binding(
             "assistant_startup_json = ? WHERE id = ?",
             (kind, assistant_id, memory, raw, cid),
         )
+        # Files from older releases may hold such rows and have no completed-repair
+        # marker. SQLite skips repairs while it is current; PostgreSQL ignores it.
+        conn.execute("DELETE FROM db_schema_version WHERE schema_name = 'chacha_sqlite_repairs_v1'")
     db.close_all_connections()
     reopened = db_factory()
     row = reopened.get_conversation_by_id(cid)
@@ -601,6 +604,28 @@ def test_reopen_repairs_compare_normalized_binding(
     assert row[ORIGIN_COLUMN] == (raw if retained else None)
     reopened.close_all_connections()
     assert db_factory().get_conversation_by_id(cid)[ORIGIN_COLUMN] == (raw if retained else None)
+
+
+@pytest.mark.parametrize("kind", [None, " "])
+@pytest.mark.parametrize("assistant_id", [None, " "])
+def test_local_and_sync_writers_fill_missing_character_identity(
+    db_factory: Callable[[], CharactersRAGDB], kind: str | None, assistant_id: str | None
+) -> None:
+    """Local and Sync writes fill missing Character fields, so SQLite can skip finished repairs."""
+    db = db_factory()
+    character_id = db.add_character_card({"name": "Writer source"})
+    identity = {"character_id": character_id, "assistant_kind": kind, "assistant_id": assistant_id}
+    created = db.add_conversation(identity)
+    updated = db.add_conversation({"assistant_kind": "persona", "assistant_id": "before"})
+    db.update_conversation(updated, identity, 1)
+    replaced = db.add_conversation({"title": "Replaced by Sync"})
+    for cid in ("sync-inserted", replaced):
+        db.upsert_conversation_from_sync(
+            conversation_id=cid, title="Synced", sync_client_id="user-1", object_revision=2, object_hash="h", **identity
+        )
+    for cid in (created, updated, "sync-inserted", replaced):
+        row = db.get_conversation_by_id(cid)
+        assert (row["assistant_kind"], row["assistant_id"]) == ("character", str(character_id))
 
 
 @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
