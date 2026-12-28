@@ -123,7 +123,7 @@ def test_repeated_directives_index_once_and_select_in_linear_comparisons(
     if runtime:
         service = VNPlayService(repo=Mock(), owner_user_id=1)
         monkeypatch.setattr(service, "_build_pack_manifest", lambda _: manifest)
-        events, _, warnings = service._apply_visual_directives(
+        events, _, warnings = service._prepare_visual_directives(
             session=Mock(seed="session", vn_asset_pack_id=1),
             session_id=1,
             turn_request_id=1,
@@ -146,7 +146,7 @@ def test_runtime_keeps_seed_position_across_casting_directives(monkeypatch: pyte
     service = VNPlayService(repo=Mock(), owner_user_id=1)
     monkeypatch.setattr(service, "_build_pack_manifest", lambda _: {"assets": {"sprites": rows}})
     directives = [{}, {"actor_kind": "character", "actor_id": 42}, {}]
-    _, updates, warnings = service._apply_visual_directives(
+    _, updates, warnings = service._prepare_visual_directives(
         session=Mock(seed="scene", vn_asset_pack_id=1),
         session_id=1,
         turn_request_id=1,
