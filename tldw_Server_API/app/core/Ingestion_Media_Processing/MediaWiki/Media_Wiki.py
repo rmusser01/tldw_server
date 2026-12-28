@@ -30,6 +30,7 @@ from loguru import logger as _base_logger
 
 from tldw_Server_API.app.core.Chunking.strategies.fixed_size import FixedSizeChunkingStrategy
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 
 #
@@ -46,7 +47,7 @@ try:  # Optional embeddings dependencies
     )
 except (ImportError, AttributeError):  # pragma: no cover - embeddings optional
     ChromaDBManager = None  # type: ignore
-    create_embeddings_batch_blocking = None  # type: ignore
+    create_embeddings_batch_blocking = None  # type: ignore[assignment]  # Embeddings are an optional dependency.
 #
 #######################################################################################################################
 #
@@ -165,6 +166,7 @@ def setup_media_wiki_logger(name: str, level: Union[int, str] = "INFO", log_file
         format="{time} - {extra[component]} - {level} - {message}",
         level=level,
         filter=lambda record, n=name: record["extra"].get("component") == n,
+        diagnose=False,
     )
 
     # Optionally disable file-based logs (useful in sandboxed test runs)
@@ -179,6 +181,7 @@ def setup_media_wiki_logger(name: str, level: Union[int, str] = "INFO", log_file
                 format="{time} - {extra[component]} - {level} - {message}",
                 level=level,
                 filter=lambda record, n=name: record["extra"].get("component") == n,
+                diagnose=False,
             )
         else:
             logger.warning(f"Could not create log file: {log_file}. Logging to stdout only.")
@@ -619,6 +622,7 @@ def _store_mediawiki_chunks_in_vector_db(
     api_key_vector_db: Optional[str],
     vector_user_id: Optional[str] = None,
     chroma_manager: Any | None = None,
+    vector_root: Path | None = None,
 ) -> tuple[bool, str]:
     indexed_chunks = [
         (idx, ch)
@@ -638,29 +642,24 @@ def _store_mediawiki_chunks_in_vector_db(
     if not embedding_config:
         return False, "Embeddings configuration missing or invalid."
 
-    user_db_base_dir = settings.get("USER_DB_BASE_DIR")
-    if not user_db_base_dir:
-        return False, "USER_DB_BASE_DIR is not configured."
-
-    user_embedding_config: dict[str, Any] = {
-        "USER_DB_BASE_DIR": user_db_base_dir,
-        "embedding_config": embedding_config,
-    }
-
-    resolved_vector_user_id = _mediawiki_vector_user_id(vector_user_id)
     owns_manager = chroma_manager is None
     manager = chroma_manager
     if manager is None:
         try:
             manager = ChromaDBManager(
-                user_id=resolved_vector_user_id,
-                user_embedding_config=user_embedding_config,
+                user_id=_mediawiki_vector_user_id(vector_user_id),
+                user_embedding_config={
+                    "USER_DB_BASE_DIR": vector_root or DatabasePaths.resolve_user_db_base_dir(),
+                    "embedding_config": embedding_config,
+                },
             )
         except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
             return False, f"Vector store init failed: {exc}"
     try:
         texts = [str(ch.get("text")) for _, ch in indexed_chunks]
         model_id = embedding_config.get("default_model_id")
+        if not isinstance(model_id, str):
+            return False, "Missing default embedding model ID."
         model_cfg = embedding_config["models"][model_id]
         provider = model_id.split(":", 1)[0]
         try:
@@ -741,6 +740,7 @@ def process_single_item(
         vector_user_id: Optional[str] = None,
         chroma_manager: Any | None = None,
         stop_requested: Callable[[], bool] | None = None,
+        vector_root: Path | None = None,
 ) -> dict[str, Any]:
     try:
         logging.debug(
@@ -841,7 +841,7 @@ def process_single_item(
                 for ch in chunks
             )
             if not has_vector_text:
-                processed_data["message"] += " No chunk text available for embeddings; skipped vector storage."
+                processed_data["message"] = f"{processed_data['message']} No chunk text available for embeddings; skipped vector storage."
             else:
                 success, message = _store_mediawiki_chunks_in_vector_db(
                     chunks=chunks,
@@ -854,9 +854,10 @@ def process_single_item(
                     api_key_vector_db=api_key_vector_db,
                     vector_user_id=vector_user_id,
                     chroma_manager=chroma_manager,
+                    vector_root=vector_root,
                 )
                 if success:
-                    processed_data["message"] += f" {message}"
+                    processed_data["message"] = f"{processed_data['message']} {message}"
                 else:
                     vector_store_error = message
                     logging.warning(
@@ -864,18 +865,18 @@ def process_single_item(
                         title,
                         message,
                     )
-                    processed_data["message"] += f" Skipped vector storage ({message})."
+                    processed_data["message"] = f"{processed_data['message']} Skipped vector storage ({message})."
         elif store_to_vector_db and not media_id:
             logging.warning(
                 f"Cannot store to vector DB for '{title}': media_id is missing (store_to_db may be False or failed).")
-            processed_data["message"] += " Skipped vector storage (media_id missing)."
+            processed_data["message"] = f"{processed_data['message']} Skipped vector storage (media_id missing)."
 
         if media_id or not store_to_db:
             processed_data["status"] = "Warning" if vector_store_error else "Success"
         else:
             processed_data["status"] = "Error"
         if media_id is None and store_to_db:  # If we intended to store but failed
-            processed_data["message"] = processed_data.get("message", "") + " Failed to store media item to primary DB."
+            processed_data["message"] = f"{processed_data['message']} Failed to store media item to primary DB."
 
         logging.info(f"Successfully processed item '{title}' (Status: {processed_data['status']})")
         return processed_data
@@ -1047,6 +1048,8 @@ def import_mediawiki_dump(
         with contextlib.ExitStack() as stack:
             checkpoint_file = None
             completed_revisions = 0
+            # Pin the same destination for resume, the shared manager and any per-item retries.
+            vector_root = DatabasePaths.resolve_user_db_base_dir() if store_to_db and store_to_vector_db else None
             shared_media_writer = media_writer
             checkpoint_scope = None
             if store_to_db:
@@ -1069,6 +1072,7 @@ def import_mediawiki_dump(
                     model = (embedding_config or {}).get("models", {}).get(model_id, {})
                     vector_target = {
                         "user": _mediawiki_vector_user_id(vector_user_id),
+                        "root": str(vector_root),
                         "collection": _mediawiki_collection_name(wiki_name),
                         "model": model_id,
                         "api_url": model.get("api_url"),
@@ -1103,11 +1107,10 @@ def import_mediawiki_dump(
                     api_name_vector_db=api_name_vector_db,
                     api_key_vector_db=api_key_vector_db,
                 )
-                user_db_base_dir = settings.get("USER_DB_BASE_DIR")
-                if embedding_config and user_db_base_dir:
+                if embedding_config and vector_root is not None:
                     resolved_vector_user_id = _mediawiki_vector_user_id(vector_user_id)
                     user_embedding_config: dict[str, Any] = {
-                        "USER_DB_BASE_DIR": user_db_base_dir,
+                        "USER_DB_BASE_DIR": vector_root,
                         "embedding_config": embedding_config,
                     }
                     try:
@@ -1181,6 +1184,7 @@ def import_mediawiki_dump(
                     media_writer=shared_media_writer,
                     vector_user_id=vector_user_id,
                     chroma_manager=shared_chroma_manager,
+                    vector_root=vector_root,
                     stop_requested=stop_requested,
                 )
                 if stop_requested and stop_requested():

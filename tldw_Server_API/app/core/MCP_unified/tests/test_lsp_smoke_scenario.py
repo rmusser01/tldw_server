@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+from mcp_unified.gateway.runtime import GatewayRequestContext
 from mcp_unified.lsp import FakeLspBackend, LspCodeIntelligenceService
 from mcp_unified.smoke.transports import InProcessGatewayTransport
 
@@ -91,21 +92,21 @@ async def test_lsp_smoke_scenario_accepts_hosted_json_content_blocks(tmp_path: P
         name = "hosted-json-content-runtime"
         version = "0.1.0"
 
-        async def list_tools(self, context: object) -> list[dict[str, object]]:
-            return await inner_runtime.list_tools(context)  # type: ignore[arg-type]
+        async def list_tools(self, context: GatewayRequestContext) -> list[dict[str, object]]:
+            return await inner_runtime.list_tools(context)
 
-        async def call_tool(self, name: str, arguments: dict[str, object], context: object) -> dict[str, object]:
-            raw = await inner_runtime.call_tool(name, arguments, context)  # type: ignore[arg-type]
+        async def call_tool(self, name: str, arguments: dict[str, object], context: GatewayRequestContext) -> dict[str, object]:
+            raw = await inner_runtime.call_tool(name, arguments, context)
             return {
                 "content": [{"type": "json", "json": raw["structuredContent"]}],
                 "isError": raw["isError"],
             }
 
-        async def list_modules(self, context: object) -> list[dict[str, object]]:
-            return await inner_runtime.list_modules(context)  # type: ignore[arg-type]
+        async def list_modules(self, context: GatewayRequestContext) -> list[dict[str, object]]:
+            return await inner_runtime.list_modules(context)
 
-        async def get_modules_health(self, context: object) -> dict[str, object]:
-            return await inner_runtime.get_modules_health(context)  # type: ignore[arg-type]
+        async def get_modules_health(self, context: GatewayRequestContext) -> dict[str, object]:
+            return await inner_runtime.get_modules_health(context)
 
     report = await run_lsp_scenario(
         InProcessGatewayTransport(_HostedJsonContentRuntime()),

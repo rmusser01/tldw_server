@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -132,12 +133,15 @@ async def test_external_access_resolver_is_slot_aware(tmp_path, monkeypatch, fre
         actor_id=1,
     )
 
+    inventory = AsyncMock(wraps=repo.list_external_server_credential_slots)
+    monkeypatch.setattr(repo, "list_external_server_credential_slots", inventory)
     resolver = McpHubExternalAccessResolver(repo=repo)
     summary = await resolver.resolve(
         assignment_id=int(assignment["id"]),
         effective_policy={"capabilities": ["network.external"]},
     )
 
+    inventory.assert_awaited_once_with(server_id="docs")
     assert summary["servers"][0]["server_id"] == "docs"
     assert summary["servers"][0]["slots"][0]["slot_name"] == "token_readonly"
     assert summary["servers"][0]["slots"][0]["blocked_reason"] == "disabled_by_assignment"
@@ -669,3 +673,107 @@ async def test_external_access_resolver_caches_managed_secret_readiness_per_ref(
     assert server["bound_slots"] == ["token_readonly", "token_write"]
     assert server["missing_secret_slots"] == []
     assert counting_backend.calls == [int(managed_ref["id"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot_name", ["bearer_token", "api_key", "custom", None])
+async def test_slot_inventory_once_per_server_per_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_services, slot_name: str | None
+) -> None:
+    """Fold ten default bindings in source order, refreshing inventory on the next call."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+    from tldw_Server_API.app.services.mcp_hub_external_access_resolver import (
+        McpHubExternalAccessResolver,
+    )
+
+    db_path = tmp_path / "users.db"
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
+    reset_settings()
+    pool = await get_db_pool()
+    ensure_authnz_tables(db_path)
+    repo = McpHubRepo(pool)
+    await repo.ensure_tables()
+    await repo.upsert_external_server(
+        server_id="docs",
+        name="Docs",
+        transport="websocket",
+        config_json='{"websocket":{"url":"wss://docs.example/ws"}}',
+        owner_scope_type="global",
+        owner_scope_id=None,
+        enabled=True,
+        actor_id=1,
+    )
+
+    async def add_slot(name: str) -> None:
+        await repo.create_external_server_credential_slot(
+            server_id="docs",
+            slot_name=name,
+            display_name=name,
+            secret_kind="bearer_token" if name == "bearer_token" else "api_key",
+            privilege_class="read",
+            is_required=True,
+            actor_id=1,
+        )
+
+    if slot_name:
+        await add_slot(slot_name)
+    sources = [{"profile_id": i, "assignment_id": i} for i in range(1, 6)]
+    for source in sources:
+        for target in ("profile", "assignment"):
+            await repo.create_credential_binding(
+                binding_target_type=target,
+                binding_target_id=str(source[f"{target}_id"]),
+                external_server_id="docs",
+                credential_ref="server",
+                binding_mode="disable" if target == "assignment" else "grant",
+                usage_rules={},
+                actor_id=1,
+            )
+
+    inventory = AsyncMock(wraps=repo.list_external_server_credential_slots)
+    server = AsyncMock(wraps=repo.get_external_server)
+    monkeypatch.setattr(repo, "list_external_server_credential_slots", inventory)
+    monkeypatch.setattr(repo, "get_external_server", server)
+    resolver = McpHubExternalAccessResolver(repo=repo)
+    policy = {"capabilities": ["network.external"]}
+    result = await resolver.resolve_for_sources(sources=sources, effective_policy=policy)
+    (row,) = result["servers"]
+    if slot_name:
+        (slot,) = row["slots"]
+        implicit = slot_name in {"bearer_token", "api_key"}
+        assert set(slot) == {
+            "slot_name",
+            "display_name",
+            "granted_by",
+            "disabled_by_assignment",
+            "secret_available",
+            "runtime_usable",
+            "blocked_reason",
+        }
+        assert slot["slot_name"] == slot["display_name"] == slot_name
+        assert slot["granted_by"] == ("profile" if implicit else None)
+        assert slot["disabled_by_assignment"] is implicit
+        assert slot["secret_available"] is False
+        assert slot["runtime_usable"] is False
+        assert slot["blocked_reason"] == ("disabled_by_assignment" if implicit else "not_granted")
+    else:
+        assert row["slots"] == []
+        assert row["blocked_reason"] == "disabled_by_assignment"
+    server.assert_awaited_once_with("docs")
+    inventory.assert_awaited_once_with(server_id="docs")
+
+    await add_slot("extra")
+    inventory.reset_mock()
+    server.reset_mock()
+    result = await resolver.resolve_for_sources(sources=sources, effective_policy=policy)
+    (row,) = result["servers"]
+    assert len(row["slots"]) == (2 if slot_name else 1)
+    assert all(slot["blocked_reason"] == "not_granted" for slot in row["slots"])
+    inventory.assert_awaited_once_with(server_id="docs")
+    server.assert_awaited_once_with("docs")
+
+    server.return_value = None
+    assert await resolver.resolve_for_sources(sources=sources, effective_policy=policy) == {"servers": []}

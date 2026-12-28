@@ -28,7 +28,7 @@ def test_assert_within_base_allows_child_path(tmp_path):
 def test_template_path_rejects_unsanitized_name(tmp_path, monkeypatch):
     monkeypatch.setitem(settings, "WATCHLIST_TEMPLATE_DIR", str(tmp_path))
     with pytest.raises(ValueError):
-        template_store._template_path("bad/name", "md")
+        template_store._template_path("bad/name", "md", tmp_path)
 
 
 def test_template_store_version_history_roundtrip(tmp_path, monkeypatch):
@@ -377,7 +377,7 @@ def test_read_state_raises_not_found_when_legacy_deleted_before_upgrade_lock(tmp
 
     monkeypatch.setattr(template_store, "_template_lock", delete_before_lock)
     with pytest.raises(template_store.TemplateNotFoundError):
-        template_store._read_state("digest")
+        template_store._read_state("digest", tmp_path)
 
 
 def test_read_state_rechecks_legacy_state_after_acquiring_upgrade_lock(tmp_path, monkeypatch):
@@ -402,7 +402,7 @@ def test_read_state_rechecks_legacy_state_after_acquiring_upgrade_lock(tmp_path,
         return original_lock(name, *args, **kwargs)
 
     monkeypatch.setattr(template_store, "_template_lock", replace_with_raw_legacy_before_lock)
-    meta, variants = template_store._read_state("digest")
+    meta, variants = template_store._read_state("digest", tmp_path)
     assert meta == {}
     assert variants == [tmp_path / "digest.html"]
     assert not (tmp_path / "digest.meta.json").exists()
@@ -415,8 +415,8 @@ def test_list_templates_skips_legacy_deleted_before_stat(tmp_path, monkeypatch):
     (tmp_path / "legacy.md").write_text("raw", encoding="utf-8")
     original_read_state = template_store._read_state
 
-    def delete_after_read_state(name):
-        state = original_read_state(name)
+    def delete_after_read_state(name, base):
+        state = original_read_state(name, base)
         if name == "legacy":
             template_store.delete_template("legacy")
         return state
@@ -435,8 +435,8 @@ def test_load_template_translates_concurrent_legacy_deletion_to_not_found(tmp_pa
     if delete_stage == "before_stat":
         original_read_state = template_store._read_state
 
-        def delete_after_read_state(name):
-            state = original_read_state(name)
+        def delete_after_read_state(name, base):
+            state = original_read_state(name, base)
             monkeypatch.setattr(template_store, "_read_state", original_read_state)
             template_store.delete_template(name)
             return state
@@ -463,8 +463,8 @@ def test_list_template_versions_translates_concurrent_legacy_deletion_to_not_fou
     (tmp_path / "legacy.md").write_text("raw", encoding="utf-8")
     original_read_state = template_store._read_state
 
-    def delete_after_read_state(name):
-        state = original_read_state(name)
+    def delete_after_read_state(name, base):
+        state = original_read_state(name, base)
         monkeypatch.setattr(template_store, "_read_state", original_read_state)
         template_store.delete_template(name)
         return state
@@ -472,3 +472,33 @@ def test_list_template_versions_translates_concurrent_legacy_deletion_to_not_fou
     monkeypatch.setattr(template_store, "_read_state", delete_after_read_state)
     with pytest.raises(template_store.TemplateNotFoundError):
         template_store.list_template_versions("legacy")
+
+
+def test_operator_can_copy_one_complete_legacy_history_to_a_verified_owner(tmp_path, monkeypatch):
+    """An offline copy preserves two revisions and leaves the root usable after rollback."""
+    from shutil import copy2
+
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    mode = get_settings()
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(tmp_path))
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    template_store.save_template("legacy", "md", "original")
+    template_store.save_template("legacy", "html", "latest", overwrite=True, composer_ast={"title": "Mine"})
+    monkeypatch.setattr(mode, "AUTH_MODE", "multi_user")
+    for owner in (1, 2):
+        with pytest.raises(template_store.TemplateNotFoundError):
+            template_store.load_template("legacy", owner_id=owner)
+
+    target = tmp_path / ".owners" / "2"
+    for body in tmp_path.glob(".legacy.*.rev"):
+        copy2(body, target)
+    copy2(tmp_path / "legacy.meta.json", target)
+    assert template_store.load_template("legacy", version=1, owner_id=2).content == "original"
+    assert template_store.load_template("legacy", owner_id=2).composer_ast == {"title": "Mine"}
+    with pytest.raises(template_store.TemplateNotFoundError):
+        template_store.load_template("legacy", owner_id=1)
+    template_store.delete_template("legacy", owner_id=2)
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    assert template_store.load_template("legacy").content == "latest"
+    assert template_store.load_template("legacy", version=1).content == "original"

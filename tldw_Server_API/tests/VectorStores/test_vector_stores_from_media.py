@@ -4,6 +4,7 @@ import types
 import pytest
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 
@@ -86,7 +87,7 @@ def client(monkeypatch):
     async def fake_adapter_for_user(user, embedding_dim):
         fake.config.embedding_dim = embedding_dim
         return fake
-    monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_adapter_for_user)
     # mock embeddings batch to fixed vectors
     async def fake_create_embeddings_batch(texts, provider, model_id=None, **kwargs):
         dim = 8
@@ -105,15 +106,8 @@ def test_create_from_media_with_existing_embeddings(client):
     # create destination store first
     dest = client.post('/api/v1/vector_stores', json={'name':'Dest','dimensions':8}).json()
     # populate source per-user media embeddings
-    import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
-    adapter = pytest.MonkeyPatch().context()
-    # Access our fake through adapter factory: get instance we created in fixture
-    # easier: reconstruct expected collection name and populate via endpoint's fake adapter
-    # We can reach fake through monkeypatch state, but here rebuild name and add using a new request path
-    # Instead directly import and use _adapter_for_user
-    # Retrieve adapter by calling our fake factory
     import asyncio
-    fake_adapter = asyncio.run(vs._adapter_for_user(User(id=1, username='x', email='e', is_active=True, is_admin=True), 8))
+    fake_adapter = asyncio.run(vector_store_deps.get_adapter_for_user(User(id=1, username='x', email='e', is_active=True, is_admin=True), 8))
     source = fake_adapter.get_or_create_collection('user_1_media_embeddings')
     source.data['ids'] = ['m123_c0']
     source.data['embeddings'] = [[0.0]*8]

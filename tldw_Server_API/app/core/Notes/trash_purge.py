@@ -51,13 +51,13 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
     legacy_attachment_base_directory,
     legacy_attachment_note_directory,
 )
 from tldw_Server_API.app.core.Sync.v2 import server_origin as _server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncHeadConflictError, SyncMaterializationPredecessorError
-from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelope, SyncObjectState
+from tldw_Server_API.app.core.Sync.v2.models import SyncDomain, SyncEnvelope, SyncObjectState
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     SERVER_ORIGIN_DEVICE_ID,
     AppliedServerOriginObject,
@@ -67,7 +67,7 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import (
 
 NotePurgeReason = Literal["user_purged", "retention_purged"]
 
-_NOTE_DOMAIN = "notes.note"
+_NOTE_DOMAIN: SyncDomain = "notes.note"
 # The routing label of a published tombstone; it also keys an id-only tombstone's envelope.
 _SOURCES: dict[str, str] = {"user_purged": "server_api", "retention_purged": "notes_trash_retention"}
 
@@ -388,8 +388,8 @@ def _purge_with_sync(
     payload = _tombstone_payload(sync_service, reason)
     outbox = _OutboxTombstone(owner_id=user_id, payload=payload)
     direct = _GuardedPurge(db, note_id, expected_version, outbox)
-    published: list[tuple[str, str]] = []
-    held_elsewhere: list[tuple[str, str]] = []
+    published: list[tuple[SyncDomain, str]] = []
+    held_elsewhere: list[tuple[SyncDomain, str]] = []
     unpublishable: Exception | None = None
     try:
         with ExitStack() as stack:
@@ -450,14 +450,15 @@ def _purge_with_sync(
         )
     if unpublishable is not None or state is None:
         # Sync refused the purge, or holds history that was never applied, which no tombstone can build on.
+        queued_outbox: _OutboxTombstone | None = outbox
         if unpublishable is not None and _history_never_applied(
             sync_service, user_id=user_id, note_id=note_id, state=state
         ):
             # Such history may still apply, but a purge must not wait on it, so the purge records
             # nothing in the outbox: the same outcome as an unblocked purge behind such a head (decision 35).
-            outbox = None
+            queued_outbox = None
         return _purge_unpublished(
-            db, note_id, expected_version, unpublishable, defer=defer_unpublished, outbox=outbox
+            db, note_id, expected_version, unpublishable, defer=defer_unpublished, outbox=queued_outbox
         )
     return _tombstone_then_purge(
         db,
@@ -751,7 +752,7 @@ def _purge_unpublished(
 
 
 def _changed_during_purge(note_id: str) -> ConflictError:
-    return ConflictError(  # noqa: TRY003
+    return ConflictError(
         "The note changed on a synced device while it was being deleted permanently; it was not deleted.",
         entity="notes",
         entity_id=note_id,
@@ -761,14 +762,14 @@ def _changed_during_purge(note_id: str) -> ConflictError:
 def _require_purgeable(row: dict[str, Any], *, note_id: str, expected_version: int) -> None:
     """Refuse, before anything reaches Sync, a note the guarded purge would refuse."""
     if not bool(row.get("deleted")):
-        raise ConflictError(  # noqa: TRY003
+        raise ConflictError(
             "Move the note to Trash before permanently deleting it.",
             entity="notes",
             entity_id=note_id,
         )
     current_version = int(row.get("version") or 0)
     if current_version != int(expected_version):
-        raise ConflictError(  # noqa: TRY003
+        raise ConflictError(
             f"Permanent delete for Note ID {note_id} failed: version mismatch "
             f"(db has {current_version}, client expected {expected_version}).",
             entity="notes",

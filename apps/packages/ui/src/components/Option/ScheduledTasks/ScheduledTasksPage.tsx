@@ -512,10 +512,11 @@ export const ScheduledTasksPage: React.FC = () => {
       return
     }
 
-    if (selectedTaskId !== createdTaskFallback.id) {
+    // The route catches up after creation, so only the Tasks route can retire the fallback.
+    if (routeState.tab === "tasks" && routeState.taskId !== createdTaskFallback.id) {
       setCreatedTaskFallback(null)
     }
-  }, [createdTaskFallback, selectedTaskId, tasks])
+  }, [createdTaskFallback, routeState.tab, routeState.taskId, tasks])
 
   const closeTaskDetail = () => {
     if (selectedTaskId === null) return

@@ -180,6 +180,12 @@ Content-Type: application/json
 }
 ```
 
+### Reading router quota reports
+
+In `GET /api/v1/admin/router-analytics/quota`, provider and model filters select the keys and the usage shown for the requested range. The day and month budget fields count usage across every provider and model for each selected key. The day starts at midnight UTC. The rolling month covers the previous 30 days up to the report timestamp.
+
+Reaching a configured limit counts as over budget. A zero limit has no utilization percentage. An absent limit has no budget metric.
+
 ### Using the virtual key
 
 - Use `X-API-KEY: <virtual_key>` header for API-key auth.

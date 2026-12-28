@@ -16,6 +16,12 @@ from tldw_Server_API.app.core.Resource_Governance.coverage_audit import (
     DEFAULT_EXCLUDED_PREFIXES,
     audit_governor_coverage,
 )
+from tldw_Server_API.app.core.Resource_Governance.middleware_simple import RGSimpleMiddleware
+
+
+@pytest.fixture(autouse=True)
+def _enable_governor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RG_ENABLED", "1")
 
 
 # ---------------------------------------------------------------------------
@@ -44,10 +50,6 @@ class _MockApp:
 class _Middleware:
     def __init__(self, cls):
         self.cls = cls
-
-
-class _RGSimpleMiddleware:
-    pass
 
 
 class _Snap:
@@ -89,7 +91,7 @@ class TestAuditGovernorCoverage:
             _MockRoute("/api/v1/chat", {"POST"}),
             _MockRoute("/api/v1/media", {"GET"}),
             _MockRoute("/api/v1/rag/search", {"POST"}),
-        ], user_middleware=[_Middleware(_RGSimpleMiddleware)], state=type("State", (), {
+        ], user_middleware=[_Middleware(RGSimpleMiddleware)], state=type("State", (), {
             "rg_policy_loader": _Loader({"by_path": {"/api/v1/*": "api.default"}})
         })())
         result = audit_governor_coverage(app)
@@ -106,7 +108,7 @@ class TestAuditGovernorCoverage:
             _MockRoute("/docs", {"GET"}),
             _MockRoute("/healthz", {"GET"}),
             _MockRoute("/openapi.json", {"GET"}),
-        ], user_middleware=[_Middleware(_RGSimpleMiddleware)], state=type("State", (), {
+        ], user_middleware=[_Middleware(RGSimpleMiddleware)], state=type("State", (), {
             "rg_policy_loader": _Loader({"by_path": {"/api/v1/chat": "chat.default"}})
         })())
         result = audit_governor_coverage(app)
@@ -122,7 +124,7 @@ class TestAuditGovernorCoverage:
             _MockRoute("/api/v1/chat", {"POST"}),
             _MockRoute("/api/v1/internal/debug", {"GET"}),
             _MockRoute("/docs", {"GET"}),
-        ], user_middleware=[_Middleware(_RGSimpleMiddleware)], state=type("State", (), {
+        ], user_middleware=[_Middleware(RGSimpleMiddleware)], state=type("State", (), {
             "rg_policy_loader": _Loader({"by_path": {
                 "/api/v1/chat": "chat.default",
                 "/docs": "docs.default",
@@ -140,7 +142,7 @@ class TestAuditGovernorCoverage:
         """Each HTTP method on a route counts as a separate entry."""
         app = _MockApp(routes=[
             _MockRoute("/api/v1/items", {"GET", "POST", "DELETE"}),
-        ], user_middleware=[_Middleware(_RGSimpleMiddleware)], state=type("State", (), {
+        ], user_middleware=[_Middleware(RGSimpleMiddleware)], state=type("State", (), {
             "rg_policy_loader": _Loader({"by_path": {"/api/v1/items": "items.default"}})
         })())
         result = audit_governor_coverage(app)
@@ -154,7 +156,7 @@ class TestAuditGovernorCoverage:
             _MockRoute("/health", {"GET"}),
             _MockRoute("/readyz", {"GET"}),
             _MockRoute("/api/v1/chat", {"POST"}),
-        ], user_middleware=[_Middleware(_RGSimpleMiddleware)], state=type("State", (), {
+        ], user_middleware=[_Middleware(RGSimpleMiddleware)], state=type("State", (), {
             "rg_policy_loader": _Loader({"by_path": {"/api/v1/chat": "chat.default"}})
         })())
         result = audit_governor_coverage(app)
@@ -175,7 +177,7 @@ class TestAuditGovernorCoverage:
     def test_protected_routes_capped_at_50(self):
         """Protected routes list is capped at 50 for readability."""
         routes = [_MockRoute(f"/api/v1/endpoint{i}", {"GET"}) for i in range(60)]
-        app = _MockApp(routes=routes, user_middleware=[_Middleware(_RGSimpleMiddleware)], state=type("State", (), {
+        app = _MockApp(routes=routes, user_middleware=[_Middleware(RGSimpleMiddleware)], state=type("State", (), {
             "rg_policy_loader": _Loader({"by_path": {"/api/v1/*": "api.default"}})
         })())
         result = audit_governor_coverage(app)
@@ -215,7 +217,7 @@ class TestAuditGovernorCoverage:
         app = _MockApp(routes=[
             _MockRoute("/api/v1/chat", {"POST"}),
             _MountRoute("/static"),
-        ], user_middleware=[_Middleware(_RGSimpleMiddleware)], state=type("State", (), {
+        ], user_middleware=[_Middleware(RGSimpleMiddleware)], state=type("State", (), {
             "rg_policy_loader": _Loader({"by_path": {"/api/v1/chat": "chat.default"}})
         })())
         result = audit_governor_coverage(app)
@@ -228,7 +230,7 @@ class TestAuditGovernorCoverage:
             _MockRoute("/api/v1/a", {"GET"}),
             _MockRoute("/api/v1/b", {"GET"}),
             _MockRoute("/docs", {"GET"}),
-        ], user_middleware=[_Middleware(_RGSimpleMiddleware)], state=type("State", (), {
+        ], user_middleware=[_Middleware(RGSimpleMiddleware)], state=type("State", (), {
             "rg_policy_loader": _Loader({"by_path": {"/api/v1/*": "api.default"}})
         })())
         result = audit_governor_coverage(app)
@@ -259,7 +261,7 @@ class TestAuditGovernorCoverage:
 
         app = FastAPI()
         app.include_router(router, prefix="/api/v1")
-        app.user_middleware.append(_Middleware(_RGSimpleMiddleware))
+        app.user_middleware.append(_Middleware(RGSimpleMiddleware))
         app.state.rg_policy_loader = _Loader({"by_path": {"/api/v1/items": "items.default"}})
 
         result = audit_governor_coverage(app)
@@ -276,7 +278,7 @@ class TestAuditGovernorCoverage:
 
         app = FastAPI()
         app.include_router(router, prefix="/api/v1/writing")
-        app.user_middleware.append(_Middleware(_RGSimpleMiddleware))
+        app.user_middleware.append(_Middleware(RGSimpleMiddleware))
         app.state.rg_policy_loader = _Loader({"by_path": {}, "by_tag": {"writing": "core.default"}})
 
         result = audit_governor_coverage(app)
@@ -285,7 +287,7 @@ class TestAuditGovernorCoverage:
 
     @pytest.mark.unit
     def test_unmapped_api_route_is_protected_by_default(self):
-        app = _MockApp(routes=[_MockRoute("/api/v1/anything", {"GET"})], user_middleware=[_Middleware(_RGSimpleMiddleware)], state=type("State", (), {
+        app = _MockApp(routes=[_MockRoute("/api/v1/anything", {"GET"})], user_middleware=[_Middleware(RGSimpleMiddleware)], state=type("State", (), {
             "rg_policy_loader": _Loader({"by_path": {}, "by_tag": {}})
         })())
         assert audit_governor_coverage(app)["protected_count"] == 1
@@ -296,8 +298,72 @@ class TestAuditGovernorCoverage:
             def get_policy(self, pid):
                 return None
 
-        app = _MockApp(routes=[_MockRoute("/api/v1/x", {"GET"})], user_middleware=[_Middleware(_RGSimpleMiddleware)], state=type("State", (), {
+        app = _MockApp(routes=[_MockRoute("/api/v1/x", {"GET"})], user_middleware=[_Middleware(RGSimpleMiddleware)], state=type("State", (), {
             "rg_policy_loader": _Partial({"by_path": {"/api/v1/x": "typo.policy"}})
         })())
         result = audit_governor_coverage(app)
         assert result["unprotected_routes"][0]["reason"] == "policy_undefined"
+
+
+@pytest.mark.unit
+def test_only_active_middleware_counts_mapped_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = FastAPI(openapi_url=None)
+    app.state.rg_policy_loader = _Loader({"by_path": {"/items": "items.default"}})
+
+    @app.get("/items")
+    @app.get("/other")
+    @app.get("/health")
+    def items() -> list[str]:
+        return []
+
+    assert audit_governor_coverage(app)["protected_count"] == 0
+    app.add_middleware(RGSimpleMiddleware)
+    monkeypatch.setenv("RG_ENABLED", "0")
+    disabled = audit_governor_coverage(app)
+    assert disabled["protected_count"] == 0
+    reasons = {row["path"]: row["reason"] for row in disabled["unprotected_routes"]}
+    assert reasons["/items"] == "rg_disabled"
+    assert reasons["/health"] == "excluded_prefix"
+
+    # The flag gates lazy initialization. An existing governor still handles traffic.
+    app.state.rg_governor = object()
+    active = audit_governor_coverage(app, route_limit=1)
+    assert active["protected_routes"] == [{"method": "GET", "path": "/items"}]
+    assert active["total_routes"] == 3
+    assert active["protected_count"] == 1
+    assert active["unprotected_count"] == 2
+    assert len(active["unprotected_routes"]) == 1
+
+
+@pytest.mark.unit
+def test_unrelated_middleware_name_does_not_imply_coverage() -> None:
+    class OtherRGSimpleMiddleware:
+        pass
+
+    app = FastAPI(openapi_url=None)
+    app.state.rg_policy_loader = _Loader({"by_path": {"/items": "items.default"}})
+    app.user_middleware.append(_Middleware(OtherRGSimpleMiddleware))
+
+    @app.get("/items")
+    def items() -> list[str]:
+        return []
+
+    assert audit_governor_coverage(app)["protected_count"] == 0
+
+
+@pytest.mark.unit
+def test_empty_policy_id_is_unmapped_even_with_a_governor_subclass() -> None:
+    class Ingress(RGSimpleMiddleware):
+        pass
+
+    app = FastAPI(openapi_url=None)
+    app.add_middleware(Ingress)
+    app.state.rg_policy_loader = _Loader({"by_path": {"/api/items": ""}})
+
+    @app.get("/api/items")
+    def items() -> list[str]:
+        return []
+
+    assert audit_governor_coverage(app)["unprotected_routes"] == [
+        {"path": "/api/items", "method": "GET", "reason": "route_unmapped"}
+    ]

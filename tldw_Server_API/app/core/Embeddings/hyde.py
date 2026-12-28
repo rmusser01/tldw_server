@@ -17,17 +17,10 @@ import unicodedata
 
 from loguru import logger
 
-try:
-    # LLM analyze entrypoint used elsewhere in the project
-    from tldw_Server_API.app.core.Evaluations.rag_evaluator import analyze as llm_analyze  # type: ignore
-except Exception:  # pragma: no cover - optional import for environments without full deps
-    llm_analyze = None  # type: ignore
-
-
 _DEFAULT_PROMPT = (
     "Generate {n} concise, user-style questions that a researcher might ask "
     "and that can be answered by the following text. Avoid duplicates. "
-    "Keep each question 6-20 words."
+    "Keep each question 6-20 words. Write one question per line ending in a question mark."
 )
 
 
@@ -107,14 +100,14 @@ def generate_questions(
     Returns empty list on any error or when provider/model are not set.
     """
     try:
-        if not provider or not model:
+        if not provider or not model or n <= 0 or max_tokens <= 0:
             return []
-        if llm_analyze is None:
-            return []
+        from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+
         prompt = _build_prompt(n, language)
         # system_message can be light; keep instructions in custom prompt
         system_message = "You create short, useful research questions."
-        out = llm_analyze(
+        out = analyze(
             provider,
             input_data=text,
             custom_prompt_arg=prompt,
@@ -126,19 +119,22 @@ def generate_questions(
             chunked_summarization=False,
             chunk_options=None,
             model_override=model,
+            max_tokens=max_tokens,
+            input_is_literal_text=True,
+            raise_on_error=True,
         )
-        if not isinstance(out, str):
-            try:
-                out = str(out or "")
-            except Exception:
-                return []
-        lines = _split_lines(out)
-        # Heuristic length bounds: 6-20 words, <= 160 chars (allow headroom)
+        if not isinstance(out, str) or out.lstrip().lower().startswith("error:"):
+            return []
+        # Keep the existing allowance around the 6–20 word target. Filter before
+        # deduplication so an invalid line cannot hide a usable question.
         bounded = [
-            q for q in lines
-            if 3 <= len(q.strip().split()) <= 24 and len(q.strip()) <= 160
+            question for question in _split_lines(out)
+            if len(question) <= 160
+            and 3 <= len(question.split()) <= 24
+            and question.endswith(("?", "？", "؟"))
+            and not question.lower().startswith("error:")
         ]
-        return _dedupe_and_trim(bounded or lines, n)
-    except Exception as e:
-        logger.debug(f"HYDE generate_questions failed (provider={provider}, model={model}): {e}")
+        return _dedupe_and_trim(bounded, n)
+    except Exception as exc:
+        logger.debug("HYDE generation failed ({})", type(exc).__name__)
         return []

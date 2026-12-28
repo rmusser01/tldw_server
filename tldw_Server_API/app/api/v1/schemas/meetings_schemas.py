@@ -56,18 +56,23 @@ class MeetingSessionStatusUpdate(BaseModel):
     status: MeetingSessionStatus
 
 
-class MeetingTemplateCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class _MeetingTemplateCreateFields:
+    """Inherit the ordered fields to retain schema_json alongside BaseModel.schema_json()."""
 
     name: str = Field(..., min_length=1, max_length=200)
     scope: MeetingTemplateScope = "personal"
     schema_json: dict[str, Any]
+
+
+class MeetingTemplateCreate(_MeetingTemplateCreateFields, BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = True
     is_default: bool = False
 
 
-class MeetingTemplateResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class _MeetingTemplateResponseFields:
+    """Inherit the ordered fields to retain schema_json alongside BaseModel.schema_json()."""
 
     id: str
     name: str
@@ -76,6 +81,11 @@ class MeetingTemplateResponse(BaseModel):
     is_default: bool = False
     version: int = 1
     schema_json: dict[str, Any]
+
+
+class MeetingTemplateResponse(_MeetingTemplateResponseFields, BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

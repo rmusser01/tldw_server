@@ -371,6 +371,8 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
         enclosure_length = enclosure.get("length") if isinstance(enclosure, dict) else None
         sizes = []
         for hint in (data.get("filesize"), enclosure_length):
+            if hint is None:
+                continue
             try:
                 size = int(hint)
             except (TypeError, ValueError):

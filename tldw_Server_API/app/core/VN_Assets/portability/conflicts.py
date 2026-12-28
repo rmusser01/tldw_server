@@ -400,7 +400,7 @@ def _item_parent_conflicts(
     diffs = []
     matches = {item["source_item_id"]: item for item in matched_items}
     local_by_id = {int(row["id"]): row for row in local_items}
-    desired_parents = {}
+    desired_parents: dict[str, tuple[str, str | int | None]] = {}
     for item in linked_items:
         source_child, source_parent = int(item["source_item_id"]), int(item["parent_item_id"])
         child, parent = matches.get(source_child), matches.get(source_parent)
