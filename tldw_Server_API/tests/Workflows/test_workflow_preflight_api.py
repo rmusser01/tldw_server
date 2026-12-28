@@ -86,7 +86,7 @@ def test_preflight_reports_blocking_validation_errors(client_for_preflight: Test
             "definition": {
                 "name": "bad-preflight",
                 "version": 1,
-                "steps": [{"id": "s1", "type": "wait_for_human", "config": {}}],
+                "steps": [{"id": "s1", "type": "llm", "config": {}}],
             }
         },
     )
@@ -95,7 +95,7 @@ def test_preflight_reports_blocking_validation_errors(client_for_preflight: Test
     data = resp.json()
     assert data["valid"] is False
     assert data["errors"][0]["code"] == "definition_invalid"
-    assert "assigned_to_user_id" in data["errors"][0]["message"]
+    assert "requires prompt or messages" in data["errors"][0]["message"]
 
 
 def test_preflight_demotes_validation_errors_in_non_block_mode(client_for_preflight: TestClient):
@@ -106,7 +106,7 @@ def test_preflight_demotes_validation_errors_in_non_block_mode(client_for_prefli
             "definition": {
                 "name": "warn-preflight",
                 "version": 1,
-                "steps": [{"id": "s1", "type": "wait_for_human", "config": {}}],
+                "steps": [{"id": "s1", "type": "llm", "config": {}}],
             },
         },
     )

@@ -7,9 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.testing import is_test_mode
-from tldw_Server_API.app.core.Workflows.adapters._common import extract_openai_content
+from tldw_Server_API.app.core.Workflows.adapters._common import STEP_FAILING_LLM_ERRORS, extract_openai_content
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.llm._config import TranslateConfig
 
@@ -70,7 +69,7 @@ async def run_translate_adapter(config: dict[str, Any], context: dict[str, Any])
         if not out:
             return {"text": text, "target_lang": target, "provider": provider, "fallback": True}
         return {"text": out, "target_lang": target, "provider": provider}
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except Exception:
         # Fallback: return original

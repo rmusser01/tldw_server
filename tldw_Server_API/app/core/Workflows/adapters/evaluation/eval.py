@@ -20,7 +20,11 @@ from tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver import (
 )
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import resolve_provider_api_key_from_config
+from tldw_Server_API.app.core.Workflows.adapters._common import (
+    STEP_FAILING_LLM_ERRORS,
+    llm_error_for_summary_failure,
+)
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Evaluations.identity import evaluations_identity_from_user
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
@@ -120,6 +124,9 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
             return {"runs": [], "has_more": False, "simulated": True}
         return {"error": f"unknown_action:{action}", "simulated": True}
 
+    # Imported here, not at module load; before the try, so a failed import is not hidden.
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
+
     try:
         from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import UnifiedEvaluationService
 
@@ -168,6 +175,8 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
                 api_name=api_name,
                 model=model,
                 user_id=identity.user_scope,
+                # The server key, as other steps get it from the gateway (TASK-16535.30).
+                api_key=resolve_provider_api_key_from_config(api_name),
             )
 
             results = result.get("results") or {}
@@ -249,8 +258,14 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
 
         return {"error": f"unknown_action:{action}"}
 
-    except LLMQuotaExceededError:
-        raise
+    except STEP_FAILING_LLM_ERRORS:
+        raise  # a missing or rejected key, another configuration error, the limit or a moderation refusal
+    except SummaryProviderError as exc:
+        error = llm_error_for_summary_failure(exc)
+        if error is not None:
+            raise error from None
+        logger.error("Evaluations adapter error")
+        return {"error": "evaluations_error"}
     except Exception:
         logger.error("Evaluations adapter error")
         return {"error": "evaluations_error"}

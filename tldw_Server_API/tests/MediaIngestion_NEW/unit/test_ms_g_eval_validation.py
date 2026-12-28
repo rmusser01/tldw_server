@@ -28,8 +28,11 @@ def test_validate_inputs_accepts_supported_providers(api_name, api_key):
     ["google", "qwen", "openai"],
 )
 def test_validate_inputs_enforces_keys_for_commercial_apis(api_name):
-    with pytest.raises(ValueError, match="API key is required"):
+    from tldw_Server_API.app.core.exceptions import ChatConfigurationError
+
+    with pytest.raises(ChatConfigurationError, match="API key is required") as raised:
         validate_inputs("document", "summary", api_name, api_key=None)
+    assert raised.value.error_code == "missing_provider_credentials"
 
 
 @pytest.mark.unit

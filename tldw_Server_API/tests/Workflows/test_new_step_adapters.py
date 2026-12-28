@@ -1126,7 +1126,7 @@ def test_character_chat_step_load_test_mode(client_with_wf: TestClient):
 
 
 def test_evaluations_missing_action(client_with_wf: TestClient):
-    """Test evaluations adapter returns error when action is missing."""
+    """Test evaluations adapter returns error when action is blank (an absent action defaults to geval)."""
     client = client_with_wf
     definition = {
         "name": "eval-no-action",
@@ -1135,7 +1135,7 @@ def test_evaluations_missing_action(client_with_wf: TestClient):
             {
                 "id": "e1",
                 "type": "evaluations",
-                "config": {"response": "test"}
+                "config": {"action": "", "response": "test"}
             }
         ],
     }

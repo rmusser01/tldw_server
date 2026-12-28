@@ -26,7 +26,7 @@ from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceed
 from tldw_Server_API.app.core.Notes.studio_markdown import (
     canonical_studio_sections,
 )
-from tldw_Server_API.app.core.Workflows.adapters._common import extract_openai_content
+from tldw_Server_API.app.core.Workflows.adapters._common import STEP_FAILING_LLM_ERRORS, extract_openai_content
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.content._config import (
     DiagramGenerateConfig,
@@ -348,7 +348,7 @@ async def run_flashcard_generate_adapter(config: dict[str, Any], context: dict[s
             if actual_counts != expected_counts:
                 return {"error": "card_plan_mismatch", "flashcards": [], "count": 0}
         return {"flashcards": cleaned_flashcards, "count": len(cleaned_flashcards)}
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except _GENERATION_NONCRITICAL_EXCEPTIONS:
         logger.exception("Flashcard generate adapter error")
@@ -415,7 +415,7 @@ async def run_quiz_generate_adapter(config: dict[str, Any], context: dict[str, A
         except json.JSONDecodeError:
             questions = []
         return {"questions": questions, "count": len(questions)}
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except _GENERATION_NONCRITICAL_EXCEPTIONS:
         logger.exception("Quiz generate adapter error")
@@ -471,7 +471,7 @@ async def run_outline_generate_adapter(config: dict[str, Any], context: dict[str
         except json.JSONDecodeError:
             pass
         return {"outline": outline, "outline_text": response_text, "sections": len(outline.get("sections", []))}
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except _GENERATION_NONCRITICAL_EXCEPTIONS:
         logger.exception("Outline generate error")
@@ -523,7 +523,7 @@ async def run_glossary_extract_adapter(config: dict[str, Any], context: dict[str
         except json.JSONDecodeError:
             glossary = []
         return {"glossary": glossary, "count": len(glossary)}
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except _GENERATION_NONCRITICAL_EXCEPTIONS:
         logger.exception("Glossary extract error")
@@ -579,7 +579,7 @@ async def run_mindmap_generate_adapter(config: dict[str, Any], context: dict[str
         except json.JSONDecodeError:
             pass
         return {"mindmap": mindmap, "mermaid": "", "node_count": 0}
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except _GENERATION_NONCRITICAL_EXCEPTIONS:
         logger.exception("Mindmap generate error")
@@ -659,7 +659,7 @@ Content:
 
         return {"slides": [], "raw_text": result_text, "error": "json_parse_failed"}
 
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except _GENERATION_NONCRITICAL_EXCEPTIONS:
         logger.exception("Slides generate error")
@@ -736,7 +736,7 @@ Content:
         report = extract_openai_content(response) or ""
         return {"report": report, "text": report, "title": title, "format": output_format}
 
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except _GENERATION_NONCRITICAL_EXCEPTIONS:
         logger.exception("Report generate error")
@@ -824,7 +824,7 @@ Include a header, brief intro, main content sections, and a closing."""
         newsletter = extract_openai_content(response) or ""
         return {"newsletter": newsletter, "text": newsletter, "title": title}
 
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except _GENERATION_NONCRITICAL_EXCEPTIONS:
         logger.exception("Newsletter generate error")
@@ -1002,7 +1002,7 @@ Content:
             "model": str(model),
         }
 
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except _GENERATION_NONCRITICAL_EXCEPTIONS:
         logger.exception("Diagram generate error")

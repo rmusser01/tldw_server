@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.exceptions import (
     EgressPolicyError,
     LLMPolicyRefusal,
     NetworkError,
+    is_missing_credentials_error,
 )
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
@@ -181,7 +182,10 @@ def _summary_error_code(exc: BaseException, adapter: Any = None) -> str:
         return "authentication"
     if isinstance(exc, ChatConfigurationError):
         # An unreadable provider-override store passes once it loads (TASK-15581); the rest needs a config change.
-        return "provider_failure" if exc.error_code == "credential_store_unavailable" else "configuration"
+        if exc.error_code == "credential_store_unavailable":
+            return "provider_failure"
+        # A missing key, which a provider without a model listing reports as configuration (TASK-16535.30).
+        return "missing_credentials" if is_missing_credentials_error(exc) else "configuration"
     if isinstance(exc, ChatRateLimitError):
         return "provider_quota_exhausted" if exc.quota_exhausted is True else "rate_limit"
     if isinstance(exc, ChatBadRequestError):

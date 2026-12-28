@@ -1017,3 +1017,41 @@ def test_analysis_retains_only_supported_final_answer(monkeypatch, response):
         model_override="test-model",
     )
     assert result == "Cedar opens in January."
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "error",
+    [
+        ChatConfigurationError(provider="zai", message="Z.AI API Key is required but not found."),
+        ChatConfigurationError(provider="openai", message="refused", error_code="missing_provider_credentials"),
+    ],
+    ids=["provider-without-a-model-listing", "error-code"],
+)
+def test_a_missing_server_key_is_missing_credentials(error) -> None:
+    """TASK-16535.30: a missing key gets the credential code, not the generic configuration one."""
+    assert sgl._summary_error_code(error) == "missing_credentials"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (ChatConfigurationError(provider="openai", message="Model is required."), "configuration"),
+        (
+            ChatConfigurationError(
+                provider="openai", message="API key store unreachable", error_code="credential_store_unavailable"
+            ),
+            "provider_failure",
+        ),
+        (
+            ChatAuthenticationError(
+                provider="openai", message="The provider rejected the credential while listing its models."
+            ),
+            "authentication",
+        ),
+    ],
+    ids=["other-configuration", "unreadable-key-store", "missing-key-with-a-model-listing"],
+)
+def test_other_provider_errors_keep_their_summary_code(error, code) -> None:
+    assert sgl._summary_error_code(error) == code

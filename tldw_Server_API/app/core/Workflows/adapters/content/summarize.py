@@ -13,6 +13,7 @@ from loguru import logger
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.Workflows.adapters._common import llm_error_for_summary_failure
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.content._config import SummarizeConfig
 
@@ -31,7 +32,8 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
     Config:
       - text: Optional[str] (templated, defaults to last.text)
       - custom_prompt: Optional[str] (templated) - additional instructions
-      - api_name: Optional[str] - LLM provider (defaults to 'openai')
+      - api_name: Optional[str] - LLM provider; else provider (the editor's field), else 'openai'
+      - model: Optional[str] - model override (else the provider's default model)
       - system_message: Optional[str] (templated) - system message override
       - temperature: float = 0.7
       - recursive_summarization: bool = False
@@ -73,7 +75,8 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
     if system_message_t:
         system_message = apply_template_to_string(str(system_message_t), context) or str(system_message_t)
 
-    api_name = str(config.get("api_name") or "openai").strip().lower()
+    api_name = str(config.get("api_name") or config.get("provider") or "openai").strip().lower()
+    model = str(config.get("model") or "").strip() or None
     temperature = float(config.get("temperature") or 0.7)
     recursive_summarization = bool(config.get("recursive_summarization"))
     chunked_summarization = bool(config.get("chunked_summarization"))
@@ -93,9 +96,10 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
             "simulated": True,
         }
 
-    try:
-        from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+    # Imported before the try, so a failed import is not hidden behind an unbound name below.
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError, analyze
 
+    try:
         # analyze is synchronous, wrap with asyncio.to_thread
         result = await asyncio.to_thread(
             analyze,
@@ -103,6 +107,7 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
             input_data=text,
             custom_prompt_arg=custom_prompt,
             api_key=None,
+            model_override=model,
             system_message=system_message,
             temp=temperature,
             streaming=False,  # Don't use streaming in workflow context
@@ -110,9 +115,10 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
             chunked_summarization=chunked_summarization,
             chunk_options=chunk_options,
             llm_surface="workflows.step",
+            raise_on_error=True,
         )
 
-        # Check for error
+        # Failures that are not the provider's (no text, both chunk modes) still come back as "Error:" text.
         if isinstance(result, str) and result.startswith("Error:"):
             return {"error": result, "summary": "", "text": ""}
 
@@ -127,6 +133,13 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
 
     except (LLMQuotaExceededError, LLMPolicyRefusal):
         raise  # the limit or a moderation refusal fails the step (the engine does not retry a 400)
+    except SummaryProviderError as exc:
+        # A missing or rejected key, or another configuration error, fails the step with the code the
+        # engine reads; a transient failure keeps an error output (TASK-16535.30).
+        error = llm_error_for_summary_failure(exc)
+        if error is not None:
+            raise error from None
+        return {"error": f"summarize_{exc.code}", "summary": "", "text": ""}
     except Exception:
         logger.exception("Summarize adapter error")
         return {"error": "summarize_error"}

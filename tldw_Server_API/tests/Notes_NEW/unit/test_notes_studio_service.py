@@ -1870,6 +1870,25 @@ def test_rejected_adapter_result_retains_the_last_good_diagram(studio_db, invali
     assert studio_db.get_note_studio_document(note["id"]) == before  # nosec B101 - pytest assertion
 
 
+def test_diagram_provider_config_error_is_an_input_error(studio_db):
+    """A missing provider key fails the workflow step, but Notes Studio keeps its input error (TASK-16535.29)."""
+    from tldw_Server_API.app.core.exceptions import ChatConfigurationError
+
+    service = _service(studio_db)
+    source = studio_db.add_note(title="Source", content="Accepted excerpt")
+    note = _derive_note(service, source_note_id=source, excerpt_text="Accepted excerpt")["note"]
+    args = {"note_id": note["id"], "diagram_type": "flowchart"}
+    asyncio.run(service.update_diagram_manifest(**args))
+    before = studio_db.get_note_studio_document(note["id"])
+
+    async def missing_key(_request, _context):
+        raise ChatConfigurationError(provider="openai", message="OpenAI API Key required.")
+
+    with pytest.raises(InputError, match="no accepted diagram"):
+        asyncio.run(_service(studio_db, diagram_adapter=missing_key).update_diagram_manifest(**args))
+    assert studio_db.get_note_studio_document(note["id"]) == before  # nosec B101 - pytest assertion
+
+
 @pytest.mark.parametrize("later_edit", [False, True], ids=["repair-sidecar", "newer-note-wins"])
 def test_captured_regeneration_replay_respects_the_live_companion(tmp_path, monkeypatch, later_edit):
     from uuid import uuid4

@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.exceptions import ChatAuthenticationError, ChatConfigurationError
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
     capture_note_upsert,
@@ -496,16 +497,21 @@ class NotesStudioService:
         source_note_version = studio_document.get("note_revision")
         if source_note_version is None:
             source_note_version = int(self._require_note(note_id)["version"])
-        diagram_result = await self.diagram_adapter(
-            {
-                "content": diagram_context["text"],
-                "diagram_type": diagram_type,
-                "format": "mermaid",
-                "provider": provider,
-                "model": model,
-            },
-            {"note_id": note_id, "sections": selected_sections},
-        )
+        try:
+            diagram_result = await self.diagram_adapter(
+                {
+                    "content": diagram_context["text"],
+                    "diagram_type": diagram_type,
+                    "format": "mermaid",
+                    "provider": provider,
+                    "model": model,
+                },
+                {"note_id": note_id, "sections": selected_sections},
+            )
+        except (ChatAuthenticationError, ChatConfigurationError):
+            # The workflow step adapter raises these so a step fails (TASK-16535.29); Notes
+            # Studio keeps its input error and the last good diagram.
+            raise InputError("Notes Studio diagram generation returned no accepted diagram.") from None  # noqa: TRY003 -- same message as the rejected-result path below
 
         diagram_code = str(diagram_result.get("diagram") or "").strip()
         if not diagram_code or diagram_result.get("error"):

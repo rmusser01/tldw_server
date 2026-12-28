@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management import db_errors
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
+from tldw_Server_API.app.core.exceptions import ChatAuthenticationError, ChatConfigurationError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.StudySuggestions import snapshot_service
@@ -427,18 +428,23 @@ async def _dispatch_follow_up_action(
                 selected_topics=selected_topics,
             )
         )
-        result = await run_flashcard_generate_adapter(
-            {
-                "text": source_text,
-                "num_cards": 10,
-                "card_type": "basic",
-                "difficulty": "mixed",
-                "focus_topics": selected_topics,
-                "provider": None,
-                "model": None,
-            },
-            {},
-        )
+        try:
+            result = await run_flashcard_generate_adapter(
+                {
+                    "text": source_text,
+                    "num_cards": 10,
+                    "card_type": "basic",
+                    "difficulty": "mixed",
+                    "focus_topics": selected_topics,
+                    "provider": None,
+                    "model": None,
+                },
+                {},
+            )
+        except (ChatAuthenticationError, ChatConfigurationError):
+            # The workflow step adapter raises these so a step fails (TASK-16535.29); this
+            # action keeps the 400 it has always answered for them.
+            raise HTTPException(status_code=400, detail="flashcard_generate_error") from None
         if isinstance(result, dict) and result.get("__status__") == "cancelled":
             raise HTTPException(status_code=499, detail="Generation cancelled")
         if isinstance(result, dict) and result.get("error"):

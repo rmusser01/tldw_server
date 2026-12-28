@@ -25,7 +25,7 @@ Base prefix: `/api/v1/workflows`
 
 - Definitions
   - `POST /` → Create definition (immutable versions)
-  - `GET /` → List active definitions (tenant + owner scoped)
+  - `GET /` → List active definitions (tenant + owner scoped), each with `created_at` and `updated_at`
   - `POST /preflight` → Server-authoritative definition preflight. Reuses runtime validation and adds replay-safety warnings for unsafe step types. Supports `validation_mode=block|non-block`.
   - `GET /{workflow_id}` → Get definition (includes stored snapshot)
   - `POST /{workflow_id}/versions` → Create new version
@@ -34,9 +34,9 @@ Base prefix: `/api/v1/workflows`
   - `POST /{workflow_id}/run?mode=async|sync` → Run saved definition (idempotency supported)
   - `POST /run?mode=async|sync` → Run ad-hoc definition (configurable rate-limited)
   - `GET /runs?status=&owner=&workflow_id=&created_after=&created_before=&last_n_hours=&order_by=&order=&limit=&offset=&cursor=` → List runs with filters. Owner by default; admin may filter by `owner`. Returns `runs`, `next_offset` (legacy) and `next_cursor` (opaque continuation token). When `cursor` is present, `offset` is ignored.
-  - `GET /runs/{run_id}` → Run status and final outputs
+  - `GET /runs/{run_id}` → Run status, final outputs, and `created_at`, `started_at`, `ended_at`
   - `GET /runs/{run_id}/investigation` → Derived diagnostics summary for failed runs. Includes `primary_failure`, `failed_step`, attempt timeline, evidence refs, and recommended actions.
-  - `GET /runs/{run_id}/steps` → Step history for the run, including latest failure and attempt counts per step.
+  - `GET /runs/{run_id}/steps` → Step history for the run, including latest failure, attempt counts, and each step's `outputs` (parsed JSON; `null` with `outputs_truncated: true` when over 65536 characters).
   - `GET /runs/{run_id}/steps/{step_id}/attempts` → Attempt-level retry timeline for a logical step execution.
   - `GET /runs/{run_id}/events?since=&types=&limit=&cursor=` → Ordered event stream (HTTP polling). Supports server-side filtering by `types` (comma-separated). Returns `Next-Cursor` header when a full page is returned. When `cursor` is present, `since` is ignored.
   - `WS /ws?run_id=...` → Live event stream (run owner only). Authenticate with `Authorization: Bearer <AuthNZ access token>`, `X-API-KEY`, the `bearer, <token>` subprotocol, or the single-user session cookie; the `token` query parameter is no longer read.
@@ -106,8 +106,8 @@ Registered under `StepTypeRegistry`:
 - `media_ingest`: Ingest local files (`file://...`) or optional network sources via yt-dlp/ffmpeg (egress allowlisted). Supports text extraction, chunking strategies, optional indexing into the Media DB, and artifact persistence of downloaded files. A network download finishes before the step returns: the step waits for yt-dlp to exit, up to the step's `timeout_seconds` (default 300), which all of the step's sources share. A download that outlasts it is stopped (SIGTERM, then SIGKILL after 5 s), and the step fails, as does the run unless `on_failure` routes around it, with `step_timeout`. For long media, raise the step's own `timeout_seconds` (the step-level key, beside `type`, not under `config`; the WebUI editor has no control for it, so set it in the definition's JSON). yt-dlp exiting with an error, or writing no file, is recorded as `download_failed` with its `returncode`.
 - `mcp_tool`: Execute MCP tools through the unified server registry. Test-friendly fallback for `tool_name=echo`.
 - `webhook`: Send events to a URL (HMAC signing and SSRF/egress controls) or dispatch to registered webhooks.
-- `wait_for_human`: Pause run with status `waiting_human` until `approve`/`reject`.
-- `wait_for_approval`: Pause run with status `waiting_approval` until `approve`/`reject`. Semantically identical wait state, surfaced distinctly for UI/ops.
+- `wait_for_human`: Pause run with status `waiting_human` until `approve`/`reject`. The approver (`assigned_to_user_id`) defaults to the person who starts the run.
+- `wait_for_approval`: Pause run with status `waiting_approval` until `approve`/`reject`. Semantically identical wait state, surfaced distinctly for UI/ops. The approver (`assigned_to_user_id`) defaults to the person who starts the run.
 - `delay`: Pause the workflow for a fixed time (milliseconds). Useful for demos, backoffs or pacing.
 - `log`: Log a templated message at the chosen level (`debug|info|warning|error`). Helps with debugging and audit trails.
 - `branch`: Evaluate a boolean condition and optionally jump to a target step id (`true_next` / `false_next`).

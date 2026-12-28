@@ -9,7 +9,6 @@ This module includes adapters for subtitle operations:
 from __future__ import annotations
 
 import re
-import subprocess
 import textwrap
 import time
 from pathlib import Path
@@ -19,6 +18,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
 from tldw_Server_API.app.core.Workflows.adapters._common import (
+    STEP_FAILING_LLM_ERRORS,
     format_time_srt,
     format_time_vtt,
     resolve_artifacts_dir,
@@ -205,6 +205,8 @@ async def run_subtitle_translate_adapter(config: dict[str, Any], context: dict[s
 
         return {"output_path": output_path, "translated": True, "target_language": target_language}
 
+    except STEP_FAILING_LLM_ERRORS:
+        raise  # translate fails the step on these; don't turn them into subtitle_translate_error (TASK-16535.29)
     except Exception:
         logger.exception("Subtitle translate error")
         return {"error": "subtitle_translate_error", "translated": False}
