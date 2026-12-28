@@ -453,3 +453,19 @@ def test_attachment_directories_bootstrap_mixed_uuid_spellings(tmp_path, note_db
     for note_id in (canonical, canonical.upper()):
         candidate, = source.list_candidates(note_id)
         assert b"".join(source.iter_candidate_chunks(candidate, chunk_size=64)) == note_id.encode()
+
+
+@pytest.mark.unit
+@_requires_secure_descriptors
+def test_dangling_symlink_on_legacy_attachments_root_fails_closed(tmp_path, note_db):
+    from tldw_Server_API.app.core.exceptions import LegacyAttachmentSourceError
+
+    note_id = "note-dangling-root"
+    note_db.note_store.add_note("owned", "body", note_id=note_id)
+    user_root = tmp_path / "owner"
+    user_root.mkdir()
+    os.symlink(tmp_path / "missing-target", user_root / "notes_attachments")
+    source = _source_type()(note_db, owner_user_id=OWNER_ID, user_root=user_root)
+    with pytest.raises(LegacyAttachmentSourceError) as exc:
+        source.list_candidates(note_id)
+    assert exc.value.error_code == "notes_attachment_source_unsafe"

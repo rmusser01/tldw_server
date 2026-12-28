@@ -9,7 +9,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -67,6 +67,53 @@ def _historical_dirname(note_id: str) -> str:
         return safe
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     return f"note_{digest}"
+
+
+def _directory_has_entries(base_fd: int, name: str, flags: int) -> bool:
+    """Return whether a confined child directory exists and contains any entry."""
+
+    if _entry_stat(Path(name), base_fd) is None:
+        return False
+    directory = os.open(name, flags, dir_fd=base_fd)
+    try:
+        with os.scandir(directory) as entries:
+            return next(entries, None) is not None
+    finally:
+        os.close(directory)
+
+
+def has_legacy_attachment_entries(
+    user_id: int | str,
+    note_id: str,
+    *,
+    user_root: Path | None = None,
+    owns_note: Callable[[str], bool] | None = None,
+) -> bool:
+    """Inspect exact and historical legacy directories without following links or creating paths."""
+
+    path = legacy_attachment_note_directory(user_id, note_id, user_root=user_root)
+    if _entry_stat(path.parent, None) is None:
+        return False
+    flags = LegacyAttachmentSource._secure_open_flags(directory=True)
+    base_fd = os.open(path.parent, flags)
+    try:
+        if _directory_has_entries(base_fd, path.name, flags):
+            return True
+        if path.name != note_id:
+            historical_name = _historical_dirname(note_id)
+            if "\x00" not in historical_name:
+                historical_stat = _entry_stat(Path(historical_name), base_fd)
+                if historical_stat is not None:
+                    canonical = historical_name.lower()
+                    if _CANONICAL_UUID.fullmatch(canonical) and owns_note is not None and owns_note(canonical):
+                        owned = _entry_stat(Path(canonical), base_fd)
+                        if owned is not None and os.path.samestat(historical_stat, owned):
+                            return False
+                    if _directory_has_entries(base_fd, historical_name, flags):
+                        return True
+        return False
+    finally:
+        os.close(base_fd)
 
 
 def legacy_attachment_base_directory(
@@ -208,7 +255,7 @@ class LegacyAttachmentSource:
                 "notes_attachment_source_note_not_found"
             )
         note_dir = self.note_directory(note_id)
-        if not self._base_dir.exists():
+        if _entry_stat(self._base_dir, None) is None:
             return ()
         base_fd = self._open_directory(self._base_dir)
         try:

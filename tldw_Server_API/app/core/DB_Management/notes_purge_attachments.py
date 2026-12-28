@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-from contextlib import ExitStack
 from dataclasses import dataclass
 
 from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
-    LegacyAttachmentSource,
     LegacyAttachmentSourceError,
-    legacy_attachment_note_directory,
+    has_legacy_attachment_entries,
 )
 from tldw_Server_API.app.core.Sync_Contracts.attachment_refs_v2 import (
     AttachmentRefV2ValidationError,
@@ -33,20 +30,22 @@ def _object(raw):
         _refuse()
 
 
-def _legacy_source(owner, note):
+def _legacy_source(owner, note, pc=None):
     """Inspect names only, without following links or creating the legacy directory."""
-    path = legacy_attachment_note_directory(owner, note)
+
+    def _owns_note(candidate_id: str) -> bool:
+        if pc is None:
+            return False
+        return (
+            pc.execute(
+                "SELECT 1 FROM notes WHERE client_id=? AND id=?",
+                (owner, candidate_id),
+            ).fetchone()
+            is not None
+        )
+
     try:
-        flags = LegacyAttachmentSource._secure_open_flags(directory=True)
-        with ExitStack() as stack:
-            base = os.open(path.parent, flags)
-            stack.callback(os.close, base)
-            directory = os.open(path.name, flags, dir_fd=base)
-            stack.callback(os.close, directory)
-            with os.scandir(directory) as entries:
-                return next(entries, None) is not None
-    except FileNotFoundError:
-        return False
+        return has_legacy_attachment_entries(owner, note, owns_note=_owns_note)
     except (OSError, LegacyAttachmentSourceError):
         _refuse()
 
@@ -189,7 +188,7 @@ def _live_shared_blob(sync, sc, pc, owner, dataset, ref, blob, selected_notes):
 
 def inspect_attachments(sync, sc, pc, owner, dataset, note, selected_notes):
     """Return provable inline payloads and canonical references; uncertain independent custody fences the selection."""
-    if _legacy_source(owner, note):
+    if _legacy_source(owner, note, pc):
         _refuse()
     if sync.execute(
         "SELECT 1 FROM sync_notes_attachment_source_map WHERE dataset_id=? AND note_id=?",

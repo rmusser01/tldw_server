@@ -6,7 +6,10 @@ from uuid import uuid4
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import legacy_attachment_note_directory
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    legacy_attachment_base_directory,
+    legacy_attachment_note_directory,
+)
 from tldw_Server_API.app.core.Sync.v2.models import SyncAttachmentCreate
 from tldw_Server_API.app.core.Sync_Contracts.errors import SyncNotePurgedError
 from tldw_Server_API.tests.e2e import test_notes_purge_authority as authority
@@ -115,6 +118,37 @@ def test_legacy_files_without_a_registry_grant_remain_and_refuse_selection(home)
     assert response.status_code == 409, response.text
     assert "notes_purge_scope_unverified" in response.text
     assert original.read_bytes() == b"source original"
+    assert ledger.recover(genesis).head == genesis
+
+
+def test_historical_legacy_files_for_non_uuid_note_remain_and_refuse_selection(home):
+    journal, scope, _, _, ledger, genesis = home
+    note = journal.chacha_db.add_note("Custom title", "custom body", note_id="field_note")
+    cap = journal.client.post(
+        authority.BASE + "/notes/first-link-capture",
+        json={"dataset_id": scope["dataset_id"], "device_id": "device-a"},
+    )
+    assert cap.status_code == 200, cap.text
+    head = journal.service.store.get_current_head(scope["dataset_id"], "notes.note", note)
+    assert head is not None
+    historical_folder = legacy_attachment_base_directory(authority.OWNER) / "field_note"
+    historical_folder.mkdir(parents=True)
+    original = historical_folder / "research.txt"
+    original.write_bytes(b"pre-upgrade attachment")
+    custom_item = {
+        "note_id": note,
+        "incarnation_id": head.client_envelope_id,
+        "expected_head": {
+            "server_cursor": head.server_cursor,
+            "object_revision": head.object_revision,
+            "object_hash": head.payload_hash,
+        },
+        "include_active_copies": True,
+    }
+    response = authority.preview(home, items=[custom_item])
+    assert response.status_code == 409, response.text
+    assert "notes_purge_scope_unverified" in response.text
+    assert original.read_bytes() == b"pre-upgrade attachment"
     assert ledger.recover(genesis).head == genesis
 
 
