@@ -720,8 +720,12 @@ def test_workspace_auto_tag_profile_is_server_only(tag_stack):
     with pytest.raises(SyncStoreError, match="reserved"):
         service.enroll_dataset(user_id="user-1", scope_type="workspace", workspace_id="billing",
                                metadata=dataset.metadata)
-    with pytest.raises(SyncStoreError, match="immutable"):
+    with pytest.raises(SyncStoreError, match="scope cannot change"):
         service.enroll_dataset(user_id="user-1", dataset_id=dataset.dataset_id)
+    with pytest.raises(SyncStoreError, match="workspace_tag_capture_enrollment_immutable"):
+        service.enroll_dataset(
+            user_id="user-1", dataset_id=dataset.dataset_id, scope_type="workspace", workspace_id="billing"
+        )
     with pytest.raises(SyncStoreError, match="server_only"):
         service.push(user_id="user-1", dataset_id=dataset.dataset_id, device_id="frontend-device", envelopes=[])
     from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
