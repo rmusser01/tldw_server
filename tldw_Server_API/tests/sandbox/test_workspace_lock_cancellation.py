@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import tempfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -111,14 +112,14 @@ async def test_active_upload_cancellation_and_idle_lock_reclamation(
     monkeypatch.setattr(service, "_SANDBOX_SERVICE_HAS_MSVCRT", False)
     entered = asyncio.Event()
     prepared: list[tuple[int, str]] = []
-    orig_prepare = sandbox._prepare_temp_target_sync
+    orig_mkstemp = tempfile.mkstemp
 
-    def record_prepare(target: str) -> tuple[int, str, int]:
-        fd, temp_path, existing_size = orig_prepare(target)
+    def record_mkstemp(*args: object, **kwargs: object) -> tuple[int, str]:
+        fd, temp_path = orig_mkstemp(*args, **kwargs)
         prepared.append((fd, temp_path))
-        return fd, temp_path, existing_size
+        return fd, temp_path
 
-    monkeypatch.setattr(sandbox, "_prepare_temp_target_sync", record_prepare)
+    monkeypatch.setattr(tempfile, "mkstemp", record_mkstemp)
     upload = UploadFile(io.BytesIO(b"active"), filename="active.txt")
 
     async def blocked_read(size: int = -1) -> bytes:
@@ -214,25 +215,29 @@ async def test_cancel_during_write_worker_does_not_close_fd_while_in_use(
     resume = threading.Event()
     write_errors: list[BaseException] = []
     prepared: list[tuple[int, str]] = []
-    orig_prepare = sandbox._prepare_temp_target_sync
-    orig_write = sandbox._write_fd_chunk_sync
+    prepared_fds: set[int] = set()
+    orig_mkstemp = tempfile.mkstemp
+    orig_os_write = os.write
 
-    def record_prepare(target: str) -> tuple[int, str, int]:
-        fd, temp_path, existing_size = orig_prepare(target)
+    def record_mkstemp(*args: object, **kwargs: object) -> tuple[int, str]:
+        fd, temp_path = orig_mkstemp(*args, **kwargs)
         prepared.append((fd, temp_path))
-        return fd, temp_path, existing_size
+        prepared_fds.add(fd)
+        return fd, temp_path
 
-    def slow_write(fd: int, chunk: bytes) -> None:
+    def slow_os_write(fd: int, data: bytes) -> int:
+        if fd not in prepared_fds:
+            return orig_os_write(fd, data)
         writing.set()
         assert resume.wait(4)
         try:
-            orig_write(fd, chunk)
+            return orig_os_write(fd, data)
         except BaseException as exc:  # pragma: no cover
             write_errors.append(exc)
             raise
 
-    monkeypatch.setattr(sandbox, "_prepare_temp_target_sync", record_prepare)
-    monkeypatch.setattr(sandbox, "_write_fd_chunk_sync", slow_write)
+    monkeypatch.setattr(tempfile, "mkstemp", record_mkstemp)
+    monkeypatch.setattr(os, "write", slow_os_write)
     upload = UploadFile(io.BytesIO(b"hello-world"), filename="in-flight.txt")
     task = asyncio.create_task(_upload(upload))
     try:
@@ -251,4 +256,41 @@ async def test_cancel_during_write_worker_does_not_close_fd_while_in_use(
         os.fstat(fd)
     assert not Path(temp_path).exists()
     assert not (tmp_path / "in-flight.txt").exists()
+    assert await asyncio.wait_for(_probe(svc, "upload"), 2) == str(tmp_path)
+
+
+async def test_cancel_during_prepare_worker_waits_before_releasing_workspace_lock(
+    svc: service.SandboxService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling while prepare_sync creates the temp target waits before unlocking the workspace."""
+    preparing = threading.Event()
+    resume = threading.Event()
+    prepared: list[tuple[int, str]] = []
+    orig_mkstemp = tempfile.mkstemp
+
+    def slow_mkstemp(*args: object, **kwargs: object) -> tuple[int, str]:
+        preparing.set()
+        assert resume.wait(4)
+        fd, temp_path = orig_mkstemp(*args, **kwargs)
+        prepared.append((fd, temp_path))
+        return fd, temp_path
+
+    monkeypatch.setattr(tempfile, "mkstemp", slow_mkstemp)
+    upload = UploadFile(io.BytesIO(b"hello-world"), filename="in-flight-prepare.txt")
+    task = asyncio.create_task(_upload(upload))
+    try:
+        assert await asyncio.to_thread(preparing.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done()
+    finally:
+        resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert len(prepared) == 1
+    fd, temp_path = prepared[0]
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    assert not Path(temp_path).exists()
+    assert not (tmp_path / "in-flight-prepare.txt").exists()
     assert await asyncio.wait_for(_probe(svc, "upload"), 2) == str(tmp_path)

@@ -426,9 +426,9 @@ def _finalize_temp_target_sync(fd: int, temp_path: str, target: str) -> None:
 
 
 def _cleanup_temp_target_sync(fd: int, temp_path: str) -> None:
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
         os.close(fd)
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
         os.unlink(temp_path)
 
 
@@ -443,14 +443,13 @@ class _UploadTempTarget:
         self._abandoned = False
 
     def prepare_sync(self, target: str) -> int:
-        fd, temp_path, existing_size = _prepare_temp_target_sync(target)
         with self._lock:
-            if not self._abandoned:
-                self._fd = fd
-                self._temp_path = temp_path
-                return existing_size
-        _cleanup_temp_target_sync(fd, temp_path)
-        return 0
+            if self._abandoned or self._closed:
+                return 0
+            fd, temp_path, existing_size = _prepare_temp_target_sync(target)
+            self._fd = fd
+            self._temp_path = temp_path
+            return existing_size
 
     def write_sync(self, chunk: bytes) -> None:
         with self._lock:
