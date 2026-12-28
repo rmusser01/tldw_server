@@ -128,7 +128,7 @@ const text = {
 function useText() {
   const { t, i18n } = useTranslation(["playground"])
   return useMemo(() => {
-    const say = (key: string, fallback: string, values?: Record<string, unknown>) =>
+    const say = (key: string, fallback: string, values: Record<string, unknown> = {}) =>
       t("playground:comparison." + key, fallback, values) as string
     const number = new Intl.NumberFormat(i18n?.language)
     return {
