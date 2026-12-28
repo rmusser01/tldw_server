@@ -15,7 +15,9 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
+from starlette.requests import Request
 
+from tldw_Server_API.app.api.v1.API_Deps import Audit_DB_Deps as audit_deps
 from tldw_Server_API.app.api.v1.endpoints import monitoring as public
 from tldw_Server_API.app.api.v1.endpoints.admin import admin_monitoring as admin
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
@@ -23,15 +25,21 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     AdminAlertEscalateRequest,
     AdminAlertSnoozeRequest,
 )
+from tldw_Server_API.app.core.AuthNZ import database as authnz_database
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.repos.admin_monitoring_repo import AuthnzAdminMonitoringRepo
-from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicAlert, TopicMonitoringDB
+from tldw_Server_API.app.core.Utils.app_services import app_services
 from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+_DEFAULT_ACTOR = object()
+
+
+def _test_request() -> Request:
+    return Request({"type": "http", "method": "POST", "path": "/api/v1/admin/monitoring/alerts", "headers": []})
 
 
 class _AlertContract:
@@ -45,11 +53,16 @@ class _AlertContract:
         actor = await ensure_test_user(pool, "alert-actor", "alert-actor@example.org", role="admin")
         other = await ensure_test_user(pool, "alert-other", "alert-other@example.org", role="admin")
         db = TopicMonitoringDB(str(tmp_path / "alerts.db"))
-        for module in (admin, public):
-            monkeypatch.setattr(module, "_get_monitoring_repo", AsyncMock(return_value=repo))
-            monkeypatch.setattr(module, "_emit_admin_audit_event", AsyncMock())
-        monkeypatch.setattr(admin, "_get_users_repo", AsyncMock(return_value=AuthnzUsersRepo(db_pool=pool)))
-        return SimpleNamespace(repo=repo, db=db, actor=int(actor), other=int(other))
+        services = app_services()
+        monkeypatch.setattr(authnz_database, "get_settings", lambda: pool.settings)
+        monkeypatch.setattr(services, "db_pool", pool)
+        audit_log = AsyncMock()
+        monkeypatch.setattr(
+            audit_deps,
+            "get_or_create_audit_service_for_user_id",
+            AsyncMock(return_value=SimpleNamespace(log_event=audit_log)),
+        )
+        return SimpleNamespace(repo=repo, db=db, actor=int(actor), other=int(other), audit_log=audit_log)
 
     @staticmethod
     def new_alert(alerts: SimpleNamespace) -> int:
@@ -65,8 +78,9 @@ class _AlertContract:
         )
 
     @staticmethod
-    async def invoke(alerts: SimpleNamespace, alert_id: int, action: str, *, actor: int | None = None):
-        common = {"request": SimpleNamespace(), "principal": SimpleNamespace(user_id=actor or alerts.actor)}
+    async def invoke(alerts: SimpleNamespace, alert_id: int, action: str, *, actor: object = _DEFAULT_ACTOR):
+        actor_id = alerts.actor if actor is _DEFAULT_ACTOR else actor
+        common = {"request": _test_request(), "principal": SimpleNamespace(user_id=actor_id)}
         if action in {"read", "acknowledged", "dismissed"}:
             handler = {
                 "read": public.mark_alert_read,
@@ -113,8 +127,13 @@ class _AlertContract:
             inserted.clear()
             with monkeypatch.context() as patch:
                 patch.setattr(repo.db_pool, "transaction", fail_after_insert)
-                with pytest.raises((HTTPException, DatabaseError, RuntimeError)):
-                    await self.invoke(alerts, alert_id, action)
+                if action in {"assigned", "snoozed", "escalated"}:
+                    with pytest.raises(HTTPException) as exc_info:
+                        await self.invoke(alerts, alert_id, action)
+                    assert exc_info.value.status_code == 500
+                else:
+                    with pytest.raises((HTTPException, DatabaseError, RuntimeError)):
+                        await self.invoke(alerts, alert_id, action)
             assert inserted == [1]
             assert not await repo.list_alert_states([identity]), action
             assert not await repo.list_alert_events(alert_identity=identity), action
@@ -187,9 +206,7 @@ class _AlertContract:
         events = await alerts.repo.list_alert_events(alert_identity=identity)
         assert [e["action"] for e in events[:2]] == ["assigned", "unassigned"]
 
-    async def test_snooze_replay_compares_the_instant_and_preserves_the_original_event(self, alerts, monkeypatch):
-        audit = AsyncMock()
-        monkeypatch.setattr(admin, "_emit_admin_audit_event", audit)
+    async def test_snooze_replay_compares_the_instant_and_preserves_the_original_event(self, alerts):
         alert_id = self.new_alert(alerts)
         identity = f"alert:{alert_id}"
         first = await self.invoke(alerts, alert_id, "snoozed")
@@ -200,14 +217,14 @@ class _AlertContract:
                 alert_identity=identity,
                 payload=AdminAlertSnoozeRequest(snoozed_until=datetime.fromisoformat(when)),
                 runtime_alerts_db=alerts.db,
-                request=SimpleNamespace(),
+                request=_test_request(),
                 principal=SimpleNamespace(user_id=actor),
             )
 
         replay = await snooze("2031-12-31T19:00:00-05:00", alerts.actor)
         assert await alerts.repo.list_alert_events(alert_identity=identity) == original
         assert replay == first
-        audit.assert_awaited_once()
+        alerts.audit_log.assert_awaited_once()
         await snooze("2032-01-01T00:00:00.000001+00:00", alerts.actor)
         await snooze("2032-01-01T00:00:00.000001+00:00", alerts.other)
         events = await alerts.repo.list_alert_events(alert_identity=identity)
@@ -284,12 +301,24 @@ class _AlertContract:
 
     async def test_telemetry_failure_is_best_effort(self, alerts, monkeypatch):
         alert_id = self.new_alert(alerts)
-        for module in (admin, public):
-            monkeypatch.setattr(module, "_emit_admin_audit_event", AsyncMock(side_effect=RuntimeError("offline")))
+        monkeypatch.setattr(
+            audit_deps,
+            "get_or_create_audit_service_for_user_id",
+            AsyncMock(side_effect=DatabaseError("offline")),
+        )
         await self.invoke(alerts, alert_id, "assigned")
         await self.invoke(alerts, alert_id, "dismissed")
         events = await alerts.repo.list_alert_events(alert_identity=f"alert:{alert_id}")
         assert [e["action"] for e in events] == ["dismissed", "assigned"]
+
+    async def test_system_actor_without_user_id_retries_idempotently(self, alerts):
+        alert_id = self.new_alert(alerts)
+        identity = f"alert:{alert_id}"
+        first = await self.invoke(alerts, alert_id, "escalated", actor=None)
+        replay = await self.invoke(alerts, alert_id, "escalated", actor=None)
+        assert first == replay
+        events = await alerts.repo.list_alert_events(alert_identity=identity)
+        assert [(e["action"], e["actor_user_id"]) for e in events] == [("escalated", None)]
 
 
 class TestSQLite(_AlertContract):

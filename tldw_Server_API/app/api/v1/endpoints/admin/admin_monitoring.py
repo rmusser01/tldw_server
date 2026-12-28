@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -27,6 +28,7 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     AdminAlertStateResponse,
 )
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.admin_monitoring_repo import (
     AuthnzAdminMonitoringRepo,
@@ -57,6 +59,7 @@ _MONITORING_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
     AttributeError,
     ConnectionError,
+    DatabaseError,
     FileNotFoundError,
     IndexError,
     KeyError,
@@ -64,6 +67,7 @@ _MONITORING_NONCRITICAL_EXCEPTIONS = (
     OSError,
     PermissionError,
     RuntimeError,
+    sqlite3.Error,
     TimeoutError,
     TypeError,
     ValueError,
