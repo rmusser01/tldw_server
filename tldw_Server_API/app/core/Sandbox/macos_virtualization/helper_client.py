@@ -290,7 +290,7 @@ class MacOSVirtualizationHelperClient:
             # Reserve one control frame for metadata in addition to the two
             # output streams' combined limit, including JSON control escapes.
             output_limit = request.get("max_output_bytes")
-            if not isinstance(output_limit, int) or not 0 < output_limit <= _MAX_EXEC_OUTPUT_BYTES:
+            if isinstance(output_limit, bool) or not isinstance(output_limit, int) or not 0 < output_limit <= _MAX_EXEC_OUTPUT_BYTES:
                 output_limit = _MAX_EXEC_OUTPUT_BYTES
             reply_limit += _JSON_ESCAPE_BYTES * output_limit
         try:

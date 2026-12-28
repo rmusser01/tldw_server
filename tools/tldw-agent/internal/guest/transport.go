@@ -140,7 +140,11 @@ func (s *Server) dispatchMessage(payload []byte) ([]byte, error) {
 		if execErr != nil {
 			return encodeMessage(execErr)
 		}
-		return encodeMessage(response)
+		outputLimit := maxGuestOutputBytes
+		if request.MaxOutputBytes != nil {
+			outputLimit = *request.MaxOutputBytes
+		}
+		return encodeMessageWithLimit(response, framing.ControlBytes+6*outputLimit)
 	default:
 		return encodeMessage(&ErrorResponse{
 			ProtocolVersion: ProtocolVersion,
@@ -155,11 +159,15 @@ func (s *Server) dispatchMessage(payload []byte) ([]byte, error) {
 const maxGuestFrameBytes = framing.ControlBytes + 6*maxGuestOutputBytes
 
 func encodeMessage(value any) ([]byte, error) {
-	payload, err := json.Marshal(value)
 	limit := framing.ControlBytes
 	if _, ok := value.(*ExecResponse); ok {
 		limit = maxGuestFrameBytes
 	}
+	return encodeMessageWithLimit(value, limit)
+}
+
+func encodeMessageWithLimit(value any, limit int) ([]byte, error) {
+	payload, err := json.Marshal(value)
 	if err != nil || len(payload) > limit {
 		return nil, framing.ErrTooLarge
 	}

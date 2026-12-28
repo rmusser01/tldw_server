@@ -79,6 +79,9 @@ final class VSockSession {
 
     private func incomingLimit() -> Int {
         lock.withLock {
+            guard ready else {
+                return FrameBudget.control
+            }
             // A timed-out request may complete while the next one is pending.
             return max(
                 pendingRequest?.replyLimit ?? FrameBudget.control,
@@ -224,6 +227,9 @@ final class VSockSession {
     private func handleLine(_ line: Data) throws {
         let payload = try decodeJSONObject(from: line)
         if let type = payload["type"] as? String {
+            guard line.count <= FrameBudget.control else {
+                throw FrameError.requestTooLarge
+            }
             switch type {
             case "handshake":
                 try handleHandshake(payload)
@@ -342,19 +348,32 @@ final class VSockSession {
 
         var pending: VSockPendingRequest?
         var shouldIgnoreLateResponse = false
+        var responseTooLarge = false
         lock.lock()
         if let current = pendingRequest, current.requestID == requestID {
-            var updated = current
-            updated.result = .success(line)
-            pendingRequest = updated
-            pending = updated
-        } else if abandonedReplyLimits.removeValue(forKey: requestID) != nil {
+            if line.count > current.replyLimit {
+                responseTooLarge = true
+            } else {
+                var updated = current
+                updated.result = .success(line)
+                pendingRequest = updated
+                pending = updated
+            }
+        } else if let abandonedLimit = abandonedReplyLimits.removeValue(forKey: requestID) {
             if let index = abandonedRequestIDOrder.firstIndex(of: requestID) {
                 abandonedRequestIDOrder.remove(at: index)
             }
-            shouldIgnoreLateResponse = true
+            if line.count > abandonedLimit {
+                responseTooLarge = true
+            } else {
+                shouldIgnoreLateResponse = true
+            }
         }
         lock.unlock()
+
+        if responseTooLarge {
+            throw FrameError.responseTooLarge
+        }
 
         if shouldIgnoreLateResponse {
             return
