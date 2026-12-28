@@ -55,3 +55,19 @@ async def test_cancelled_hash_cannot_free_a_busy_worker(monkeypatch):
     assert await asyncio.wait_for(second, timeout=3)
     assert await asyncio.wait_for(third, timeout=3)
     assert sorted(calls) == ["first", "second", "third"]
+
+
+@pytest.mark.asyncio
+async def test_password_worker_pool_registers_and_rebuilds_after_shutdown():
+    from tldw_Server_API.app.core.Utils.executor_registry import shutdown_executor
+
+    first = await password_service.run_password_work(lambda value: f"ok:{value}", "one")
+    assert first == "ok:one"
+    assert password_service._password_workers._pool is not None
+
+    await shutdown_executor(password_service._PASSWORD_POOL_NAME, wait=False)
+    assert password_service._password_workers._pool is None
+
+    second = await password_service.run_password_work(lambda value: f"ok:{value}", "two")
+    assert second == "ok:two"
+    assert password_service._password_workers._pool is not None

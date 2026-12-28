@@ -655,7 +655,6 @@ async def reset_user_password(
         )
 
         temporary_password = request.temporary_password
-        password_hash = await run_password_work(hash_password, temporary_password)
         force_password_change = bool(request.force_password_change)
 
         is_pg = await is_pg_fn()
@@ -682,6 +681,7 @@ async def reset_user_password(
 
         if not await password_service.check_password_history(user_id, temporary_password, db, is_postgres=is_pg):
             raise HTTPException(status_code=400, detail="Choose a password different from recent passwords")
+        password_hash = await run_password_work(hash_password, temporary_password)
         existing_metadata["force_password_change"] = force_password_change
         existing_metadata["password_reset_at"] = datetime.now(timezone.utc).isoformat()
         metadata_json = json.dumps(existing_metadata)

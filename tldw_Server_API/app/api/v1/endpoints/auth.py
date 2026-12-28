@@ -1683,6 +1683,36 @@ async def mint_self_virtual_key(
             )
         raise HTTPException(status_code=500, detail="Failed to mint token") from e
 
+async def _verify_login_password(
+    password_service: PasswordService,
+    password: str,
+    password_hash: str,
+    *,
+    settings: Settings,
+    response: Response,
+) -> tuple[bool, bool, PasswordService]:
+    """Verify a login password off-loop, with TEST_MODE fresh-service fallback."""
+    is_test_mode = _testing.is_test_mode()
+    is_valid, needs_rehash = await _password_service.run_password_work(
+        password_service.verify_password, password, password_hash
+    )
+    if not is_valid and is_test_mode:
+        try:
+            fresh_ps = PasswordService(settings)
+            is_valid2, needs_rehash2 = await _password_service.run_password_work(
+                fresh_ps.verify_password, password, password_hash
+            )
+            if is_valid2:
+                is_valid = True
+                needs_rehash = needs_rehash2
+                password_service = fresh_ps
+                with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
+                    response.headers["X-TLDW-Login-Reverify"] = "ok"
+        except _AUTH_NONCRITICAL_EXCEPTIONS:
+            pass
+    return is_valid, needs_rehash, password_service
+
+
 @router.post(
     "/login",
     response_model=TokenResponse | MFAChallengeResponse,
@@ -1858,27 +1888,13 @@ async def login(
                 )
 
         # Verify password
-        is_test_mode = _testing.is_test_mode()
-        is_valid, needs_rehash = await _password_service.run_password_work(
-            password_service.verify_password, form_data.password, user["password_hash"]
+        is_valid, needs_rehash, password_service = await _verify_login_password(
+            password_service,
+            form_data.password,
+            user["password_hash"],
+            settings=settings,
+            response=response,
         )
-        # In TEST_MODE, double-check with a fresh PasswordService to rule out stale settings
-        if not is_valid and is_test_mode:
-            try:
-                fresh_ps = PasswordService(settings)
-                is_valid2, needs_rehash2 = await _password_service.run_password_work(
-                    fresh_ps.verify_password, form_data.password, user["password_hash"]
-                )
-                if is_valid2:
-                    is_valid = True
-                    needs_rehash = needs_rehash2
-                    password_service = fresh_ps
-                    # annotate header to indicate re-verify succeeded
-                    with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
-                        response.headers["X-TLDW-Login-Reverify"] = "ok"
-            except _AUTH_NONCRITICAL_EXCEPTIONS:
-                # fall back to original result
-                pass
         if not is_valid:
             # Log failed attempt
             if settings.PII_REDACT_LOGS:

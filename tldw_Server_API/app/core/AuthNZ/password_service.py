@@ -8,7 +8,7 @@ import secrets
 import string
 import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextvars import copy_context
 from datetime import datetime
 from typing import Any, Optional, TypeVar
@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import WeakPasswordError
 #
 # Local imports
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
+from tldw_Server_API.app.core.Utils.executor_registry import register_executor
 
 #######################################################################################################################
 #
@@ -33,7 +34,34 @@ from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 # At the default Argon2 memory cost, two simultaneous hashes use about 64 MiB.
 # A separate pool bounds actual CPU work across loops and leaves the I/O pool available.
 _PASSWORD_PARALLELISM = 2
-_password_workers = ThreadPoolExecutor(max_workers=_PASSWORD_PARALLELISM, thread_name_prefix="auth-password")
+_PASSWORD_POOL_NAME = "auth_password"
+
+
+class _PasswordWorkerPool(Executor):
+    """Lazily constructed, registry-tracked thread pool for bounded Argon2 work."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pool: ThreadPoolExecutor | None = None
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        with self._lock:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(
+                    max_workers=_PASSWORD_PARALLELISM,
+                    thread_name_prefix="auth-password",
+                )
+                register_executor(_PASSWORD_POOL_NAME, self)
+            return self._pool.submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        with self._lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+_password_workers = _PasswordWorkerPool()
 _password_slots: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakValueDictionary()
 _Result = TypeVar("_Result")
 
@@ -42,7 +70,10 @@ async def run_password_work(operation: Callable[..., _Result], *args: str) -> _R
     """Run one synchronous hash or verification without passing a connection to a worker."""
     loop = asyncio.get_running_loop()
     # Apply backpressure before submission. A cancelled waiter never submits its password.
-    slots = _password_slots.setdefault(loop, asyncio.Semaphore(_PASSWORD_PARALLELISM))
+    slots = _password_slots.get(loop)
+    if slots is None:
+        slots = asyncio.Semaphore(_PASSWORD_PARALLELISM)
+        _password_slots[loop] = slots
     await slots.acquire()
     try:
         work = loop.run_in_executor(_password_workers, copy_context().run, operation, *args)
