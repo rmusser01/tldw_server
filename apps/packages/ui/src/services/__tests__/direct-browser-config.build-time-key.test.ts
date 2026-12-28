@@ -157,17 +157,20 @@ describe("direct requests and the build-time API key", () => {
       clientPrincipalVerified: true
     }
     const lease = createServicePromptScopeLease()
-    lease.bind(scope)
-    const watched = boundary.watch.mock.calls.at(-1)![0] as {
-      tldwConfig: (change: { newValue?: unknown }) => void
+    try {
+      lease.bind(scope)
+      const watched = boundary.watch.mock.calls.at(-1)![0] as {
+        tldwConfig: (change: { newValue?: unknown }) => void
+      }
+
+      watched.tldwConfig({ newValue: keylessConfig })
+      expect(lease.scopeInvalidatedSignal.aborted).toBe(false)
+
+      watched.tldwConfig({ newValue: { ...deviceKeyConfig, apiKey: "other-key" } })
+      expect(lease.scopeInvalidatedSignal.aborted).toBe(true)
+    } finally {
+      lease.release()
     }
-
-    watched.tldwConfig({ newValue: keylessConfig })
-    expect(lease.scopeInvalidatedSignal.aborted).toBe(false)
-
-    watched.tldwConfig({ newValue: { ...deviceKeyConfig, apiKey: "other-key" } })
-    expect(lease.scopeInvalidatedSignal.aborted).toBe(true)
-    lease.release()
   })
 })
 

@@ -23,6 +23,7 @@ The WebUI direct request reader (resolveDirectBrowserConfig) never merged the bu
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Known gap filed as TASK-16921: the scope lease watcher still reads the raw stored record, so a session-saved key or a legacy bare key can revoke the owner on a settings write. It predates this change and is no worse after it.
+ADR required: no — bugfix aligning direct browser request config fallback with existing build-time API key resolution (dev/test builds only per TASK-17962).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

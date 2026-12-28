@@ -47,7 +47,7 @@ and this project adheres to Some kind of Versioning
 
 ### Fixed
 
-- **The WebUI uses a build-time API key on every request.** With `NEXT_PUBLIC_X_API_KEY` set and no key saved in the browser, requests went out without the key (401s), owner-scoped requests such as the Workflow Editor's "Open saved" were refused, and any settings write disconnected the editor's owner; the direct request path and the owner check now fall back to the build-time key the same way the connection settings and the extension do (TASK-16920).
+- **The WebUI's direct request path and owner lease resolve a configured build-time API key (development/test builds; production WebUI builds forbid `NEXT_PUBLIC_X_API_KEY`) and preserve session-saved or legacy keys across settings writes.** When a build-time key is enabled without a browser-saved key, direct requests and owner checks now fall back to it consistently; writing settings while using a session-saved or legacy device key no longer revokes the editor's owner (TASK-16920, TASK-16921).
 - **Windows server startup with workspace terminals.** Registering workspace routes no longer requires Unix-only PTY modules. Host terminals remain POSIX-only and report an unsupported-platform error on Windows, even when enabled (TASK-16146).
 - **Admin configuration edits reject bare carriage returns.** Import and section update reject those values without changing the INI file or its rollback snapshot; normal multiline values still work (TASK-16182).
 - **On PostgreSQL two administrators who change each other's role, reset each other's password, require MFA of each other or deactivate each other at the same moment no longer deadlock (one request answered 500)** (TASK-16076).

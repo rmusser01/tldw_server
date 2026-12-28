@@ -50,7 +50,7 @@ export const withBuildTimeApiKey = <
   if (
     !config ||
     config.authSource === "cookie-session" ||
-    (typeof config.apiKey === "string" && config.apiKey) ||
+    (typeof config.apiKey === "string" && config.apiKey.trim().length > 0) ||
     getQuickstartWebUiServerUrl()
   ) {
     return config

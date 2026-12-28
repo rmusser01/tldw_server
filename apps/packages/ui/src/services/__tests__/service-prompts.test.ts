@@ -1152,10 +1152,13 @@ describe("Service Prompt migration and runtime snapshots", () => {
 
   it("keeps a single-user lease when the unchanged config is written again", async () => {
     const snapshot = await loadServicePromptSnapshot([])
-    const watch = mocks.localWatch.mock.calls.at(-1)![0]
-    await watch.tldwConfig({ newValue: { ...config } })
-    expect(snapshot.scopeSignal.aborted).toBe(false)
-    snapshot.release()
+    try {
+      const watch = mocks.localWatch.mock.calls.at(-1)![0]
+      await watch.tldwConfig({ newValue: { ...config } })
+      expect(snapshot.scopeSignal.aborted).toBe(false)
+    } finally {
+      snapshot.release()
+    }
   })
 
   it("invalidates a scope-only request across A to B to A without reviving it", async () => {

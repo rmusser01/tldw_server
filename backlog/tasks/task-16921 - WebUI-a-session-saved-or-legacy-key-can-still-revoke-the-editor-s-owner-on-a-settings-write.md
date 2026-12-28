@@ -24,6 +24,7 @@ The scope lease watcher (storedConfigMatchesScope in apps/packages/ui/src/servic
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 PR #5919. Reproduce saves with session and legacy credentials, align the editor with existing manual credential and build-time fallback rules, then verify account changes, cookie sessions and direct requests. ADR assessment: no new decision, existing storage and origin rules are unchanged.
 Reproduced five failures before the fix. Verified replacement, deletion, origin mismatch, release during a session read, immediate target revocation, legacy settings, device and cookie sessions. All 1,071 checks in 34 files passed from a fresh checkout. Earlier editor runs timed out loading the lazy Execution panel on both dev and this branch. No deadlines or assertions changed. ESLint and targeted TypeScript diagnostics passed on all three changed TypeScript files with the WebUI Node types. Bandit does not apply to TypeScript. The existing #5919 changelog covers the fix.
+ADR required: no — bugfix preserving session-saved and legacy device keys across settings writes without revoking editor ownership.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
