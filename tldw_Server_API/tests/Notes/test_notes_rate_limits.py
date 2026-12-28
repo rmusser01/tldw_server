@@ -17,21 +17,21 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 def limited_notes(tmp_path, monkeypatch):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
-    monkeypatch.setattr(notes, "_active_notes_sync_service", lambda _user: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda _user_id: None,
+    )
     db = CharactersRAGDB(str(tmp_path / "notes.db"), client_id="owner-84")
     note_id = db.add_note("Original", "Original content")
     check = AsyncMock()
     app = FastAPI()
     app.include_router(notes_tasks.router, prefix="/notes")
     app.include_router(notes.router, prefix="/notes")
+    app.dependency_overrides[auth_deps.get_db_pool] = lambda: None
+    app.dependency_overrides[auth_deps.get_auth_principal] = lambda: SimpleNamespace(user_id=84)
     app.dependency_overrides[notes.get_chacha_db_for_user] = lambda: db
     app.dependency_overrides[notes.get_request_user] = lambda: SimpleNamespace(id=84, is_admin=True)
     app.dependency_overrides[notes.get_rate_limiter_dep] = lambda: SimpleNamespace(check_user_rate_limit=check)
-
-    async def principal(_request):
-        return SimpleNamespace(user_id=84)
-
-    monkeypatch.setattr(auth_deps, "get_auth_principal", principal)
     try:
         with TestClient(app) as client:
             yield client, note_id, check
@@ -103,6 +103,26 @@ def test_note_import_preserves_bulk_limit_and_import_detail(limited_notes):
     assert response.status_code == 429
     assert response.headers["Retry-After"] == "60"
     assert response.json()["detail"] == "Rate limit exceeded for notes.import"
+
+
+def test_note_import_allows_and_logs_sanitized_warning_on_limiter_outage(limited_notes):
+    client, _, check = limited_notes
+    check.side_effect = ConnectionError("internal limiter detail")
+    item = {"file_name": "notes.json", "format": "json", "content": "[]"}
+    warnings = []
+    sink = notes.logger.add(warnings.append, level="WARNING", filter=notes.__name__)
+    try:
+        response = client.post("/notes/import", json={"items": [item]})
+    finally:
+        notes.logger.remove(sink)
+    check.assert_awaited_once_with(84, "notes.bulk_create")
+    assert response.status_code == 200, response.text
+    records = [message.record for message in warnings if message.record["extra"].get("action") == "notes.bulk_create"]
+    (record,) = records
+    assert record["level"].name == "WARNING"
+    assert record["extra"]["user_id"] == 84
+    assert record["extra"]["error_type"] == "ConnectionError"
+    assert "internal limiter detail" not in record["message"]
 
 
 def test_note_tasks_still_deny_on_limiter_outage(limited_notes):
