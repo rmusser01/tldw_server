@@ -387,6 +387,7 @@ class MCPServer:
         self._resource_shutdown_task: asyncio.Task[None] | None = None
         self._module_shutdown_task: asyncio.Task[None] | None = None
         self._module_shutdown_complete = False
+        self._started_metrics_collection = False
         self.lifecycle_guard.register_shutdown_transport_family(
             "mcp.websocket",
             active_count=self.get_active_connection_count,
@@ -675,7 +676,11 @@ class MCPServer:
         return problems
 
     async def initialize(self):
-        """Initialize the server and all modules"""
+        """Initialize the server and all modules.
+
+        Raises:
+            RuntimeError: If this server was already shut down. Shutdown is final.
+        """
         if self.initialized:
             logger.warning("Server already initialized")
             return
@@ -683,6 +688,9 @@ class MCPServer:
             if self.initialized:
                 logger.warning("Server already initialized")
                 return
+            if self.shutdown_event.is_set():
+                # The protocol closes for good, so a restart needs a new server.
+                raise RuntimeError("MCP server was shut down; create a new one")
             logger.info("Initializing MCP Server")
 
             try:
@@ -707,7 +715,8 @@ class MCPServer:
                 # Start metrics collection
                 if self.config.metrics_enabled:
                     try:
-                        await self.metrics_collector.start_collection()
+                        if await self.metrics_collector.start_collection():
+                            self._started_metrics_collection = True
                     except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(f"MCP metrics collector start failed: {self._mask_secrets(str(e))}")
 
@@ -823,6 +832,19 @@ class MCPServer:
             task.cancel()
         if self.background_tasks:
             await asyncio.gather(*self.background_tasks, return_exceptions=True)
+
+        # The collector is shared process-wide; stop it only if this server started it.
+        if self._started_metrics_collection:
+            self._started_metrics_collection = False
+            try:
+                await self.metrics_collector.stop_collection()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - cleanup continues through ordinary failures.
+                logger.warning(
+                    "MCP metrics collector shutdown failed error_type={error_type}",
+                    error_type=_safe_exception_family(exc),
+                )
 
         try:
             await self.protocol.shutdown()
@@ -2401,5 +2423,5 @@ async def lifespan(app):
     yield
 
     # Shutdown
-    await server.shutdown()
+    await reset_mcp_server()
     logger.info("MCP Server stopped")

@@ -518,7 +518,7 @@ class WebSocketStream:
             payload["data"] = data
         await self._send_json_with_metrics(payload, kind="event")
 
-    async def send_json(self, payload: dict[str, Any]) -> None:
+    async def send_json(self, payload: dict[str, Any] | list[dict[str, Any]]) -> None:
         await self._send_json_with_metrics(payload, kind="json")
 
     async def done(self, *, close_code: int = 1000) -> None:
@@ -550,7 +550,7 @@ class WebSocketStream:
         finally:
             await self.stop()
 
-    async def _send_json_with_metrics(self, payload: dict[str, Any], *, kind: str) -> None:
+    async def _send_json_with_metrics(self, payload: dict[str, Any] | list[dict[str, Any]], *, kind: str) -> None:
         t0 = time.monotonic()
         sent = False
         try:

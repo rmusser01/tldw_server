@@ -232,6 +232,32 @@ async def test_shutdown_mcp_server_waits_for_deferred_module_completion() -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown_fails", [False, True])
+async def test_shutdown_mcp_server_empties_only_its_own_slot(
+    monkeypatch: pytest.MonkeyPatch, shutdown_fails: bool
+) -> None:
+    shutdown_resources = _import_shutdown_resource_cleanup()
+    services = shutdown_resources.app_services()
+
+    class _MCPServer:
+        async def shutdown(self) -> None:
+            if shutdown_fails:
+                raise RuntimeError("mcp boom")
+
+        async def wait_for_shutdown_completion(self) -> bool:
+            return True
+
+    server, newer = _MCPServer(), _MCPServer()
+    for in_slot, expected in ((server, None), (newer, newer)):
+        monkeypatch.setattr(services, "mcp_server", in_slot)
+        await shutdown_resources._shutdown_mcp_server(
+            heavy_startup_handles=SimpleNamespace(mcp_server=server),
+            guard_exceptions=(RuntimeError,),
+        )
+        assert services.mcp_server is expected
+
+
+@pytest.mark.asyncio
 async def test_shutdown_request_queue_handles_runtime_guard_exception() -> None:
     shutdown_resources = _import_shutdown_resource_cleanup()
 

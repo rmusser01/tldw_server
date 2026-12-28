@@ -154,8 +154,8 @@ class _ExoticShutdownError(Exception):
 class _NoopMetrics:
     """Metrics double with async lifecycle methods used by server tests."""
 
-    async def start_collection(self) -> None:
-        return None
+    async def start_collection(self) -> bool:
+        return False
 
     async def stop_collection(self) -> None:
         return None
@@ -2804,6 +2804,164 @@ async def test_deferred_module_shutdown_failure_retries_after_shared_resource_su
     assert manager.has_pending_shutdown_work is False
     assert server._module_shutdown_task is None
     assert server._module_shutdown_complete is True
+
+
+def _collecting_server(monkeypatch: pytest.MonkeyPatch, collector: Any = None) -> tuple[Any, Any]:
+    """Build a server around a real metrics collector and no default modules."""
+    from tldw_Server_API.app.core.MCP_unified.monitoring.metrics import MetricsCollector
+    from tldw_Server_API.app.core.MCP_unified.server import MCPServer
+
+    collector = collector or MetricsCollector(enable_prometheus=False)
+    deps = _server_runtime_dependencies()
+    deps.metrics_collector = collector
+    server = MCPServer(dependencies=deps)
+    monkeypatch.setattr(server.config, "metrics_enabled", True)
+    monkeypatch.setattr(server.config, "debug_mode", True)
+
+    async def _no_modules() -> None:
+        return None
+
+    monkeypatch.setattr(server, "_register_default_modules", _no_modules)
+    return server, collector
+
+
+@pytest.mark.asyncio
+async def test_mcp_server_shutdown_stops_its_loops_on_every_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    collector = None
+    before = asyncio.all_tasks()
+
+    for _run in range(2):  # A restart builds a new server around the process-wide collector.
+        server, collector = _collecting_server(monkeypatch, collector)
+        await server.initialize()
+        await asyncio.sleep(0)  # Let each loop reach its first wait.
+        assert collector._collection_task is not None
+        assert len(server.background_tasks) == 3
+        assert all(not task.done() for task in server.background_tasks)
+
+        await server.shutdown()
+        assert await server.wait_for_shutdown_completion() is True
+        assert asyncio.all_tasks() == before
+
+
+@pytest.mark.asyncio
+async def test_mcp_server_refuses_to_initialize_after_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    server, _collector = _collecting_server(monkeypatch)
+    before = asyncio.all_tasks()
+    await server.initialize()
+    await server.shutdown()
+
+    with pytest.raises(RuntimeError, match="was shut down"):
+        await server.initialize()
+
+    assert server.initialized is False
+    assert asyncio.all_tasks() == before
+
+
+@pytest.mark.asyncio
+async def test_mcp_server_shutdown_leaves_another_owners_collection_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server, collector = _collecting_server(monkeypatch)
+    await collector.start_collection()
+    owned_elsewhere = collector._collection_task
+    try:
+        await server.initialize()
+        await server.shutdown()
+
+        assert collector._collection_task is owned_elsewhere
+        assert not owned_elsewhere.done()
+    finally:
+        await collector.stop_collection()
+
+
+@pytest.mark.asyncio
+async def test_mcp_server_shutdown_stops_collection_after_failed_initialize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server, collector = _collecting_server(monkeypatch)
+    before = asyncio.all_tasks()
+
+    async def _broken_modules() -> None:
+        raise RuntimeError("module registration failed")
+
+    monkeypatch.setattr(server, "_register_default_modules", _broken_modules)
+    with pytest.raises(RuntimeError, match="module registration failed"):
+        await server.initialize()
+    assert collector._collection_task is not None
+
+    await server.shutdown()
+
+    assert asyncio.all_tasks() == before
+
+
+@pytest.mark.parametrize("started_by_request", [False, True])
+def test_app_restart_in_one_process_runs_and_stops_a_new_server(
+    monkeypatch: pytest.MonkeyPatch, started_by_request: bool
+) -> None:
+    from tldw_Server_API.app.core.MCP_unified import server as server_module
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+    from tldw_Server_API.app.services import shutdown_resource_cleanup, startup_heavy_init
+
+    first, collector = _collecting_server(monkeypatch)
+    second, _ = _collecting_server(monkeypatch, collector)
+    unused = iter([first, second])
+    monkeypatch.setattr(server_module, "MCPServer", lambda: next(unused))
+    monkeypatch.setattr(app_services(), "mcp_server", None)
+
+    async def _one_app_run() -> Any:
+        before = asyncio.all_tasks()
+        if started_by_request:  # Startup kept no handle; an endpoint initialized the server later.
+            server, handle = server_module.get_mcp_server(), None
+            await server.initialize()
+        else:
+            server = handle = await startup_heavy_init._init_mcp_server(None, deferred=False)
+        await asyncio.sleep(0)
+        assert len(server.background_tasks) == 3
+        assert not collector._collection_task.done()
+
+        await shutdown_resource_cleanup._shutdown_mcp_server(
+            heavy_startup_handles=SimpleNamespace(mcp_server=handle),
+            guard_exceptions=(RuntimeError,),
+        )
+        assert asyncio.all_tasks() == before
+        return server
+
+    # Each asyncio.run is a new event loop, as in a real restart.
+    assert [asyncio.run(_one_app_run()), asyncio.run(_one_app_run())] == [first, second]
+
+
+@pytest.mark.asyncio
+async def test_mcp_lifespan_helper_can_run_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.MCP_unified import server as server_module
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+
+    first, collector = _collecting_server(monkeypatch)
+    second, _ = _collecting_server(monkeypatch, collector)
+    unused = iter([first, second])
+    monkeypatch.setattr(server_module, "MCPServer", lambda: next(unused))
+    monkeypatch.setattr(app_services(), "mcp_server", None)
+
+    for expected in (first, second):
+        async with server_module.lifespan(None):
+            assert app_services().mcp_server is expected
+            assert expected.initialized is True
+        assert expected.initialized is False
+
+
+@pytest.mark.asyncio
+async def test_metrics_collector_restarts_after_its_task_was_cancelled() -> None:
+    from tldw_Server_API.app.core.MCP_unified.monitoring.metrics import MetricsCollector
+
+    collector = MetricsCollector(enable_prometheus=False)
+    assert await collector.start_collection() is True
+    assert await collector.start_collection() is False
+    collector._collection_task.cancel()
+    await asyncio.gather(collector._collection_task, return_exceptions=True)
+
+    assert await collector.start_collection() is True
+    assert not collector._collection_task.done()
+
+    await collector.stop_collection()
 
 
 @pytest.mark.asyncio
