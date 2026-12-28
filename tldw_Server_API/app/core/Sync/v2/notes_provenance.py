@@ -20,7 +20,6 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     ConflictError,
-    KeywordPublicationBusyError,
     KeywordPublicationCommittedCleanupError,
 )
 
@@ -275,7 +274,6 @@ def project_notes_provenance(
         if (
             not commit_started
             and isinstance(exc, ConflictError)
-            and not isinstance(exc, KeywordPublicationBusyError)  # A lock timeout is replayable.
             and member.domain == "notes.note"
             and member.object_id is not None
             and member.device_id == "server-origin"

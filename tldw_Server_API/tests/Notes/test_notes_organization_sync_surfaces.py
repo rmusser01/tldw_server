@@ -740,28 +740,46 @@ def test_workspace_auto_tag_profile_is_server_only(tag_stack):
             source="workspace-auto-tag", idempotency_key="foreign",
         )
     assert not service.store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
-    from tldw_Server_API.app.core.Sync.v2.models import SyncConflictCreate, SyncEnvelopeCreate
-
-    service.store.insert_conflict(
-        SyncConflictCreate("tag-conflict", dataset.dataset_id, "notes.keyword", "whole_object_conflict", "tag")
-    )
-    replacement = SyncEnvelopeCreate(
-        dataset_id=dataset.dataset_id, client_envelope_id="device-write", domain="notes.keyword",
-        operation="upsert", object_id="tag", device_id="frontend-device", payload={"keyword": "device"},
-    )
-    with pytest.raises(SyncStoreError, match="server_only"):
-        service.resolve_conflict(
-            user_id="user-1", conflict_id="tag-conflict", action="overwrite", resolution_envelope=replacement
-        )
-    assert service.resolve_conflicts_batch(
-        user_id="user-1", dataset_id=dataset.dataset_id, device_id="frontend-device",
-        resolutions=[("tag-conflict", "overwrite", replacement, None, None, None)],
-    )[:2] == ([], [0])
-    assert service.store.get_conflict("tag-conflict").status == "unresolved"
-    assert not service.store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
     service.workspace_access_checker = lambda *_: True
     with pytest.raises(SyncStoreError, match="not accessible"):
         service._require_dataset_access(user_id="other-user", dataset_id=dataset.dataset_id)
+
+
+def test_device_cannot_resolve_a_tag_capture_conflict_but_can_skip_it(tag_stack):
+    from tldw_Server_API.app.core.Sync.v2.models import SyncConflictCreate, SyncEnvelopeCreate
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+
+    db, store, service, cid = tag_stack
+    dataset_id = enroll_workspace_tags(service, user_id="user-1", workspace_id="billing").dataset_id
+    auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False)
+    source = store.list_envelopes_after(dataset_id, 0, domains=["notes.keyword"], limit=10)[0]
+    store.insert_conflict(
+        SyncConflictCreate(
+            "tag-conflict", dataset_id, source.domain, "whole_object_conflict", source.object_id,
+            local_envelope_id=source.client_envelope_id, server_sequence=source.server_cursor,
+        )
+    )
+    store.mark_envelope_apply_status(
+        source.server_cursor, apply_status="conflict", apply_error_code="whole_object_conflict"
+    )
+    count = len(store.list_envelopes_after(dataset_id, 0, limit=100))
+    renamed = SyncEnvelopeCreate(
+        dataset_id=dataset_id, client_envelope_id="device-write", domain=source.domain, operation="upsert",
+        object_id="11111111-1111-4111-8111-111111111111", device_id="frontend-device",
+        payload={"keyword": "device"}, payload_hash="sha256:" + "a" * 64,
+    )
+    assert service.resolve_conflicts_batch(
+        user_id="user-1", dataset_id=dataset_id, device_id="frontend-device",
+        resolutions=[("tag-conflict", "duplicate_rename", renamed, None, None, None)],
+    )[:2] == ([], [0])
+    with pytest.raises(SyncStoreError, match="workspace_tag_capture_server_only"):
+        service.resolve_conflict(
+            user_id="user-1", conflict_id="tag-conflict", action="duplicate_rename", resolution_envelope=renamed
+        )
+    assert len(store.list_envelopes_after(dataset_id, 0, limit=100)) == count
+    # Skipping writes nothing, and is the only way to release the dataset.
+    assert service.resolve_conflict(user_id="user-1", conflict_id="tag-conflict", action="skip").status != "unresolved"
+    assert store.get_unresolved_materialization_conflict(dataset_id) is None
 
 
 def test_workspace_auto_tag_cannot_capture_links_into_ready_personal_sync(tmp_path, monkeypatch) -> None:
