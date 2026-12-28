@@ -693,6 +693,20 @@ async def test_content_restored_between_attempts_is_erased_before_completion(use
         notes.close_all_connections()
 
 
+async def test_failed_repeat_is_tried_again_before_completion(user_dbs, monkeypatch):
+    """A saved count from the first attempt must not hide that the repeated step failed."""
+    erase_notes = AsyncMock(side_effect=[1, RuntimeError("temporary"), 1])
+    monkeypatch.setitem(service._ERASURE_HANDLERS, "notes", erase_notes)
+    monkeypatch.setitem(service._ERASURE_HANDLERS, "audit_log", AsyncMock(side_effect=[RuntimeError("temporary"), 0]))
+    request = {
+        "request_id": 1, "user_id": 7, "selected_categories": ["sync_history", "notes", "audit_log"],
+        "dsr_repo": _Requests(),
+    }
+    outcomes = [(await service.execute_dsr_erasure(**request))["status"] for _ in range(3)]
+    assert outcomes == ["failed", "failed", "completed"]
+    assert erase_notes.await_count == 3
+
+
 async def test_content_is_kept_until_sync_erasure_succeeds(user_dbs, monkeypatch):
     calls = []
     fail = True

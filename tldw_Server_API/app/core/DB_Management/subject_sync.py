@@ -82,7 +82,8 @@ def has_note_files(db: SyncDatabase, owner: str, connection: Any = None) -> bool
             f"SELECT 1 FROM sync_attachments WHERE {of_notes} AND {_OWNED}",  # nosec B608
             "SELECT 1 FROM sync_blob_upload_sessions b JOIN sync_blob_objects o ON o.blob_id=b.blob_id "
             f"WHERE b.{of_notes} AND o.status<>'deleted' AND b.{_OWNED} AND NOT EXISTS (SELECT 1 "  # nosec B608
-            "FROM sync_attachment_revision_bindings r WHERE r.dataset_id=b.dataset_id AND r.attachment_id=b.attachment_id)",
+            "FROM sync_attachment_revision_bindings r WHERE r.dataset_id=b.dataset_id AND r.attachment_id=b.attachment_id "
+            "AND r.blob_hash=b.payload_hash)",
         )
     )
 
