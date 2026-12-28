@@ -1,17 +1,52 @@
 """Chat text that other tables keep must go with the chat, on both databases."""
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
 from tldw_Server_API.app.core.Character_Chat.chat_dictionary import ChatDictionaryService
+from tldw_Server_API.app.core.DB_Management import content_backend
+from tldw_Server_API.app.core.DB_Management.chacha import chat_copies
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.services import admin_data_subject_requests_service as service
-from tldw_Server_API.tests.DB_Management.test_dsr_content import store  # noqa: F401 - fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 KEPT = "keepsake"
+
+# Every table that names a chat, a message or a persona session, as Docs/Design/chat-erasure-inventory.md decides.
+CASCADES = {
+    "buddy_result_acknowledgements", "conversation_behavior_snapshots", "conversation_history_projections",
+    "conversation_keywords", "conversation_settings", "conversation_tool_preferences", "document_chat_links",
+    "message_files", "message_images", "message_insertion_order", "message_metadata", "messages",
+    "shared_workspace_chat_requests", "shared_workspace_chat_threads",
+}
+ERASED = {
+    "buddy_turns", "chat_macro_runs", "conversation_feedback", "dictionary_transform_activity", "generated_documents",
+    "generation_jobs", "native_chat_operations", "persona_memory_entries", "persona_session_transcripts",
+    "voice_sessions",
+}
+NO_TEXT_OR_SEPARATE = {
+    "flashcards", "native_chat_asset_claims", "native_chat_asset_references", "notes", "persona_live_voice_events",
+    "persona_live_voice_session_summaries", "persona_sessions", "research_chat_items", "sync_outbox",
+    "voice_command_events", "workspace_chat_startup_receipts",
+}
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+def store(request, tmp_path, monkeypatch):
+    """PostgreSQL uses a role that row security applies to, as deployments must."""
+    pg = request.param == "postgresql"
+    backend = request.getfixturevalue("pg_restricted_backend") if pg else None
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", request.param)
+    monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(content_backend, "get_content_backend", lambda config: backend)
+    monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda uid: tmp_path / f"chat-{uid}.db")
+    return backend
 
 
 def _open(tmp_path, owner, backend):
@@ -76,6 +111,17 @@ def _seed(db, owner, *, workspace=None):
         _insert(conn, "voice_sessions", session_id=f"linked-{tag}", user_id=owner, conversation_id=chat,
                 conversation_history=mark)
         if not workspace:
+            # An imported chatbook can hold a chat's document without the chat.
+            _insert(conn, "generated_documents", document_type="summary", title=mark, content=mark, provider="openai",
+                    model="m")
+            # A fork that is still being prepared names neither chat yet.
+            _insert(conn, "native_chat_operations", client_id=me, operation_kind="native_fork_v1",
+                    operation_id=f"preparing-{tag}", owner_key="k", scope_type="global", request_digest="d",
+                    canonical_request_json=mark, projection_version="v", state="preparing", created_at="t",
+                    updated_at="t")
+            if db.backend_type.value == "sqlite":
+                # The chat was renamed since, so no chat uses this cluster now. PostgreSQL cannot tell whose it was.
+                _insert(conn, "conversation_clusters", cluster_id=f"topic-old-{tag}", title=mark, size=0)
             # These never record a chat.
             _insert(conn, "voice_sessions", session_id=f"voice-{tag}", user_id=owner, conversation_history=mark,
                     context=mark, last_action_result=mark)
@@ -94,7 +140,7 @@ def _seed(db, owner, *, workspace=None):
 
 
 def _tables_holding(db, text):
-    """Search every column of every table, so a table added later is covered too."""
+    """Search every column of every table."""
     postgres = db.backend_type.value == "postgresql"
     names = db.execute_query(
         "SELECT table_name AS name FROM information_schema.tables WHERE table_schema=current_schema()"
@@ -112,7 +158,7 @@ def _tables_holding(db, text):
     return found
 
 
-async def test_chat_erasure_leaves_no_copy_of_the_text(store, tmp_path):  # noqa: F811
+async def test_chat_erasure_leaves_no_copy_of_the_text(store, tmp_path):
     seeded = {}
     for owner in (7, 8):
         with scoped_context(user_id=owner), chacha_operation(independent=True):
@@ -132,7 +178,7 @@ async def test_chat_erasure_leaves_no_copy_of_the_text(store, tmp_path):  # noqa
             db.close_connection()
 
 
-async def test_fork_key_stays_used_after_its_text_is_erased(store, tmp_path):  # noqa: F811
+async def test_fork_key_stays_used_after_its_text_is_erased(store, tmp_path):
     with scoped_context(user_id=7), chacha_operation(independent=True):
         db = _open(tmp_path, 7, store)
         _seed(db, 7)
@@ -140,12 +186,21 @@ async def test_fork_key_stays_used_after_its_text_is_erased(store, tmp_path):  #
     await service._erase_chat_messages(7, require_existing=True)
     with scoped_context(user_id=7), chacha_operation(independent=True):
         db = _open(tmp_path, 7, store)
-        rows = db.execute_query("SELECT state, canonical_request_json, result_json FROM native_chat_operations").fetchall()
-        assert [tuple(dict(row).values()) for row in rows] == [("gone", None, None)] * 2
+        rows = db.execute_query(
+            "SELECT state, canonical_request_json, result_json, updated_at FROM native_chat_operations"
+        ).fetchall()
+        assert [tuple(dict(row).values())[:3] for row in rows] == [("gone", None, None)] * 3
+        assert all(row["updated_at"] != "t" for row in rows)
+        owner = SimpleNamespace(client_id="7", owner_key="k", scope=SimpleNamespace(kind="global", workspace_id=None))
+        with db.transaction() as conn:
+            replay = db.native_forks.reserve_operation(
+                owner, "native_fork_v1", "linked-7-global", "d", {"child_title": "again"}, conn=conn
+            )
+        assert replay.state == "gone"
         db.close_connection()
 
 
-async def test_workspace_erasure_removes_only_its_own_copies(store, tmp_path):  # noqa: F811
+async def test_workspace_erasure_removes_only_its_own_copies(store, tmp_path):
     with scoped_context(user_id=7), chacha_operation(independent=True):
         db = _open(tmp_path, 7, store)
         _seed(db, 7)
@@ -156,8 +211,8 @@ async def test_workspace_erasure_removes_only_its_own_copies(store, tmp_path):  
         with db.transaction() as conn:
             _insert(conn, "native_chat_operations", client_id="7", operation_kind="native_fork_v1",
                     operation_id="survivor", owner_key="k", scope_type="global", request_digest="d",
-                    canonical_request_json="{}", projection_version="v", state="committed",
-                    source_conversation_id=chat, child_conversation_id=survivor, result_json="{}",
+                    canonical_request_json='{"kept": 1}', projection_version="v", state="committed",
+                    source_conversation_id=chat, child_conversation_id=survivor, result_json='{"kept": 2}',
                     created_at="t", updated_at="t")
         assert db.workspace_store.erase_owned_workspaces() == ["ws-1"]
         assert _tables_holding(db, "secretword7") == outside
@@ -171,6 +226,90 @@ async def test_workspace_erasure_removes_only_its_own_copies(store, tmp_path):  
             row for row in db.execute_query("SELECT * FROM native_chat_operations").fetchall()
             if "ws-1" in row["operation_id"] and row["canonical_request_json"]
         ]
-        fork = db.execute_query("SELECT state FROM native_chat_operations WHERE operation_id='survivor'").fetchone()
-        assert fork["state"] == "committed"
+        fork = db.execute_query("SELECT * FROM native_chat_operations WHERE operation_id='survivor'").fetchone()
+        assert (fork["state"], fork["canonical_request_json"], fork["result_json"]) == (
+            "committed", '{"kept": 1}', '{"kept": 2}'
+        )
         db.close_connection()
+
+
+async def test_erasure_can_be_repeated_and_a_failure_changes_nothing(store, tmp_path, monkeypatch):
+    with scoped_context(user_id=7), chacha_operation(independent=True):
+        db = _open(tmp_path, 7, store)
+        _seed(db, 7)
+        before = _tables_holding(db, "secretword7")
+        db.close_connection()
+
+    with monkeypatch.context() as broken:
+        # The last step fails, after the chats and every linked copy are gone.
+        broken.setattr(chat_copies, "_UNLINKED_LAST", "DELETE FROM no_such_table")
+        with pytest.raises(Exception):  # noqa: B017 - each database raises its own type
+            await service._erase_chat_messages(7, require_existing=True)
+    with scoped_context(user_id=7), chacha_operation(independent=True):
+        db = _open(tmp_path, 7, store)
+        assert _tables_holding(db, "secretword7") == before
+        db.close_connection()
+
+    assert await service._erase_chat_messages(7, require_existing=True) == 2
+    assert await service._erase_chat_messages(7, require_existing=True) == 0
+
+
+async def test_more_chats_than_one_batch_and_a_cluster_across_batches(store, tmp_path):
+    with scoped_context(user_id=7), chacha_operation(independent=True):
+        db = _open(tmp_path, 7, store)
+        with db.transaction() as conn:
+            for _ in range(502):
+                db.add_conversation({"title": "secretword7"})
+            conn.execute("UPDATE conversations SET cluster_id='topic-all'")
+            _insert(conn, "conversation_clusters", cluster_id="topic-all", title="secretword7", size=502)
+        db.close_connection()
+    assert await service._erase_chat_messages(7, require_existing=True) == 502
+    with scoped_context(user_id=7), chacha_operation(independent=True):
+        db = _open(tmp_path, 7, store)
+        assert _tables_holding(db, "secretword7") == set()
+        db.close_connection()
+
+
+@pytest.mark.parametrize("store", ["sqlite"], indirect=True)
+async def test_another_owners_rows_in_the_same_file_stay(store, tmp_path):
+    """A startup receipt can show that a chat in this file belongs to someone else."""
+    db = _open(tmp_path, 7, store)
+    _seed(db, 7)
+    chat, _ = _seed(db, 8)
+    with db.transaction() as conn:
+        conn.execute("UPDATE conversations SET client_id='8' WHERE id=?", (chat,))
+        _insert(conn, "workspace_chat_startup_receipts", owner_user_id="8", key_digest="a" * 64,
+                request_fingerprint="b" * 64, binding_digest="c" * 64, workspace_id="ws", conversation_id=chat)
+    before = {
+        table: db.execute_query(f"SELECT * FROM {table}").fetchall()  # nosec B608
+        for table in ("voice_sessions", "chat_macro_runs", "buddy_turns", "persona_memory_entries",
+                      "persona_session_transcripts", "native_chat_operations")
+    }
+    db.close_connection()
+
+    await service._erase_chat_messages(7, require_existing=True)
+
+    db = _open(tmp_path, 7, store)
+    assert _tables_holding(db, "secretword7") == set()
+    for table, rows in before.items():
+        # Rows that name a chat deleted earlier are not evidence of a living chat of the other owner.
+        mine = [json.dumps(dict(row), default=str) for row in rows if "secretword8" in str(dict(row))]
+        now = [json.dumps(dict(row), default=str) for row in db.execute_query(f"SELECT * FROM {table}").fetchall()]  # nosec B608
+        assert set(mine) <= set(now), table
+    db.close_connection()
+
+
+@pytest.mark.parametrize("store", ["sqlite"], indirect=True)
+async def test_every_table_that_names_a_chat_has_a_decision(store, tmp_path):
+    """A new table that names a chat must be added to the inventory, and to the erasure if it keeps text."""
+    db = _open(tmp_path, 7, store)
+    ChatDictionaryService(db)
+    names = [row["name"] for row in db.execute_query("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+    naming = set()
+    for name in names:
+        columns = {row["name"] for row in db.execute_query(f'PRAGMA table_info("{name}")').fetchall()}
+        if any(c.endswith(("conversation_id", "chat_id", "message_id")) or c == "session_id" for c in columns):
+            naming.add(name)
+    db.close_connection()
+    assert naming - {"conversations"} - CASCADES - ERASED - NO_TEXT_OR_SEPARATE == set()
+    assert ERASED <= naming

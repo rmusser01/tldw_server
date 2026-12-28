@@ -94,7 +94,7 @@ def erase_workspace_chat_startup_chats(
                 "(SELECT conversation_id FROM workspace_chat_startup_receipts WHERE owner_user_id<>?)", (owner_id,),
             )
         clear_snapshots = stage_snapshot_cleanup(conn.execute, "chat")
-        erase_linked_copies(conn.execute)
+        erase_linked_copies(conn.execute, owner_id)
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_feedback'").fetchone():
             # Ratings have no cascade in SQLite, so one would block its chat's erasure for good.
             conn.execute("DELETE FROM conversation_feedback WHERE conversation_id IN (SELECT id FROM dsr_chats)")
@@ -104,7 +104,7 @@ def erase_workspace_chat_startup_chats(
         conversations = conn.execute(
             "DELETE FROM conversations WHERE id IN (SELECT id FROM dsr_chats)"
         ).rowcount
-        erase_unlinked_copies(conn.execute)
+        erase_unlinked_copies(conn.execute, owner_id)
         clear_snapshots()
         if conn.execute(
             "SELECT 1 FROM conversations WHERE id IN (SELECT id FROM dsr_chats) UNION ALL "

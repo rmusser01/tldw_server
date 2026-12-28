@@ -1679,9 +1679,11 @@ class WorkspaceStore:
             ).fetchone():
                 raise self._workspace_delete_incomplete(workspace_id)
             if erase:
-                postgres = self._ctx.backend_type == BackendType.POSTGRESQL
                 erase_workspace_copies(
-                    conn.execute, workspace_id, pg_owner=self._ctx.client_id if postgres else None
+                    conn.execute,
+                    self._ctx.client_id,
+                    workspace_id,
+                    postgres=self._ctx.backend_type == BackendType.POSTGRESQL,
                 )
             conn.execute("DELETE FROM workspace_resource_memberships WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspace_project_roots WHERE workspace_id = ?", (workspace_id,))
@@ -1726,7 +1728,7 @@ class WorkspaceStore:
                 conn.execute("CREATE TEMP TABLE dsr_chats AS SELECT ? AS id", (conversation_id,))
             owner = self._ctx.client_id if postgres else None
             clear_snapshots = stage_snapshot_cleanup(conn.execute, "chat", pg_owner=owner, ids=[conversation_id])
-            erase_linked_copies(conn.execute, pg_owner=owner, ids=[conversation_id])
+            erase_linked_copies(conn.execute, self._ctx.client_id, postgres=postgres, ids=[conversation_id])
             self._ctx.db.hard_delete_conversation(conversation_id)
             clear_snapshots()
             if not postgres:

@@ -1,39 +1,52 @@
 """Erase chat text that other ChaCha tables keep without a cascading link to its chat.
 
-Notes and flashcards made from a chat are kept: they have their own erasure categories.
+Docs/Design/chat-erasure-inventory.md lists every table with its decision, including the ones kept.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime, timezone
 from typing import Any
 
 # Table, column naming the chat, and the rows an account erasure also removes when no chat is named.
-# Generated documents without a chat are briefings. Memories without one can be typed by the user.
 _COPIES = (
-    ("generated_documents", "conversation_id", None),
+    # An import can store a chat's document without the chat. Watchlist briefings name no chat and stay.
+    (
+        "generated_documents",
+        "conversation_id",
+        "conversation_id IS NULL AND provider <> 'watchlists' "
+        "AND REPLACE(COALESCE(metadata, ''), '\"output_id\"', '') = COALESCE(metadata, '')",
+    ),
     ("generation_jobs", "conversation_id", "conversation_id IS NULL"),
     ("chat_macro_runs", "conversation_id", "conversation_id IS NULL"),
     ("buddy_turns", "conversation_id", None),
     ("voice_sessions", "conversation_id", "conversation_id IS NULL"),
     ("dictionary_transform_activity", "chat_id", "chat_id IS NULL"),
-    # Only persona sessions write these types: their turns, and the same turns copied from the older store.
-    (
-        "persona_memory_entries",
-        "source_conversation_id",
-        "memory_type IN ('summary','usage_event','legacy_semantic','legacy_usage_event')",
-    ),
+    # Only persona sessions write these types. Other memories without a chat can be typed by the user.
+    ("persona_memory_entries", "source_conversation_id", "memory_type IN ('summary','usage_event')"),
 )
-_OWNERS = {
-    "generated_documents": "client_id = ?",
-    "generation_jobs": "client_id = ?",
-    "dictionary_transform_activity": "dictionary_id IN (SELECT id FROM chat_dictionaries WHERE client_id = ?)",
+_OWNER_COLUMNS = {
+    "generated_documents": "client_id",
+    "generation_jobs": "client_id",
+    "native_chat_operations": "client_id",
 }
+# SQLite keeps no owner on these. PostgreSQL finds a dictionary's owner through the dictionary.
+_OWNERLESS_IN_SQLITE = {"generated_documents", "generation_jobs", "dictionary_transform_activity"}
 # A stored fork request holds the new chat's title. The key stays used, so a replay cannot make the chat again.
 _REDACT_FORKS = (
     "UPDATE native_chat_operations SET state = 'gone', canonical_request_json = NULL, result_json = NULL, "
-    "terminal_reason = COALESCE(terminal_reason, 'child_deleted') WHERE "
+    "terminal_reason = COALESCE(terminal_reason, 'child_deleted'), updated_at = ? WHERE "
 )
+# The header stays, as when a transcript expires, so an old session cannot publish it again.
+_UNLINKED_LAST = (
+    "UPDATE persona_session_transcripts SET turns_json = '[]', turn_count = 0, revision = revision + 1 "
+    "WHERE turn_count > 0 AND "
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _has(execute: Callable[..., Any], table: str, *, postgres: bool) -> bool:
@@ -47,18 +60,39 @@ def _has(execute: Callable[..., Any], table: str, *, postgres: bool) -> bool:
     return bool(result.rows) if hasattr(result, "rows") else result.fetchone() is not None
 
 
-def _mine(table: str, pg_owner: str | None) -> tuple[str, tuple[str, ...]]:
-    """A SQLite file has one owner. Shared PostgreSQL tables need the owner named."""
-    if pg_owner is None:
+def _mine(execute: Callable[..., Any], table: str, owner: str, *, postgres: bool) -> tuple[str, tuple[str, ...]]:
+    """Name the owner on shared PostgreSQL tables. In a SQLite file spare only owners that startup receipts prove.
+
+    A SQLite library belongs to one person, whose rows can carry old device labels.
+    """
+    column = f"CAST({_OWNER_COLUMNS.get(table, 'user_id')} AS TEXT)"
+    if postgres:
+        if table == "dictionary_transform_activity":
+            return "dictionary_id IN (SELECT id FROM chat_dictionaries WHERE client_id = ?)", (owner,)
+        return f"{column} = ?", (owner,)
+    if table in _OWNERLESS_IN_SQLITE or not _has(execute, "workspace_chat_startup_receipts", postgres=False):
         return "1 = 1", ()
-    return _OWNERS.get(table, "CAST(user_id AS TEXT) = ?"), (pg_owner,)
+    return (
+        f"{column} NOT IN (SELECT owner_user_id FROM workspace_chat_startup_receipts WHERE owner_user_id <> ?)",  # nosec B608 - fixed SQL
+        (owner,),
+    )
+
+
+def lock_copies(execute: Callable[..., Any], owner: str) -> None:
+    """On PostgreSQL lock these rows before their chats, in the order that forks, ratings and Buddy turns use."""
+    for query in (
+        "SELECT 1 FROM native_chat_operations WHERE client_id = ? ORDER BY operation_kind, operation_id FOR UPDATE",
+        "SELECT 1 FROM feedback_idempotency WHERE feedback_id IN (SELECT f.id FROM conversation_feedback f "
+        "JOIN conversations c ON c.id = f.conversation_id WHERE c.client_id = ?) ORDER BY dedupe_key FOR UPDATE",
+        "SELECT 1 FROM buddy_turns WHERE user_id = ? ORDER BY id FOR UPDATE",
+    ):
+        execute(query, (owner,))
 
 
 def erase_linked_copies(
-    execute: Callable[..., Any], *, pg_owner: str | None = None, ids: list[str] | None = None
+    execute: Callable[..., Any], owner: str, *, postgres: bool = False, ids: list[str] | None = None
 ) -> None:
     """Remove the copies of some chats before the chats go. SQLite reads the ids from the dsr_chats table."""
-    postgres = pg_owner is not None
     chats, chat_params = ("SELECT unnest(?::text[])", (ids,)) if postgres else ("SELECT id FROM dsr_chats", ())
     if _has(execute, "feedback_idempotency", postgres=postgres):
         execute(
@@ -68,17 +102,20 @@ def erase_linked_copies(
         )
     for table, link, _ in _COPIES:
         if _has(execute, table, postgres=postgres):
-            mine, owner = _mine(table, pg_owner)
-            execute(f"DELETE FROM {table} WHERE {mine} AND {link} IN ({chats})", (*owner, *chat_params))  # nosec B608
+            mine, mine_params = _mine(execute, table, owner, postgres=postgres) if postgres else ("1 = 1", ())
+            execute(f"DELETE FROM {table} WHERE {mine} AND {link} IN ({chats})", (*mine_params, *chat_params))  # nosec B608
     if _has(execute, "native_chat_operations", postgres=postgres):
-        mine, owner = ("client_id = ?", (pg_owner,)) if postgres else ("1 = 1", ())
+        mine, mine_params = (
+            _mine(execute, "native_chat_operations", owner, postgres=postgres) if postgres else ("1 = 1", ())
+        )
         execute(
             # A fork that outlives its source keeps its receipt.
             f"{_REDACT_FORKS}{mine} AND COALESCE(child_conversation_id, source_conversation_id) IN ({chats})",
-            (*owner, *chat_params),
+            (_now(), *mine_params, *chat_params),
         )
     if _has(execute, "conversation_clusters", postgres=postgres):
-        # A cluster is titled with its chats' topic. Another chat in it, of any owner, keeps it.
+        # A cluster is titled with its chats' topic. Another chat in it keeps it. PostgreSQL row security can hide
+        # another owner's chat here. Their next clustering then writes the shared row again.
         execute(
             "DELETE FROM conversation_clusters WHERE cluster_id IN "
             f"(SELECT cluster_id FROM conversations WHERE id IN ({chats})) AND NOT EXISTS "  # nosec B608 - fixed SQL
@@ -88,28 +125,19 @@ def erase_linked_copies(
         )
 
 
-def erase_unlinked_copies(execute: Callable[..., Any], *, pg_owner: str | None = None) -> None:
+def erase_unlinked_copies(execute: Callable[..., Any], owner: str, *, postgres: bool = False) -> None:
     """After an owner's chats are gone, remove copies that name no chat or one deleted earlier."""
-    postgres = pg_owner is not None
     for table, link, unlinked in _COPIES:
         if _has(execute, table, postgres=postgres):
-            mine, owner = _mine(table, pg_owner)
+            mine, params = _mine(execute, table, owner, postgres=postgres)
             gone = f"({link} IS NOT NULL AND {link} NOT IN (SELECT id FROM conversations))"  # nosec B608 - fixed SQL
-            execute(f"DELETE FROM {table} WHERE {mine} AND ({gone} OR {unlinked or '1 = 0'})", owner)  # nosec B608
+            execute(f"DELETE FROM {table} WHERE {mine} AND ({gone} OR ({unlinked or '1 = 0'}))", params)  # nosec B608
     if _has(execute, "native_chat_operations", postgres=postgres):
-        mine, owner = ("client_id = ?", (pg_owner,)) if postgres else ("1 = 1", ())
+        mine, params = _mine(execute, "native_chat_operations", owner, postgres=postgres)
         execute(
-            f"{_REDACT_FORKS}{mine} AND NOT EXISTS (SELECT 1 FROM conversations c "  # nosec B608 - fixed SQL
+            f"{_REDACT_FORKS}{mine} AND state <> 'gone' AND NOT EXISTS (SELECT 1 FROM conversations c "  # nosec B608 - fixed SQL
             "WHERE c.id = COALESCE(child_conversation_id, source_conversation_id))",
-            owner,
-        )
-    if _has(execute, "persona_session_transcripts", postgres=postgres):
-        # The header stays, as when a transcript expires, so an old session cannot publish it again.
-        mine, owner = _mine("persona_session_transcripts", pg_owner)
-        execute(
-            "UPDATE persona_session_transcripts SET turns_json = '[]', turn_count = 0, revision = revision + 1 "
-            f"WHERE turn_count > 0 AND {mine}",  # nosec B608 - fixed SQL
-            owner,
+            (_now(), *params),
         )
     if _has(execute, "feedback_idempotency", postgres=postgres):
         # These rows name no owner. On a shared database remove only the expired ones, as the next rating would.
@@ -120,15 +148,26 @@ def erase_unlinked_copies(execute: Callable[..., Any], *, pg_owner: str | None =
             "OR feedback_id NOT IN (SELECT id FROM conversation_feedback)",
             (),
         )
+    if not postgres and _has(execute, "conversation_clusters", postgres=False):
+        # Renaming a chat leaves its old topic behind. A shared PostgreSQL row does not say whose topic it was.
+        execute(
+            "DELETE FROM conversation_clusters WHERE cluster_id NOT IN "
+            "(SELECT cluster_id FROM conversations WHERE cluster_id IS NOT NULL)",
+            (),
+        )
+    if _has(execute, "persona_session_transcripts", postgres=postgres):
+        mine, params = _mine(execute, "persona_session_transcripts", owner, postgres=postgres)
+        execute(f"{_UNLINKED_LAST}{mine}", params)
 
 
-def erase_workspace_copies(execute: Callable[..., Any], workspace_id: str, *, pg_owner: str | None = None) -> None:
+def erase_workspace_copies(
+    execute: Callable[..., Any], owner: str, workspace_id: str, *, postgres: bool = False
+) -> None:
     """Remove copies that name a workspace but no chat of it."""
-    postgres = pg_owner is not None
     for table in ("chat_macro_runs", "buddy_turns"):
         if _has(execute, table, postgres=postgres):
-            mine, owner = _mine(table, pg_owner)
-            execute(f"DELETE FROM {table} WHERE {mine} AND workspace_id = ?", (*owner, workspace_id))  # nosec B608
+            mine, params = _mine(execute, table, owner, postgres=postgres)
+            execute(f"DELETE FROM {table} WHERE {mine} AND workspace_id = ?", (*params, workspace_id))  # nosec B608
     if _has(execute, "native_chat_operations", postgres=postgres):
-        mine, owner = ("client_id = ?", (pg_owner,)) if postgres else ("1 = 1", ())
-        execute(f"{_REDACT_FORKS}{mine} AND workspace_id = ?", (*owner, workspace_id))
+        mine, params = _mine(execute, "native_chat_operations", owner, postgres=postgres)
+        execute(f"{_REDACT_FORKS}{mine} AND workspace_id = ?", (_now(), *params, workspace_id))

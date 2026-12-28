@@ -21,6 +21,7 @@ Account erasure removes chats, messages, ratings and their sync-log copies, but 
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Every table is listed with a decision in Docs/Design/chat-erasure-inventory.md. chacha/chat_copies.py erases the copies inside the chat database for chat and workspace erasure on both databases. test_dsr_chat_copies.py searches every table for a marker. Stores outside the chat database are TASK-18531, 18532 and 18533. ADR required: no, this extends the existing erasure categories.
+Opus review 2026-12-28: no critical faults. Fixed: other owners' rows in one SQLite file, old cluster titles, imported chat documents, typed memories copied from the personalization store, lock order and updated_at. PostgreSQL tests now use the restricted role. Remainders are listed in the inventory and in TASK-18532.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
