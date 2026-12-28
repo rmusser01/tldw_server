@@ -511,7 +511,7 @@ _ASCII_I_FOLD = str.maketrans({"ı": "i", "İ": "i"})
 
 def _render_world_book_entries(entries: Sequence[WorldBookEntry]) -> str:
     """Join adjacent appendable entries directly and separate all other blocks."""
-    pieces = []
+    pieces: list[str] = []
     previous_appendable = False
     for entry in entries:
         appendable = _coerce_metadata_bool((entry.metadata or {}).get("appendable", False))
@@ -580,6 +580,7 @@ def process_loaded_world_book_context(
         book_id = book.get("id")
         if book_id is None:
             continue
+        limit: int | None
         if request_depth is not None:
             limit = request_depth if book_depth is None else min(request_depth, book_depth)
         else:

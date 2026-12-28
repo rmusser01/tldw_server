@@ -11,7 +11,7 @@ from tldw_Server_API.tests.helpers.embedding_policy import (
     engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
 )
 from tldw_Server_API.tests.Workflows.adapters.test_semantic_cache_embeds_via_batch_function import (
-    cache_store,  # noqa: F401
+    cache_store,  # noqa: F401 -- pytest discovers the imported fixtures in this module
 )
 
 

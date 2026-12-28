@@ -28,8 +28,11 @@ except ImportError:  # pragma: no cover
 EXPECTED_DB_EXC = ()
 if hasattr(sqlite3, "Error"):
     EXPECTED_DB_EXC = (*EXPECTED_DB_EXC, sqlite3.Error)  # type: ignore[attr-defined]
-if asyncpg and hasattr(asyncpg, "PostgresError"):
-    EXPECTED_DB_EXC = (*EXPECTED_DB_EXC, asyncpg.PostgresError)  # type: ignore[attr-defined]
+if asyncpg is not None:
+    for _attr in ("PostgresError", "InterfaceError", "InternalClientError"):
+        _exc_cls = getattr(asyncpg, _attr, None)
+        if _exc_cls is not None:
+            EXPECTED_DB_EXC = (*EXPECTED_DB_EXC, _exc_cls)
 if aiosqlite and hasattr(aiosqlite, "Error"):
     EXPECTED_DB_EXC = (*EXPECTED_DB_EXC, aiosqlite.Error)  # type: ignore[attr-defined]
 if AuthNZDatabaseError is not None:

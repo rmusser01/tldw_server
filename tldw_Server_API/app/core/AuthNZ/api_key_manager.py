@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.AuthNZ.api_key_crypto import (
     parse_api_key,
     verify_kdf_hash,
 )
+from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import (
     derive_hmac_key,
     derive_hmac_key_candidates,
@@ -607,7 +608,7 @@ class APIKeyManager:
             )
             if not _api_key_verify_cache_get(cache_key):
                 # Pure CPU work: run off the event loop.
-                if not await asyncio.to_thread(verify_kdf_hash, api_key, stored_hash):
+                if not await run_api_key_kdf(verify_kdf_hash, api_key, stored_hash):
                     return None
                 _api_key_verify_cache_put(cache_key)
             return key_info, None
@@ -677,7 +678,7 @@ class APIKeyManager:
         stored_scope = json.dumps(scope) if isinstance(scope, (list, tuple)) else scope
 
         # Generate the key
-        full_key, key_hash, key_identifier = self.generate_api_key()
+        full_key, key_hash, key_identifier = await run_api_key_kdf(self.generate_api_key)
         key_prefix = full_key[:10] + "..."  # Store prefix for identification
 
         # Calculate expiration
@@ -778,7 +779,7 @@ class APIKeyManager:
         if not self._initialized:
             await self.initialize()
 
-        full_key, key_hash, key_identifier = self.generate_api_key()
+        full_key, key_hash, key_identifier = await run_api_key_kdf(self.generate_api_key)
         key_prefix = full_key[:10] + "..."
         expires_at = None
         if expires_in_days is not None:
@@ -1041,6 +1042,22 @@ class APIKeyManager:
             )
             return None
 
+    @staticmethod
+    async def _rotation_source(
+        repo: "AuthnzApiKeysRepo",
+        key_id: int,
+        user_id: int,
+        *,
+        conn: Any = None,
+    ) -> dict[str, Any]:
+        """Check ownership and state before derivation and again at commit time."""
+        source = await repo.fetch_key_for_user(key_id=key_id, user_id=user_id, conn=conn)
+        if not source or str(source.get("status") or "").lower() != APIKeyStatus.ACTIVE.value:
+            raise APIKeyRotationRejected()
+        if source.get("suspended_at") is not None:
+            raise APIKeySuspendedError()
+        return source
+
     async def rotate_api_key(
         self,
         key_id: int,
@@ -1071,16 +1088,13 @@ class APIKeyManager:
 
         repo = self._get_repo()
         try:
+            # A queued derivation must not hold a PostgreSQL connection or SQLite write lock.
+            await self._rotation_source(repo, key_id, user_id)
+            full_key, key_hash, key_identifier = await run_api_key_kdf(self.generate_api_key)
+            key_prefix = full_key[:10] + "..."
+
             async with self.db_pool.transaction() as conn:
-                old_key = await repo.fetch_key_for_user(key_id=key_id, user_id=user_id, conn=conn)
-
-                if not old_key:
-                    raise APIKeyRotationRejected()
-                if str(old_key.get("status") or "").lower() != APIKeyStatus.ACTIVE.value:
-                    raise APIKeyRotationRejected()
-                if old_key.get("suspended_at") is not None:
-                    raise APIKeySuspendedError()
-
+                old_key = await self._rotation_source(repo, key_id, user_id, conn=conn)
                 raw_allowed_ips = old_key.get("allowed_ips")
                 allowed_ips: Optional[list[str]] = None
                 if raw_allowed_ips:
@@ -1089,12 +1103,16 @@ class APIKeyManager:
                         raise TypeError("API key allowlist must be stored as JSON array")
                     allowed_ips = decoded_allowed_ips  # type: ignore[assignment]
 
-                full_key, key_hash, key_identifier = self.generate_api_key()
-                key_prefix = full_key[:10] + "..."
-
                 expires_at = None
                 if expires_in_days is not None:
                     expires_at = datetime.now(timezone.utc) + timedelta(days=expires_in_days)
+
+                # Rotation must not extend the lifetime of a delegated key.
+                if old_key.get("is_virtual") and old_key.get("expires_at") is not None:
+                    deadline = self._parse_expires_at(old_key["expires_at"])
+                    if deadline is None or deadline <= datetime.now(timezone.utc):
+                        raise APIKeyRotationRejected()
+                    expires_at = min(expires_at, deadline) if expires_at else deadline
 
                 new_name = f"{old_key['name']} (rotated)" if old_key['name'] else "Rotated key"
                 new_metadata = self._coerce_json_field(old_key.get('metadata'))
@@ -1160,7 +1178,7 @@ class APIKeyManager:
                 "rotated_from": key_id,
             }
 
-        except (ValueError, InvalidTokenError):
+        except (APIKeyRotationRejected, InvalidTokenError):
             # Preserve auth/not-found semantics; callers map to appropriate 4xx.
             raise
         except MandatoryAuditWriteError:
@@ -1180,6 +1198,8 @@ class APIKeyManager:
         actor_subject: Optional[str] = None,
         actor_kind: Optional[str] = None,
         actor_roles: Optional[list[str]] = None,
+        *,
+        virtual_only: bool = False,
     ) -> bool:
         """
         Revoke an API key
@@ -1188,6 +1208,7 @@ class APIKeyManager:
             key_id: ID of the key to revoke
             user_id: User requesting revocation
             reason: Reason for revocation
+            virtual_only: Restrict the admin virtual-key route to virtual keys.
 
         Returns:
             True if successful
@@ -1199,6 +1220,10 @@ class APIKeyManager:
         reason_text = reason or "Manual revocation"
         try:
             async with self.db_pool.transaction() as conn:
+                if virtual_only:
+                    target = await repo.fetch_key_for_user(key_id=key_id, user_id=user_id, conn=conn)
+                    if not target or not target.get("is_virtual"):
+                        return False
                 success = await repo.revoke_api_key_for_user(
                     key_id=key_id,
                     user_id=user_id,

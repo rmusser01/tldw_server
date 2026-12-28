@@ -46,7 +46,7 @@ def table_summary_from_row(
         created_at=row.get("created_at"),
         updated_at=row.get("updated_at"),
         last_modified=row.get("last_modified"),
-        version=int(row.get("version")) if row.get("version") is not None else None,
+        version=int(row["version"]) if row.get("version") is not None else None,
         source_count=source_count
         if source_count is not None
         else row.get("source_count"),

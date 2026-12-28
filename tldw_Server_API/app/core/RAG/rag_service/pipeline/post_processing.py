@@ -296,11 +296,11 @@ async def store_and_observe(rcfg: RagRunConfig, state: "PipelineState") -> None:
         try:
             if up.PerformanceMonitor:
                 monitor = up.PerformanceMonitor()
-                state.analysis = await monitor.analyze(
+                performance_analysis = await monitor.analyze(
                     timings=state.result.timings, document_count=len(state.result.documents), cache_hit=state.result.cache_hit
                 )
 
-                state.result.metadata["performance_analysis"] = state.analysis
+                state.result.metadata["performance_analysis"] = performance_analysis
 
         except ImportError:
             state.result.errors.append("Performance monitor not available")
