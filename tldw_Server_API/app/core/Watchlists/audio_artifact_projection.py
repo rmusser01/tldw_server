@@ -791,6 +791,6 @@ def mirror_audio_projection(
             if not _same_json_object(stats, merged):
                 run_db.update_run(run_id, stats_json=_json_dumps(merged), connection=conn)
         return True
-    except (*_PROJECTION_NONCRITICAL_EXCEPTIONS, DatabaseError) as exc:
+    except (_PROJECTION_NONCRITICAL_EXCEPTIONS + (DatabaseError,)) as exc:
         logger.warning("Watchlists audio projection mirror failed (error_type={})", type(exc).__name__)
         return False

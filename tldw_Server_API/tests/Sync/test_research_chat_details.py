@@ -13,7 +13,7 @@ from tldw_Server_API.app.core.DB_Management import research_chat_exchange as cha
 from tldw_Server_API.app.core.DB_Management.chacha.chat_files import read_files
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Sync_Contracts.chat_files import descriptors
-from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401 -- Register the imported fixture for pytest discovery.
 from tldw_Server_API.tests.Sync.test_research_chat_exchange import DEVICE, _record, _uid
 from tldw_Server_API.tests.Sync.test_research_chat_exchange import library as library
 

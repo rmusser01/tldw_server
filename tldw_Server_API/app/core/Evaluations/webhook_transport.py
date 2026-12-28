@@ -89,7 +89,6 @@ async def send_webhook_request(
                         http_client._check_cert_pins_for_url,
                         target.url,
                         pins,
-                        configured_endpoint=None,
                         dns_pin_cache={host: target.addresses},
                         sensitive_observability=True,
                         deadline=deadline,

@@ -16,6 +16,8 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+
 from tldw_Server_API.app.core.http_client import create_client as _wf_create_client
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
@@ -115,6 +117,27 @@ async def run_notify_adapter(config: dict[str, Any], context: dict[str, Any]) ->
 
     except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS as e:
         return {"dispatched": False, "error": _adapter_error_message("Notification dispatch", e)}
+
+
+def _read_webhook_body(response: httpx.Response, max_bytes: int | None) -> bytes | None:
+    """Return accepted bytes or stop at the first indication of an oversized response."""
+    if max_bytes is None:
+        content: bytes = response.read()
+        return content
+    declared = response.headers.get("content-length")
+    if declared:
+        try:
+            if int(declared) > max_bytes:
+                return None
+        except ValueError:
+            # An unusable size header cannot replace counting the decoded chunks.
+            pass
+    body = bytearray()
+    for chunk in response.iter_bytes():
+        if len(chunk) > max_bytes - len(body):
+            return None
+        body.extend(chunk)
+    return bytes(body)
 
 
 @registry.register(
@@ -454,7 +477,6 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
             with client_ctx as client:
                 # Dispatch with explicit redirect handling
                 cur_url = url_t
-                resp = None
                 redirects = 0
                 method_cur = method
                 req_kwargs_cur = dict(req_kwargs)
@@ -466,12 +488,18 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                     if not step_allowed:
                         _record_blocked(cur_url)
                         return {"dispatched": False, "error": "blocked_egress", "reason": reason}
-                    resp = client.request(method_cur, cur_url, headers=headers_r, follow_redirects=False, **req_kwargs_cur)
-                    if not follow_redirects or resp.status_code not in (301, 302, 303, 307, 308):
-                        break
-                    location = resp.headers.get("location")
-                    with contextlib.suppress(_WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS):
-                        resp.close()
+                    with client.stream(
+                        method_cur,
+                        cur_url,
+                        headers=headers_r,
+                        follow_redirects=False,
+                        extensions={"tldw_bounded_response": True},
+                        **req_kwargs_cur,
+                    ) as resp:
+                        if not follow_redirects or resp.status_code not in (301, 302, 303, 307, 308):
+                            body_bytes = _read_webhook_body(resp, max_bytes)
+                            break
+                        location = resp.headers.get("location")
                     if not location:
                         return {"dispatched": False, "error": "redirect_missing_location"}
                     redirects += 1
@@ -479,62 +507,44 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                         return {"dispatched": False, "error": "redirects_exceeded"}
                     try:
                         from urllib.parse import urljoin
+
                         cur_url = urljoin(cur_url, location)
                     except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
                         cur_url = location
                     if resp.status_code in (301, 302, 303) and method_cur not in ("GET", "HEAD"):
                         method_cur = "GET"
                         req_kwargs_cur = {k: v for k, v in req_kwargs_cur.items() if k == "params"}
-                if resp is None:
-                    return {"dispatched": False, "error": "webhook_no_response"}
-
-                # Optional response size guard
-                def _read_response_bytes(r) -> bytes:
-                    if max_bytes is not None:
-                        clen = r.headers.get("content-length")
-                        if clen:
-                            try:
-                                if int(clen) > max_bytes:
-                                    with contextlib.suppress(_WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS):
-                                        r.close()
-                                    raise ValueError("response_too_large")
-                            except ValueError:
-                                raise
-                            except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                                pass
-                    buf = bytearray()
-                    if max_bytes is None:
-                        try:
-                            data = r.read()
-                            return data if data is not None else b""
-                        except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                            return b""
-                        finally:
-                            with contextlib.suppress(_WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS):
-                                r.close()
-                    try:
-                        for chunk in r.iter_bytes():
-                            buf.extend(chunk)
-                            if max_bytes is not None and len(buf) > max_bytes:
-                                raise ValueError("response_too_large")
-                    finally:
-                        with contextlib.suppress(_WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS):
-                            r.close()
-                    return bytes(buf)
 
                 ok = 200 <= resp.status_code < 300
                 # Metrics for success/failure
                 try:
                     host = urlparse(cur_url).hostname or ""
                     from tldw_Server_API.app.core.Metrics import increment_counter as _inc
-                    _inc("workflows_webhook_deliveries_total", labels={"status": ("delivered" if ok else "failed"), "host": host})
+
+                    _inc(
+                        "workflows_webhook_deliveries_total",
+                        labels={"status": ("delivered" if ok else "failed"), "host": host},
+                    )
                 except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
                     pass
+                out: dict[str, Any] = {"dispatched": ok, "status_code": resp.status_code}
+                if body_bytes is None:
+                    out.update(dispatched=False, error="response_too_large")
+                else:
+                    try:
+                        text = body_bytes.decode(resp.encoding or "utf-8", errors="replace")
+                    except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+                        text = ""
+                    try:
+                        out["response_json"] = json.loads(text) if text else None
+                    except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
+                        out["response_text"] = text
+
                 # Optional artifact of response metadata
                 try:
                     if callable(context.get("add_artifact")):
                         step_run_id = str(context.get("step_run_id") or "")
-                        art_dir = resolve_artifacts_dir(step_run_id or f"webhook_{int(time.time()*1000)}")
+                        art_dir = resolve_artifacts_dir(step_run_id or f"webhook_{int(time.time() * 1000)}")
                         art_dir.mkdir(parents=True, exist_ok=True)
                         fpath = art_dir / "webhook_response.json"
                         data = {"status_code": resp.status_code, "headers": dict(resp.headers)}
@@ -542,31 +552,28 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                         context["add_artifact"](
                             type="webhook_response",
                             uri=f"file://{fpath}",
-                            size_bytes=len(fpath.read_bytes() if fpath.exists() else b""),
+                            size_bytes=fpath.stat().st_size,
                             mime_type="application/json",
                             metadata={"url": url},
                         )
                         # Optionally save response body for diagnostics
                         try:
-                            if bool(config.get("save_response_json")) or bool(config.get("save_response_body")):
+                            if body_bytes is not None and (
+                                config.get("save_response_json") or config.get("save_response_body")
+                            ):
                                 body_path = art_dir / "webhook_response_body.json"
-                                body_mime = "application/json"
-                                try:
-                                    body_text = resp.text
-                                except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                                    body_text = ""
-                                # Pretty print JSON when possible
-                                try:
-                                    parsed = resp.json()
-                                    body_text = json.dumps(parsed, indent=2)
-                                except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                                    # keep as text/plain when not JSON
-                                    body_mime = "text/plain"
-                                body_path.write_text(body_text, encoding="utf-8")
+                                is_json = bool(body_bytes) and "response_json" in out
+                                body_mime = "application/json" if is_json else "text/plain"
+                                # Pretty printing can expand a small accepted body past the limit.
+                                if max_bytes is not None:
+                                    body_path.write_bytes(body_bytes)
+                                else:
+                                    saved = json.dumps(out["response_json"], indent=2) if is_json else text
+                                    body_path.write_text(saved, encoding="utf-8")
                                 context["add_artifact"](
                                     type="webhook_response_body",
                                     uri=f"file://{body_path}",
-                                    size_bytes=len(body_path.read_bytes() if body_path.exists() else b""),
+                                    size_bytes=body_path.stat().st_size,
                                     mime_type=body_mime,
                                     metadata={"url": url},
                                 )
@@ -574,27 +581,6 @@ async def run_webhook_adapter(config: dict[str, Any], context: dict[str, Any]) -
                             pass
                 except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
                     pass
-                # Build outputs
-                out: dict[str, Any] = {"dispatched": ok, "status_code": resp.status_code}
-                try:
-                    body_bytes = _read_response_bytes(resp)
-                except ValueError:
-                    out["dispatched"] = False
-                    out["error"] = "response_too_large"
-                    return out
-                try:
-                    enc = resp.encoding or "utf-8"
-                except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                    enc = "utf-8"
-                try:
-                    text = body_bytes.decode(enc, errors="replace")
-                except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                    text = ""
-                try:
-                    out["response_json"] = json.loads(text) if text else None
-                except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS:
-                    if text:
-                        out["response_text"] = text
                 return out
         except _WORKFLOWS_WEBHOOK_NONCRITICAL_EXCEPTIONS as e:
             return {"dispatched": False, "error": _adapter_error_message("Workflow webhook dispatch", e)}

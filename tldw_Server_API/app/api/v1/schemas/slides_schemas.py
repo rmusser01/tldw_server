@@ -124,7 +124,7 @@ class PresentationPatchRequest(VisualStyleSelectionMixin):
 class PresentationReorderRequest(BaseModel):
     """Request payload for reordering presentation slides."""
 
-    order: list[int] = Field(..., min_items=1)
+    order: list[int] = Field(..., min_length=1)
 
 
 class PresentationResponseBase(BaseModel):

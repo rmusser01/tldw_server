@@ -127,6 +127,7 @@ async def test_negative_embedding_cosine_is_a_bounded_observation(monkeypatch):
 async def test_rag_endpoint_serializes_ordered_context_evidence(monkeypatch, tmp_path, with_valid, with_answer):
     from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as api
     from tldw_Server_API.app.core.Evaluations import unified_evaluation_service as services
+    from tldw_Server_API.app.core.Evaluations import user_rate_limiter
 
     runtime = AsyncMock()
     handle = SimpleNamespace(api_key=None, app_config={}, provider="openai")
@@ -138,7 +139,7 @@ async def test_rag_endpoint_serializes_ordered_context_evidence(monkeypatch, tmp
     monkeypatch.setattr(api, "_get_webhook_manager_for_user", lambda _: AsyncMock())
     limiter = AsyncMock()
     limiter.check_rate_limit.return_value = True, {}
-    monkeypatch.setattr(api._user_rate_limiter, "get_user_rate_limiter_for_user", lambda _: limiter)
+    monkeypatch.setattr(user_rate_limiter, "get_user_rate_limiter_for_user", lambda _: limiter)
     service = services.UnifiedEvaluationService(db_path=str(tmp_path / "evaluation.db"), enable_webhooks=False)
     monkeypatch.setattr(services, "get_unified_evaluation_service_for_user", lambda _: service)
 

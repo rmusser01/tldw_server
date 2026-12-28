@@ -19,7 +19,7 @@ import asyncio
 import json
 from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
 from tldw_Server_API.app.core.AuthNZ.initialize import setup_database
-from tldw_Server_API.app.core.AuthNZ.db_config import get_configured_user_database
+from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.password_service import get_password_service
 from tldw_Server_API.app.core.DB_Management.Users_DB import get_users_db
 
@@ -27,7 +27,8 @@ async def main():
     try:
         assert await setup_database()
         users = await get_users_db()
-        rbac = get_configured_user_database()
+        # Not the RBAC store: opening it would create tables that setup_database must create itself.
+        repo = await AuthnzUsersRepo.from_pool()
         result = {}
         for role in ('admin', 'user'):
             row = await users.create_user(
@@ -36,7 +37,8 @@ async def main():
                 password_hash=get_password_service().hash_password('X!a7-fixture-account'),
                 role=role, is_verified=True, is_superuser=role == 'admin',
             )
-            assert rbac.assign_role(row['id'], role)
+            await repo.assign_role_if_missing(user_id=row['id'], role_name=role)
+            assert await repo.has_role_assignment(user_id=row['id'], role_name=role)
             result[role] = row['id']
     finally:
         await reset_db_pool()
@@ -243,6 +245,7 @@ def test_migrated_authnz_serves_without_owner_authority(migrated_runtime, surfac
             "users",
             "ALTER TABLE public.users ALTER COLUMN is_superuser DROP DEFAULT; ALTER TABLE public.users ALTER COLUMN is_superuser TYPE TEXT USING is_superuser::text",
         ),
+        ("users", "ALTER TABLE public.users DROP COLUMN retained_media_bytes"),
         ("users", "ALTER TABLE public.storage_quotas DROP COLUMN soft_limit_pct"),
         ("users", "DROP INDEX public.idx_audio_studio_media_tickets_expiry"),
         ("users", "ALTER TABLE public.team_members DROP CONSTRAINT team_members_pkey"),
@@ -271,6 +274,8 @@ def test_migrated_authnz_serves_without_owner_authority(migrated_runtime, surfac
         ("api-keys", "ALTER TABLE public.api_keys ALTER COLUMN usage_count DROP DEFAULT"),
         ("api-keys", "ALTER TABLE public.api_key_audit_log ALTER COLUMN id DROP DEFAULT"),
         ("api-keys", "ALTER TABLE public.api_keys ALTER COLUMN llm_budget_day_usd TYPE INTEGER USING llm_budget_day_usd::integer"),
+        ("provider-secrets", 'ALTER TABLE public.user_provider_secrets NO FORCE ROW LEVEL SECURITY'),
+        ("provider-secrets", 'ALTER POLICY credential_scope ON public.user_provider_secrets USING (true)'),
         ("provider-secrets", 'DROP TABLE public.user_provider_secrets'),
         ("provider-secrets", 'ALTER TABLE public.user_provider_secrets DROP COLUMN encrypted_blob'),
         ("provider-secrets", 'ALTER TABLE public.user_provider_secrets ALTER COLUMN provider TYPE INTEGER USING 0'),
@@ -288,6 +293,7 @@ def test_migrated_authnz_serves_without_owner_authority(migrated_runtime, surfac
     ids=[
         "profile-default",
         "truthy-text-flag",
+        "retained-usage",
         "core-column",
         "audio-index",
         "candidate-primary-key",
@@ -300,6 +306,8 @@ def test_migrated_authnz_serves_without_owner_authority(migrated_runtime, surfac
         "api-keys-table", "api-keys-column", "api-keys-type", "api-keys-primary", "api-keys-hash-unique",
         "api-keys-partial-id", "api-keys-parent", "api-keys-audit-link", "api-keys-index-columns",
         "api-keys-nullability", "api-keys-insert-default", "api-keys-generated-id", "api-keys-integer-usd",
+        "provider-secrets-force",
+        "provider-secrets-policy",
         "provider-secrets-table",
         "provider-secrets-column",
         "provider-secrets-type",
@@ -389,6 +397,87 @@ def _grant_required_auth_runtime(owner, config):
             conn.execute(sql.SQL("GRANT SELECT,INSERT,UPDATE,DELETE ON {} TO {}").format(sql.Identifier(table), role))
         conn.execute(sql.SQL("GRANT USAGE,SELECT ON SEQUENCE public.token_blacklist_id_seq TO {}").format(role))
         conn.execute(sql.SQL("GRANT USAGE,SELECT ON SEQUENCE public.resource_daily_ledger_id_seq TO {}").format(role))
+
+
+_PRIVILEGE_SNAPSHOT_SCRIPT = """
+import asyncio
+import json
+from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
+from tldw_Server_API.app.core.PrivilegeMaps.snapshots import PrivilegeSnapshotStore
+
+async def main():
+    result = {'complete': False}
+    try:
+        store = PrivilegeSnapshotStore(await get_db_pool())
+        await store.add_snapshot({'snapshot_id': 'restricted', 'generated_at': '2026-01-01T00:00:00+00:00',
+            'generated_by': '1', 'target_scope': 'org', 'catalog_version': '1', 'summary': {}}, [{'row': 1}])
+        page = await store.list_snapshots(page=1, page_size=5, date_from=None, date_to=None, generated_by=None,
+            org_id=None, team_id=None, catalog_version=None, scope=None, include_counts=False)
+        result['complete'] = 'restricted' in json.dumps(page, default=str)
+    except Exception as error:
+        result['error'] = type(error).__name__
+    finally:
+        await reset_db_pool()
+    print('RUNTIME_RESULT=' + json.dumps(result))
+
+asyncio.run(main())
+"""
+
+
+_MCP_HUB_SCRIPT = """
+import asyncio
+import json
+from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
+from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+
+async def main():
+    result = {'complete': False}
+    try:
+        repo = McpHubRepo(await get_db_pool())
+        await repo.ensure_ready()
+        policy = await repo.create_approval_policy(name='restricted', description=None, owner_scope_type='global',
+            owner_scope_id=None, mode='ask_every_time', rules={}, actor_id=None)
+        result['complete'] = await repo.delete_approval_policy(policy['id'])
+    except Exception as error:
+        result['error'] = type(error).__name__
+    finally:
+        await reset_db_pool()
+    print('RUNTIME_RESULT=' + json.dumps(result))
+
+asyncio.run(main())
+"""
+
+
+def test_initialize_alone_prepares_the_restricted_startup(migrated_runtime, pg_restricted_backend):
+    """The documented owner command must leave nothing for an owner server start to add."""
+    owner, runtime_dir, env, _ids = migrated_runtime
+    _grant_required_auth_runtime(owner, pg_restricted_backend.config)
+    guards = owner.execute(
+        "SELECT tgname FROM pg_trigger WHERE tgrelid = to_regclass('public.resource_daily_ledger') AND NOT tgisinternal"
+    ).rows
+    assert "evaluation_snapshot_guard" in {row["tgname"] for row in guards}
+    names = {
+        row["tablename"] for row in owner.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'").rows
+    }
+    # These features create their tables on first use, which the serving role may not do.
+    assert {
+        "admin_alert_rules", "tool_catalogs", "privilege_snapshots", "privilege_snapshot_details",
+        "mcp_acp_profiles", "identity_providers", "managed_secret_refs", "backup_schedules",
+        "maintenance_rotation_runs", "data_subject_requests", "registration_code_usage", "auth_audit_log",
+    } <= names
+    before = _snapshot(owner)
+    owner_dir = runtime_dir.parent / "initialized-owner"
+    owner_dir.mkdir()
+    owner_env = _runtime_env(owner_dir, _dsn(owner.config), backend="postgres", mode="multi_user")
+    for directory, environment, script in (
+        (owner_dir, owner_env, _STARTUP_SCRIPT),
+        (runtime_dir, env, _STARTUP_SCRIPT),
+        (runtime_dir, env, _PRIVILEGE_SNAPSHOT_SCRIPT),
+        (runtime_dir, env, _MCP_HUB_SCRIPT),
+    ):
+        result = _run_runtime(directory, environment, script)
+        assert result["complete"], result
+        assert _snapshot(owner) == before
 
 
 def test_migrated_authnz_startup_extras_serve_without_owner_authority(migrated_runtime, pg_restricted_backend):

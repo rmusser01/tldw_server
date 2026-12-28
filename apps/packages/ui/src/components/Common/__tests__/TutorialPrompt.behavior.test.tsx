@@ -260,6 +260,20 @@ describe("TutorialPrompt behavior", () => {
     }
   )
 
+  it("keeps a fixed selection action clear until it is removed", async () => {
+    const content = (selected: boolean) => (
+      <MemoryRouter initialEntries={["/chat"]}>
+        <TutorialPrompt />
+        {selected && <button data-tutorial-prompt-blocker="active">Report from 12</button>}
+      </MemoryRouter>
+    )
+    const view = render(content(true))
+    act(() => vi.advanceTimersByTime(2000))
+    expect(infoMock).not.toHaveBeenCalled()
+    await act(async () => view.rerender(content(false)))
+    expect(infoMock).toHaveBeenCalledOnce()
+  })
+
   it("waits for async page content before offering its walkthrough", async () => {
     getPrimaryTutorialForRouteMock.mockReturnValueOnce({
       id: "test-async-tour",

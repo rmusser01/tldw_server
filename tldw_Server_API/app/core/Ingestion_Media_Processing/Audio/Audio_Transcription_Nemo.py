@@ -315,7 +315,7 @@ def _legacy_nemo_device(*, torch_backend: bool = True) -> str:
     cuda_available = _torch_cuda_available(allow_import=True)
     default = "cuda" if cuda_available else "cpu"
     try:
-        device = get_stt_config().get("nemo_device", default)
+        device: str = get_stt_config().get("nemo_device", default)
     except _NEMO_NONCRITICAL_EXCEPTIONS:
         device = default
     if torch_backend:
@@ -1005,7 +1005,9 @@ def transcribe_with_parakeet(
             result = mlx_transcribe(
                 audio_source,
                 sample_rate=sample_rate,
-                **chunk_options,
+                chunk_duration=chunk_duration,
+                overlap_duration=overlap_duration,
+                chunk_callback=chunk_callback,
             )
             transcriptions = [result] if result else ["[No transcription produced]"]
         elif isinstance(audio_source, np.ndarray):

@@ -792,7 +792,7 @@ def load_parakeet_onnx_model(
             )
         return None, None
 
-    if planned:
+    if execution_route is not None:
         require_local_execution_route(
             execution_route,
             provider="parakeet",
@@ -903,24 +903,25 @@ def _load_parakeet_onnx_uncached(
             legacy_key_safe = "_" not in model_path and (
                 revision is None or (revision != "default" and all(c.isalnum() or c in ".-" for c in revision))
             )
-            model_dir = None
+            cached_dir: Path | None = None
             if download_fn is not None:
                 try:
-                    model_dir = snapshot(offline=True)
+                    cached_dir = snapshot(offline=True)
                 except FileNotFoundError:
-                    model_dir = None
-            hub_cached = model_dir is not None
-            if model_dir is None and legacy_key_safe and legacy_dir.is_dir():
-                model_dir = legacy_dir
+                    cached_dir = None
+            hub_cached = cached_dir is not None
+            if cached_dir is None and legacy_key_safe and legacy_dir.is_dir():
+                cached_dir = legacy_dir
 
-            if model_dir is None or _remote_parakeet_cache_needs_refresh(model_dir):
+            if cached_dir is None or _remote_parakeet_cache_needs_refresh(cached_dir):
                 if download_fn is None:
                     raise _ArtifactError("Incomplete Parakeet cache; install the complete model locally")
-                model_dir = snapshot(repair=hub_cached)
+                cached_dir = snapshot(repair=hub_cached)
                 repair_attempted = True
-                if _remote_parakeet_cache_needs_refresh(model_dir):
+                if _remote_parakeet_cache_needs_refresh(cached_dir):
                     logger.error("Remote Parakeet ONNX cache remains incomplete after refresh")
                     return None, None
+            model_dir = cached_dir
 
         # Set up providers
         providers = [
@@ -1163,7 +1164,7 @@ def transcribe_with_parakeet_onnx(
         if execution_plan is not None:
             route = execution_route or execution_plan.descriptor.primary_route
             loaded_runtime = validate_stt_loaded_runtime(loaded, route)
-            session, tokenizer = loaded.components
+            session, tokenizer = loaded_runtime.components
         else:
             session, tokenizer = loaded
     except _ArtifactError as exc:
@@ -1183,18 +1184,20 @@ def transcribe_with_parakeet_onnx(
     # Load audio if it's a file path
     if isinstance(audio_data, (str, Path)):
         try:
-            audio_data, file_sr = sf.read(str(audio_data))
+            waveform: np.ndarray
+            waveform, file_sr = sf.read(str(audio_data))
             # SoundFile returns frames × channels. Resample the mono time series.
-            if audio_data.ndim > 1:
-                audio_data = audio_data.mean(axis=1)
+            if waveform.ndim > 1:
+                waveform = waveform.mean(axis=1)
             if file_sr != sample_rate:
                 # Resample if needed
                 import librosa
-                audio_data = librosa.resample(
-                    audio_data,
+                waveform = librosa.resample(
+                    waveform,
                     orig_sr=file_sr,
                     target_sr=sample_rate
                 )
+            audio_data = waveform
         except (ImportError, OSError, RuntimeError, TypeError, ValueError) as e:
             if execution_plan is not None:
                 raise STTTranscriptionError(
