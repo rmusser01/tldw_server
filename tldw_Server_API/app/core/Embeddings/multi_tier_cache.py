@@ -289,14 +289,18 @@ class L2DiskCache:
         max_entries: int | None = None,
     ):
         self.cache_dir = Path(cache_dir).resolve()
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.max_entries = max_entries
         self.max_size_bytes = max_size_gb * 1024 * 1024 * 1024
         self.default_ttl = ttl_seconds
-        self.index = EmbeddingDiskIndex(self.cache_dir / "embeddings-v2.sqlite3")
         self._lock = threading.RLock()
         self.metrics = get_metrics()
         self.stats = {"hits": 0, "misses": 0, "evictions": 0, "expired": 0}
+        self.index: EmbeddingDiskIndex | None = None
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.index = EmbeddingDiskIndex(self.cache_dir / "embeddings-v2.sqlite3")
+        except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
+            self._report_error("l2_init_error", exc)
 
     def get(self, key: str) -> Optional[Any]:
         """Get the value without the promotion metadata."""
@@ -306,6 +310,10 @@ class L2DiskCache:
     def get_entry(self, key: str) -> _CacheHit | None:
         """Read the value, access count and original deadline in one transaction."""
         with self._lock:
+            if self.index is None:
+                self.stats["misses"] += 1
+                self.metrics.log_cache_miss("L2")
+                return None
             try:
                 data, expired, info = self.index.read(key, time.time)
                 if expired:
@@ -339,9 +347,11 @@ class L2DiskCache:
 
     def get_access_count(self, key: str) -> int:
         """Return the shared access count for a cached item."""
+        if self.index is None:
+            return 0
         try:
             with self._lock:
-                return self.index.get(key, {}).get("access_count", 0)
+                return int(self.index.get(key, {}).get("access_count", 0))
         except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
             self._report_error("l2_read_error", exc)
             return 0
@@ -350,7 +360,7 @@ class L2DiskCache:
         self, key: str, value: Any, ttl: Optional[int] = None, *, expires_at: float | None = None
     ) -> bool:
         """Admit a serialized value without sacrificing existing entries on failure."""
-        if ttl is not None and ttl <= 0:
+        if self.index is None or (ttl is not None and ttl <= 0):
             return False
         try:
             payload = pickle.dumps(value)
@@ -371,6 +381,8 @@ class L2DiskCache:
 
     def discard(self, key: str) -> None:
         """Discard an entry from disk without letting L2 errors abort other tiers."""
+        if self.index is None:
+            return
         try:
             with self._lock:
                 self.index.discard(key)
@@ -379,6 +391,8 @@ class L2DiskCache:
 
     def discard_before(self, key: str, started: float) -> None:
         """Discard a superseded value without removing a newer write."""
+        if self.index is None:
+            return
         try:
             with self._lock:
                 self.index.discard(key, before=started)
@@ -387,6 +401,8 @@ class L2DiskCache:
 
     def _get_total_size(self) -> int:
         """Read the shared byte count in constant time."""
+        if self.index is None:
+            return 0
         try:
             return self.index.totals()[1]
         except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
@@ -395,6 +411,8 @@ class L2DiskCache:
 
     def clear(self) -> None:
         """Clear all disk entries in one transaction."""
+        if self.index is None:
+            return
         try:
             with self._lock:
                 self.index.clear()
@@ -403,22 +421,24 @@ class L2DiskCache:
 
     def get_stats(self) -> dict[str, Any]:
         """Read consistent global occupancy alongside this instance's event counts."""
-        with self._lock:
+        count, used = 0, 0
+        if self.index is not None:
             try:
                 count, used = self.index.totals()
             except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
                 self._report_error("l2_stats_error", exc)
-                count, used = 0, 0
-            requests = self.stats["hits"] + self.stats["misses"]
-            hit_rate = self.stats["hits"] / requests * 100 if requests else 0
-            return {
-                "level": "L2",
-                "entries": count,
-                "size_gb": used / (1024**3),
-                "max_size_gb": self.max_size_bytes / (1024**3),
-                "hit_rate": f"{hit_rate:.1f}%",
-                **self.stats,
-            }
+        with self._lock:
+            stats_snapshot = dict(self.stats)
+        requests = stats_snapshot["hits"] + stats_snapshot["misses"]
+        hit_rate = stats_snapshot["hits"] / requests * 100 if requests else 0
+        return {
+            "level": "L2",
+            "entries": count,
+            "size_gb": used / (1024**3),
+            "max_size_gb": self.max_size_bytes / (1024**3),
+            "hit_rate": f"{hit_rate:.1f}%",
+            **stats_snapshot,
+        }
 
 
 class L3RemoteCache:

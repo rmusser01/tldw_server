@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,9 @@ class EmbeddingDiskIndex(Mapping[str, dict[str, Any]]):
         with closing(self._connect()) as db, sqlite_schema_upgrade(db, _NAME, _VERSION) as version:
             if version == 0:
                 execute_sqlite_schema(db, _SCHEMA)
+        if os.name == "posix":
+            with suppress(OSError):
+                os.chmod(self.path, 0o600)
 
     def _connect(self) -> sqlite3.Connection:
         return open_versioned_sqlite_connection(str(self.path), _NAME, _VERSION)
@@ -131,6 +135,9 @@ class EmbeddingDiskIndex(Mapping[str, dict[str, Any]]):
 
     def read(self, key: str, clock: Callable[[], float]) -> tuple[bytes | None, bool, dict[str, Any] | None]:
         """Read and touch one live value, or retire the expired row in place."""
+        with closing(self._connect()) as db:
+            if db.execute("SELECT 1 FROM entries WHERE key = ?", (key,)).fetchone() is None:
+                return None, False, None
         with self._write() as db:
             now = clock()
             row = db.execute("SELECT expires_at FROM entries WHERE key = ?", (key,)).fetchone()
@@ -145,9 +152,18 @@ class EmbeddingDiskIndex(Mapping[str, dict[str, Any]]):
                    access_order = (SELECT sequence FROM totals) WHERE key = ?""",
                 (now, key),
             )
-            metadata = db.execute("SELECT * FROM entries WHERE key = ?", (key,)).fetchone()
-            value = db.execute("SELECT payload FROM payloads WHERE key = ?", (key,)).fetchone()
-            return value[0], False, dict(metadata)
+            joined = db.execute(
+                """SELECT e.key, e.size_bytes, e.created_at, e.expires_at,
+                          e.last_accessed, e.access_count, e.access_order, p.payload
+                   FROM entries e LEFT JOIN payloads p ON p.key = e.key WHERE e.key = ?""",
+                (key,),
+            ).fetchone()
+            if joined is None or joined["payload"] is None:
+                db.execute("DELETE FROM entries WHERE key = ?", (key,))
+                return None, False, None
+            metadata = dict(joined)
+            payload = metadata.pop("payload")
+            return payload, False, metadata
 
     def discard(self, key: str, *, before: float | None = None, access_order: int | None = None) -> None:
         """Optionally condition invalidation on a stale write or a corrupt read."""

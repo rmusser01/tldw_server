@@ -185,43 +185,51 @@ def test_concurrent_writers_keep_shared_budget(tmp_path: Path) -> None:
 def test_l2_sqlite_errors_do_not_abort_l3_invalidation_clear_or_stats(tmp_path: Path, monkeypatch) -> None:
     import sqlite3
 
-    multi = cache.MultiTierCache({"l2_dir": str(tmp_path)})
-    deleted: list[str] = []
-    cleared: list[bool] = []
+    from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemorySyncRedis
 
-    class _FakeRedis:
-        def delete(self, *keys):
-            deleted.extend(keys)
+    redis = InMemorySyncRedis(decode_responses=False)
+    redis._tldw_is_stub = True
+    monkeypatch.setattr(cache, "create_sync_redis_client", lambda **_: redis)
+    multi = cache.MultiTierCache({"l2_dir": str(tmp_path), "redis_enabled": True})
+    assert multi.l3.enabled
+    assert multi.set("k1", [1.0, 2.0])
+    assert multi.set("k2", [3.0, 4.0])
+    assert redis.get("emb:k1") is not None
+    assert redis.get("emb:k2") is not None
 
-        def keys(self, _pattern):
-            return [b"emb:k1"]
+    real_connect = sqlite3.connect
 
-        def info(self, _section):
-            return {"used_memory": 0}
+    def denied_connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        conn.set_authorizer(lambda *_a: sqlite3.SQLITE_DENY)
+        return conn
 
-        def dbsize(self):
-            return 0
-
-    multi.l3.enabled = True
-    multi.l3.redis_client = _FakeRedis()
-    monkeypatch.setattr(multi.l3, "clear", lambda: cleared.append(True))
-
-    def boom(*_args, **_kwargs):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(multi.l2.index, "discard", boom)
-    monkeypatch.setattr(multi.l2.index, "clear", boom)
-    monkeypatch.setattr(multi.l2.index, "get", boom)
-    monkeypatch.setattr(multi.l2.index, "totals", boom)
+    monkeypatch.setattr(sqlite3, "connect", denied_connect)
 
     multi.invalidate("k1")
-    assert deleted == ["emb:k1"]
+    assert redis.get("emb:k1") is None
+    assert redis.get("emb:k2") is not None
 
     multi.clear_all()
-    assert cleared == [True]
+    assert redis.get("emb:k2") is None
 
     assert multi.l2.get_access_count("k1") == 0
     multi.l2.discard_before("k1", 10.0)
+    stats = multi.get_statistics()
+    assert stats["l2"]["entries"] == 0
+    assert stats["l2"]["size_gb"] == 0.0
+
+
+def test_l2_init_degrades_gracefully_on_corrupt_sqlite_file(tmp_path: Path) -> None:
+    """A corrupt L2 SQLite file disables L2 cleanly without crashing MultiTierCache."""
+    (tmp_path / "embeddings-v2.sqlite3").write_bytes(b"not a valid sqlite database")
+    multi = cache.MultiTierCache({"l2_dir": str(tmp_path)})
+    assert multi.l2.index is None
+    assert multi.l2.set("k1", [1.0]) is False
+    assert multi.l2.get("k1") is None
+    assert multi.l2.get_access_count("k1") == 0
+    assert multi.set("k1", [1.0]) is True
+    assert multi.get("k1") == [1.0]
     stats = multi.get_statistics()
     assert stats["l2"]["entries"] == 0
     assert stats["l2"]["size_gb"] == 0.0
