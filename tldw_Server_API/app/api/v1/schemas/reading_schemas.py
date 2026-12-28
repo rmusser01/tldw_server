@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, HttpUrl, model_validator, validator
+from pydantic import BaseModel, ConfigDict, HttpUrl, field_validator, model_validator, validator
 
 from tldw_Server_API.app.api.v1.schemas._compat import Field
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
@@ -226,6 +227,12 @@ class ReadingImportJobStatus(BaseModel):
     progress_message: str | None = None
     error_message: str | None = None
     result: ReadingImportResponse | None = None
+
+    @field_validator("created_at", "started_at", "completed_at", mode="before")
+    @classmethod
+    def _serialize_timestamps(cls, value: Any) -> Any:
+        """Keep PostgreSQL timestamps compatible with the public string fields."""
+        return value.isoformat() if isinstance(value, datetime) else value
 
 
 class ReadingImportJobsListResponse(BaseModel):

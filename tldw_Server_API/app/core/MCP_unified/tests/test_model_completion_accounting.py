@@ -401,3 +401,18 @@ async def test_invalid_or_overflowing_exposure_cannot_admit(accounting, system, 
         await accounting.service.reserve(request(system, user, output), identity())
     assert exc.value.domain is ModelFailureDomain.REQUEST
     assert accounting.events == []
+
+
+@pytest.mark.asyncio
+async def test_assigned_daily_limit_releases_native_admission(accounting, monkeypatch):
+    """A native MCP call cannot skip a user's daily provider allowance."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Usage import quota_checks
+
+    deny = AsyncMock(return_value=quota_checks.LLMQuotaRefusal("llm_calls_day", 1, 1, "Denied", 30))
+    monkeypatch.setattr(quota_checks, "consume_daily_llm_call", deny)
+    with pytest.raises(ModelCompletionFailure, match="model_quota_exceeded"):
+        await accounting.service.reserve(request(), identity())
+    assert accounting.repo.state == "released"
+    assert deny.await_args.args[0] == 7
