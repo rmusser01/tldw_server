@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
     build_audio_selection_key,
     get_audio_bundle_catalog,
 )
+from tldw_Server_API.app.core.Setup.state_directory import probe_state_directory
 from tldw_Server_API.app.core.exceptions import SetupLockTimeoutError
 from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso as _utc_now
 
@@ -144,11 +145,7 @@ def _candidate_readiness_files() -> list[Path]:
 def _resolve_readiness_file() -> Path | None:
     for path in _candidate_readiness_files():
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            probe = path.parent / ".write_test"
-            probe.write_text("ok", encoding="utf-8")
-            with contextlib.suppress(FileNotFoundError):
-                probe.unlink()
+            probe_state_directory(path.parent)
             return path
         except Exception:  # noqa: BLE001
             logger.debug("Audio readiness candidate path not writable")

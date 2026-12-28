@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 import tempfile
 
-from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
+from tldw_Server_API.app.core.config_sections.ocr import ocr_cli_timeout
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.cli import TextCommandBackend, run_ocr_command
 
 
-class TesseractCLIBackend(OCRBackend):
+class TesseractCLIBackend(TextCommandBackend):
     """
     OCR backend that shells out to the `tesseract` CLI if installed.
 
@@ -21,22 +21,14 @@ class TesseractCLIBackend(OCRBackend):
     def available(cls) -> bool:
         return shutil.which("tesseract") is not None
 
-    def ocr_image(self, image_bytes: bytes, lang: str | None = None) -> str:
+    def _recognize_page(self, image_bytes: bytes, lang: str | None = None) -> str:
         lang = lang or "eng"
         # Write bytes to a temp PNG and call: tesseract input.png stdout -l <lang>
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as img_tmp:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete_on_close=False) as img_tmp:
             img_tmp.write(image_bytes)
-            img_tmp.flush()
+            img_tmp.close()
 
             cmd = ["tesseract", img_tmp.name, "stdout", "-l", lang]
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                return proc.stdout or ""
-            except subprocess.CalledProcessError as e:
-                # Return stderr content as hint; ingestion layer will treat as empty text
-                return e.stdout or ""
+            # Tesseract can emit useful stdout even on a non-zero exit.
+            proc = run_ocr_command(cmd, timeout=ocr_cli_timeout("tesseract"))
+            return proc.stdout or ""

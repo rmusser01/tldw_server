@@ -136,7 +136,10 @@ class WorkflowSchedule:
 
 
 class WorkflowsSchedulerDB:
-    def __init__(self, backend: DatabaseBackend | None = None, *, user_id: int | None = None) -> None:
+    def __init__(
+        self, backend: DatabaseBackend | None = None, *, user_id: int | None = None,
+        initialize_schema: bool = True,
+    ) -> None:
         if backend is None:
             cfg = self.resolve_config(user_id)
             if cfg.backend_type == BackendType.SQLITE and cfg.sqlite_path is not None:
@@ -148,10 +151,22 @@ class WorkflowsSchedulerDB:
                     raise
             backend = DatabaseBackendFactory.create_backend(cfg)
         self.backend = backend
-        self._ensure_schema()
+        if initialize_schema:
+            self._ensure_schema()
         sqlite_target = self._sqlite_target_for_logging()
         if sqlite_target is not None:
             logger.info("WorkflowsSchedulerDB using SQLite path: {}", sqlite_target)
+
+    @classmethod
+    def lookup_for_worker(cls, user_id: int, schedule_id: str) -> WorkflowSchedule | None:
+        """Look up the owner's live schedule without running schema setup per fire."""
+        db = cls(user_id=user_id, initialize_schema=False)
+        try:
+            return db.get_schedule(schedule_id)
+        finally:
+            # The backend factory owns shared SQLite pools. PostgreSQL is per handle.
+            if db.backend.config.backend_type == BackendType.POSTGRESQL:
+                db.backend.get_pool().close_all()
 
     @staticmethod
     def resolve_config(user_id: int | None = None) -> DatabaseConfig:
@@ -381,12 +396,19 @@ class WorkflowsSchedulerDB:
         with self.backend.transaction() as conn:
             self.backend.execute(sql, params, connection=conn)
 
-    def update_schedule(self, id: str, update: dict[str, Any]) -> bool:
+    def update_schedule(self, id: str, update: dict[str, Any], *, expected: WorkflowSchedule | None = None) -> bool:
+        """Keep authorized updates within the original schedule owner and tenant."""
         if not update:
             return False
         fields = []
         params: list[Any] = []
         for k, v in update.items():
+            if k not in {
+                "name", "cron", "timezone", "inputs", "run_mode", "validation_mode", "enabled",
+                "require_online", "concurrency_mode", "misfire_grace_sec", "coalesce", "jitter_sec",
+                "acp_config_json", "last_run_at", "next_run_at", "last_status", "workflow_id", "dispatch_cursor",
+            }:
+                raise ValueError("Unsupported schedule field")
             if k == "inputs":
                 fields.append("inputs_json = ?")
                 params.append(json.dumps(v or {}))
@@ -409,6 +431,9 @@ class WorkflowsSchedulerDB:
         set_clause = ", ".join(fields)
         update_schedule_sql_template = "UPDATE workflow_schedules SET {set_clause} WHERE id = ?"
         sql = update_schedule_sql_template.format_map(locals())  # nosec B608
+        if expected is not None:
+            sql += " AND tenant_id = ? AND user_id = ?"
+            params.extend((expected.tenant_id, expected.user_id))
         if MANAGED_WATCHLIST_FIELDS.intersection(update):
             sql += " AND managed_watchlist_job_id IS NULL"
         with self.backend.transaction() as conn:
@@ -432,27 +457,36 @@ class WorkflowsSchedulerDB:
 
     def delete_schedule(
         self, id: str, *, user_id: str | None = None, managed_watchlist_job_id: int | None = None,
+        expected: WorkflowSchedule | None = None,
     ) -> bool:
+        """Delete only if the schedule still belongs to the authorized scope."""
+        if managed_watchlist_job_id is not None and user_id is None:
+            raise ValueError("Managed schedule deletion requires an owner")
+        sql = "DELETE FROM workflow_schedules WHERE id = ?"
+        params: list[Any] = [id]
+        if expected is not None:
+            sql += " AND tenant_id = ? AND user_id = ?"
+            params.extend((expected.tenant_id, expected.user_id))
+        if user_id is not None:
+            sql += " AND user_id = ?"
+            params.append(user_id)
+        if managed_watchlist_job_id is not None:
+            sql += " AND managed_watchlist_job_id = ? AND workflow_id IS NULL AND acp_config_json IS NULL"
+            params.append(managed_watchlist_job_id)
         with self.backend.transaction() as conn:
-            if managed_watchlist_job_id is not None:
-                if user_id is None:
-                    raise ValueError("Managed schedule deletion requires an owner")
-                res = self.backend.execute(
-                    """DELETE FROM workflow_schedules WHERE id = ? AND user_id = ? AND managed_watchlist_job_id = ?
-                       AND workflow_id IS NULL AND acp_config_json IS NULL""",
-                    (id, user_id, managed_watchlist_job_id), connection=conn,
-                )
-            elif user_id is None:
-                res = self.backend.execute("DELETE FROM workflow_schedules WHERE id = ?", (id,), connection=conn)
-            else:
-                res = self.backend.execute(
-                    "DELETE FROM workflow_schedules WHERE id = ? AND user_id = ?", (id, user_id), connection=conn,
-                )
+            res = self.backend.execute(sql, tuple(params), connection=conn)
         return (getattr(res, "rowcount", 0) or 0) > 0
 
-    def get_schedule(self, id: str) -> WorkflowSchedule | None:
+    def _read_schedules(self, sql: str, params: tuple[Any, ...]) -> QueryResult:
+        """Read a single SQLite snapshot without reserving the WAL writer slot."""
+        if self.backend.config.backend_type == BackendType.SQLITE:
+            return self.backend.execute(sql, params)
+        # Preserve PostgreSQL's transaction-scoped checkout and cleanup.
         with self.backend.transaction() as conn:
-            res = self.backend.execute("SELECT * FROM workflow_schedules WHERE id = ?", (id,), connection=conn)
+            return self.backend.execute(sql, params, connection=conn)
+
+    def get_schedule(self, id: str) -> WorkflowSchedule | None:
+        res = self._read_schedules("SELECT * FROM workflow_schedules WHERE id = ?", (id,))
         rows = self._rows(res)
         if not rows:
             return None
@@ -492,8 +526,7 @@ class WorkflowsSchedulerDB:
         sql += " LIMIT ? OFFSET ?"
         # Both drivers bind OFFSET as a signed 64-bit integer.
         params.extend([limit, min(offset, 2**63 - 1)])
-        with self.backend.transaction() as conn:
-            res = self.backend.execute(sql, tuple(params), connection=conn)
+        res = self._read_schedules(sql, tuple(params))
         out: list[WorkflowSchedule] = []
         for r in self._rows(res):
             out.append(
@@ -526,8 +559,7 @@ class WorkflowsSchedulerDB:
             params.append(user_id)
         sql += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
-        with self.backend.transaction() as conn:
-            res = self.backend.execute(sql, tuple(params), connection=conn)
+        res = self._read_schedules(sql, tuple(params))
         out: list[WorkflowSchedule] = []
         for r in self._rows(res):
             out.append(
@@ -619,7 +651,11 @@ class WorkflowsSchedulerDB:
                     (schedule.id, first, after), connection=conn,
                 )
 
-    def set_history(self, id: str, *, last_run_at: str | None = None, next_run_at: str | None = None, last_status: str | None = None) -> None:
+    def set_history(
+        self, id: str, *, expected: WorkflowSchedule | None = None,
+        last_run_at: str | None = None, next_run_at: str | None = None, last_status: str | None = None,
+    ) -> None:
+        """Do not publish worker status to a schedule replaced under another scope."""
         update: dict[str, Any] = {}
         if last_run_at is not None:
             update["last_run_at"] = last_run_at
@@ -629,4 +665,4 @@ class WorkflowsSchedulerDB:
             update["last_status"] = last_status
         if not update:
             return
-        self.update_schedule(id, update)
+        self.update_schedule(id, update, expected=expected)

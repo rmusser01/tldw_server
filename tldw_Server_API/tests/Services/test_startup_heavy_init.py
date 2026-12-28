@@ -18,9 +18,9 @@ def _import_startup_heavy_init():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("override", [None, ""])
+@pytest.mark.parametrize(("override", "configured", "capacity"), [(None, None, 10), (None, 10000, 256), ("", None, 10)])
 async def test_init_request_queue_respects_explicit_disable(
-    monkeypatch: pytest.MonkeyPatch, override: str | None
+    monkeypatch: pytest.MonkeyPatch, override: str | None, configured: int | None, capacity: int
 ) -> None:
     startup_heavy = _import_startup_heavy_init()
     from tldw_Server_API.app.core import config
@@ -28,6 +28,8 @@ async def test_init_request_queue_respects_explicit_disable(
 
     parser = ConfigParser()
     parser["Chat-Module"] = {"queued_execution": "yes", "max_queue_size": "42"}
+    if configured is not None:
+        parser["Chat-Module"]["max_concurrent_requests"] = str(configured)
     queue = SimpleNamespace(start=AsyncMock())
     initialize = MagicMock(return_value=queue)
     monkeypatch.setattr(config, "load_comprehensive_config", lambda: parser)
@@ -42,7 +44,8 @@ async def test_init_request_queue_respects_explicit_disable(
     if override is None:
         assert result is queue
         assert initialize.call_args.kwargs["max_queue_size"] == 42
-        queue.start.assert_awaited_once_with(num_workers=4)
+        assert initialize.call_args.kwargs["max_concurrent"] == capacity
+        queue.start.assert_awaited_once_with(num_workers=capacity)
     else:
         assert result is None
         initialize.assert_not_called()

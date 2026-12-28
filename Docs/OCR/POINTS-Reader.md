@@ -27,6 +27,7 @@ Override with the env var `POINTS_PROMPT`.
 Transformers (local model):
 - `POINTS_MODEL_PATH`: HF model id or local path. Default: `tencent/POINTS-Reader`.
 - Requirements: `transformers`, `torch` (CUDA recommended), and WePOINTS toolkit.
+- Administrators can call `POST /api/v1/ocr/points/preload` to warm the current worker. This uses the same admin and `SYSTEM_CONFIGURE` checks as embeddings model management. Authenticated users can still check availability at `GET /api/v1/ocr/backends` without loading a model.
 
 SGLang (server):
 - `POINTS_SGLANG_URL`: server URL. Default: `http://127.0.0.1:8081/v1/chat/completions`.

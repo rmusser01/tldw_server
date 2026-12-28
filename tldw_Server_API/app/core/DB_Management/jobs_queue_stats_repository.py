@@ -9,6 +9,7 @@ dialect differs only in placeholders and time arithmetic, and every caller-suppl
 from __future__ import annotations
 
 import contextlib
+import json
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -72,6 +73,26 @@ class JobsQueueStatsRepository:
             total += int(self._fetch_one(sql, [domain, *batch])["active"])
         return total
 
+    def count_live_claims(self, claims: set[tuple[int, str]]) -> int:
+        """Count exact local job and lease pairs that are still live on the database clock."""
+        if not claims:
+            return 0
+        ids = list({job_id for job_id, _ in claims})
+        if self._pg:
+            rows = self._fetch_all(
+                """SELECT id, lease_id FROM jobs
+                   WHERE id = ANY(%s) AND status = 'processing' AND leased_until > clock_timestamp()""",
+                [ids],
+            )
+        else:
+            rows = self._fetch_all(
+                """SELECT id, lease_id FROM jobs
+                   WHERE id IN (SELECT value FROM json_each(?)) AND status = 'processing'
+                     AND julianday(leased_until) > julianday('now')""",
+                [json.dumps(ids)],
+            )
+        return sum((row["id"], row["lease_id"]) in claims for row in rows)
+
     def daily_throughput(
         self, *, domain: str | None, queue: str | None, job_type: str | None,
     ) -> dict[str, Any]:
@@ -131,6 +152,20 @@ class JobsQueueStatsRepository:
             f"WHERE {where_sql} GROUP BY job_type, status"
         )
         return self._fetch_all(sql, params)
+
+    def queued_owners_for_types(self, *, domain: str, queue: str, job_types: tuple[str, ...]) -> list[Any]:
+        """Sample owners in claim order after excluding jobs handled by other workers."""
+        if not job_types:
+            return []
+        where, params = self._filters(domain, queue, None)
+        placeholders = ", ".join(["%s" if self._pg else "?"] * len(job_types))
+        rows = self._fetch_all(
+            f"SELECT owner_user_id FROM jobs WHERE {where} AND status='queued' "  # nosec B608 - bound values
+            f"AND owner_user_id IS NOT NULL AND job_type IN ({placeholders}) "
+            "ORDER BY priority ASC, COALESCE(available_at, created_at) ASC, created_at ASC LIMIT 50",
+            [*params, *job_types],
+        )
+        return [row["owner_user_id"] for row in rows]
 
     def avg_processing_seconds(self, *, domain: str, queue: str, owner_user_id: str | None) -> Any:
         """Average ``completed_at - started_at`` in seconds over completed jobs.
@@ -221,7 +256,7 @@ class JobsQueueStatsRepository:
             recent = "completed_at >= NOW() - ? * INTERVAL '1 hour'"
             latency = "EXTRACT(EPOCH FROM (j.acquired_at - j.created_at))"
             duration = "EXTRACT(EPOCH FROM (j.completed_at - COALESCE(j.started_at, j.acquired_at)))"
-            window = window_hours
+            window: int | str = window_hours
         else:
             recent = "julianday(completed_at) >= julianday('now', ?)"
             latency = "strftime('%s', j.acquired_at) - strftime('%s', j.created_at)"

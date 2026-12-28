@@ -16,6 +16,10 @@ class ToolExecutionError(Exception):
     pass
 
 
+class ToolArgumentsError(ToolExecutionError):
+    """A permitted tool rejected the supplied dry-run arguments."""
+
+
 class ToolApprovalRequiredError(ToolExecutionError):
     """Execution refusal carrying a structured MCP approval demand.
 
@@ -98,26 +102,25 @@ class ToolExecutor:
         approval_context: dict[str, Any] | None = None,
         approval_verifier: Callable[..., tuple[bool, str | None]] | None = None,
     ) -> dict[str, Any]:
-        if approval_token is not None:
+        if not validate_only and approval_token is not None:
             if approval_verifier is None or not isinstance(approval_context, dict):
                 raise ToolExecutionError("Approval verification unavailable")
             ok, error = approval_verifier(token=approval_token, **approval_context)
             if not ok:
                 raise ToolExecutionError(f"Approval denied: {error or 'invalid token'}")
 
+        ctx = self._make_context(user_id=user_id, client_id=client_id, allowed_tools=allowed_tools)
         if validate_only:
-            # Lightweight permission probe via tools/list; skips actual execution
-            listing = await self.list_tools(user_id=user_id, client_id=client_id)
-            can = False
-            for t in listing.get("tools", []) or []:
-                if isinstance(t, dict) and t.get("name") == tool_name:
-                    can = bool(t.get("canExecute"))
-                    break
-            if not can:
-                raise ToolExecutionError("Permission denied for tool or tool not found")
+            from tldw_Server_API.app.core.MCP_unified.protocol_types import InvalidParamsException
+
+            try:
+                await self.server.protocol.validate_tool_call(tool_name, arguments or {}, ctx)
+            except InvalidParamsException as exc:
+                raise ToolArgumentsError("Invalid tool name or arguments") from exc
+            except PermissionError as exc:
+                raise ToolExecutionError("Permission denied for tool or tool not found") from exc
             return {"validated": True}
 
-        ctx = self._make_context(user_id=user_id, client_id=client_id, allowed_tools=allowed_tools)
         req = MCPRequest(
             id=ctx.request_id,
             method="tools/call",

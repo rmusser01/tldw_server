@@ -266,7 +266,7 @@ class HuggingFaceAPI:
                     tree_url = f"{self.API_BASE}/models/{repo_id}/tree/main"
                     url = tree_url + ("?recursive=true" if recursive else "")
                     visited = set()
-                    files = []
+                    files: list[dict[str, Any]] = []
                     while url not in visited:
                         visited.add(url)
                         resp = await client.get(url, headers=self.headers)
