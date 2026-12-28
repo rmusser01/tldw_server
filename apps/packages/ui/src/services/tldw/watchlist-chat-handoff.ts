@@ -261,7 +261,11 @@ export const getWatchlistChatMediaIds = (
   return Array.from(ids)
 }
 
-const formatArticleBlock = (article: WatchlistChatArticle, index?: number): string => {
+const formatArticleBlock = (
+  article: WatchlistChatArticle,
+  index?: number,
+  ragAttachedSet?: Set<number>
+): string => {
   const isOutput = article.sourceType === "output"
   const noun = isOutput ? "report" : "article"
   const label = isOutput ? "Report" : "Article"
@@ -272,6 +276,10 @@ const formatArticleBlock = (article: WatchlistChatArticle, index?: number): stri
   const lines: string[] = [header]
   if (article.url) {
     lines.push(`URL: ${article.url}`)
+  }
+  if (article.mediaId != null && ragAttachedSet?.has(article.mediaId)) {
+    lines.push(`(Attached via RAG search as media #${article.mediaId} — cite this ${noun} directly.)`)
+    return lines.join("\n")
   }
   const sanitizedContent = article.content
     ? stripHtmlForChatContext(article.content)
@@ -286,8 +294,13 @@ const formatArticleBlock = (article: WatchlistChatArticle, index?: number): stri
 }
 
 export const buildWatchlistChatHint = (
-  payload: WatchlistChatHandoffPayload
+  payload: WatchlistChatHandoffPayload,
+  options?: { ragAttachedMediaIds?: number[] }
 ): string => {
+  const ragAttachedSet =
+    options?.ragAttachedMediaIds && options.ragAttachedMediaIds.length > 0
+      ? new Set(options.ragAttachedMediaIds)
+      : undefined
   if (payload.kind === "discovery") {
     const prompt = toNonEmptyString(payload.customPrompt) ?? ""
     const sections: string[] = []
@@ -321,7 +334,7 @@ export const buildWatchlistChatHint = (
     const intro = isOutput
       ? "I'd like to discuss this report:\n\n"
       : "I'd like to discuss this article:\n\n"
-    return intro + formatArticleBlock(articles[0])
+    return intro + formatArticleBlock(articles[0], undefined, ragAttachedSet)
   }
 
   const allOutputs = articles.every((article) => article.sourceType === "output")
@@ -331,7 +344,7 @@ export const buildWatchlistChatHint = (
     : allItems
       ? "I'd like to discuss these articles:\n\n"
       : "I'd like to discuss these watchlist items:\n\n"
-  const blocks = articles.map((a, i) => formatArticleBlock(a, i))
+  const blocks = articles.map((a, i) => formatArticleBlock(a, i, ragAttachedSet))
   return intro + blocks.join("\n\n")
 }
 

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from Helper_Scripts.ci.full_suite_shards import load_ci_workflow
 
 
 @pytest.mark.unit
@@ -457,7 +458,7 @@ def test_manual_dispatch_cannot_publish_the_required_check_name() -> None:
 def test_canonical_admin_webhooks_use_a_dedicated_full_suite_shard() -> None:
     """Keep canonical webhook tests owned without widening the legacy shard."""
 
-    workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    workflow = load_ci_workflow(Path("."))
     matrix_jobs = (
         "full-suite-linux-312-shards",
         "full-suite-linux-313-shards",
