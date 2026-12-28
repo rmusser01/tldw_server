@@ -7774,5 +7774,26 @@
   },
   "outputs_deleteAria": {
     "message": "Delete {{title}}"
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "ഇപ്പോൾ ബ്രീഫിംഗ് സൃഷ്ടിക്കുക"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "ഇപ്പോൾ ബ്രീഫിംഗ് അപ്‌ഡേറ്റ് ചെയ്യുക"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "ഇപ്പോൾ ബ്രീഫിംഗ് അപ്‌ഡേറ്റ് ചെയ്യുക: {{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "ഇപ്പോൾ അപ്‌ഡേറ്റ് ചെയ്ത് അയയ്ക്കുക"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "ബ്രീഫിംഗ് എഡിറ്റ് ചെയ്യുക"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "ഫീഡുകൾ മാത്രം പരിശോധിക്കുക"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "പരിശോധിക്കാൻ സജീവ ഫീഡുകളൊന്നുമില്ല"
   }
 }

@@ -7774,5 +7774,26 @@
   },
   "outputs_deleteAria": {
     "message": "Delete {{title}}"
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "Skapa sammanfattning nu"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "Uppdatera sammanfattning nu"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "Uppdatera sammanfattning nu: {{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "Uppdatera och leverera nu"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "Redigera sammanfattning"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "Kontrollera bara flöden"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "Inga aktiva flöden att kontrollera"
   }
 }

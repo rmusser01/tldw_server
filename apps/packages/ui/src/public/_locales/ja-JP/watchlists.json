@@ -7774,5 +7774,26 @@
   },
   "outputs_deleteAria": {
     "message": "Delete {{title}}"
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "今すぐブリーフィングを生成"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "今すぐブリーフィングを更新"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "今すぐブリーフィングを更新: {{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "今すぐ更新して配信"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "ブリーフィングを編集"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "フィードのみ確認"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "確認する有効なフィードはありません"
   }
 }

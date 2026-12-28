@@ -821,7 +821,13 @@
         "reviewScriptAria": "{{name}} 대본 검토",
         "runDeliverHint": "지금 이 모니터를 실행하고 설정된 전달을 전송합니다.",
         "runDeliverNow": "지금 실행 및 전달",
-        "runNowHint": "지금 이 모니터를 실행하여 새 브리핑을 생성합니다."
+        "runNowHint": "지금 이 모니터를 실행하여 새 브리핑을 생성합니다.",
+        "generateNow": "지금 브리핑 생성",
+        "updateNow": "지금 브리핑 업데이트",
+        "updateNowAria": "지금 브리핑 업데이트: {{name}}",
+        "updateDeliverNow": "지금 업데이트 및 전달",
+        "editBriefing": "브리핑 편집",
+        "checkFeedsOnly": "피드만 확인"
       },
       "announcements": {
         "blockingFailure": "{{name}} 실패. 복구하려면 실행 {{runId}}을(를) 검사하세요.",
@@ -878,6 +884,9 @@
         "persistScript": "오디오 대본 저장 중",
         "generateAudio": "생성 중 오디오",
         "persistAudio": "저장 중 오디오"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "확인할 활성 피드가 없습니다"
       }
     },
     "firstBriefing": {

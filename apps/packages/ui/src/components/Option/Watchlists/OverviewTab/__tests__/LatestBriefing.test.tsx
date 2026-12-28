@@ -626,6 +626,75 @@ describe("LatestBriefing", () => {
     const checkFeedsButton = screen.getByTestId("watchlists-overview-check-feeds")
     expect(checkFeedsButton).toBeDisabled()
     expect(checkFeedsButton).toHaveAttribute("aria-busy", "true")
+    expect(screen.getByRole("button", { name: "Regenerate two-host episode audio for Purple and Gold Weekly" })).toBeDisabled()
+
+    rerender(
+      <LatestBriefing
+        projection={readyEpisode({
+          artifact_status: "failed",
+          stages: {
+            ...readyEpisode().stages,
+            generate_audio: { status: "failed", retryable: true },
+            "deliver:email": { status: "failed", outcome: "failed", retryable: true }
+          },
+          recovery: { can_open_report: true, can_retry_audio: true, can_retry_delivery: true }
+        })}
+        checkingFeeds
+        {...callbacks}
+      />
+    )
+    expect(screen.getByRole("button", { name: "Retry generating audio for Purple and Gold Weekly" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Retry email delivery for Purple and Gold Weekly" })).toBeDisabled()
+
+    rerender(
+      <LatestBriefing
+        projection={readyEpisode({
+          artifact_status: "ready",
+          audio: { ...readyEpisode().audio!, download_url: null },
+          delivery_status: "unknown",
+          stages: {
+            ...readyEpisode().stages,
+            "deliver:email": { status: "failed", outcome: "unknown" }
+          },
+          recovery: {
+            can_open_report: true,
+            can_regenerate_audio: true,
+            can_retry_delivery: true,
+            requires_unknown_delivery_confirmation: true
+          }
+        })}
+        checkingFeeds={false}
+        {...callbacks}
+      />
+    )
+    await user.click(screen.getByRole("button", { name: "Review and retry email delivery for Purple and Gold Weekly" }))
+    await user.click(screen.getByRole("checkbox", { name: /reviewed the destination/i }))
+    expect(screen.getByRole("button", { name: "Retry email delivery" })).toBeEnabled()
+
+    rerender(
+      <LatestBriefing
+        projection={readyEpisode({
+          artifact_status: "ready",
+          audio: { ...readyEpisode().audio!, download_url: null },
+          delivery_status: "unknown",
+          stages: {
+            ...readyEpisode().stages,
+            "deliver:email": { status: "failed", outcome: "unknown" }
+          },
+          recovery: {
+            can_open_report: true,
+            can_regenerate_audio: true,
+            can_retry_delivery: true,
+            requires_unknown_delivery_confirmation: true
+          }
+        })}
+        checkingFeeds
+        {...callbacks}
+      />
+    )
+    expect(screen.getByRole("button", { name: "Retry email delivery" })).toBeDisabled()
+    await user.click(screen.getByRole("button", { name: "Cancel" }))
+    await finishLeavingDialog()
 
     rerender(
       <LatestBriefing

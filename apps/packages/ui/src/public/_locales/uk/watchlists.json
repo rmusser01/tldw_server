@@ -8176,5 +8176,26 @@
   },
   "outputs_deleteAria": {
     "message": "Delete {{title}}"
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "Створити зведення зараз"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "Оновити зведення зараз"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "Оновити зведення зараз: {{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "Оновити й доставити зараз"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "Редагувати зведення"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "Перевірити лише стрічки"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "Немає активних стрічок для перевірки"
   }
 }

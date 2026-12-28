@@ -821,7 +821,13 @@
         "reviewScriptAria": "Se gjennom lyd rapport: {{name}}",
         "runDeliverHint": "Kjører denne overvåkningen nå og sender konfigurerte leveringer.",
         "runDeliverNow": "Kjør og lever nå",
-        "runNowHint": "Kjører denne overvåkningen nå for å lage en ny oppdatering."
+        "runNowHint": "Kjører denne overvåkningen nå for å lage en ny oppdatering.",
+        "generateNow": "Generer briefing nå",
+        "updateNow": "Oppdater briefing nå",
+        "updateNowAria": "Oppdater briefing nå: {{name}}",
+        "updateDeliverNow": "Oppdater og lever nå",
+        "editBriefing": "Rediger briefing",
+        "checkFeedsOnly": "Sjekk bare strømmer"
       },
       "announcements": {
         "blockingFailure": "{{name}} mislyktes. Undersøk kjøring {{runId}} for å rette opp.",
@@ -878,6 +884,9 @@
         "persistScript": "Lagrer lyd rapport",
         "generateAudio": "Genererer lyd",
         "persistAudio": "Lagrer lyd"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "Ingen aktive strømmer å sjekke"
       }
     },
     "firstBriefing": {

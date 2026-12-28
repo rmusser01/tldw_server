@@ -821,7 +821,13 @@
         "reviewScriptAria": "检查音频脚本：{{name}}",
         "runDeliverHint": "立即运行此监控并发送已配置的推送。",
         "runDeliverNow": "立即运行并推送",
-        "runNowHint": "立即运行此监控以生成新的简报。"
+        "runNowHint": "立即运行此监控以生成新的简报。",
+        "generateNow": "立即生成简报",
+        "updateNow": "立即更新简报",
+        "updateNowAria": "立即更新简报：{{name}}",
+        "updateDeliverNow": "立即更新并推送",
+        "editBriefing": "编辑简报",
+        "checkFeedsOnly": "仅检查订阅源"
       },
       "announcements": {
         "blockingFailure": "{{name}}失败。请检查运行 {{runId}} 以进行恢复。",
@@ -878,6 +884,9 @@
         "persistScript": "正在保存音频脚本",
         "generateAudio": "正在生成 音频",
         "persistAudio": "正在保存 音频"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "没有可检查的活动订阅源"
       }
     },
     "firstBriefing": {

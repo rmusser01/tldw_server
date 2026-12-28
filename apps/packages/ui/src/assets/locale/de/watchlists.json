@@ -821,7 +821,13 @@
         "reviewScriptAria": "Skript prüfen: {{name}}",
         "runDeliverHint": "Führt diesen Monitor jetzt aus und sendet konfigurierte Zustellungen.",
         "runDeliverNow": "Jetzt ausführen & zustellen",
-        "runNowHint": "Führt diesen Monitor jetzt aus, um ein neues Briefing zu erstellen."
+        "runNowHint": "Führt diesen Monitor jetzt aus, um ein neues Briefing zu erstellen.",
+        "generateNow": "Briefing jetzt erstellen",
+        "updateNow": "Briefing jetzt aktualisieren",
+        "updateNowAria": "Briefing jetzt aktualisieren: {{name}}",
+        "updateDeliverNow": "Jetzt aktualisieren & zustellen",
+        "editBriefing": "Briefing bearbeiten",
+        "checkFeedsOnly": "Nur Feeds prüfen"
       },
       "announcements": {
         "blockingFailure": "{{name}} ist fehlgeschlagen. Prüfen Sie Lauf {{runId}}, um das Problem zu beheben.",
@@ -878,6 +884,9 @@
         "persistScript": "Speichern des Audioskripts",
         "generateAudio": "Audioerzeugung",
         "persistAudio": "Speichern des Audios"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "Keine aktiven Feeds zum Prüfen"
       }
     },
     "firstBriefing": {

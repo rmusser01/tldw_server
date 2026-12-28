@@ -821,7 +821,13 @@
         "reviewScriptAria": "音声台本を確認：{{name}}",
         "runDeliverHint": "このモニターを今すぐ実行し、設定済みの配信を送信します。",
         "runDeliverNow": "今すぐ実行して配信",
-        "runNowHint": "このモニターを今すぐ実行して新しいブリーフィングを作成します。"
+        "runNowHint": "このモニターを今すぐ実行して新しいブリーフィングを作成します。",
+        "generateNow": "今すぐブリーフィングを生成",
+        "updateNow": "今すぐブリーフィングを更新",
+        "updateNowAria": "今すぐブリーフィングを更新: {{name}}",
+        "updateDeliverNow": "今すぐ更新して配信",
+        "editBriefing": "ブリーフィングを編集",
+        "checkFeedsOnly": "フィードのみ確認"
       },
       "announcements": {
         "blockingFailure": "{{name}}が失敗しました。実行 {{runId}} を確認して復旧してください。",
@@ -878,6 +884,9 @@
         "persistScript": "音声台本を保存中",
         "generateAudio": "音声を生成中",
         "persistAudio": "音声を保存中"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "確認する有効なフィードはありません"
       }
     },
     "firstBriefing": {

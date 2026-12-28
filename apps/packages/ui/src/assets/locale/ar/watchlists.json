@@ -833,7 +833,13 @@
         "reviewScriptAria": "مراجعة صوت تقرير: {{name}}",
         "runDeliverHint": "يشغّل هذا المراقب الآن ويرسل التسليمات المكوّنة.",
         "runDeliverNow": "تشغيل وإرسال الآن",
-        "runNowHint": "يشغّل هذا المراقب الآن لإنشاء موجز جديد."
+        "runNowHint": "يشغّل هذا المراقب الآن لإنشاء موجز جديد.",
+        "generateNow": "إنشاء الملخص الآن",
+        "updateNow": "تحديث الملخص الآن",
+        "updateNowAria": "تحديث الملخص الآن: {{name}}",
+        "updateDeliverNow": "تحديث وإرسال الآن",
+        "editBriefing": "تعديل الملخص",
+        "checkFeedsOnly": "فحص الخلاصات فقط"
       },
       "announcements": {
         "blockingFailure": "فشل {{name}}. افحص التشغيل {{runId}} لمعالجة المشكلة.",
@@ -890,6 +896,9 @@
         "persistScript": "جارٍ حفظ صوت تقرير",
         "generateAudio": "جارٍ إنشاء صوت",
         "persistAudio": "جارٍ حفظ صوت"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "لا توجد خلاصات نشطة لفحصها"
       }
     },
     "firstBriefing": {

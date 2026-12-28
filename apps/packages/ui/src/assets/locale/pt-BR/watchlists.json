@@ -824,7 +824,13 @@
         "reviewScriptAria": "Revisar áudio relatório: {{name}}",
         "runDeliverHint": "Executa este monitor agora e envia as entregas configuradas.",
         "runDeliverNow": "Executar e entregar agora",
-        "runNowHint": "Executa este monitor agora para gerar um novo resumo."
+        "runNowHint": "Executa este monitor agora para gerar um novo resumo.",
+        "generateNow": "Gerar briefing agora",
+        "updateNow": "Atualizar briefing agora",
+        "updateNowAria": "Atualizar briefing agora: {{name}}",
+        "updateDeliverNow": "Atualizar e entregar agora",
+        "editBriefing": "Editar briefing",
+        "checkFeedsOnly": "Verificar apenas feeds"
       },
       "announcements": {
         "blockingFailure": "{{name}} falhou. Inspecione a execução {{runId}} para recuperar.",
@@ -881,6 +887,9 @@
         "persistScript": "Salvando áudio relatório",
         "generateAudio": "Gerando áudio",
         "persistAudio": "Salvando áudio"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "Nenhum feed ativo para verificar"
       }
     },
     "firstBriefing": {

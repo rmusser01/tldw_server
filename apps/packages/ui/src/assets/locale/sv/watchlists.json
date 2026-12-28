@@ -821,7 +821,13 @@
         "reviewScriptAria": "Granska manus: {{name}}",
         "runDeliverHint": "Kör denna bevakning nu och skickar konfigurerade leveranser.",
         "runDeliverNow": "Kör och leverera nu",
-        "runNowHint": "Kör denna bevakning nu för att skapa en ny sammanfattning."
+        "runNowHint": "Kör denna bevakning nu för att skapa en ny sammanfattning.",
+        "generateNow": "Skapa sammanfattning nu",
+        "updateNow": "Uppdatera sammanfattning nu",
+        "updateNowAria": "Uppdatera sammanfattning nu: {{name}}",
+        "updateDeliverNow": "Uppdatera och leverera nu",
+        "editBriefing": "Redigera sammanfattning",
+        "checkFeedsOnly": "Kontrollera bara flöden"
       },
       "announcements": {
         "blockingFailure": "{{name}} misslyckades. Granska körning {{runId}} för att åtgärda felet.",
@@ -878,6 +884,9 @@
         "persistScript": "spara ljudmanus",
         "generateAudio": "skapa ljud",
         "persistAudio": "spara ljud"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "Inga aktiva flöden att kontrollera"
       }
     },
     "firstBriefing": {

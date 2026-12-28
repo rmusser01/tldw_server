@@ -7774,5 +7774,26 @@
   },
   "outputs_deleteAria": {
     "message": "Delete {{title}}"
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "지금 브리핑 생성"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "지금 브리핑 업데이트"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "지금 브리핑 업데이트: {{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "지금 업데이트 및 전달"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "브리핑 편집"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "피드만 확인"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "확인할 활성 피드가 없습니다"
   }
 }

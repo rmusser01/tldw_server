@@ -824,7 +824,13 @@
         "reviewScriptAria": "Controlla audio rapporto: {{name}}",
         "runDeliverHint": "Esegue ora questo monitor e invia i recapiti configurati.",
         "runDeliverNow": "Esegui e invia ora",
-        "runNowHint": "Esegue ora questo monitor per generare un nuovo briefing."
+        "runNowHint": "Esegue ora questo monitor per generare un nuovo briefing.",
+        "generateNow": "Genera briefing ora",
+        "updateNow": "Aggiorna briefing ora",
+        "updateNowAria": "Aggiorna briefing ora: {{name}}",
+        "updateDeliverNow": "Aggiorna e invia ora",
+        "editBriefing": "Modifica briefing",
+        "checkFeedsOnly": "Controlla solo i feed"
       },
       "announcements": {
         "blockingFailure": "{{name}} non riuscito. Ispeziona l’esecuzione {{runId}} per ripristinarlo.",
@@ -881,6 +887,9 @@
         "persistScript": "Salvataggio audio rapporto",
         "generateAudio": "Generazione audio",
         "persistAudio": "Salvataggio audio"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "Nessun feed attivo da controllare"
       }
     },
     "firstBriefing": {

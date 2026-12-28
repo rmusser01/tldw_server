@@ -7774,5 +7774,26 @@
   },
   "outputs_deleteAria": {
     "message": "Delete {{title}}"
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "立即生成简报"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "立即更新简报"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "立即更新简报：{{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "立即更新并推送"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "编辑简报"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "仅检查订阅源"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "没有可检查的活动订阅源"
   }
 }

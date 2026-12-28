@@ -945,4 +945,44 @@ describe("OverviewTab alert and health summary", () => {
     await screen.findByTestId("latest-briefing-more-menu")
     expect(screen.queryByTestId("watchlists-overview-check-feeds")).not.toBeInTheDocument()
   })
+
+  it("blocks stage retry recovery while Check feeds only is in flight", async () => {
+    const failed = {
+      occurrence_id: 31,
+      run_id: 123,
+      job_id: 7,
+      artifact_status: "failed",
+      delivery_status: "waiting_for_artifacts",
+      stages: { persist_text: { status: "failed", retryable: true } },
+      output: null,
+      audio: null,
+      editorial: { outcome_noun: "briefing", show_name: "Old occurrence" },
+      selection: { candidate_count: 5, included_count: 3, omitted_count: 2 },
+      next_run_at: null,
+      timezone: "UTC",
+      recovery: { can_retry_text: true }
+    }
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      sources: { total: 2, healthy: 2 },
+      latestBriefing: failed
+    }))
+    let resolveCheck!: (value: { items: unknown[]; total: number; success: number; failed: number; ingested: number }) => void
+    mocks.checkWatchlistSourcesNowMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveCheck = resolve
+    }))
+
+    render(<OverviewTab />)
+    const retryButton = await screen.findByRole("button", { name: "Retry saving report for Old occurrence" })
+    fireEvent.click(screen.getByTestId("latest-briefing-more-actions"))
+    fireEvent.click(await screen.findByTestId("watchlists-overview-check-feeds"))
+
+    await waitFor(() => expect(retryButton).toBeDisabled())
+    fireEvent.click(retryButton)
+    expect(mocks.retryWatchlistBriefingStageMock).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolveCheck({ items: [], total: 2, success: 2, failed: 0, ingested: 0 })
+    })
+    await waitFor(() => expect(retryButton).toBeEnabled())
+  })
 })

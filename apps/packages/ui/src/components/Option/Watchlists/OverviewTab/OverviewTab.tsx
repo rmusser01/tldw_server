@@ -397,7 +397,7 @@ export const OverviewTab: React.FC = () => {
     const target = previousBriefingRef.current
     if (selectedWatchlistId == null || !target || target.run_id !== runId) return
 
-    if (briefingActionControllerRef.current || runToken.current) return
+    if (briefingActionControllerRef.current || runToken.current || checkFeedsTokenRef.current) return
     setPendingStage(stage)
     const controller = new AbortController()
     const generation = ++briefingActionGenerationRef.current

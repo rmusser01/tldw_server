@@ -821,7 +821,13 @@
         "reviewScriptAria": "檢查音訊腳本：{{name}}",
         "runDeliverHint": "立即執行此監控並傳送已設定的發佈。",
         "runDeliverNow": "立即執行並發佈",
-        "runNowHint": "立即執行此監控以產生新的簡報。"
+        "runNowHint": "立即執行此監控以產生新的簡報。",
+        "generateNow": "立即產生簡報",
+        "updateNow": "立即更新簡報",
+        "updateNowAria": "立即更新簡報：{{name}}",
+        "updateDeliverNow": "立即更新並發佈",
+        "editBriefing": "編輯簡報",
+        "checkFeedsOnly": "僅檢查訂閱來源"
       },
       "announcements": {
         "blockingFailure": "{{name}}失敗。請檢查執行 {{runId}} 以進行復原。",
@@ -878,6 +884,9 @@
         "persistScript": "正在儲存音訊腳本",
         "generateAudio": "正在產生 音訊",
         "persistAudio": "正在儲存 音訊"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "沒有可檢查的啟用訂閱來源"
       }
     },
     "firstBriefing": {

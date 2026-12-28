@@ -824,7 +824,13 @@
         "reviewScriptAria": "Vérifier audio rapport: {{name}}",
         "runDeliverHint": "Exécute ce moniteur maintenant et envoie les diffusions configurées.",
         "runDeliverNow": "Exécuter et diffuser maintenant",
-        "runNowHint": "Exécute ce moniteur maintenant pour générer un nouveau briefing."
+        "runNowHint": "Exécute ce moniteur maintenant pour générer un nouveau briefing.",
+        "generateNow": "Générer le briefing maintenant",
+        "updateNow": "Mettre à jour le briefing maintenant",
+        "updateNowAria": "Mettre à jour le briefing maintenant : {{name}}",
+        "updateDeliverNow": "Mettre à jour et diffuser maintenant",
+        "editBriefing": "Modifier le briefing",
+        "checkFeedsOnly": "Vérifier uniquement les flux"
       },
       "announcements": {
         "blockingFailure": "Échec de {{name}}. Inspectez l’exécution {{runId}} pour y remédier.",
@@ -881,6 +887,9 @@
         "persistScript": "Enregistrement audio rapport",
         "generateAudio": "Génération audio",
         "persistAudio": "Enregistrement audio"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "Aucun flux actif à vérifier"
       }
     },
     "firstBriefing": {

@@ -821,7 +821,13 @@
         "reviewScriptAria": "بررسی صدا گزارش: {{name}}",
         "runDeliverHint": "این پایشگر را اکنون اجرا می‌کند و ارسال‌های پیکربندی‌شده را می‌فرستد.",
         "runDeliverNow": "اجرا و ارسال اکنون",
-        "runNowHint": "این پایشگر را اکنون برای تولید گزارش تازه اجرا می‌کند."
+        "runNowHint": "این پایشگر را اکنون برای تولید گزارش تازه اجرا می‌کند.",
+        "generateNow": "ایجاد خلاصه اکنون",
+        "updateNow": "به‌روزرسانی خلاصه اکنون",
+        "updateNowAria": "به‌روزرسانی خلاصه اکنون: {{name}}",
+        "updateDeliverNow": "به‌روزرسانی و ارسال اکنون",
+        "editBriefing": "ویرایش خلاصه",
+        "checkFeedsOnly": "فقط بررسی خوراک‌ها"
       },
       "announcements": {
         "blockingFailure": "{{name}} ناموفق بود. برای بازیابی، اجرای {{runId}} را بررسی کنید.",
@@ -878,6 +884,9 @@
         "persistScript": "در حال ذخیره صدا گزارش",
         "generateAudio": "در حال ایجاد صدا",
         "persistAudio": "در حال ذخیره صدا"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "هیچ خوراک فعالی برای بررسی وجود ندارد"
       }
     },
     "firstBriefing": {

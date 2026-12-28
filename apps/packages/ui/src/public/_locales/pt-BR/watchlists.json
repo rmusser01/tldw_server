@@ -7783,5 +7783,26 @@
   },
   "outputs_deleteAria": {
     "message": "Delete {{title}}"
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "Gerar briefing agora"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "Atualizar briefing agora"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "Atualizar briefing agora: {{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "Atualizar e entregar agora"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "Editar briefing"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "Verificar apenas feeds"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "Nenhum feed ativo para verificar"
   }
 }

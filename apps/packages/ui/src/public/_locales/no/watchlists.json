@@ -7774,5 +7774,26 @@
   },
   "outputs_deleteAria": {
     "message": "Delete {{title}}"
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "Generer briefing nå"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "Oppdater briefing nå"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "Oppdater briefing nå: {{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "Oppdater og lever nå"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "Rediger briefing"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "Sjekk bare strømmer"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "Ingen aktive strømmer å sjekke"
   }
 }
