@@ -12,6 +12,7 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management import content_backend
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copies import erase_linked_copies, erase_unlinked_copies
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_privacy import (
     CONFLICTING_RECEIPTS_SQL,
     AmbiguousChatOwnership,
@@ -150,9 +151,11 @@ def _postgres_chat(execute: Any, owner: str, *, erase: bool) -> int:
             (owner, owner, owner),
         ).rows
         if not targets:
+            erase_unlinked_copies(execute, pg_owner=owner)
             return count
         ids = [row["id"] for row in targets]
         clear_snapshots = stage_snapshot_cleanup(execute, "chat", pg_owner=owner, ids=ids)
+        erase_linked_copies(execute, pg_owner=owner, ids=ids)
         count += execute("DELETE FROM messages WHERE conversation_id=ANY(?)", (ids,)).rowcount
         removed = execute("DELETE FROM conversations WHERE id=ANY(?)", (ids,)).rowcount
         if removed != len(ids) or execute("SELECT 1 FROM messages WHERE conversation_id=ANY(?) LIMIT 1", (ids,)).rows:

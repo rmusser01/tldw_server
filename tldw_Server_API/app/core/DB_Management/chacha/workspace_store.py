@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha import research_quick_notes
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copies import erase_linked_copies, erase_workspace_copies
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_migration_records import (
     parse_workspace_migration_json,
     serialize_workspace_migration_json,
@@ -1677,6 +1678,11 @@ class WorkspaceStore:
                 (workspace_id,),
             ).fetchone():
                 raise self._workspace_delete_incomplete(workspace_id)
+            if erase:
+                postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+                erase_workspace_copies(
+                    conn.execute, workspace_id, pg_owner=self._ctx.client_id if postgres else None
+                )
             conn.execute("DELETE FROM workspace_resource_memberships WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspace_project_roots WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspace_artifact_versions WHERE workspace_id = ?", (workspace_id,))
@@ -1713,14 +1719,14 @@ class WorkspaceStore:
         return owned
 
     def _erase_workspace_chat(self, conversation_id: str) -> None:
-        """Delete one chat with the copies the sync log kept. Nothing can name those once the chat is gone."""
+        """Delete one chat with the copies other tables kept. Nothing can name those once the chat is gone."""
         postgres = self._ctx.backend_type == BackendType.POSTGRESQL
         with self._ctx.transaction() as conn:
             if not postgres:
                 conn.execute("CREATE TEMP TABLE dsr_chats AS SELECT ? AS id", (conversation_id,))
-            clear_snapshots = stage_snapshot_cleanup(
-                conn.execute, "chat", pg_owner=self._ctx.client_id if postgres else None, ids=[conversation_id]
-            )
+            owner = self._ctx.client_id if postgres else None
+            clear_snapshots = stage_snapshot_cleanup(conn.execute, "chat", pg_owner=owner, ids=[conversation_id])
+            erase_linked_copies(conn.execute, pg_owner=owner, ids=[conversation_id])
             self._ctx.db.hard_delete_conversation(conversation_id)
             clear_snapshots()
             if not postgres:
