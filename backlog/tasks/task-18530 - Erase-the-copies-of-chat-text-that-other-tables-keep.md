@@ -24,6 +24,7 @@ Every table is listed with a decision in Docs/Design/chat-erasure-inventory.md. 
 Opus review 2026-12-28: no critical faults. Fixed: other owners' rows in one SQLite file, old cluster titles, imported chat documents, typed memories copied from the personalization store, lock order and updated_at. PostgreSQL tests now use the restricted role. Remainders are listed in the inventory and in TASK-18532.
 Re-review and live check 2026-12-28: erasure now also removes the fork titles and the sync_log snapshots of chats the user had deleted for good earlier. The live check found the second one. The same question for media and notes is TASK-18534.
 Review round 4: FTS5 optimize kept every erased word for chats of about 85 to 255 messages of 60 words (SQLite 3.49.1, 3.50.4 and 3.51.0). The search indexes are now emptied and filled again from the remaining chats, which left none in any measured case.
+Review round 5: the refill first left out live messages without text, which made their later deletion fail as a damaged file. It now uses the same conditions as the triggers, with a test. The merge problem from round 4 also occurs at other lengths, such as 1,455 and 2,000 messages.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

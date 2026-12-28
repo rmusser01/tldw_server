@@ -395,6 +395,9 @@ async def test_the_search_index_forgets_a_long_chat(store, tmp_path, count):
     # Another owner's chat in the same file must still be found afterwards.
     other = db.add_conversation({"title": "Keepsake"})
     db.add_message({"conversation_id": other, "sender": "user", "content": words[0]})
+    # An image can have no text. Its message still counts in the index.
+    image = db.add_message({"conversation_id": other, "sender": "user", "content": "image"})
+    db.execute_query("UPDATE messages SET content=NULL WHERE id=?", (image,), commit=True)
     db.execute_query("UPDATE conversations SET client_id='8' WHERE id=?", (other,), commit=True)
     db.close_connection()
 
@@ -406,4 +409,7 @@ async def test_the_search_index_forgets_a_long_chat(store, tmp_path, count):
     for table, text in (("messages_fts", words[0]), ("conversations_fts", "keepsake")):
         assert len(db.execute_query(f"SELECT rowid FROM {table} WHERE {table} MATCH ?", (text,)).fetchall()) == 1  # nosec B608
         db.execute_query(f"INSERT INTO {table}({table}) VALUES ('integrity-check')", commit=True)  # nosec B608
+    # SQLite reports a damaged file when more messages are deleted than the index counts.
+    db.execute_query("DELETE FROM messages", commit=True)
+    assert not db.execute_query("SELECT 1 FROM messages").fetchall()
     db.close_connection()

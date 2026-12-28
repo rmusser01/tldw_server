@@ -190,12 +190,16 @@ def refill_chat_search(execute: Callable[..., Any]) -> None:
     An index keeps deleted words with their positions. Its 'optimize' command can keep them too, and 'rebuild' would
     add chats that are in the trash.
     """
-    for index, table, column in (("messages_fts", "messages", "content"), ("conversations_fts", "conversations", "title")):
+    for index, table, column, also in (
+        # The triggers count a message without text too. Leaving it out would make its later deletion fail.
+        ("messages_fts", "messages", "content", ""),
+        ("conversations_fts", "conversations", "title", " AND title IS NOT NULL"),
+    ):
         if _has(execute, index, postgres=False):
             execute(f"INSERT INTO {index}({index}) VALUES ('delete-all')", ())  # nosec B608 - fixed names
             execute(
                 f"INSERT INTO {index}(rowid, {column}) SELECT rowid, {column} FROM {table} "  # nosec B608 - fixed names
-                f"WHERE deleted = 0 AND {column} IS NOT NULL",
+                f"WHERE deleted = 0{also}",
                 (),
             )
 
