@@ -116,12 +116,19 @@ Set `provide_feedback` to `true` for a short explanation in each result. Omittin
   - Presence gating, concurrency mode (skip vs queue), jitter, misfire/coalesce, next‑run persistence handled in service.
 - Security & RBAC
   - Endpoint gates: claim-first dependencies (`RequirePermission(...)`) plus token scope (`TokenScopeGuard("workflows", ...)`) on scheduler routes; per‑user scoping for definitions/runs.
-  - Optional minting of short‑lived virtual keys for scheduled runs (env‑gated) in `workflows_scheduler`.
+  - With `WORKFLOWS_MINT_VIRTUAL_KEYS` enabled, recurring saved workflow tasks carry a schedule ID. The workflow engine checks the setting again after concurrency admission and revalidates the live schedule against the owner, tenant, workflow, inputs and execution modes. A stale binding fails the run before its steps start.
+  - The engine issues a per-run `workflows` token scoped to that schedule, with a lifetime set by `WORKFLOWS_VIRTUAL_KEY_TTL_MIN` (default 15). Neither Scheduler payloads nor dead-letter records receive the token. Manual runs, watchlists and ACP schedules do not request one. Existing queue records created by older releases are unaffected.
 - Configuration
   - `WORKFLOWS_SCHEDULER_ENABLED`, `WORKFLOWS_SCHEDULER_TZ`, `WORKFLOWS_SCHEDULER_RESCAN_SEC`, `WORKFLOWS_SCHEDULER_DATABASE_URL`, `WORKFLOWS_SCHEDULER_SQLITE_PATH`.
   - Engine heartbeat and secrets TTL in `EngineConfig`; content backend selected via `DB_Management` helpers.
 - Audit & metrics
   - API actions emit audit events; metrics counters and histograms instrument engine paths.
+
+### Research workflow inputs
+
+- `literature_review` uses the supplied papers in order, stopping at `max_papers` (default 20, maximum 100) or before the next excerpt would exceed the 16,000-character user prompt. This includes the topic, style instructions and ordered `sections`. Choose `narrative` (default), `systematic` or `scoping`. Existing workflows can still use `brief`, `detailed` and `comparative`.
+- `paper_count` counts the papers sent to the model. Compare it with `supplied_paper_count` and `omitted_paper_count`. The `truncated` flag indicates omitted papers. Each excerpt includes up to three authors and 500 abstract characters. `abstracts_truncated` counts shortened abstracts separately. If no excerpt fits, the step returns `review_prompt_too_large` without calling the model.
+- `reference_parse` accepts `reference`. Pass its `parsed` output or the `metadata` from `doi_resolve` to `bibtex_generate` as `source`, with an optional citation `key`. The generator also reads either output from the preceding step and accepts CSL publication dates and journal names. Existing `citation`, `metadata` and `cite_key` inputs remain supported.
 
 ## 3. Developer‑Related/Relevant Information for Contributors
 

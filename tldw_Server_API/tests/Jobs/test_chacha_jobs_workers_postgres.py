@@ -15,6 +15,7 @@ import pytest
 from tldw_Server_API.app.core.Chat_Macros import jobs as chat_macro_jobs
 from tldw_Server_API.app.core.Chat_Macros.branch_runner import BranchPromptResult
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+from tldw_Server_API.app.core.Chatbooks.chatbook_models import ExportJob, ExportStatus
 from tldw_Server_API.app.core.Chatbooks.services import jobs_worker as chatbooks_worker
 from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
@@ -211,13 +212,29 @@ async def test_a_cancel_check_that_reads_the_owners_handle(pg_owner, monkeypatch
     assert pg_owner.outstanding() == []
 
 
-async def test_a_handle_the_worker_keeps_and_never_closes(pg_owner, chatbooks_cache, monkeypatch):
+async def test_a_handle_the_worker_keeps_and_never_closes(pg_owner, chatbooks_cache, monkeypatch, tmp_path):
     """Family: Chatbooks and Data Tables keep per-user handles in a worker cache; Persona visuals opens one per job."""
     # The worker's own per-user handle cache (_get_db) is under test; ChatbookService is not.
-    monkeypatch.setattr(chatbooks_worker, "_get_service", lambda user_id: SimpleNamespace(db=chatbooks_worker._get_db(user_id)))
+    records = {"export-1": ExportJob(job_id="export-1", user_id="1", status=ExportStatus.PENDING, chatbook_name="sample")}
 
-    async def export(service, _payload, _job_id):  # the export itself; it reads through the handle
+    def save(record, *, active_only):
+        assert active_only
+        records[record.job_id] = record
+
+    def service_for(user_id):
+        return SimpleNamespace(
+            db=chatbooks_worker._get_db(user_id),
+            export_dir=tmp_path / "exports",
+            _get_export_job=records.get,
+            _save_export_job=save,
+        )
+
+    monkeypatch.setattr(chatbooks_worker, "_jobs_manager", lambda: pg_owner.jobs)
+    monkeypatch.setattr(chatbooks_worker, "_get_service", service_for)
+
+    async def export(service, _payload, job_id):
         await asyncio.to_thread(service.db.get_character_card_by_name, "nobody")
+        service._get_export_job(job_id).status = ExportStatus.COMPLETED
         return {"status": "exported"}
 
     monkeypatch.setattr(chatbooks_worker, "_handle_export", export)
@@ -228,6 +245,8 @@ async def test_a_handle_the_worker_keeps_and_never_closes(pg_owner, chatbooks_ca
     )
 
     assert stored["status"] == "completed", stored.get("error_message")
+    assert records["export-1"].status == ExportStatus.COMPLETED
+    assert chatbooks_worker._get_db("1") is chatbooks_worker._DB_CACHE["1"]
     assert pg_owner.outstanding() == []
 
 

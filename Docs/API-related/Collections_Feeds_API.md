@@ -75,6 +75,8 @@ Response:
 ```
 
 Notes:
+- The server commits the source and polling job together before scheduling. Active subscriptions also queue an initial run.
+- Repeating a POST for an existing linked feed returns that subscription without scheduling another job. Use PATCH to change it. A URL already saved as a regular Watchlists source, or a feed whose polling job is missing or belongs to another source, returns HTTP 409. The existing settings stay intact.
 - If `name` is omitted, it defaults to the URL hostname.
 - If `schedule_expr` is omitted, the subscription defaults to hourly polling (`0 * * * *`) and auto-promotes to daily after 24 hours (see Scheduling).
 - `timezone` accepts IANA names (e.g. `America/New_York`) or `UTC+/-` offsets.
@@ -83,7 +85,7 @@ Notes:
 
 `GET /api/v1/collections/feeds`
 
-Query params: `q`, `page` (default 1), `size` (default 20, max 200).
+Query params: `q`, `page` (default 1), `size` (default 20, max 200). The total counts only matching feed subscriptions, ordered by creation time and then source ID, newest first. Only jobs linked to the listed feed supply schedule details and job IDs.
 
 Response:
 ```json

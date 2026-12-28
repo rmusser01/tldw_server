@@ -18,6 +18,7 @@ from fastapi import (
 )
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
@@ -32,7 +33,6 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
     VersionDetailResponse,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 from tldw_Server_API.app.api.v1.utils.media_analysis import media_source_sha256
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_active_document_version_uuid,
@@ -91,7 +91,7 @@ def _apply_version_metadata(
     version_number: int | None = None,
 ) -> MediaDetailResponse:
     """Apply a metadata request and return the usual rich Media detail response."""
-    advanced = isinstance(body, AdvancedVersionUpsertRequest)
+    advanced = body if isinstance(body, AdvancedVersionUpsertRequest) else None
     metadata = _normalized_metadata(body.safe_metadata) if body.safe_metadata is not None else None
     try:
         found = DocumentVersionsRepository.from_legacy_db(db).update_metadata(
@@ -100,10 +100,10 @@ def _apply_version_metadata(
             version_number=version_number,
             merge=body.merge,
             new_version=version_number is None and body.new_version,
-            content=body.content if advanced else None,
-            prompt=body.prompt if advanced else None,
-            analysis_content=body.analysis_content if advanced else None,
-            null_if_empty=advanced,
+            content=advanced.content if advanced is not None else None,
+            prompt=advanced.prompt if advanced is not None else None,
+            analysis_content=advanced.analysis_content if advanced is not None else None,
+            null_if_empty=advanced is not None,
         )
     except InputError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -185,7 +185,7 @@ async def list_versions(
         for rv in raw_rows:
             created_at_dt: datetime | None = rv.get("created_at")
             if isinstance(created_at_dt, str):
-                with contextlib.suppress(_MEDIA_VERSIONS_COERCE_EXCEPTIONS):
+                with contextlib.suppress(*_MEDIA_VERSIONS_COERCE_EXCEPTIONS):
                     created_at_dt = datetime.fromisoformat(created_at_dt.replace("Z", "+00:00"))
             safe_md = rv.get("safe_metadata")
             if isinstance(safe_md, str):
@@ -276,7 +276,7 @@ async def get_version(
 
         created_at_dt = version_dict.get("created_at")
         if isinstance(created_at_dt, str):
-            with contextlib.suppress(_MEDIA_VERSIONS_COERCE_EXCEPTIONS):
+            with contextlib.suppress(*_MEDIA_VERSIONS_COERCE_EXCEPTIONS):
                 created_at_dt = datetime.fromisoformat(created_at_dt.replace("Z", "+00:00"))
         safe_md = version_dict.get("safe_metadata")
         if isinstance(safe_md, str):

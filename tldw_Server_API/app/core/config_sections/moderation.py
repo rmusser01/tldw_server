@@ -310,10 +310,10 @@ def load_moderation_surface_config(
     if stream_buffer_chars < 0:  # 0 means no holdback (chat's own reader also takes 0)
         raise ValueError(f"Invalid Moderation.stream_buffer_chars value {stream_buffer_chars!r}; must not be negative")
     surface_options: dict[str, object] = {}
-    if config_parser.has_section("Moderation"):  # type: ignore[attr-defined]
+    if config_parser.has_section("Moderation"):  # type: ignore[attr-defined]  # The concrete INI parser supports section enumeration beyond ConfigParserLike.
         surface_options = {
             name: config_parser.get("Moderation", name, fallback="")
-            for name in config_parser.options("Moderation")  # type: ignore[attr-defined]
+            for name in config_parser.options("Moderation")  # type: ignore[attr-defined]  # The concrete INI parser supports section enumeration beyond ConfigParserLike.
             if name.lower().startswith(_SURFACE_PREFIX)
         }
 

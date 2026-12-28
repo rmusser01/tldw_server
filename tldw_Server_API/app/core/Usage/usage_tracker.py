@@ -31,7 +31,7 @@ from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_ant
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.Metrics import increment_counter
 
-from .llm_usage_normalizer import normalize_llm_usage
+from .llm_usage_normalizer import has_disjoint_cache_tokens, normalize_llm_usage
 from .pricing_catalog import get_pricing_catalog
 
 try:  # pragma: no cover - ledger optional during upgrades/tests
@@ -385,6 +385,7 @@ async def log_llm_usage(
     completion_tokens: int,
     total_tokens: int | None = None,
     currency: str = "USD",
+    operation_id: str | None = None,
     request_id: str | None = None,
     estimated: bool | None = None,
     request: Any | None = None,
@@ -403,6 +404,9 @@ async def log_llm_usage(
     """
     Insert a single llm_usage_log row. Computes costs if needed.
 
+    Pass a trusted server-generated ``operation_id`` only when retrying the same
+    token charge. Each call still records its own usage log for tracing.
+
     ``credential_source`` is whose provider key the call used (``user``,
     ``team``, ``org``, ``server_default``), or None when unknown; the LLM quota
     counters leave ``user`` rows out. This function is best-effort and should
@@ -418,8 +422,6 @@ async def log_llm_usage(
         resolved_estimate_source = estimate_source
         if resolved_estimate_source is None:
             resolved_estimate_source = "provider_usage" if usage_metadata is not None else "missing_usage"
-        # Normalize provider cache/cost metadata without changing the legacy
-        # prompt/completion/total token columns used by existing callers.
         normalized_usage = normalize_llm_usage(
             provider=provider,
             usage=usage_metadata,
@@ -429,6 +431,12 @@ async def log_llm_usage(
             choice_count=choice_count,
             estimate_source=resolved_estimate_source,
         )
+        # Native Messages callers may supply the uncached input count. Use
+        # the same whole prompt for pricing, persisted usage and daily totals.
+        if has_disjoint_cache_tokens(usage_metadata):
+            pt = normalized_usage.input_tokens
+            ct = normalized_usage.output_tokens
+            tt = normalized_usage.total_tokens
         raw_usage_metadata_json = None
         if usage_metadata is not None:
             raw_usage_metadata_json = json.dumps(
@@ -595,9 +603,9 @@ async def log_llm_usage(
                         entity_value = None
 
                     if entity_scope and entity_value:
-                        # One entry per logged call. Not keyed on request_id: callers pass the
-                        # client's X-Request-ID, and a repeated key dedupes away real usage.
-                        op_id = f"llm:{operation}:{provider}:{model}:{uuid.uuid4().hex}"
+                        # The client-supplied request_id is tracing data only.
+                        identity = [operation, provider, model, operation_id or uuid.uuid4().hex]
+                        op_id = "llm:" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
                         entry = LedgerEntry(  # type: ignore[call-arg]
                             entity_scope=entity_scope,
                             entity_value=entity_value,

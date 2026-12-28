@@ -88,7 +88,7 @@ def test_normalize_and_validate_source_url_youtube_and_forum(monkeypatch: pytest
 def test_validate_source_settings_bounds_list_url_and_selectors() -> None:
     assert validate_source_settings(None) == {}
     with pytest.raises(SourceValidationError, match="settings_must_be_object"):
-        validate_source_settings(["not", "a", "dict"])  # type: ignore[arg-type]
+        validate_source_settings(["not", "a", "dict"])
     with pytest.raises(SourceValidationError, match="settings_too_large"):
         validate_source_settings({"blob": "x" * 20000}, max_bytes=16384)
     with pytest.raises(SourceValidationError, match="scrape_rules_must_be_object"):
@@ -294,7 +294,7 @@ async def test_build_source_preview_rss_discovery_clamp_timeout_and_sanitize(
 ) -> None:
     import asyncio
 
-    from tldw_Server_API.app.core.Watchlists import source_preview
+    from tldw_Server_API.app.core.Watchlists import fetchers, source_preview
 
     # 1. strip_html_to_text sanitization
     assert source_preview.strip_html_to_text("<p>Hello <b>world</b> &amp; friends</p>", max_chars=400) == (
@@ -332,8 +332,17 @@ async def test_build_source_preview_rss_discovery_clamp_timeout_and_sanitize(
         discovery_calls.append({"base_url": base_url, "top_n": top_n, "method": method, "tenant_id": tenant_id})
         return ["https://news.example.com/post-1"]
 
-    monkeypatch.setattr(source_preview, "_is_test_mode", lambda: False)
     monkeypatch.setattr(source_preview, "fetch_site_top_links", _fake_top_links)
+    monkeypatch.setattr(fetchers, "_is_test_mode", lambda: True)
+    offline = await source_preview.build_source_preview(
+        source_id=0, source_url="https://news.example.com", source_type="site", settings={}, limit=5,
+    )
+    assert discovery_calls == []
+    assert offline.diagnostics is not None
+    assert offline.diagnostics.fetch_mode == "test_mode"
+    assert offline.items[0].url == "https://news.example.com/test-item-1"
+
+    monkeypatch.setattr(fetchers, "_is_test_mode", lambda: False)
     site_preview = await source_preview.build_source_preview(
         source_id=0,
         source_url="https://news.example.com",
@@ -579,7 +588,7 @@ async def test_build_source_preview_custom_max_bytes_timeout_guards_and_whitespa
                 source_type="rss",
                 settings={},
                 limit=5,
-                timeout_seconds=bad_timeout,  # type: ignore[arg-type]
+                timeout_seconds=bad_timeout,
             )
 
     seen_calls: list[tuple[str, dict[str, object]]] = []
