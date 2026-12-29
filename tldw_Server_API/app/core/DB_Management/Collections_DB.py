@@ -5943,6 +5943,22 @@ class CollectionsDatabase:
         local = template_store.collections_seed_source() == "watchlists_templates"
         return self.user_id, local, '%"seeded!_from":"watchlists!_templates"%'
 
+    @staticmethod
+    def _reject_reserved_output_template_metadata(metadata_json: str | None) -> None:
+        """Prevent multi-user writes from committing rows hidden by legacy quarantine scope."""
+        if not metadata_json or template_store.collections_seed_source() == "watchlists_templates":
+            return
+        compact = (
+            str(metadata_json)
+            .replace(" ", "")
+            .replace("\n", "")
+            .replace("\r", "")
+            .replace("\t", "")
+            .lower()
+        )
+        if '"seeded_from":"watchlists_templates"' in compact:
+            raise ValueError("reserved_template_metadata")
+
     def list_output_templates(self, q: str | None, limit: int, offset: int) -> tuple[list[OutputTemplateRow], int]:
         where = [self._OUTPUT_TEMPLATE_SCOPE]
         params: list[Any] = list(self._output_template_scope())
@@ -5972,6 +5988,7 @@ class CollectionsDatabase:
         return OutputTemplateRow(**row)
 
     def create_output_template(self, name: str, type_: str, format_: str, body: str, description: str | None, is_default: bool, metadata_json: str | None = None) -> OutputTemplateRow:
+        self._reject_reserved_output_template_metadata(metadata_json)
         now = _utcnow_iso()
         q = (
             "INSERT INTO output_templates (user_id, name, type, format, body, description, is_default, created_at, updated_at, metadata_json) "
@@ -6010,6 +6027,8 @@ class CollectionsDatabase:
     def update_output_template(self, template_id: int, patch: dict[str, Any]) -> OutputTemplateRow:
         if not patch:
             return self.get_output_template(template_id)
+        if "metadata_json" in patch and patch["metadata_json"] is not None:
+            self._reject_reserved_output_template_metadata(patch["metadata_json"])
         fields = []
         params: list[Any] = []
         for key in ("name", "type", "format", "body", "description", "is_default", "metadata_json"):
