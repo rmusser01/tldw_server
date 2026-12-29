@@ -36,10 +36,7 @@ OWNER_TABLES = (
 
 # What an emptied row keeps. Any other column, including one added later, is blanked.
 KEPT_COLUMNS = frozenset(
-    "id uuid domain queue job_type owner_user_id status priority max_retries expired_lease_policy "
-    "quarantine_threshold claim_count retry_count acquired_at started_at created_at updated_at "
-    "cancelled_at cancellation_reason resource resource_authority_uuid resource_generation "
-    "resource_settings_json resource_settings_fingerprint".split()
+    ["id", "uuid", "domain", "queue", "job_type", "owner_user_id", "status", "priority", "max_retries", "expired_lease_policy", "quarantine_threshold", "claim_count", "retry_count", "acquired_at", "started_at", "created_at", "updated_at", "cancelled_at", "cancellation_reason", "resource", "resource_authority_uuid", "resource_generation", "resource_settings_json", "resource_settings_fingerprint"]
 )
 
 # Jobs without an owner belong to the only account of a single-user server. Admin webhooks are the server's.
