@@ -2,7 +2,6 @@
 
 from contextlib import closing
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock
 from weakref import WeakValueDictionary
 
 import pytest
@@ -22,11 +21,22 @@ def store(tmp_path):
 
 
 @pytest.fixture
-def api(store, client_user_only, monkeypatch):
+def api(store, client_user_only):
     from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as endpoint
 
-    monkeypatch.setattr(endpoint, "get_acp_session_store", AsyncMock(return_value=store))
-    return client_user_only
+    async def _get_store():
+        return store
+
+    overrides = client_user_only.app.dependency_overrides
+    previous = overrides.get(endpoint._persisted_session_store)
+    overrides[endpoint._persisted_session_store] = _get_store
+    try:
+        yield client_user_only
+    finally:
+        if previous is None:
+            overrides.pop(endpoint._persisted_session_store, None)
+        else:
+            overrides[endpoint._persisted_session_store] = previous
 
 
 def test_artifacts_from_prompt_and_structured_result(store, api):
@@ -183,10 +193,39 @@ def test_structured_artifact_projection_does_not_repeat_a_display_copy():
 
     item = {"id": "first"}
     other = {"id": "second"}
-    content = {"artifacts": [item], "artifact": item}
+    numeric = {"id": 1}
+    flag = {"id": True}
+    content = {"artifacts": [item, numeric, flag], "artifact": item}
     message = {"role": "assistant", "content": content, "raw_result": {"content": content, "artifact": other}}
-    assert _message_artifacts(message) == [item, other]
+    assert _message_artifacts(message) == [item, numeric, flag, other]
     assert _message_artifacts({"content": {"artifact": item}}) == [item]
+
+
+def test_custom_runner_prefix_and_scalar_reason_values():
+    reasons: set[str] = set()
+    health.collect_reason_codes(
+        {"status": "runner_oom_killed", "code": 503, "error_type": True},
+        reasons,
+    )
+    assert reasons == {"runner_oom_killed", "503", "true"}
+
+    summary = health.summarize_execution_health(
+        sessions=[
+            {
+                "session_id": "s-oom",
+                "status": "completed",
+                "messages": [{"role": "assistant", "raw_result": {"status": "runner_oom_killed"}}],
+            },
+            {
+                "session_id": "s-missing",
+                "status": "completed",
+                "messages": [{"role": "assistant", "raw_result": {"status": "runner_missing"}}],
+            },
+        ],
+        agents=[],
+    )
+    assert summary["failure_buckets"]["runner_session_failures"] == 1
+    assert summary["failure_buckets"]["setup_blockers"] == 1
 
 
 @pytest.mark.asyncio

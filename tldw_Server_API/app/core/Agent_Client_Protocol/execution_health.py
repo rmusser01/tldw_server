@@ -5,9 +5,9 @@ classification and aggregation rules for ACP session health reporting.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any
 
 REASON_KEYS = ("reason_code", "error_type", "status", "code")
 MAX_REASON_NODES = 10_000
