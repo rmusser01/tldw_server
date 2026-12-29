@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
-from ..models import SyncDomain, SyncEnvelope
+from ..models import SyncDomain, SyncEnvelope, SyncObjectState
 from ..store import SyncV2Store
 from .guarded_product_mutation import GuardedProductMutation
 
@@ -21,6 +21,35 @@ class MaterializationResult:
     error_code: str | None = None
     message: str | None = None
     metadata: dict[str, object] = field(default_factory=dict)
+    # A resolver can release its first reservation on a proved pre-write refusal or product rollback.
+    product_unchanged: bool = False
+
+
+def finish_metadata_replay(
+    envelope: SyncEnvelope,
+    current_state: SyncObjectState | None,
+    *,
+    store: SyncV2Store,
+    same_cursor_matches: bool = True,
+) -> MaterializationResult | None:
+    """Acknowledge covered history before comparing it to a newer projection.
+
+    The service holds the dataset guard through status and object-state writes.
+    A missing projection still needs rebuilding, even for an applied envelope.
+    Strict product adapters can require an exact match at the same cursor.
+    """
+    cursor = envelope.server_cursor
+    if (
+        cursor is None
+        or current_state is None
+        or current_state.latest_server_cursor < cursor
+        or (current_state.latest_server_cursor == cursor and not same_cursor_matches)
+        or envelope.operation not in {"upsert", "tombstone"}
+    ):
+        return None
+    if envelope.apply_status != "applied":
+        store.mark_envelope_apply_status(cursor, apply_status="applied")
+    return MaterializationResult(status="applied")
 
 
 class SyncMaterializer(Protocol):
@@ -38,4 +67,4 @@ class SyncMaterializer(Protocol):
         """Apply one accepted envelope to the live server projection."""
 
 
-__all__ = ["MaterializationResult", "MaterializationStatus", "SyncMaterializer"]
+__all__ = ["MaterializationResult", "MaterializationStatus", "SyncMaterializer", "finish_metadata_replay"]

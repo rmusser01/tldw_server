@@ -26,6 +26,7 @@ from .prompts_catalog import (
     clamp_prompt_page_size,
     decode_prompt_cursor,
     encode_prompt_cursor,
+    scoped_prompt_ids,
 )
 
 _PROMPTS_HEALTHCHECK_EXCEPTIONS = (
@@ -239,37 +240,16 @@ class PromptsModule(BaseModule):
     ) -> dict[str, Any]:
         db = self._open_db(context)
         try:
-            page_size = max(1, limit)
-            page = (offset // page_size) + 1
-            local_offset = offset % page_size
             rows, total = db.search_prompts(
                 search_query=query,
                 search_fields=fields or None,
-                page=page,
-                results_per_page=page_size,
+                results_per_page=limit,
                 include_deleted=False,
+                offset=offset,
+                allowed_prompt_ids=scoped_prompt_ids(context),
             )
-            if local_offset:
-                if len(rows) == page_size and (offset + limit) < total:
-                    next_rows, _ = db.search_prompts(
-                        search_query=query,
-                        search_fields=fields or None,
-                        page=page + 1,
-                        results_per_page=page_size,
-                        include_deleted=False,
-                    )
-                    rows = rows + next_rows
-                rows = rows[local_offset: local_offset + limit]
-            else:
-                rows = rows[:limit]
             out = []
-            scope_filtered = False
             for r in rows:
-                try:
-                    assert_identifier_in_scope(context, "prompt_id", r.get("id"), label="Prompt")
-                except PermissionError:
-                    scope_filtered = True
-                    continue
                 desc = r.get("details") or r.get("system_prompt") or ""
                 out.append({
                     "id": r.get("id"),
@@ -285,14 +265,13 @@ class PromptsModule(BaseModule):
                     "tags": r.get("keywords") or None,
                     "loc": None,
                 })
-            visible_total = len(out) if scope_filtered else total
-            has_more = False if scope_filtered else (offset + len(out)) < visible_total
+            has_more = bool(out) and offset + len(out) < total
             next_offset = (offset + len(out)) if has_more else None
             return {
                 "results": out,
                 "has_more": has_more,
                 "next_offset": next_offset,
-                "total_estimated": visible_total,
+                "total_estimated": total,
             }
         finally:
             try:

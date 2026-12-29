@@ -57,7 +57,7 @@ router = APIRouter(
 def _utcnow_iso() -> str:
     import datetime as _dt
 
-    return _dt.datetime.utcnow().isoformat()
+    return _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None).isoformat()
 
 
 def _check_workflows_db() -> dict:
@@ -106,7 +106,6 @@ async def readyz(request: Request) -> JSONResponse:
 @router.get("/health", tags=["health"], summary="Aggregate health status")
 async def api_health():
     """Return aggregate health with a checks map and timestamp."""
-    from datetime import datetime as _dt
 
     checks: dict[str, dict] = {}
     severities: set[str] = set()
@@ -166,7 +165,7 @@ async def api_health():
     body = {
         "status": overall,
         "checks": checks,
-        "timestamp": _dt.utcnow().isoformat(),
+        "timestamp": _utcnow_iso(),
     }
     # Include auth mode for E2E tests and diagnostics
     try:

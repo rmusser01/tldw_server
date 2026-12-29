@@ -142,6 +142,7 @@ class FakeFetchClient:
 
 class _NoopPreflightContext:
     def __init__(self) -> None:
+        self.controls = preflight_facade.PreflightRuntimeControls(RuntimeRequestContext())
         self.close_calls = 0
 
     async def close(self) -> None:
