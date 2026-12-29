@@ -44,29 +44,68 @@ def test_dev_static_lint_suite_is_nonempty_unique_and_exists() -> None:
         assert (REPO_ROOT / rel).is_file(), f"Missing test file: {rel}"
 
 
+def _resolve_internal_module_path(mod: str) -> Path | None:
+    if not mod.startswith(("tldw_Server_API.tests.", "Helper_Scripts.")):
+        return None
+    parts = mod.split(".")
+    candidate = REPO_ROOT.joinpath(*parts).with_suffix(".py")
+    if candidate.is_file():
+        return candidate
+    pkg_init = REPO_ROOT.joinpath(*parts) / "__init__.py"
+    if pkg_init.is_file():
+        return pkg_init
+    return None
+
+
+def _transitive_ast_imports(entry_path: Path) -> set[str]:
+    visited: set[Path] = set()
+    queue: list[Path] = [entry_path]
+    all_imports: set[str] = set()
+    while queue:
+        current = queue.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        imports = _ast_imports(current)
+        all_imports.update(imports)
+        for mod in imports:
+            dep_path = _resolve_internal_module_path(mod)
+            if dep_path is not None and dep_path not in visited:
+                queue.append(dep_path)
+    return all_imports
+
+
 def test_dev_and_pending_lists_are_disjoint_and_unique() -> None:
     dev_set = set(static_lint_suite.DEV_STATIC_LINT_TESTS)
     pending = static_lint_suite.PENDING_DEV_PROMOTION_LINT_TESTS
+    main_only = static_lint_suite.MAIN_ONLY_SUBPROCESS_LINT_TESTS
     assert len(pending) == len(set(pending))
+    assert len(main_only) == len(set(main_only))
     assert dev_set.isdisjoint(pending)
-    for rel in pending:
-        assert (REPO_ROOT / rel).is_file(), f"Missing pending test file: {rel}"
+    assert dev_set.isdisjoint(main_only)
+    assert set(pending).isdisjoint(main_only)
+    for rel in (*pending, *main_only):
+        assert (REPO_ROOT / rel).is_file(), f"Missing tracked lint test file: {rel}"
 
 
 def test_dev_static_lint_tests_are_bare_python_safe() -> None:
-    """Every dev-gated lint test must use only stdlib, pytest, and test/CI helpers."""
+    """Every dev-gated lint test and its internal helpers must use only stdlib, pytest, and CI helpers."""
     for rel in static_lint_suite.DEV_STATIC_LINT_TESTS:
         path = REPO_ROOT / rel
         source = path.read_text(encoding="utf-8")
-        imports = _ast_imports(path)
+        imports = _transitive_ast_imports(path)
         for mod in imports:
             top = mod.split(".", 1)[0]
             assert top not in FORBIDDEN_TOP_LEVEL_IMPORTS, (
-                f"{rel} imports forbidden runtime package {mod!r}; move it out of DEV_STATIC_LINT_TESTS"
+                f"{rel} (or its helper) imports forbidden runtime package {mod!r}; move it out of DEV_STATIC_LINT_TESTS"
             )
             assert not mod.startswith("tldw_Server_API.app"), (
-                f"{rel} imports runtime app module {mod!r}; dev PRs run bare Python without app deps"
+                f"{rel} (or its helper) imports runtime app module {mod!r}; dev PRs run bare Python without app deps"
             )
+        direct_imports = _ast_imports(path)
+        assert "subprocess" not in {mod.split(".", 1)[0] for mod in direct_imports}, (
+            f"{rel} uses subprocess; bare-Python dev lint tests must stay pure in-process AST checks"
+        )
         assert "import subprocess" not in source and "from subprocess " not in source, (
             f"{rel} uses subprocess; bare-Python dev lint tests must stay pure in-process AST checks"
         )
@@ -74,7 +113,10 @@ def test_dev_static_lint_tests_are_bare_python_safe() -> None:
 
 def test_every_dev_static_lint_test_is_covered_by_main_backend_required() -> None:
     wf_text = BACKEND_REQUIRED_WF.read_text(encoding="utf-8")
-    for rel in static_lint_suite.DEV_STATIC_LINT_TESTS:
+    for rel in (
+        *static_lint_suite.DEV_STATIC_LINT_TESTS,
+        *static_lint_suite.MAIN_ONLY_SUBPROCESS_LINT_TESTS,
+    ):
         assert rel in wf_text, f"{rel} must remain in main's backend-required.yml superset"
 
 
@@ -83,7 +125,7 @@ def test_build_pytest_command_isolates_root_conftest(tmp_path: Path) -> None:
     cmd = static_lint_suite.build_pytest_command(sys.executable, cache_dir=cache_dir)
     assert cmd[:4] == [sys.executable, "-m", "pytest", "-q"]
     assert "-c" in cmd and "/dev/null" in cmd
-    assert "--confcutdir=tldw_Server_API/tests/lint" in cmd
+    assert "--noconftest" in cmd
     assert f"cache_dir={cache_dir}" in cmd
     for rel in static_lint_suite.DEV_STATIC_LINT_TESTS:
         assert rel in cmd

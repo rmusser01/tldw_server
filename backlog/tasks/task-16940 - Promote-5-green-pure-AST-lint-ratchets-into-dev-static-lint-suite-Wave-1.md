@@ -1,6 +1,6 @@
 ---
 id: TASK-16940
-title: Promote 7 green pure-AST lint ratchets into dev static lint suite (Wave 1)
+title: Promote 5 green pure-AST lint ratchets into dev static lint suite (Wave 1)
 status: Done
 labels:
 - ci
@@ -12,7 +12,7 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Promote the 7 already-green, bare-Python-safe pure-AST ratchets (core-to-api boundary, no-raw-sql-in-endpoints, service-singleton, env-read, keyword-identity, private-coercion, test-mode-branch) from PENDING_DEV_PROMOTION_LINT_TESTS into DEV_STATIC_LINT_TESTS per ADR-324, and reclassify the 2 app-importing subprocess lint tests (test_layering_contract.py, test_rag_pipeline_structure_pins.py) as main-only.
+Promote the 5 already-green, bare-Python-safe pure-AST ratchets (core-to-api boundary, keyword-identity, no-raw-sql-in-endpoints, private-coercion, test-mode-branch) from PENDING_DEV_PROMOTION_LINT_TESTS into DEV_STATIC_LINT_TESTS per ADR-324, track the 2 app-importing subprocess lint tests (test_layering_contract.py, test_rag_pipeline_structure_pins.py) in MAIN_ONLY_SUBPROCESS_LINT_TESTS, and keep test_env_read_ratchet.py and test_service_singleton_ratchet.py in PENDING_DEV_PROMOTION_LINT_TESTS for Wave 2 baseline reconciliation.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -34,12 +34,13 @@ Verification on origin/dev (b4b891ee9fe):
 - mypy Helper_Scripts/ci/static_lint_suite.py: 0 issues
 - bandit -q -ll Helper_Scripts/ci/static_lint_suite.py: 0 issues
 - guard_python_suppressions_and_todos.py --base origin/dev: 0 issues
+Review follow-up after merging origin/dev: kept test_env_read_ratchet.py and test_service_singleton_ratchet.py in PENDING_DEV_PROMOTION_LINT_TESTS (red on current origin/dev), added MAIN_ONLY_SUBPROCESS_LINT_TESTS tuple, switched build_pytest_command to --noconftest, and extended bare-Python import checks to transitive internal helpers.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Promoted 7 verified-green bare-Python pure-AST ratchets (core-to-api import boundary, env-read, keyword-identity, no-raw-sql-in-endpoints, private-coercion, service-singleton, test-mode-branch) from PENDING_DEV_PROMOTION_LINT_TESTS into DEV_STATIC_LINT_TESTS (10 -> 17 dev-gated ratchets) per ADR-324, and reclassified test_layering_contract.py and test_rag_pipeline_structure_pins.py as main-only because they spawn app-importing subprocesses.
+Promoted 5 verified-green bare-Python pure-AST ratchets (core-to-api import boundary, keyword-identity, no-raw-sql-in-endpoints, private-coercion, test-mode-branch) from PENDING_DEV_PROMOTION_LINT_TESTS into DEV_STATIC_LINT_TESTS (10 -> 15 dev-gated ratchets) per ADR-324, tracked test_layering_contract.py and test_rag_pipeline_structure_pins.py in MAIN_ONLY_SUBPROCESS_LINT_TESTS, switched build_pytest_command to --noconftest, and extended test_static_lint_suite.py to scan transitive internal helper imports.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
