@@ -191,6 +191,25 @@ def test_repeated_erasure_blanks_what_a_worker_wrote_late(jobs):
     assert _snapshot(jobs, MARKER) == {}
 
 
+def test_jobs_whose_work_waits_elsewhere_keep_an_empty_row(jobs):
+    """Redis workers and the upload reconciler need proof that the job was cancelled."""
+    for owner in ("7", "8"):
+        _create(jobs, owner, domain="embeddings", job_type="embeddings_pipeline", idempotency_key=f"{MARKER}-{owner}")
+        for number, status in enumerate(("failed", "completed")):
+            job = _create(jobs, owner, domain="ingestion_sources", job_type="sync",
+                          idempotency_key=f"archive-upload:{owner}:{number}")
+            sql(jobs, "UPDATE jobs SET status=?, completed_at='2000-01-01' WHERE id=?", (status, job["id"]))
+    untouched = _snapshot(jobs, f"{MARKER}-8")
+    for expected in (3, 0):
+        assert erasure.erase_subject_jobs(jobs, "7") == expected
+        rows = _rows(jobs, "jobs", "owner_user_id='7'")
+        assert sorted((row["domain"], row["status"], row["idempotency_key"]) for row in rows) == [
+            ("embeddings", "cancelled", None), ("ingestion_sources", "cancelled", "archive-upload:7:0"),
+        ]
+    assert _snapshot(jobs, f"{MARKER}-7") == {}
+    assert _snapshot(jobs, f"{MARKER}-8") == untouched
+
+
 def test_emptied_rows_do_not_stop_pruning(jobs):
     """Pruning reads the payload of an archived optimization job and expects an object."""
     _start(jobs, "7", domain="prompt_studio", job_type="optimization")

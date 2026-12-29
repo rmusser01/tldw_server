@@ -255,8 +255,8 @@ async def _decide(stage: str, message_id: str, fields: dict[str, Any],
     return {"action": action, "result": result, "payload": payload, "media_id": media_id, "user_id": user_id}
 
 
-def _job_is_gone(root_uuid: Any) -> bool:
-    """Whether the job behind a queued message was cancelled or erased.
+def _job_was_cancelled(root_uuid: Any) -> bool:
+    """Whether the job behind a queued message was cancelled, also by erasing its owner's data.
 
     The message still carries the text, so running it would write erased content back (ADR-374).
     """
@@ -265,10 +265,13 @@ def _job_is_gone(root_uuid: Any) -> bool:
     except ValueError:
         return False  # Some old standalone stages used another kind of key and have no job.
     manager = jobs_worker._jobs_manager()
-    # Without the scope, row security would hide every job and stop all work.
     with manager.scoped_rls_context(is_admin=True, domain_allowlist=None, owner_user_id=None):
         job = manager.get_job_or_archived_by_uuid(root)
-    return job is None or job.get("status") == "cancelled"
+    if job is None:
+        # Not proof of a cancellation. The worker may not share the API's Jobs database.
+        logger.warning("Embeddings root job {} not found, so a cancellation cannot be seen. "
+                       "Workers need the Jobs database of the API.", root)
+    return job is not None and job.get("status") == "cancelled"
 
 
 async def _admin_recovery(delivery: _Delivery, fields: dict[str, Any], ref: str) -> tuple[str | None, bool]:
@@ -311,7 +314,12 @@ async def _handle_stage_message(
     *, stage: str, message_id: str, fields: dict[str, Any], client: Any,
     streams: redis_pipeline.RedisEmbeddingsQueues, delivery: _Delivery | None = None,
 ) -> None:
-    if await asyncio.to_thread(_job_is_gone, fields.get("root_job_uuid") or fields.get("job_id")):
+    # A retry by an operator checks its job below and also settles its receipt.
+    is_admin_retry = delivery and fields.get("_embedding_admin_retry")
+    if not is_admin_retry and await asyncio.to_thread(
+        _job_was_cancelled, fields.get("root_job_uuid") or fields.get("job_id"),
+    ):
+        logger.info("Embeddings {} message {} dropped because its job was cancelled", stage, message_id)
         if delivery:
             await delivery.command("finish")
         return

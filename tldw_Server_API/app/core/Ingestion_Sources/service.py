@@ -764,7 +764,7 @@ async def pending_archive_uploads(db, *, after_id: int = 0, limit: int = 100) ->
 async def archive_uploads_for_reconciliation(db, *, before_id: int | None, limit: int) -> list[dict[str, Any]]:
     """Read a descending page so newer arrivals cannot prolong a sweep."""
     query = """
-        SELECT snap.id AS snapshot_id, snap.source_id, snap.status, src.user_id
+        SELECT snap.id AS snapshot_id, snap.source_id, src.user_id
         FROM ingestion_source_snapshots snap JOIN ingestion_sources src ON src.id = snap.source_id
         WHERE snap.status IN ('staged', 'pending_enqueue') AND snap.snapshot_kind = 'archive_snapshot'
         """

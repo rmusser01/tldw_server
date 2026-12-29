@@ -13,7 +13,10 @@ import shutil
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import erase_staged_upload
@@ -48,6 +51,12 @@ KEPT_COLUMNS = frozenset(
 
 # Jobs without an owner belong to the only account of a single-user server. Admin webhooks are the server's.
 _UNOWNED = " OR (owner_user_id IS NULL AND domain <> 'admin_webhooks')"
+# Work for these waits outside the Jobs database, in a Redis message or a stored upload. An emptied row
+# is the only proof that it was cancelled: a missing row can also mean another Jobs database.
+_ARCHIVE_UPLOAD = (
+    "(domain = 'ingestion_sources' AND job_type = 'sync' AND SUBSTR(idempotency_key, 1, 15) = 'archive-upload:')"
+)
+_WORK_WAITS_ELSEWHERE = f"((domain = 'embeddings' AND job_type = 'embeddings_pipeline') OR {_ARCHIVE_UPLOAD})"
 _NOT_EMPTIED = "(cancellation_reason IS NULL OR cancellation_reason <> ?)"
 _COUNTER_COLUMNS = {"processing": "processing_count", "quarantined": "quarantined_count"}
 
@@ -82,7 +91,7 @@ class _Jobs:
 
     def has(self, table: str) -> bool:
         if self.postgres:
-            return self.rows("SELECT to_regclass(?) IS NOT NULL AS found", table)[0]["found"]
+            return bool(self.rows("SELECT to_regclass(?) IS NOT NULL AS found", table)[0]["found"])
         return bool(self.rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table))
 
 
@@ -142,7 +151,7 @@ def erase_subject_jobs(manager: JobManager, user_id: int | str, *, include_unown
         How many current and archived jobs were erased or emptied.
 
     Raises:
-        Exception: Any failure. Nothing is changed then.
+        Exception: Any failure. The rows are unchanged, or only job files are left. Running it again finishes.
     """
     owner = str(user_id)
     subject = "(owner_user_id = ?" + (_UNOWNED if include_unowned else "") + ")"
@@ -153,7 +162,8 @@ def erase_subject_jobs(manager: JobManager, user_id: int | str, *, include_unown
         live = jobs.rows(
             "SELECT id, uuid, domain, queue, job_type, status, available_at, cancellation_reason, "  # nosec B608
             # A worker may not have read a recent cancellation yet.
-            f"(status = 'processing' OR (status = 'cancelled' AND acquired_at IS NOT NULL AND {jobs.recent})) AS held "
+            f"(status = 'processing' OR (status = 'cancelled' AND acquired_at IS NOT NULL AND {jobs.recent}) "
+            f"OR (status <> 'completed' AND COALESCE({_WORK_WAITS_ELSEWHERE}, FALSE))) AS held "
             f"FROM jobs WHERE {subject} ORDER BY id{jobs.for_update}",
             owner,
         )
@@ -211,9 +221,9 @@ def erase_subject_jobs(manager: JobManager, user_id: int | str, *, include_unown
             # Pruning and several workers expect an object as the payload.
             f"UPDATE jobs SET {blanked}, payload = '{{}}', status = 'cancelled', "  # nosec B608
             "cancelled_at = COALESCE(cancelled_at, CURRENT_TIMESTAMP), cancellation_reason = ?, "
-            # The slides worker finds its cancelled job by this key, which is a keyed digest.
-            "idempotency_key = CASE WHEN domain = 'slides' AND job_type = 'presentation.generate' "
-            f"THEN idempotency_key END WHERE {jobs.among('id')}",
+            # These are found by their key, which is a keyed digest for slides and two row numbers for uploads.
+            "idempotency_key = CASE WHEN (domain = 'slides' AND job_type = 'presentation.generate') "
+            f"OR {_ARCHIVE_UPLOAD} THEN idempotency_key END WHERE {jobs.among('id')}",
             ERASED_REASON,
             [row["id"] for row in live if row["held"]],
         )
@@ -226,26 +236,25 @@ def erase_subject_jobs(manager: JobManager, user_id: int | str, *, include_unown
         )
         _reduce_counters(manager, jobs, live)
         # Last, because files cannot be rolled back, and before the commit, because only these rows name them.
-        _erase_files(owner, [*live, *archived])
-        return sum(row["cancellation_reason"] != ERASED_REASON for row in (*live, *archived))
+        user_folder = DatabasePaths.resolve_user_base_directory(owner)
+        for row in (*live, *archived):
+            if row["domain"] == "media_ingest" and row["uuid"]:
+                erase_staged_upload(row["uuid"])
+            elif row["domain"] == "audiobooks" and row["uuid"]:
+                _remove_folder(user_folder / DatabasePaths.OUTPUTS_TEMP_SUBDIR / f".audiobook-{row['uuid']}")
+    # These hold only files of the user's reading import and embedding jobs, and a retry finds them again.
+    # After the commit the workers have stopped writing to them, and the database is not locked meanwhile.
+    _remove_folder(user_folder / DatabasePaths.READING_IMPORTS_SUBDIR)
+    _remove_folder(user_folder / DatabasePaths.VECTOR_STORE_SUBDIR / "embeddings_jobs")
+    return sum(row["cancellation_reason"] != ERASED_REASON for row in (*live, *archived))
 
 
-def _erase_files(owner: str, rows: list[dict[str, Any]]) -> None:
-    """Remove uploads and working files that nothing would clean up once their jobs are gone."""
-    user = DatabasePaths.resolve_user_base_directory(owner)
-    # These two folders hold only files of the user's reading import and embedding jobs.
-    folders = [
-        user / DatabasePaths.READING_IMPORTS_SUBDIR,
-        user / DatabasePaths.VECTOR_STORE_SUBDIR / "embeddings_jobs",
-    ]
-    for row in rows:
-        if row["domain"] == "media_ingest" and row["uuid"]:
-            erase_staged_upload(row["uuid"])
-        elif row["domain"] == "audiobooks" and row["uuid"]:
-            folders.append(user / DatabasePaths.OUTPUTS_TEMP_SUBDIR / f".audiobook-{row['uuid']}")
-    for folder in folders:
-        if folder.exists():
-            shutil.rmtree(folder)
+def _remove_folder(folder: Path) -> None:
+    """Remove one folder of job files, which nothing would clean up once the jobs are gone."""
+    if folder.is_symlink():
+        logger.error("Erasure stopped: {} is a symbolic link. Remove its files and the link.", folder)
+    if folder.exists():
+        shutil.rmtree(folder)
 
 
 def _reduce_counters(manager: JobManager, jobs: _Jobs, live: list[dict[str, Any]]) -> None:

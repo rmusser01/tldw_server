@@ -319,9 +319,12 @@ async def test_main_fails_closed_when_the_store_raises(authnz_users_db, monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("state", "runs"), [("queued", True), ("cancelled", False), ("erased", False)])
+@pytest.mark.parametrize(("state", "runs"), [("queued", True), ("missing", True), ("cancelled", False), ("erased", False)])
 async def test_stage_does_not_run_after_its_job_was_cancelled_or_erased(monkeypatch, tmp_path, state, runs):
-    """The queued message still carries the text, so running it would write erased content back."""
+    """The queued message still carries the text, so running it would write erased content back.
+
+    A missing job proves nothing: the worker may use another Jobs database than the API.
+    """
     from tldw_Server_API.app.core.DB_Management.jobs_subject_erasure import erase_subject_jobs
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 
@@ -335,6 +338,9 @@ async def test_stage_does_not_run_after_its_job_was_cancelled_or_erased(monkeypa
         assert jobs.cancel_job(root["id"])
     elif state == "erased":
         erase_subject_jobs(jobs, "7")
+        erase_subject_jobs(jobs, "7")  # A later attempt must keep the proof.
+    elif state == "missing":
+        monkeypatch.setattr(redis_worker.jobs_worker, "_jobs_manager", lambda: JobManager(tmp_path / "other.db"))
     ran = []
 
     async def content(*_args, **_kwargs):

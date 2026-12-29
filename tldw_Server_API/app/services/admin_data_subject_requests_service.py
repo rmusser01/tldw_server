@@ -316,9 +316,9 @@ def _subject_jobs(user_id: int, action: str) -> int:
 
     # Only a single-user server resolves a missing owner, and then to its one account.
     unowned_account = resolve_user_id_value(None, allow_none=True)
-    return getattr(jobs_subject_erasure, action)(
+    return int(getattr(jobs_subject_erasure, action)(
         get_job_manager(), user_id, include_unowned=str(unowned_account) == str(user_id),
-    )
+    ))
 
 
 async def _count_background_jobs(user_id: int) -> int:

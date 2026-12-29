@@ -8,6 +8,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.jobs_subject_erasure import ERASED_REASON
 from tldw_Server_API.app.core.Ingestion_Sources.service import (
     acknowledge_archive_enqueue,
     archive_uploads_for_reconciliation,
@@ -109,18 +110,18 @@ def _terminal_upload_jobs(uploads: list[dict[str, Any]]) -> list[tuple[dict[str,
         except Exception as exc:  # noqa: BLE001 - ambiguous or unavailable Jobs evidence must protect this input
             logger.warning("Archive Jobs receipt {} unavailable ({})", snapshot_id, type(exc).__name__)
             continue
-        if job is None and upload["status"] == "staged":
-            # It was queued, so its job existed and was erased since (ADR-374). Nothing will process it.
-            terminal.append((upload, "cancelled"))
-        elif (
+        if (
             job
             and job.get("status") in {"cancelled", "failed"}
-            and job.get("payload")
-            == {
-                "user_id": owner,
-                "source_id": source_id,
-                "snapshot_id": snapshot_id,
-            }
+            and (
+                job.get("cancellation_reason") == ERASED_REASON
+                or job.get("payload")
+                == {
+                    "user_id": owner,
+                    "source_id": source_id,
+                    "snapshot_id": snapshot_id,
+                }
+            )
         ):
             terminal.append((upload, job["status"]))
     return terminal
