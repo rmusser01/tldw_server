@@ -2721,6 +2721,27 @@ def _migrate_from_v102_to_v103_sqlite(ctx, conn: sqlite3.Connection) -> None:
         raise SchemaError("SQLite Chat catalog version changed during migration.")
 
 
+SYNC_MESSAGE_METADATA_INDEX = """CREATE INDEX IF NOT EXISTS idx_message_metadata_sync_stable ON message_metadata(
+    CASE WHEN json_valid(extra_json) THEN json_extract(extra_json, '$.sync_v2.stable_message_id') END
+)"""
+
+
+def _migrate_from_v103_to_v104_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Index legacy and future Sync identities without rewriting metadata."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS message_metadata(
+          message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+          tool_calls_json TEXT,
+          extra_json TEXT,
+          last_modified DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.execute(SYNC_MESSAGE_METADATA_INDEX)
+    conn.execute("UPDATE db_schema_version SET version=104 WHERE schema_name=? AND version=103", (ctx.schema_name,))
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2825,4 +2846,5 @@ SQLITE_STEPS: dict[int, str] = {
     100: "_migrate_from_v100_to_v101_sqlite",
     101: "_migrate_from_v101_to_v102_sqlite",
     102: "_migrate_from_v102_to_v103_sqlite",
+    103: "_migrate_from_v103_to_v104_sqlite",
 }

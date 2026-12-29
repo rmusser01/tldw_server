@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any, Protocol
 
 from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL
@@ -224,6 +225,8 @@ def bootstrap_postgres_schema(db: SupportsPostgresPostCoreStructures) -> None:
             validate_postgres_runtime_schema(db, conn)
             return
 
+        from tldw_Server_API.app.core.DB_Management.media_db.runtime.row_security_scope import hidden_rows_visible
+
         if (
             authority is not None
             and authority["can_migrate"] is True
@@ -237,7 +240,12 @@ def bootstrap_postgres_schema(db: SupportsPostgresPostCoreStructures) -> None:
             # Reopening a ready schema must not take DDL locks against live readers.
             try:
                 validate_postgres_schema_catalog(db, conn)
-                validate_postgres_owner_reopen(db, conn)
+                # Row security hides rows from this check. Look at every row once per process;
+                # requests reopen the schema too, and must not each scan all users' text.
+                all_rows = nullcontext() if getattr(backend, "_all_rows_checked", False) else hidden_rows_visible(db, conn)
+                with all_rows:
+                    validate_postgres_owner_reopen(db, conn)
+                backend._all_rows_checked = True
             except SchemaError:
                 logger.debug("PostgreSQL catalog validation requires schema-owner repair")
             else:
@@ -261,21 +269,23 @@ def bootstrap_postgres_schema(db: SupportsPostgresPostCoreStructures) -> None:
             "claims",
         ]
         missing = [table for table in must_tables if not backend.table_exists(table, connection=conn)]
-        if missing:
-            logger.warning(
-                "Postgres schema_version exists but base tables missing: {}. Applying base schema.",
-                missing,
-            )
-            apply_postgres_core_media_schema(db, conn)
+        # Startup has no user, so row security would hide the rows these repairs must reach.
+        with hidden_rows_visible(db, conn):
+            if missing:
+                logger.warning(
+                    "Postgres schema_version exists but base tables missing: {}. Applying base schema.",
+                    missing,
+                )
+                apply_postgres_core_media_schema(db, conn)
+                ensure_postgres_fts(db, conn)
+                ensure_postgres_post_core_structures(db, conn)
+                return
+
+            if current_version < target_version:
+                run_postgres_migrations(db, conn, current_version, target_version)
+
             ensure_postgres_fts(db, conn)
             ensure_postgres_post_core_structures(db, conn)
-            return
-
-        if current_version < target_version:
-            run_postgres_migrations(db, conn, current_version, target_version)
-
-        ensure_postgres_fts(db, conn)
-        ensure_postgres_post_core_structures(db, conn)
 
 
 __all__ = [

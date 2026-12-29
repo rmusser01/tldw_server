@@ -52,9 +52,11 @@ def test_load_active_jobs_warning_log_is_sanitized(monkeypatch):
 async def test_queue_source_job_quota_log_is_sanitized(monkeypatch):
     fake_logger = _capture_endpoint_log(monkeypatch)
 
-    def _failing_counter(user_id: int) -> int:
-        assert user_id == 7
-        raise RuntimeError("quota backend leaked /private/connectors-quota.db")
+    async def _failing_admission(user_id, source_id, **kwargs):
+        assert user_id == 7 and kwargs["max_jobs_per_day"] == 1
+        raise connectors.DailyJobQuotaCheckError("quota backend leaked /private/connectors-quota.db")
+
+    monkeypatch.setattr(connectors._connectors_service, "create_import_job", _failing_admission)
 
     principal = AuthPrincipal(kind="user", user_id=7, roles=["member"])
     org_policy = {"quotas_per_role": {"member": {"max_jobs_per_day": 1}}}
@@ -65,7 +67,6 @@ async def test_queue_source_job_quota_log_is_sanitized(monkeypatch):
             request=None,
             principal=principal,
             org_policy=org_policy,
-            count_jobs_fn=_failing_counter,
         )
 
     assert exc_info.value.status_code == 500
