@@ -206,6 +206,7 @@ class TestSitemapBoundedConcurrency:
         monkeypatch.setattr(ael, "scrape_article_blocking", fake_scrape)
 
     def test_scrape_from_filtered_sitemap_ordered_and_bounded(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("SCRAPER_SITEMAP_CONCURRENCY", raising=False)
         urls = [f"https://example.com/post/{i}" for i in range(10)]
         tracker = _InFlightTracker()
         self._install_fake_scrape(monkeypatch, 0.04, tracker)

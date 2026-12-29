@@ -72,6 +72,7 @@ async def test_eviction_resets_readiness_and_concurrent_requests_reload_once(loc
     previous = weakref.ref(engines.pop())
     await replace_model(manager)
     assert adapter.status is ProviderStatus.EVICTED
+    assert adapter._engine is None
 
     await asyncio.gather(adapter.initialize(), *(adapter.generate(request(str(i))) for i in range(5)))
     assert (await adapter.generate(request("warm"))).audio_data.startswith(b"RIFF")
