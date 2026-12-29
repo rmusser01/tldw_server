@@ -2217,6 +2217,22 @@ def _convert_db_message_to_response(msg_data: dict[str, Any]) -> MessageResponse
     )
 
 
+def _validate_character_memory_extraction_setting(settings: dict[str, Any]) -> None:
+    """Validate optional per-chat character memory extraction configuration."""
+    if "characterMemoryExtraction" not in settings:
+        return
+    try:
+        extraction = CharacterMemoryExtractionSettings.model_validate(settings["characterMemoryExtraction"])
+    except ValidationError as exc:
+        location = exc.errors()[0]["loc"]
+        suffix = f".{location[0]}" if location else ""
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid characterMemoryExtraction{suffix}",
+        ) from exc
+    settings["characterMemoryExtraction"] = extraction.model_dump(exclude_none=True)
+
+
 def _validate_chat_settings_payload(
     settings: dict[str, Any],
     *,
@@ -2245,17 +2261,7 @@ def _validate_chat_settings_payload(
             detail=str(exc),
         ) from exc
 
-    if "characterMemoryExtraction" in settings:
-        try:
-            extraction = CharacterMemoryExtractionSettings.model_validate(settings["characterMemoryExtraction"])
-        except ValidationError as exc:
-            location = exc.errors()[0]["loc"]
-            suffix = f".{location[0]}" if location else ""
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Invalid characterMemoryExtraction{suffix}",
-            ) from exc
-        settings["characterMemoryExtraction"] = extraction.model_dump(exclude_none=True)
+    _validate_character_memory_extraction_setting(settings)
 
     author_note = settings.get("authorNote")
     if isinstance(author_note, str) and len(author_note) > MAX_AUTHOR_NOTE_CHARS:
@@ -3157,7 +3163,7 @@ _BEHAVIOR_SETTING_KEYS = frozenset(
 
 def _stored_memory_extraction(settings: dict[str, Any]) -> CharacterMemoryExtractionSettings | None:
     """Ignore malformed legacy options without interrupting a saved reply."""
-    if "characterMemoryExtraction" not in settings:
+    if settings.get("characterMemoryExtraction") is None:
         return None
     try:
         extraction: CharacterMemoryExtractionSettings = CharacterMemoryExtractionSettings.model_validate(

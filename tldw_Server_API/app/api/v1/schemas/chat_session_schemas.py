@@ -332,6 +332,13 @@ class CharacterMemoryExtractionSettings(BaseModel):
     provider: str | None = None
     model: str | None = None
 
+    @field_validator("provider", "model", mode="after")
+    @classmethod
+    def _normalize_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
 
 class ChatSettingsUpdate(BaseModel):
     """Schema for updating chat settings."""

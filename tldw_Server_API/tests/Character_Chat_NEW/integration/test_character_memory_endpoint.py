@@ -514,12 +514,15 @@ def test_recent_memory_messages_require_the_snapshot_owner(extraction_chat, char
     "config,field",
     [
         ([], ""),
+        (None, ""),
         ({"enabled": "false"}, ".enabled"),
         ({"enabled": 1}, ".enabled"),
         ({"enabled": True, "intervalMessages": "later"}, ".intervalMessages"),
         ({"enabled": False, "intervalMessages": True}, ".intervalMessages"),
         ({"enabled": True, "intervalMessages": 0}, ".intervalMessages"),
         ({"enabled": True, "intervalMessages": 1.5}, ".intervalMessages"),
+        ({"enabled": True, "provider": 123}, ".provider"),
+        ({"enabled": True, "model": False}, ".model"),
     ],
 )
 def test_invalid_extraction_settings_rejected_without_write(
@@ -552,6 +555,17 @@ def test_valid_extraction_settings_keep_provider_and_default_interval(
     expected = {**config, "intervalMessages": 10}
     assert response.json()["settings"]["characterMemoryExtraction"] == expected
     assert character_db.get_conversation_settings(chat_id)["settings"]["characterMemoryExtraction"] == expected
+
+    blank_response = test_client.put(
+        f"/api/v1/chats/{chat_id}/settings",
+        headers=auth_headers,
+        json={"settings": {"characterMemoryExtraction": {"enabled": enabled, "provider": "   ", "model": ""}}},
+    )
+    assert blank_response.status_code == 200, blank_response.text
+    assert blank_response.json()["settings"]["characterMemoryExtraction"] == {
+        "enabled": enabled,
+        "intervalMessages": 10,
+    }
 
 
 @pytest.mark.parametrize(
@@ -604,6 +618,18 @@ def test_legacy_extraction_does_not_invalidate_saved_turn(
     patched = test_client.put(settings_url, headers=auth_headers, json={"settings": {"authorNote": "keep"}})
     assert patched.status_code == 200, patched.text
     assert patched.json()["settings"]["authorNote"] == "keep"
+    assert "characterMemoryExtraction" not in patched.json()["settings"]
+
+    replaced = test_client.put(
+        settings_url,
+        headers=auth_headers,
+        json={"settings": {"characterMemoryExtraction": {"enabled": True, "intervalMessages": 5}}},
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["settings"]["characterMemoryExtraction"] == {
+        "enabled": True,
+        "intervalMessages": 5,
+    }
 
 
 def test_legacy_extraction_does_not_require_server_quota_for_a_personal_key(
