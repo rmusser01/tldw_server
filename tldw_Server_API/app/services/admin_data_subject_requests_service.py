@@ -785,12 +785,19 @@ async def _erase_audit_events(user_id: int) -> int:
     )
 
 
-def _erase_study_data_sync(user_id: int, *, backend: Any | None = None) -> int:
+def _erase_study_data_sync(
+    user_id: int, *, backend: Any | None = None, require_existing: bool = False,
+) -> int:
     if backend is None and not _notes_content_backend_is_postgres():
-        counts = erase_study_data_sqlite(DatabasePaths.get_chacha_db_path(user_id))
+        path = DatabasePaths.get_chacha_db_path(user_id)
+        if require_existing and not path.exists():
+            raise DataSubjectRequestCoverageUnavailableError(f"DSR study store missing for {path}")
+        counts = erase_study_data_sqlite(path)
         return sum(counts.values())
     db = _open_study_chacha_db(user_id, backend=backend)
     if db is None:
+        if require_existing:
+            raise DataSubjectRequestCoverageUnavailableError("DSR study store unavailable")
         return 0
     try:
         counts = erase_study_data(db)
@@ -799,16 +806,27 @@ def _erase_study_data_sync(user_id: int, *, backend: Any | None = None) -> int:
         _close_study_chacha_db(db, shared_backend=backend is not None)
 
 
-async def _erase_study_data(user_id: int, *, backend: Any | None = None) -> int:
+async def _erase_study_data(
+    user_id: int, *, backend: Any | None = None, require_existing: bool = False,
+) -> int:
     """Hard-delete all ChaCha study table rows owned by a user on SQLite or PostgreSQL."""
-    return await asyncio.to_thread(_erase_study_data_sync, user_id, backend=backend)
+    return await asyncio.to_thread(
+        _erase_study_data_sync, user_id, backend=backend, require_existing=require_existing,
+    )
 
 
-def _export_study_data_sync(user_id: int, *, backend: Any | None = None) -> dict[str, list[dict[str, Any]]]:
+def _export_study_data_sync(
+    user_id: int, *, backend: Any | None = None, require_existing: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
     if backend is None and not _notes_content_backend_is_postgres():
-        return export_study_data_sqlite(DatabasePaths.get_chacha_db_path(user_id))
+        path = DatabasePaths.get_chacha_db_path(user_id)
+        if require_existing and not path.exists():
+            raise DataSubjectRequestCoverageUnavailableError(f"DSR study store missing for {path}")
+        return export_study_data_sqlite(path)
     db = _open_study_chacha_db(user_id, backend=backend)
     if db is None:
+        if require_existing:
+            raise DataSubjectRequestCoverageUnavailableError("DSR study store unavailable")
         return {}
     try:
         return export_study_data(db)
@@ -816,9 +834,13 @@ def _export_study_data_sync(user_id: int, *, backend: Any | None = None) -> dict
         _close_study_chacha_db(db, shared_backend=backend is not None)
 
 
-async def _export_study_data(user_id: int, *, backend: Any | None = None) -> dict[str, list[dict[str, Any]]]:
+async def _export_study_data(
+    user_id: int, *, backend: Any | None = None, require_existing: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
     """Export every ChaCha study table row owned by a user on SQLite or PostgreSQL."""
-    return await asyncio.to_thread(_export_study_data_sync, user_id, backend=backend)
+    return await asyncio.to_thread(
+        _export_study_data_sync, user_id, backend=backend, require_existing=require_existing,
+    )
 
 
 def _sqlite_select_all_sync(path: Path, query: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -909,7 +931,7 @@ _EXPORT_HANDLERS: dict[str, Any] = {
     "media_records": _export_media_records,
     "chat_messages": _export_chat_messages,
     "notes": _export_notes,
-    "study_data": _export_study_data,
+    "study_data": partial(_export_study_data, require_existing=True),
     "embeddings": _export_embeddings,
     "audit_events": _export_audit_events,
 }
@@ -921,7 +943,7 @@ _ERASURE_HANDLERS: dict[str, Any] = {
     # distinct from the older standalone helpers' absent-file no-op.
     "chat_messages": partial(_erase_chat_messages, require_existing=True),
     "notes": partial(_erase_notes, require_existing=True),
-    "study_data": _erase_study_data,
+    "study_data": partial(_erase_study_data, require_existing=True),
     "embeddings": _erase_embeddings,
     "audit_events": _erase_audit_events,
 }

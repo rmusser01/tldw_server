@@ -341,9 +341,9 @@ class AuthnzDataSubjectRequestsRepo:
             if not isinstance(saved, dict):
                 raise ErasureConflict
             if completed is None:
-                completed = saved
+                completed = saved if expected_request_type == "erasure" else {}
             if (
-                not saved.items() <= completed.items()
+                (expected_request_type == "erasure" and not saved.items() <= completed.items())
                 or not completed.keys() <= set(categories)
                 or any(type(n) is not int or n < 0 for n in completed.values())
                 or (new_status == "completed" and completed.keys() != set(categories))

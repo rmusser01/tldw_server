@@ -382,3 +382,108 @@ async def test_postgres_dsr_export_and_erasure_cover_every_study_table_and_prese
     finally:
         alice_db.close_connection()
         bob_db.close_connection()
+
+
+async def test_dsr_export_retry_succeeds_after_partial_failure_and_live_count_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retrying a failed export succeeds even when live counts change or a prior category fails."""
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+    from tldw_Server_API.app.core.AuthNZ.repos.data_subject_requests_repo import AuthnzDataSubjectRequestsRepo
+    from tldw_Server_API.app.core.AuthNZ.settings import Settings
+    from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+
+    db_path = tmp_path / "dsr-export-retry.db"
+    ensure_authnz_tables(db_path)
+    pool = DatabasePool(Settings(DATABASE_URL=f"sqlite:///{db_path}"))
+    await pool.initialize()
+    try:
+        uid = await ensure_test_user(pool, "export_subject", "export_subject@example.test")
+        repo = AuthnzDataSubjectRequestsRepo(pool)
+        await repo.ensure_schema()
+        categories = ["notes", "study_data"]
+        record = await repo.create_or_get_request(
+            client_request_id="export-retry-1",
+            requester_identifier="export_subject@example.test",
+            resolved_user_id=uid,
+            request_type="export",
+            status="recorded",
+            selected_categories=categories,
+            preview_summary=[],
+            coverage_metadata={"selected_categories": categories},
+            requested_by_user_id=None,
+            notes="export retry test",
+        )
+
+        notes_rows = [{"id": 1}]
+        study_should_fail = True
+        notes_should_fail = False
+
+        async def _fake_notes(_user_id: int) -> list[dict[str, int]]:
+            if notes_should_fail:
+                raise RuntimeError("transient notes outage")
+            return list(notes_rows)
+
+        async def _fake_study(_user_id: int) -> dict[str, list[dict[str, int]]]:
+            if study_should_fail:
+                raise RuntimeError("transient study outage")
+            return {"decks": [{"id": 10}]}
+
+        monkeypatch.setitem(service._EXPORT_HANDLERS, "notes", _fake_notes)
+        monkeypatch.setitem(service._EXPORT_HANDLERS, "study_data", _fake_study)
+
+        # Attempt 1: notes succeeds (1 row), study_data fails -> status="failed".
+        first = await service.execute_dsr_export(
+            request_id=record["id"], user_id=uid, selected_categories=categories, dsr_repo=repo,
+        )
+        assert first["status"] == "failed"
+        assert set(first["errors"]) == {"study_data"}
+
+        # Attempt 2: previously passing notes now fails -> must record "failed", never 409 or wedge in "executing".
+        notes_should_fail = True
+        study_should_fail = False
+        second = await service.execute_dsr_export(
+            request_id=record["id"], user_id=uid, selected_categories=categories, dsr_repo=repo,
+        )
+        assert second["status"] == "failed"
+        assert set(second["errors"]) == {"notes"}
+        saved_after_second = await repo.get_request_by_id(record["id"])
+        assert saved_after_second is not None and saved_after_second["status"] == "failed"
+
+        # Attempt 3: live notes count increased (1 -> 2) and both succeed -> status="completed".
+        notes_should_fail = False
+        notes_rows.append({"id": 2})
+        third = await service.execute_dsr_export(
+            request_id=record["id"], user_id=uid, selected_categories=categories, dsr_repo=repo,
+        )
+        assert third["status"] == "completed"
+        assert third["errors"] == {}
+        assert len(third["categories"]["notes"]) == 2
+        assert third["categories"]["study_data"] == {"decks": [{"id": 10}]}
+    finally:
+        await pool.close()
+
+
+async def test_dsr_study_data_missing_sqlite_file_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recorded study_data export/erasure must fail closed if the SQLite ChaCha DB disappeared."""
+    missing = tmp_path / "missing-chacha.db"
+    monkeypatch.setattr(service, "_notes_content_backend_is_postgres", lambda: False)
+    monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda _uid: missing)
+
+    export_res = await service.execute_dsr_export(
+        request_id=31, user_id=777, selected_categories=["study_data"], dsr_repo=_make_mock_dsr_repo(),
+    )
+    assert export_res["status"] == "failed"
+    assert "study_data" in export_res["errors"]
+
+    erasure_res = await service.execute_dsr_erasure(
+        request_id=32, user_id=777, selected_categories=["study_data"], dsr_repo=_make_mock_dsr_repo(),
+    )
+    assert erasure_res["status"] == "failed"
+    assert "study_data" in erasure_res["errors"]
+    assert not missing.exists()

@@ -890,6 +890,9 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
 
     # Join and suggestion study tables: written out per table so static RLS
     # coverage ratchets see every ENABLE, FORCE, and CREATE POLICY statement.
+    # Policy names and predicates must stay aligned with chacha/private_owner_rls.py
+    # (`private_owner` + alias `p`) so ensure_private_scope() and ensure_chacha_rls()
+    # agree on a single policy in any call order.
     stmts.append("""
         DO $flashcard_keywords_rls$
         BEGIN
@@ -897,29 +900,30 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
           ALTER TABLE flashcard_keywords ENABLE ROW LEVEL SECURITY;
           ALTER TABLE flashcard_keywords FORCE ROW LEVEL SECURITY;
           DROP POLICY IF EXISTS flashcard_keywords_tenant_isolation ON flashcard_keywords;
-          CREATE POLICY flashcard_keywords_tenant_isolation ON flashcard_keywords
+          DROP POLICY IF EXISTS private_owner ON flashcard_keywords;
+          CREATE POLICY private_owner ON flashcard_keywords
             USING (
               EXISTS (
-                SELECT 1 FROM flashcards card
-                WHERE card.id = flashcard_keywords.card_id
-                  AND card.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+                SELECT 1 FROM public.flashcards p
+                WHERE p.id = flashcard_keywords.card_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
               AND EXISTS (
-                SELECT 1 FROM chacha_keywords keyword
-                WHERE keyword.id = flashcard_keywords.keyword_id
-                  AND keyword.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+                SELECT 1 FROM public.chacha_keywords p
+                WHERE p.id = flashcard_keywords.keyword_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
             )
             WITH CHECK (
               EXISTS (
-                SELECT 1 FROM flashcards card
-                WHERE card.id = flashcard_keywords.card_id
-                  AND card.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+                SELECT 1 FROM public.flashcards p
+                WHERE p.id = flashcard_keywords.card_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
               AND EXISTS (
-                SELECT 1 FROM chacha_keywords keyword
-                WHERE keyword.id = flashcard_keywords.keyword_id
-                  AND keyword.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+                SELECT 1 FROM public.chacha_keywords p
+                WHERE p.id = flashcard_keywords.keyword_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
             );
         END
@@ -932,7 +936,8 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
           ALTER TABLE suggestion_snapshots ENABLE ROW LEVEL SECURITY;
           ALTER TABLE suggestion_snapshots FORCE ROW LEVEL SECURITY;
           DROP POLICY IF EXISTS suggestion_snapshots_tenant_isolation ON suggestion_snapshots;
-          CREATE POLICY suggestion_snapshots_tenant_isolation ON suggestion_snapshots
+          DROP POLICY IF EXISTS private_owner ON suggestion_snapshots;
+          CREATE POLICY private_owner ON suggestion_snapshots
             USING (client_id = NULLIF(current_setting('app.current_user_id', true), ''))
             WITH CHECK (client_id = NULLIF(current_setting('app.current_user_id', true), ''));
         END
@@ -945,21 +950,22 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
           ALTER TABLE suggestion_generation_links ENABLE ROW LEVEL SECURITY;
           ALTER TABLE suggestion_generation_links FORCE ROW LEVEL SECURITY;
           DROP POLICY IF EXISTS suggestion_generation_links_tenant_isolation ON suggestion_generation_links;
-          CREATE POLICY suggestion_generation_links_tenant_isolation ON suggestion_generation_links
+          DROP POLICY IF EXISTS private_owner ON suggestion_generation_links;
+          CREATE POLICY private_owner ON suggestion_generation_links
             USING (
               client_id = NULLIF(current_setting('app.current_user_id', true), '')
               AND EXISTS (
-                SELECT 1 FROM suggestion_snapshots snapshot
-                WHERE snapshot.id = suggestion_generation_links.snapshot_id
-                  AND snapshot.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+                SELECT 1 FROM public.suggestion_snapshots p
+                WHERE p.id = suggestion_generation_links.snapshot_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
             )
             WITH CHECK (
               client_id = NULLIF(current_setting('app.current_user_id', true), '')
               AND EXISTS (
-                SELECT 1 FROM suggestion_snapshots snapshot
-                WHERE snapshot.id = suggestion_generation_links.snapshot_id
-                  AND snapshot.client_id = NULLIF(current_setting('app.current_user_id', true), '')
+                SELECT 1 FROM public.suggestion_snapshots p
+                WHERE p.id = suggestion_generation_links.snapshot_id
+                  AND p.client_id = NULLIF(current_setting('app.current_user_id', true), '')
               )
             );
         END
