@@ -121,6 +121,8 @@ async def test_database_health_sanitizes_chromadb_failures(monkeypatch):
     chromadb_config_module = ModuleType("chromadb.config")
 
     class Settings:
+        chroma_api_impl = "chromadb.api.rust.RustBindingsAPI"
+
         def __init__(self, anonymized_telemetry):
             self.anonymized_telemetry = anonymized_telemetry
 
