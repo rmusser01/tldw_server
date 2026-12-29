@@ -260,15 +260,12 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     mockGetCurrentUser.mockResolvedValue({ id: 2, role: "user", is_active: true })
     mockConfirmDanger.mockResolvedValue(false)
     renderPage()
-    fireEvent.change(screen.getByPlaceholderText("Title"), {
-      target: { value: "Manual Title" }
-    })
     fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
       target: { value: "Some content for title generation." }
     })
     fireEvent.click(screen.getByTestId("notes-generate-title-button"))
     await waitFor(() => expect(mockConfirmDanger).toHaveBeenCalled())
-    expect(screen.getByPlaceholderText("Title")).toHaveValue("Manual Title")
+    expect(screen.getByPlaceholderText("Title")).toHaveValue("")
     expect(screen.queryByTestId("notes-title-strategy-select")).toBeNull()
     expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
       path: "/api/v1/notes/title/suggest",
@@ -318,11 +315,36 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     expect(suggestCall?.[0]?.body?.content).toContain("model evaluation")
   })
 
-  it("keeps existing title when suggestion is rejected", async () => {
+  // The Generate title button goes away once the title is set; focus moves to
+  // the title rather than falling to the page.
+  it("moves focus to the title after applying a suggestion", async () => {
     renderPage()
-    fireEvent.change(screen.getByPlaceholderText("Title"), {
-      target: { value: "Manual Title" }
+    fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
+      target: { value: "This note discusses model evaluation reliability." }
     })
+    const generate = screen.getByTestId("notes-generate-title-button")
+    generate.focus()
+    fireEvent.click(generate)
+
+    const title = screen.getByPlaceholderText("Title")
+    await waitFor(() => expect(title).toHaveValue("AI Suggested Title"))
+    await waitFor(() => expect(title).toHaveFocus())
+  })
+
+  it("offers Generate title only while the note is untitled", async () => {
+    renderPage()
+    fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
+      target: { value: "Some content." }
+    })
+    expect(screen.getByTestId("notes-generate-title-button")).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText("Title"), { target: { value: "Named" } })
+    expect(screen.queryByTestId("notes-generate-title-button")).toBeNull()
+    fireEvent.change(screen.getByPlaceholderText("Title"), { target: { value: "" } })
+    expect(screen.getByTestId("notes-generate-title-button")).toBeInTheDocument()
+  })
+
+  it("keeps the title empty when suggestion is rejected", async () => {
+    renderPage()
     fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
       target: { value: "Some content for title generation." }
     })
@@ -333,10 +355,10 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     await waitFor(() => {
       expect(mockConfirmDanger).toHaveBeenCalled()
     })
-    expect(screen.getByPlaceholderText("Title")).toHaveValue("Manual Title")
+    expect(screen.getByPlaceholderText("Title")).toHaveValue("")
   })
 
-  it("explains a rate-limited title suggestion and keeps the current title", async () => {
+  it("explains a rate-limited title suggestion and leaves the title empty", async () => {
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request.path || "")
       const method = String(request.method || "GET").toUpperCase()
@@ -350,9 +372,6 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     })
 
     renderPage()
-    fireEvent.change(screen.getByPlaceholderText("Title"), {
-      target: { value: "Manual Title" }
-    })
     fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
       target: { value: "Generate title please." }
     })
@@ -361,7 +380,7 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     await waitFor(() => {
       expect(mockMessageError).toHaveBeenCalledWith("Could not suggest a title. Wait a moment and try again.")
     })
-    expect(screen.getByPlaceholderText("Title")).toHaveValue("Manual Title")
+    expect(screen.getByPlaceholderText("Title")).toHaveValue("")
     expect(mockConfirmDanger).not.toHaveBeenCalled()
   })
 

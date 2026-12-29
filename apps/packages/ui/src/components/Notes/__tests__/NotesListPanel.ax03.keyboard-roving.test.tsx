@@ -55,9 +55,6 @@ const renderPanel = (overrides: PanelOverrides = {}) => {
     onOpenSettings: vi.fn(),
     onOpenHealth: vi.fn(),
     onRestoreNote: vi.fn(),
-    onExportAllMd: vi.fn(),
-    onExportAllCsv: vi.fn(),
-    onExportAllJson: vi.fn(),
     ...overrides
   }
   const utils = render(<NotesListPanel {...props} />)

@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 const {
   mockBgRequest,
   mockMessageSuccess,
@@ -268,6 +269,8 @@ describe("NotesManagerPage stage 25 keyword management", () => {
   it("opens keyword manager from the browse-keywords modal", async () => {
     renderPage()
 
+    await openFilterSortPanel()
+
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))
     const managerButton = await screen.findByTestId("notes-keyword-picker-open-manager")
     fireEvent.click(managerButton)
@@ -282,6 +285,8 @@ describe("NotesManagerPage stage 25 keyword management", () => {
 
   it("supports rename, merge, and delete workflows from keyword manager", async () => {
     renderPage()
+
+    await openFilterSortPanel()
 
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))
     fireEvent.click(await screen.findByTestId("notes-keyword-picker-open-manager"))

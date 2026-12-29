@@ -22,6 +22,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
 import { QuickNotesSection } from "../StudioPane/QuickNotesSection";
 import { useWorkspaceStore, buildWorkspaceSnapshot, flushWorkspacePersistence } from "@/store/workspace";
 import userEvent from "@testing-library/user-event"
@@ -131,7 +132,7 @@ const beginSave = async (boundary: "GET" | "PUT" | "POST") => {
     if (request.method === boundary) await gate.promise
     return { ...request.body, id: noteId, version: 4 }
   })
-  const view = render(<QuickNotesSection />)
+  const view = render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
   fireEvent.click(screen.getByRole("button", { name: /^(Save|Update)$/ }))
   await waitFor(() =>
     expect(
@@ -401,7 +402,7 @@ it("backfills only the exact absent child and retries a lost acknowledgment unch
       knowledge_provenance: history
     }
   })
-  render(<QuickNotesSection />)
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
   fireEvent.click(screen.getByRole("button", { name: "Update" }))
   await waitFor(() => expect(mocks.error).toHaveBeenCalled())
   expect(writes()[0][0].body).toMatchObject({
@@ -452,7 +453,7 @@ it.each(["active", "deleted"] as const)(
       }
     })
     mocks.request.mockResolvedValue([])
-    render(<QuickNotesSection />)
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
     if (state === "active") {
       expect(screen.getByText("Original evidence question")).toBeInTheDocument()
       expect(screen.getByText("Retained excerpt")).toBeInTheDocument()
@@ -479,7 +480,7 @@ it("releases a definitively rejected request so corrected Quick Notes input gets
       throw Object.assign(new Error("validation rejected"), { status: 422 })
     return { ...request.body, id: noteId, version: 4 }
   })
-  render(<QuickNotesSection />)
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
   fireEvent.click(screen.getByRole("button", { name: "Update" }))
   await waitFor(() => expect(mocks.error).toHaveBeenCalled())
   act(() => {
@@ -532,7 +533,7 @@ it.each([
         });
       return { ...request.body, id: request.body.id, version: 1 };
     });
-    render(<QuickNotesSection />);
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(mocks.error).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -608,7 +609,7 @@ it.each(["unchanged", "body", "new-history", "failed", "stale"])(
         knowledge_provenance: replacement
       }
     })
-    render(<QuickNotesSection />)
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
     fireEvent.click(screen.getByRole("button", { name: "Update" }))
     await waitFor(() => expect(writes()).toHaveLength(1))
     expect(writes()[0][0]).toMatchObject({
@@ -688,7 +689,7 @@ it("marks an unchanged real cited capture saved after its canonical acknowledgem
           knowledge_provenance: request.body.knowledge_provenance
         }
   )
-  render(<QuickNotesSection />)
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
   fireEvent.click(screen.getByRole("button", { name: "Save" }))
   await waitFor(() => expect(mocks.success).toHaveBeenCalled())
   expect(writes()).toHaveLength(1)
@@ -745,7 +746,7 @@ it("marks a cited replacement saved after refreshing its missing Note version", 
       knowledge_provenance: request.body.knowledge_provenance
     }
   })
-  render(<QuickNotesSection />)
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
   fireEvent.click(screen.getByRole("button", { name: "Update" }))
   await waitFor(() => expect(mocks.success).toHaveBeenCalled())
   await waitFor(() =>
@@ -795,7 +796,7 @@ it("version read discovering removed provenance cannot resend a pending replacem
           }
         : { ...request.body, id: noteId, version: 42 }
   )
-  render(<QuickNotesSection />)
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
   fireEvent.click(screen.getByRole("button", { name: "Update" }))
   await waitFor(() => expect(writes()).toHaveLength(1))
   expect(writes()[0][0].body.knowledge_provenance).toBeUndefined()
@@ -828,7 +829,7 @@ it("retains explicit capture history when the acknowledgment does not confirm it
           knowledge_provenance: { origin: "reviewed_sources" }
         }
   )
-  render(<QuickNotesSection />)
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
   fireEvent.click(screen.getByRole("button", { name: "Update" }))
   await waitFor(() => expect(writes()).toHaveLength(1))
   await waitFor(() =>
@@ -874,7 +875,7 @@ const prepareCaptureConflict = async () => {
       knowledge_provenance_state: "active", knowledge_provenance_version: 4,
       knowledge_provenance: request.body.knowledge_provenance || remoteHistory }
   })
-  render(<QuickNotesSection />)
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
   fireEvent.click(screen.getByRole("button", { name: "Update" }))
   await waitFor(() => expect(mocks.open).toHaveBeenCalled())
   await waitFor(() => expect(screen.getByRole("button", { name: "Update" })).not.toBeDisabled())
@@ -970,7 +971,7 @@ it.each([
         knowledge_provenance_state: "active", knowledge_provenance_version: first ? 4 : 5,
         knowledge_provenance: request.body.knowledge_provenance || acceptedHistory }
     })
-    render(<QuickNotesSection />)
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
     fireEvent.click(screen.getByRole("button", { name: "Update" }))
     await waitFor(() => expect(mocks.request.mock.calls.some(([request]) =>
       request.method === boundary && request.path === `/api/v1/notes/${noteId}`
@@ -1033,7 +1034,7 @@ it("keeps the content base after a conflict until explicit reload and merge", as
     remoteBody = String(request.body.content)
     return { ...request.body, id: noteId, version: 42 }
   })
-  render(<QuickNotesSection />)
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
   fireEvent.click(screen.getByRole("button", { name: "Update" }))
   await waitFor(() => expect(mocks.open).toHaveBeenCalledTimes(1))
   expect(useWorkspaceStore.getState().currentNote.version).toBe(40)
@@ -1087,7 +1088,7 @@ it.each(["unchanged", "newer", "versioned-new"])("reconciles a committed create 
 it("does not dispatch when persistent operation retention fails", async () => {
   useWorkspaceStore.setState({ currentNote: { ...draft(), id: undefined } })
   mocks.request.mockResolvedValue([])
-  render(<QuickNotesSection />)
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
   await screen.findByRole("button", { name: "Save" })
   const prototype = Object.getPrototypeOf(window.localStorage) as Storage
   const original = prototype.setItem
@@ -1219,7 +1220,7 @@ it("flushes the real coalesced recovery pointer before a fresh Note is dispatche
   // Chrome can defer idle delivery; keep the real coalescer buffered until its explicit drain.
   vi.stubGlobal("requestIdleCallback", () => 0)
   vi.stubGlobal("cancelIdleCallback", vi.fn())
-  const view = render(<QuickNotesSection />)
+  const view = render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
   try {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Save" }))
@@ -1344,7 +1345,7 @@ it("refuses dispatch when the real persisted Workspace snapshot cannot be read",
     .spyOn(storage, "getItem")
     .mockRejectedValue(new Error("Workspace storage unavailable"));
   mocks.request.mockResolvedValue([]);
-  render(<QuickNotesSection />);
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(mocks.error).toHaveBeenCalled());
   expect(writes()).toHaveLength(0);
@@ -1452,7 +1453,7 @@ it("allows a genuinely unbound new Quick Note in a migrated server Workspace", a
       ? []
       : { ...request.body, id: request.body.id, version: 1 },
   );
-  render(<QuickNotesSection />);
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(mocks.success).toHaveBeenCalled());
   expect(writes()).toHaveLength(1);
@@ -2346,7 +2347,7 @@ it("retains edits made during delayed ACK checkpoint readback without an absent-
     accepted = true;
     return { ...request.body, id: request.body.id, version: 2 };
   });
-  render(<QuickNotesSection />);
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(entered).toBe(true));
   fireEvent.change(screen.getByLabelText("Note content"), {
@@ -2391,7 +2392,7 @@ it("confirms dirty saved-note selection before requesting or replacing the curre
           version: 3,
         },
   );
-  render(<QuickNotesSection />);
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
   fireEvent.click(await screen.findByRole("button", { name: "Saved chip" }));
   expect(useWorkspaceStore.getState().currentNote.content).toBe(
     "Original draft body",
@@ -2430,7 +2431,7 @@ it.each([
       version: 3,
     };
   });
-  render(<QuickNotesSection />);
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
   fireEvent.click(await screen.findByRole("button", { name: "Saved chip" }));
   await waitFor(() =>
     expect(
@@ -2473,7 +2474,7 @@ it.each([
       await gate.promise;
       return { ...draft(), content: "Remote newer", version: 3 };
     });
-    render(<QuickNotesSection />);
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
     await waitFor(() =>
       expect(
@@ -2582,7 +2583,7 @@ it.each([
       confirmation = config;
       return { destroy: vi.fn(), update: vi.fn() };
     });
-    const view = render(<QuickNotesSection />);
+    const view = render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
     await screen.findByRole("button", { name: "Resume local unsaved draft" });
     fireEvent.change(screen.getByLabelText("Note content"), {
       target: { value: "Unrelated replacement" },
@@ -2627,7 +2628,7 @@ it("reports missing record-lock persistence and dispatches no unsafe save", asyn
   );
   useWorkspaceStore.setState({ currentNote: { ...draft(), id: undefined } });
   mocks.request.mockResolvedValue([]);
-  render(<QuickNotesSection />);
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(mocks.error).toHaveBeenCalledWith(
@@ -2664,7 +2665,7 @@ it.each([
           version: 3,
         },
   );
-  const view = render(<QuickNotesSection />);
+  const view = render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
   fireEvent.click(
     await screen.findByRole("button", { name: "Probe saved chip" }),
   );
@@ -2963,7 +2964,7 @@ it.each(["before-mount", "after-mount", "newer-server-head"])(
           ...fixture.canonical,
           version: timing === "newer-server-head" ? 3 : 2,
         });
-    render(<QuickNotesSection />);
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
     if (timing === "after-mount")
       act(() => {
         useWorkspaceStore.getState().loadNote(fixture.canonical);
@@ -3033,7 +3034,7 @@ it.each(["other-note", "account", "workspace"])(
     if (boundary !== "other-note") changeContext(boundary);
     const hydrated = useWorkspaceStore.getState().currentNote;
     await act(async () => {
-      render(<QuickNotesSection />);
+      render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
     });
     expect(
       screen.queryByRole("button", { name: "Resume local unsaved draft" }),
@@ -3052,7 +3053,7 @@ it.each(["note", "account", "workspace-return", "unmount", "confirm"])(
       confirmation = config;
       return { destroy: vi.fn(), update: vi.fn() };
     });
-    const view = render(<QuickNotesSection />);
+    const view = render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
     await screen.findByRole("button", { name: "Resume local unsaved draft" });
     fireEvent.change(screen.getByLabelText("Note content"), {
       target: { value: "New unsaved replacement" },
@@ -3086,7 +3087,7 @@ it.each(["note", "account", "workspace-return", "unmount", "confirm"])(
 it("hides canonical handoff recovery when a different canonical note replaces the offered note", async () => {
   const fixture = await prepareCanonicalHandoffRecovery();
   useWorkspaceStore.getState().loadNote(fixture.canonical);
-  render(<QuickNotesSection />);
+  render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
   await screen.findByRole("button", { name: "Resume local unsaved draft" });
   act(() => {
     useWorkspaceStore
@@ -3163,7 +3164,7 @@ describe("Quick Notes conflict base and owned detail reads", () => {
       }
       return []
     })
-    const view = render(<QuickNotesSection />)
+    const view = render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
     const user = userEvent.setup()
     await user.click(screen.getByRole("button", { name: "Update" }))
     await waitFor(() => expect(mocks.open).toHaveBeenCalledTimes(1))
@@ -3195,7 +3196,7 @@ describe("Quick Notes conflict base and owned detail reads", () => {
       }
       return []
     })
-    render(<QuickNotesSection />)
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
     const user = userEvent.setup()
     await user.click(screen.getByRole("button", { name: "Update" }))
     await waitFor(() => expect(mocks.open).toHaveBeenCalledTimes(1))
@@ -3326,7 +3327,7 @@ describe("Quick Notes conflict base and owned detail reads", () => {
       }
       return []
     })
-    const view = render(<QuickNotesSection />)
+    const view = render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Other saved note" }))
     await confirmReplacement()
@@ -3403,7 +3404,7 @@ describe("Quick Notes conflict base and owned detail reads", () => {
       }
       return []
     })
-    render(<QuickNotesSection />)
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
     await userEvent.setup().click(await screen.findByRole("button", { name: "Other saved note" }))
     await confirmReplacement()
     await waitFor(() => expect(request).toBeDefined())
@@ -3442,7 +3443,7 @@ describe("Quick Notes conflict base and owned detail reads", () => {
       }
       return []
     })
-    render(<QuickNotesSection />)
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: "Older selection" }))
     await confirmReplacement()
@@ -3482,7 +3483,7 @@ describe("Quick Notes conflict base and owned detail reads", () => {
       }
       return []
     })
-    render(<QuickNotesSection />)
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
     const user = userEvent.setup()
     await user.click(screen.getByRole("button", { name: "Update" }))
     await waitFor(() => expect(mocks.error).toHaveBeenCalledTimes(1))
@@ -3626,7 +3627,7 @@ describe("Quick Notes native provenance typing", () => {
       }
       return []
     })
-    render(<QuickNotesSection />)
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>)
     const user = userEvent.setup()
     const content = screen.getByRole("textbox", { name: "Note content" })
     await user.clear(content)
@@ -3700,7 +3701,7 @@ it.each(["single-user", "multi-user"] as const)(
             knowledge_provenance: request.body.knowledge_provenance,
           },
     );
-    render(<QuickNotesSection />);
+    render(<MemoryRouter><QuickNotesSection /></MemoryRouter>);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(mocks.success).toHaveBeenCalled());
     expect(mocks.error).not.toHaveBeenCalled();

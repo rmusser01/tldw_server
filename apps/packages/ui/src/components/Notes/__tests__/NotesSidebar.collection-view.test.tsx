@@ -6,6 +6,7 @@ import {
   buildNotesSidebarProps,
   translateWithDefaults
 } from './notes-sidebar-test-props'
+import { openFilterSortPanel } from './notes-filter-sort-helpers'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translateWithDefaults })
@@ -19,7 +20,7 @@ describe('NotesSidebar Collection view (NL-13)', () => {
   })
   afterEach(cleanup)
 
-  it('shows the collection picker in the Collection view without opening Organize', () => {
+  it('shows the collection picker in the Collection view without opening Organize', async () => {
     render(
       <NotesSidebar
         {...buildNotesSidebarProps({
@@ -32,6 +33,7 @@ describe('NotesSidebar Collection view (NL-13)', () => {
     )
     const view = screen.getByTestId('notes-moodboard-view')
     // Organize stays collapsed; the controls must not depend on it.
+    await openFilterSortPanel()
     expect(screen.getByTestId('notes-section-organize-toggle')).toHaveAttribute(
       'aria-expanded',
       'false'

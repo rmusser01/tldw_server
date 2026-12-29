@@ -6,6 +6,11 @@ import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import NotesManagerPage from "../NotesManagerPage"
 import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
+const clickSaveAndNew = async () => {
+  fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Save & new" }))
+}
+
 const {
   mockBgRequest,
   mockMessageSuccess,
@@ -349,7 +354,8 @@ describe("NotesManagerPage stage 47 save state and recovery", () => {
     expect(screen.getByTestId("notes-save-status")).toHaveTextContent("Unsaved changes")
     expect(screen.queryByTestId("notes-save-feedback")).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByTestId(action === "Save & new" ? "notes-save-and-new-button" : "notes-save-button"))
+    if (action === "Save & new") await clickSaveAndNew()
+    else fireEvent.click(screen.getByTestId("notes-save-button"))
 
     await waitFor(() => {
       expect(screen.getByTestId("notes-save-status")).toHaveTextContent("Saving...")

@@ -861,7 +861,7 @@
   },
   "packages/ui/src/components/Notes/notes-manager-utils.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 29
+      "count": 28
     }
   },
   "packages/ui/src/components/Notes/notes-trash.ts": {
@@ -1811,7 +1811,7 @@
   },
   "packages/ui/src/components/Option/KnowledgeQA/KnowledgeQAProvider.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 9
+      "count": 8
     },
     "no-restricted-syntax": {
       "count": 5

@@ -8,11 +8,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import NotesSidebar from '../NotesSidebar'
 import { buildNotesSidebarProps, translateWithDefaults } from './notes-sidebar-test-props'
 
+import { openFilterSortPanel } from './notes-filter-sort-helpers'
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translateWithDefaults })
 }))
 
 const openSortMenu = async (): Promise<string[]> => {
+  await openFilterSortPanel()
   const select = screen.getByTestId('notes-sort-select')
   fireEvent.mouseDown(select.querySelector('.ant-select-content') || select)
   return waitFor(() => {

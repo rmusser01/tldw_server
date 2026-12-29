@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", () => ({
   useNotesGraphAuthorityScope: () => "test-notes-authority"
 }))
@@ -196,6 +197,7 @@ describe("NotesManagerPage stage 11 search filtering", () => {
 
   it("opens search tips popover with phrase and AND guidance", async () => {
     renderPage()
+    await openFilterSortPanel()
     fireEvent.click(screen.getByTestId("notes-search-tips-button"))
 
     await waitFor(() => {
@@ -210,6 +212,7 @@ describe("NotesManagerPage stage 11 search filtering", () => {
 
   it("filters search tips by text inside the popover", async () => {
     renderPage()
+    await openFilterSortPanel()
     fireEvent.click(screen.getByTestId("notes-search-tips-button"))
 
     const filterInput = await screen.findByTestId("notes-search-tips-filter")

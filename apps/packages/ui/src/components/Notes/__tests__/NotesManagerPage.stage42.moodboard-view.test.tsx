@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", () => ({
   useNotesGraphAuthorityScope: () => "test-notes-authority"
 }))
@@ -439,6 +440,7 @@ describe("NotesManagerPage stage 42 moodboard view", () => {
     await waitFor(() => {
       expect(screen.getByTestId("notes-moodboard-controls")).toBeInTheDocument()
     })
+    await openFilterSortPanel()
     expect(screen.getByTestId("notes-section-organize-toggle")).toHaveAttribute(
       "aria-expanded",
       "false"

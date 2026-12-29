@@ -4,6 +4,7 @@ import type {
   OpenDocument,
   ClosedDocument,
   DocumentViewerState,
+  DocumentJump,
   SidebarTab,
   RightPanelTab,
   ViewMode,
@@ -75,6 +76,7 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
     activeSidebarTab: "toc",
     activeRightTab: "chat",
     pendingSelectionPrompt: null,
+    pendingJump: null,
     focusedAnnotationId: null,
     annotationsSearchPrefill: "",
     currentPage: 1,
@@ -109,6 +111,10 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
 
     // Document management
     openDocument: (doc: OpenDocument) => {
+      // A linked open superseded by this document leaves its jump behind; the
+      // next ordinary open of that document must not land on the old page.
+      const jump = get().pendingJump
+      if (jump && jump.documentId !== doc.id) set({ pendingJump: null })
       set((state) => {
         // Save current document's viewer state before switching
         let updatedOpenDocs = state.openDocuments
@@ -239,6 +245,9 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
     },
 
     setActiveDocument: (id: number | null) => {
+      // As in openDocument: a jump for another document is stale now.
+      const jump = get().pendingJump
+      if (jump && jump.documentId !== id) set({ pendingJump: null })
       set((state) => {
         if (state.activeDocumentId === id) return state
         // Save current document's viewer state before switching
@@ -335,6 +344,10 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
     },
 
     // Viewer
+    setPendingJump: (jump: DocumentJump | null) => {
+      set({ pendingJump: jump })
+    },
+
     setCurrentPage: (page: number) => {
       const { totalPages } = get()
       const clampedPage = Math.max(1, Math.min(page, totalPages || page))
@@ -601,6 +614,7 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
         activeSidebarTab: "toc",
         activeRightTab: "chat",
         pendingSelectionPrompt: null,
+        pendingJump: null,
         focusedAnnotationId: null,
         annotationsSearchPrefill: "",
         currentPage: 1,

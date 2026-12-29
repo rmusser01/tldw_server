@@ -63,9 +63,6 @@ describe("NotesListPanel stage 14 preview strategy", () => {
         onOpenSettings={vi.fn()}
         onOpenHealth={vi.fn()}
         onRestoreNote={vi.fn()}
-        onExportAllMd={vi.fn()}
-        onExportAllCsv={vi.fn()}
-        onExportAllJson={vi.fn()}
       />,
     );
 
@@ -98,9 +95,6 @@ describe("NotesListPanel stage 14 preview strategy", () => {
           onOpenSettings={vi.fn()}
           onOpenHealth={vi.fn()}
           onRestoreNote={vi.fn()}
-          onExportAllMd={vi.fn()}
-          onExportAllCsv={vi.fn()}
-          onExportAllJson={vi.fn()}
         />,
       );
       expect(document.body.textContent).not.toContain("%7B")

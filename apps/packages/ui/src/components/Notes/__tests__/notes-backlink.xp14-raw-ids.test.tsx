@@ -1,5 +1,6 @@
 import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { describe, expect, it, vi } from "vitest"
 import NotesEditorHeader from "../NotesEditorHeader"
 import NotesListPanel from "../NotesListPanel"
@@ -28,6 +29,7 @@ const MESSAGE_ID = "9f1c2d3e-0000-4b8b-90fb-0123456789ab"
 
 const renderHeader = (label: string | null) =>
   render(
+    <QueryClientProvider client={new QueryClient()}>
     <NotesEditorHeader
       title="Linked note"
       selectedId="note-1"
@@ -55,6 +57,7 @@ const renderHeader = (label: string | null) =>
       onSaveAndNew={() => undefined}
       onDelete={() => undefined}
     />
+    </QueryClientProvider>
   )
 
 describe("note chat backlinks without raw ids (XP-14)", () => {
@@ -113,9 +116,6 @@ describe("note chat backlinks without raw ids (XP-14)", () => {
         onOpenHealth={vi.fn()}
         onRestoreNote={vi.fn()}
         onOpenLinkedChat={vi.fn()}
-        onExportAllMd={vi.fn()}
-        onExportAllCsv={vi.fn()}
-        onExportAllJson={vi.fn()}
       />
     )
 

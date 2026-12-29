@@ -1353,7 +1353,7 @@
     "message": "Show or hide the sidebar"
   },
   "commandPalette_placeholder": {
-    "message": "Search commands, settings, and prompts…"
+    "message": "Search notes, chats and commands…"
   },
   "commandPalette_noResults": {
     "message": "No results found"

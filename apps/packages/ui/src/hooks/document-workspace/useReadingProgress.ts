@@ -98,6 +98,7 @@ export function useReadingProgress(mediaId: number | null) {
       shouldRetryDocumentWorkspaceQuery(count, error, 1),
     refetchOnWindowFocus: false
   })
+  const pendingJump = useDocumentWorkspaceStore((s) => s.pendingJump)
   useEffect(() => {
     const state = useDocumentWorkspaceStore.getState()
     if (
@@ -106,6 +107,19 @@ export function useReadingProgress(mediaId: number | null) {
       state.activeDocumentId !== mediaId
     )
       return
+    // A link to a page or EPUB location wins over the saved position (RN-SRC-01).
+    if (pendingJump?.documentId === mediaId) {
+      if (pendingJump.page) state.setCurrentPage(pendingJump.page)
+      if (pendingJump.cfi) {
+        state.setCurrentCfi(pendingJump.cfi)
+        window.dispatchEvent(new CustomEvent("epub-navigate-cfi", {
+          detail: { cfi: pendingJump.cfi, documentId: mediaId }
+        }))
+      }
+      applied.current.add(JSON.stringify(progressKey(owner, mediaId)))
+      state.setPendingJump(null)
+      return
+    }
     if (query.isError) {
       state.setProgressHealth("error")
       return
@@ -142,7 +156,7 @@ export function useReadingProgress(mediaId: number | null) {
       }
       applied.current.add(key)
     }
-  }, [available, owner, mediaId, query.data, query.isError, query.isFetching, queuedOnOpen])
+  }, [available, owner, mediaId, pendingJump, query.data, query.isError, query.isFetching, queuedOnOpen])
   return query
 }
 

@@ -48,6 +48,31 @@ export const buildTaskLineMap = (tasks: NoteTask[]): Map<number, NoteTask> => {
   return out
 }
 
+/**
+ * How a task checkbox toggles, wherever it is drawn: the payload, and whether
+ * it goes to the local Markdown toggle or the server status toggle. A clean
+ * note's line with no projected task cannot toggle yet (`target` is null).
+ * A dirty note's state is its unsaved Markdown: the task keeps its saved
+ * status (and line) until the note is saved and reconciled.
+ */
+export const resolveTaskToggle = (
+  item: ParsedChecklistItem,
+  task: NoteTask | undefined,
+  isDirty: boolean
+): { payload: TaskChecklistTogglePayload; target: "local" | "status" | null } => {
+  const checked = task && !isDirty ? task.status === "done" : item.checked
+  return {
+    payload: {
+      item,
+      task,
+      lineNumber: item.lineNumber,
+      checked,
+      nextStatus: getNextTaskStatus(checked)
+    },
+    target: isDirty ? "local" : task ? "status" : null
+  }
+}
+
 const TaskChecklistPreview: React.FC<TaskChecklistPreviewProps> = ({
   content,
   tasks = [],
@@ -72,22 +97,15 @@ const TaskChecklistPreview: React.FC<TaskChecklistPreviewProps> = ({
       <ul className="notes-task-checklist-preview__list m-0 list-none space-y-1.5 p-0">
         {items.map((item) => {
           const task = taskByLine.get(item.lineNumber)
-          const checked = task ? task.status === "done" : item.checked
+          const { payload, target } = resolveTaskToggle(item, task, isDirty)
+          const { checked } = payload
           const label = stripChecklistMetadataForLabel(task?.text || item.text)
-          const nextStatus = getNextTaskStatus(checked)
           const projectionLabel = task?.projection_status
             ? PROJECTION_LABELS[task.projection_status]
             : null
-          const unprojectedClean = !isDirty && !task
+          const unprojectedClean = target === null
           const toggleDisabled = disabled || unprojectedClean
           const meta = task?.metadata
-          const payload: TaskChecklistTogglePayload = {
-            item,
-            task,
-            lineNumber: item.lineNumber,
-            checked,
-            nextStatus
-          }
 
           const row = (
             <label
@@ -102,11 +120,8 @@ const TaskChecklistPreview: React.FC<TaskChecklistPreviewProps> = ({
                 className="mt-0.5 h-4 w-4 shrink-0 rounded border-border accent-primary"
                 aria-label={label ? `Task: ${label}` : `Task on line ${item.lineNumber}`}
                 onChange={() => {
-                  if (isDirty || !task) {
-                    onToggleLocal?.(payload)
-                    return
-                  }
-                  onToggleTaskStatus?.(payload)
+                  if (target === "local") onToggleLocal?.(payload)
+                  else if (target === "status") onToggleTaskStatus?.(payload)
                 }}
               />
               <span

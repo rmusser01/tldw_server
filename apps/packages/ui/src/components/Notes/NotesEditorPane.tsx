@@ -25,7 +25,12 @@ import CollapsibleSection from '@/components/Notes/CollapsibleSection'
 import TaskChecklistToggle from '@/components/Notes/TaskChecklistToggle'
 import NotesSectionHelpButton from '@/components/Notes/NotesSectionHelpButton'
 import { MetaText } from '@/components/Common/MetaText'
-import type { TaskChecklistTogglePayload } from '@/components/Notes/TaskChecklistPreview'
+import {
+  buildTaskLineMap,
+  resolveTaskToggle,
+  type TaskChecklistTogglePayload,
+} from '@/components/Notes/TaskChecklistPreview'
+import { formatTaskTokensForPreview, parseChecklistItems } from '@/components/Notes/task-markdown'
 import TaskActivityNotice from '@/components/Notes/TaskActivityNotice'
 import type { ActiveWikilinkQuery, WikilinkCandidate } from '@/components/Notes/wikilinks'
 import {
@@ -33,9 +38,12 @@ import {
   getActiveWikilinkQuery,
 } from '@/components/Notes/wikilinks'
 import { WikilinkSuggestionList } from '@/components/Notes/WikilinkSuggestionList'
+import type { NotesSlashMenu } from '@/components/Notes/hooks/useNotesSlashMenu'
 import NotesConflictDiffModal from '@/components/Notes/NotesConflictDiffModal'
 import NotesInspectorRail, { type NotesInspectorTab } from '@/components/Notes/NotesInspectorRail'
+import NotesAskPanel from '@/components/Notes/NotesAskPanel'
 import { useComposerCombobox } from '@/hooks/useComposerCombobox'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import type {
   NoteTask,
   NoteTaskActivityEvent,
@@ -53,9 +61,10 @@ import type {
 } from './notes-manager-types'
 import type { SingleNoteCopyMode, SingleNoteExportFormat } from './export-utils'
 import type { NoteStudioState, NotesStudioDiagramType, NotesStudioPaperSize } from './notes-studio-types'
-import type { NotesTitleSuggestStrategy } from '@/services/settings/ui-settings'
+import type { NotesRecentOpenedEntry, NotesTitleSuggestStrategy } from '@/services/settings/ui-settings'
 import type { NotesSaveIssue } from './hooks/useNotesEditorState'
 import { notesEditorSupportHint } from './notes-editor-hints'
+import { NotesResumeCues } from './NotesResumeBlock'
 import { useConnectionsDisclosure, type ConnectionsMemory } from './notes-connections'
 import {
   NOTES_EDITOR_REGION_ID,
@@ -77,6 +86,10 @@ import { RecoveryCallout } from '@/components/ui/state'
 // Headings and lists need the typography styles to be visible: Tailwind's
 // preflight resets <h2> to body text and removes list bullets. Matches the
 // Markdown preview (MarkdownPreview size="sm").
+// Keyboard focus on the page shows as a left accent bar, not a box.
+const WRITING_FOCUS_CLASS =
+  'border-l-2 border-transparent pl-3 transition-colors focus-within:border-focus motion-reduce:transition-none'
+
 const WYSIWYG_EDITOR_TYPOGRAPHY_CLASS =
   'prose prose-sm dark:prose-invert max-w-none break-words prose-p:leading-relaxed'
 
@@ -86,6 +99,7 @@ const LazyMarkdownPreview = React.lazy(() =>
   }))
 )
 
+const EMPTY_DISPLAY_COUNTS = new Map<string, number>()
 const NOTES_SAVE_STATUS_MESSAGE_ID = 'notes-save-status-message'
 const NOTES_EDITOR_CONTENT_HELP_ID = 'notes-editor-content-help'
 
@@ -258,6 +272,10 @@ export interface NotesEditorPaneProps {
   canSearchMoreNotes?: boolean
   onGenerateQuiz?: () => void
   onChatAboutNote?: () => void
+  /** Insert the Ask tab's answer into the note. */
+  onInsertAskAnswer?: (markdown: string) => void
+  /** Open a note the Ask tab cites. */
+  onOpenNote?: (noteId: string) => void
 
   // Metrics
   metricSummaryText: string
@@ -309,6 +327,7 @@ export interface NotesEditorPaneProps {
   saveAndStartNew: () => Promise<void>
   deleteNote: () => Promise<void>
   handleSelectNote: (id: string | number) => Promise<void>
+  recentNotes?: NotesRecentOpenedEntry[]
   openGraphWorkspace: () => void
   createManualLink: () => Promise<void>
   removeManualLink: (edgeId: string) => Promise<void>
@@ -338,6 +357,7 @@ export interface NotesEditorPaneProps {
     event: React.SyntheticEvent<HTMLTextAreaElement>
   ) => void
   applyWikilinkSuggestion: (candidate: WikilinkCandidate) => void
+  slashMenu?: NotesSlashMenu
 }
 
 // ---------------------------------------------------------------------------
@@ -478,6 +498,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   canSearchMoreNotes = false,
   onGenerateQuiz,
   onChatAboutNote,
+  onInsertAskAnswer,
+  onOpenNote,
   metricSummaryText,
   provenanceSummaryText,
   onRestoreSourceHistory,
@@ -521,6 +543,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   saveAndStartNew,
   deleteNote,
   handleSelectNote,
+  recentNotes,
   openGraphWorkspace,
   createManualLink,
   removeManualLink,
@@ -545,6 +568,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   handleEditorKeyDown,
   handleEditorSelectionUpdate,
   applyWikilinkSuggestion,
+  slashMenu,
 }) => {
   const splitPreviewRef = React.useRef<HTMLDivElement>(null)
   const mirroredScrollRef = React.useRef<{
@@ -620,8 +644,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       return null
     }
   })
+  // Below xl the Inspector stacks under the editor, so it never opens on its own there (RN-MOB-01).
+  const inspectorBesideBody = useMediaQuery('(min-width: 1280px)')
   const inspectorOpen =
-    inspectorChoice ?? (noteTasks.length > 0 || noteRelations.manualLinks.length > 0 || noteRelations.backlinks.length > 0)
+    inspectorChoice ??
+    (inspectorBesideBody &&
+      (noteTasks.length > 0 || noteRelations.manualLinks.length > 0 || noteRelations.backlinks.length > 0))
   const setInspectorOpen = (open: boolean) => {
     try {
       localStorage.setItem('notes-inspector-open', String(open))
@@ -808,8 +836,11 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     (richWikilinkSuggestions.length > 0 ||
       Boolean(onCreateNoteFromWikilink && activeRichWikilink?.query.trim()))
 
+  // The "/" menu and the wikilink list are never open together; the textarea points at the open one.
+  const slashOpen = Boolean(slashMenu?.open)
   // The note textarea points into its [[wikilink]] suggestions; it stays a textbox (AX-12).
   const wikilinkSuggestionsOpen =
+    !slashOpen &&
     Boolean(activeWikilinkQuery) &&
     (wikilinkSuggestions.length > 0 ||
       Boolean(onCreateNoteFromWikilink && activeWikilinkQuery?.query.trim()))
@@ -818,6 +849,27 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     count: wikilinkSuggestions.length,
     activeIndex: wikilinkSelectionIndex
   })
+  const markdownInputProps = slashMenu && slashOpen ? slashMenu.inputProps : wikilinkCombobox.inputProps
+  // Mounted only while open: the list adds its own live count region.
+  const slashMenuList = slashMenu && slashOpen ? (
+    <WikilinkSuggestionList
+      open={slashOpen}
+      listboxId={slashMenu.listboxId}
+      suggestions={slashMenu.items.map((command) => ({ id: command.id, title: command.label }))}
+      displayCounts={EMPTY_DISPLAY_COUNTS}
+      selectionIndex={slashMenu.selectionIndex}
+      onApply={(candidate) => {
+        const command = slashMenu.items.find((item) => item.id === candidate.id)
+        if (command) slashMenu.apply(command)
+      }}
+      ariaLabel={t('option:notesSearch.slashMenuLabel', { defaultValue: 'Insert block' })}
+      formatCount={(count) => String(t('option:notesSearch.slashMenuCount', {
+        count,
+        defaultValue: '{{count}} blocks',
+        defaultValue_one: '{{count}} block'
+      }))}
+    />
+  ) : null
   const richWikilinkCombobox = useComposerCombobox({
     open: richWikilinkSuggestionsOpen,
     count: richWikilinkSuggestions.length,
@@ -875,6 +927,52 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     []
   )
 
+  // RN-TSK-01: a Preview checkbox toggles the line it was rendered from, by the
+  // checklist list's rule. The task-token rewrite keeps every line in place.
+  const taskByLine = React.useMemo(() => buildTaskLineMap(noteTasks), [noteTasks])
+  const checklistByLine = React.useMemo(
+    () => new Map(parseChecklistItems(content).map((item) => [item.lineNumber, item])),
+    [content]
+  )
+  const resolvePreviewTask = React.useCallback(
+    (sourceLine: number) => {
+      const item = checklistByLine.get(sourceLine)
+      return item ? resolveTaskToggle(item, taskByLine.get(sourceLine), isDirty) : null
+    },
+    [checklistByLine, isDirty, taskByLine]
+  )
+  // Disabled where the checklist list disables the row, or the line is not
+  // one of its items (ordered, quoted or CRLF lines).
+  const isPreviewTaskEnabled = React.useCallback(
+    (sourceLine: number) => Boolean(resolvePreviewTask(sourceLine)?.target),
+    [resolvePreviewTask]
+  )
+  const togglePreviewTask = React.useCallback(
+    (sourceLine: number, checked: boolean) => {
+      const toggle = resolvePreviewTask(sourceLine)
+      // Already in the state the user asked for (the server changed it and the
+      // Markdown catches up on reconcile): toggling would invert their click.
+      if (!toggle || toggle.payload.checked === checked) return
+      if (toggle.target === 'local') toggleTaskCheckboxLocal(toggle.payload)
+      else if (toggle.target === 'status') toggleTaskCheckboxStatus(toggle.payload)
+    },
+    [resolvePreviewTask, toggleTaskCheckboxLocal, toggleTaskCheckboxStatus]
+  )
+  const taskPreviewContent = React.useMemo(
+    () => formatTaskTokensForPreview(previewContent),
+    [previewContent]
+  )
+  // A rewrite that adds or drops a line would make a tick edit another task.
+  const previewKeepsLines =
+    taskPreviewContent.split('\n').length === content.split('\n').length
+  const previewTaskLabel = React.useCallback(
+    (text: string, line: number) =>
+      text
+        ? t('option:notesSearch.previewTaskLabel', { defaultValue: 'Task: {{text}}', text })
+        : t('option:notesSearch.previewTaskLineLabel', { defaultValue: 'Task on line {{line}}', line }),
+    [t]
+  )
+
   const renderMarkdownPreviewSurface = (
     testId: string,
   ) => (
@@ -884,7 +982,14 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       data-testid={testId}
     >
       <React.Suspense fallback={null}>
-        <LazyMarkdownPreview content={previewContent} size="sm" variant="document" />
+        <LazyMarkdownPreview
+          content={taskPreviewContent}
+          size="sm"
+          variant="document"
+          onTaskToggle={editorDisabled || !previewKeepsLines ? undefined : togglePreviewTask}
+          isTaskToggleEnabled={isPreviewTaskEnabled}
+          taskLabel={previewTaskLabel}
+        />
       </React.Suspense>
     </div>
   )
@@ -939,6 +1044,10 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     content.trim().length === 0 &&
     editorKeywords.length === 0
   const hideBlankDraftChrome = showEmptyState || isBlankUnsavedDraft
+  const showResumeCues = isBlankUnsavedDraft && Boolean(onOpenTasksWorkspace)
+  const editorPlaceholder = t('option:notesSearch.editorPlaceholder', {
+    defaultValue: 'Write your note here... (Markdown supported)'
+  })
   const notesUnavailableTitle = t('option:notesSearch.serverUnavailableTitle', {
     defaultValue: 'Notes server unavailable'
   })
@@ -1041,7 +1150,15 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         canCreateStudyPack={!editorDisabled && selectedId != null && !isDirty && Boolean(title.trim())}
         onGenerateFlashcards={handleGenerateFlashcardsFromNote}
         onGenerateQuiz={onGenerateQuiz}
-        onChatAboutNote={onChatAboutNote}
+        onAskAboutNote={selectedId != null ? () => {
+          setInspectorTab('ask')
+          // This visit only: just the Inspector toggle stores a layout choice (I4).
+          setInspectorChoice(true)
+          // Once the menu has handed focus back to its button and the rail has mounted (I3).
+          window.setTimeout(() => document.getElementById('notes-ask-question')?.focus(), 0)
+        } : undefined}
+        // A draft has no Ask tab yet, so it keeps the hand-off to Chat (#63).
+        onChatAboutNote={selectedId == null ? onChatAboutNote : undefined}
         onCreateStudyPack={handleCreateStudyPackFromNote}
         onOpenNotesStudio={handleOpenNotesStudio}
         onInsertUploadedAttachment={openUploadedAttachments}
@@ -1158,7 +1275,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         ) : (
           <>
         <div
-          className="flex flex-wrap items-center gap-2"
+          className={`flex flex-wrap items-center gap-2 ${WRITING_FOCUS_CLASS}`}
           data-testid="notes-title-row"
         >
           <Input
@@ -1179,12 +1296,13 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             }}
             disabled={editorDisabled}
             ref={titleInputRef}
-            className="!min-w-full flex-1 bg-transparent hover:bg-surface2 focus:bg-surface2 transition-colors sm:!min-w-[18rem]"
+            variant="borderless"
+            className="!min-w-full flex-1 !px-0 text-2xl font-semibold leading-tight sm:!min-w-[18rem]"
             style={{
               flex: '1 1 0%'
             }}
           />
-          {!hideBlankDraftChrome ? (
+          {!hideBlankDraftChrome && title.trim().length === 0 ? (
             <>
               <Tooltip
                 title={t('option:notesSearch.generateTitleTooltip', {
@@ -1239,7 +1357,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               size="small"
               type="text"
               // Touch screens have no keys to look up (R2-WRI-08).
-              className="[@media(pointer:coarse)]:!hidden"
+              // Below 640 px the title row is too tight; the ? key still opens the help.
+              className="max-sm:!hidden [@media(pointer:coarse)]:!hidden"
               onClick={() => setShortcutHelpOpen(true)}
               // An icon keeps it on the title row instead of a row of its own (R2-WRI-02).
               icon={<KeyboardIcon className="w-4 h-4" aria-hidden="true" />}
@@ -1275,12 +1394,16 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               markManualEdit()
             }}
             options={keywordOptions.map((keyword) => ({
-              label: renderKeywordLabelWithFrequency(keyword, {
-                includeCount: true,
-                testIdPrefix: 'notes-keyword-editor-option-label'
-              }),
+              // Chips show the plain tag; counts live only in the dropdown.
+              label: keyword,
               value: keyword
             }))}
+            optionRender={(option) =>
+              renderKeywordLabelWithFrequency(String(option.value), {
+                includeCount: true,
+                testIdPrefix: 'notes-keyword-editor-option-label'
+              })
+            }
             disabled={editorDisabled}
           />
           {saveIssue && (
@@ -1649,7 +1772,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             />
           </div>
         )}
-        <div className="mt-2 flex-1 min-h-0">
+        <div className={`mt-2 flex-1 min-h-0 ${WRITING_FOCUS_CLASS}`}>
           {editorMode === 'preview' ? (
             content.trim().length > 0 ? (
               <div className="flex h-full min-h-0 flex-col">
@@ -1721,7 +1844,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       data-placeholder={t('option:notesSearch.richEditorPlaceholder', {
                         defaultValue: 'Start writing your note...'
                       })}
-                      className={`relative w-full min-h-[220px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus data-[empty=true]:before:content-[attr(data-placeholder)] data-[empty=true]:before:absolute data-[empty=true]:before:left-4 data-[empty=true]:before:top-4 data-[empty=true]:before:text-text-muted data-[empty=true]:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
+                      className={`relative w-full min-h-[220px] flex-1 border-0 bg-transparent px-0 text-base leading-7 text-text overflow-auto focus:outline-none data-[empty=true]:before:content-[attr(data-placeholder)] data-[empty=true]:before:absolute data-[empty=true]:before:left-0 data-[empty=true]:before:top-0 data-[empty=true]:before:text-text-muted data-[empty=true]:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
                       onInput={(event) => {
                         handleWysiwygInput(event)
                         detectRichWikilink()
@@ -1762,7 +1885,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   <div className="relative flex min-h-0 flex-1 flex-col">
                     <textarea
                       ref={contentTextareaRef}
-                      className="w-full min-h-[220px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
+                      className="w-full min-h-[220px] flex-1 border-0 bg-transparent px-0 text-base leading-7 text-text resize-none focus:outline-none"
                       value={content}
                       onChange={handleEditorChange}
                       onPaste={handleMarkdownPaste}
@@ -1773,16 +1896,15 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       onKeyUp={handleEditorSelectionUpdate}
                       onFocus={handleEditorSelectionUpdate}
                       onBlur={() => setEditorCursorIndex(null)}
-                      placeholder={t('option:notesSearch.editorPlaceholder', {
-                        defaultValue: 'Write your note here... (Markdown supported)'
-                      })}
+                      placeholder={editorPlaceholder}
                       readOnly={editorDisabled}
                       aria-label={t('option:notesSearch.editorAriaLabel', {
                         defaultValue: 'Note content'
                       })}
                       aria-describedby={contentDescribedBy}
-                      {...wikilinkCombobox.inputProps}
+                      {...markdownInputProps}
                     />
+                    {slashMenuList}
                     <WikilinkSuggestionList
                       open={wikilinkSuggestionsOpen}
                       listboxId={wikilinkCombobox.listboxId}
@@ -1879,7 +2001,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     data-placeholder={t('option:notesSearch.richEditorPlaceholder', {
                       defaultValue: 'Start writing your note...'
                     })}
-                    className={`relative w-full min-h-[280px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus data-[empty=true]:before:content-[attr(data-placeholder)] data-[empty=true]:before:absolute data-[empty=true]:before:left-4 data-[empty=true]:before:top-4 data-[empty=true]:before:text-text-muted data-[empty=true]:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
+                    className={`relative w-full min-h-[280px] flex-1 border-0 bg-transparent px-0 text-base leading-7 text-text overflow-auto focus:outline-none data-[empty=true]:before:content-[attr(data-placeholder)] data-[empty=true]:before:absolute data-[empty=true]:before:left-0 data-[empty=true]:before:top-0 data-[empty=true]:before:text-text-muted data-[empty=true]:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
                     onInput={(event) => {
                       handleWysiwygInput(event)
                       detectRichWikilink()
@@ -1919,7 +2041,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 <div className="relative flex min-h-0 flex-1 flex-col">
                   <textarea
                     ref={contentTextareaRef}
-                    className="w-full min-h-[280px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
+                    // The resume cues draw the placeholder text while they show (F4).
+                    className={`w-full min-h-[280px] flex-1 border-0 bg-transparent px-0 text-base leading-7 text-text resize-none focus:outline-none ${showResumeCues ? 'placeholder:text-transparent' : ''}`}
                     value={content}
                     onChange={handleEditorChange}
                     onPaste={handleMarkdownPaste}
@@ -1929,16 +2052,15 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     onKeyUp={handleEditorSelectionUpdate}
                     onFocus={handleEditorSelectionUpdate}
                     onBlur={() => setEditorCursorIndex(null)}
-                    placeholder={t('option:notesSearch.editorPlaceholder', {
-                      defaultValue: 'Write your note here... (Markdown supported)'
-                    })}
+                    placeholder={editorPlaceholder}
                     readOnly={editorDisabled}
                     aria-label={t('option:notesSearch.editorAriaLabel', {
                       defaultValue: 'Note content'
                     })}
                     aria-describedby={contentDescribedBy}
-                    {...wikilinkCombobox.inputProps}
+                    {...markdownInputProps}
                   />
+                  {slashMenuList}
                   <WikilinkSuggestionList
                     open={wikilinkSuggestionsOpen}
                     listboxId={wikilinkCombobox.listboxId}
@@ -1949,6 +2071,15 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     activeQuery={activeWikilinkQuery?.query}
                     onCreateNote={createNoteFromMarkdownWikilink}
                   />
+                  {showResumeCues && onOpenTasksWorkspace ? (
+                    <NotesResumeCues
+                      isOnline={isOnline}
+                      placeholder={editorPlaceholder}
+                      recentNotes={recentNotes ?? []}
+                      onOpenNote={(id) => void handleSelectNote(id)}
+                      onOpenTasks={onOpenTasksWorkspace}
+                    />
+                  ) : null}
                 </div>
               )}
               <MetaText
@@ -2006,6 +2137,19 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           hasLinks={selectedId != null}
           hasTasks={selectedId != null && (noteTasks.length > 0 || Boolean(onOpenTasksWorkspace))}
           hasFiles={selectedId != null && Boolean(attachmentsSlot)}
+          hasAsk={selectedId != null}
+          askContent={
+            selectedId != null ? (
+              <NotesAskPanel
+                noteId={String(selectedId)}
+                isOnline={isOnline}
+                isDirty={isDirty}
+                onInsert={(markdown) => onInsertAskAnswer?.(markdown)}
+                onOpenInChat={() => onChatAboutNote?.()}
+                onOpenNote={onOpenNote}
+              />
+            ) : null
+          }
           hasSources={hasSourceHistory}
           outlineContent={
             shouldShowToc ? (

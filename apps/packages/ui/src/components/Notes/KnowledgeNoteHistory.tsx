@@ -1,5 +1,8 @@
 import React from "react";
+import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { buildMediaPermalinkSearch } from "@/components/Review/mediaPermalink";
+import { buildDocumentWorkspacePath } from "@/routes/route-paths";
 import { resolveKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance";
 import {
   getKnowledgeAnswerTrustLabel,
@@ -7,7 +10,7 @@ import {
   isKnowledgeAnswerTrustState,
 } from "@/components/Option/KnowledgeQA/trustState";
 
-/** Retained references are descriptive text, never authority to fetch a source. */
+/** Retained references are descriptive text; only in-app media links open, external URLs stay copy-only. */
 export function KnowledgeNoteHistory({ note }: { note: unknown }) {
   const { t } = useTranslation("option");
   const [copiedUrl, setCopiedUrl] = React.useState<string | null>(null);
@@ -109,8 +112,24 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
         )}
         {sources.map((source, index) => (
           <blockquote key={index} className="rounded border border-border/70 border-l-2 border-l-border bg-surface2/40 p-2">
-            <p className="font-medium text-text">{source.title}</p>
+            <p className="font-medium text-text">
+              {source.title}
+              {source.pageNumber ? ` · p. ${source.pageNumber}` : ""}
+            </p>
             <p>{source.excerpt}</p>
+            {source.mediaId != null && Number.isInteger(source.mediaId) && source.mediaId > 0 && (
+              <Link
+                className="mt-1 inline-block text-primary underline"
+                aria-label={`${t("notesSearch.openSource", "Open source")}: ${source.title}`}
+                to={
+                  source.pageNumber
+                    ? buildDocumentWorkspacePath({ mediaId: source.mediaId, page: source.pageNumber })
+                    : `/media${buildMediaPermalinkSearch("", String(source.mediaId))}`
+                }
+              >
+                {t("notesSearch.openSource", "Open source")}
+              </Link>
+            )}
             {source.url && (
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <span className="break-all font-mono text-[11px]">{source.url}</span>

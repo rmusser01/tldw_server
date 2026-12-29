@@ -319,6 +319,10 @@ Current limits:
 
 The `flashcards.export` MCP tool returns CSV, TSV, or APKG as base64. Its default limit is 786,432 bytes for the complete JSON result, including base64 padding and response fields. Use the HTTP download when the tool reports that the result is too large. Operators who configure a different gateway result budget can set the flashcards module’s `max_export_result_bytes` to match.
 
+### Cards made from a note
+
+In a note's header, the Study menu shows how many flashcards were generated from that note next to **Generate flashcards** (for example, "12 made from this note"). The count is fetched when the menu opens. The list endpoint takes the same filter: `GET /api/v1/flashcards?source_ref_type=note&source_ref_id=<note id>` returns only those cards, and `total` counts only them. `source_ref_type` accepts `media`, `message`, `note`, or `manual`.
+
 ### APKG Export
 
 APKG export is available from `Create & Import`. New, learning, relearning, review and suspended cards retain their queue across transfers. Review dates use Anki’s day precision. Learning cards can retain a due time to the second. Import copies the primary card’s schedule for each note and preserves its interval, review count and lapses. It does not create review history.

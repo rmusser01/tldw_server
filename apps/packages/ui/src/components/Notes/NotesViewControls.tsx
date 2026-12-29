@@ -64,7 +64,7 @@ type NotesViewControlsProps = {
 }
 
 /**
- * The Views panel's two choices, kept apart (NL-12): Notes, Inbox or Trash as
+ * The two view choices, kept apart (NL-12) on one row (RN-NAV-01): Notes, Inbox or Trash as
  * a segmented radio group, and the view as a "View" select whose options say
  * what each view shows. Trash has one view, so it shows no View select.
  */
@@ -117,11 +117,11 @@ const NotesViewControls: React.FC<NotesViewControlsProps> = ({
   }
 
   return (
-    <div className="space-y-2">
+    <div className="flex items-center gap-2">
       <div
         role="radiogroup"
         aria-label={t('option:notesSearch.listModeGroupLabel', { defaultValue: 'Notes, Inbox or Trash' })}
-        className="grid grid-cols-3 gap-0.5 rounded-md border border-border bg-surface2 p-0.5"
+        className={`grid grid-cols-3 gap-0.5 rounded-md border border-border bg-surface2 p-0.5 ${scope === 'trash' ? 'flex-1' : 'w-40 shrink-0'}`}
         data-testid="notes-list-mode-switch"
       >
         {SCOPES.map((option) => {
@@ -161,10 +161,7 @@ const NotesViewControls: React.FC<NotesViewControlsProps> = ({
         })}
       </span>
       {scope !== 'trash' ? (
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-text-muted">
-            {t('option:notesSearch.viewSelectLabel', { defaultValue: 'View' })}
-          </span>
+        <div className="flex min-w-0 flex-1 items-center">
           <Select
             value={listViewMode}
             onChange={(value) => onViewModeChange(value as NotesListViewMode)}

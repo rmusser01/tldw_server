@@ -14,6 +14,8 @@ vi.mock('react-i18next', () => ({
 
 // The section remembers being open, so open it only when it is closed.
 const openOrganize = () => {
+  const panel = screen.getByTestId('notes-filter-sort-toggle')
+  if (panel.getAttribute('aria-expanded') !== 'true') fireEvent.click(panel)
   const toggle = screen.getByTestId('notes-section-organize-toggle')
   if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle)
 }
@@ -40,8 +42,8 @@ describe('NotesSidebar saved filter description', () => {
       'Shows notes that have all of its tags: rag, baking.'
     )
 
-    fireEvent.click(screen.getByTestId('notes-section-filters-toggle'))
-    expect(screen.getByTestId('notes-section-filters-badge')).toHaveClass('text-caption')
+    // The active-filter count now badges the Filter & sort toggle (RN-NAV-01).
+    expect(screen.getByTestId('notes-filter-sort-badge')).toHaveClass('text-caption')
   })
 
   it('says what a saved filter with no tags shows', () => {

@@ -14,6 +14,18 @@ export const RESEARCH_PATH = "/research"
 export const WORKSPACES_PATH = "/workspaces"
 export const RESEARCH_WORKSPACE_PATH = "/research-workspace"
 export const DOCUMENT_WORKSPACE_PATH = "/document-workspace"
+
+/** A Document Workspace link that opens a document at a PDF page or EPUB location. */
+export const buildDocumentWorkspacePath = (target: {
+  mediaId: number | string
+  page?: number | null
+  cfi?: string | null
+}): string => {
+  const params = new URLSearchParams({ open: String(target.mediaId) })
+  if (Number.isInteger(target.page) && Number(target.page) > 0) params.set("page", String(target.page))
+  if (target.cfi?.startsWith("epubcfi(")) params.set("cfi", target.cfi)
+  return `${DOCUMENT_WORKSPACE_PATH}?${params.toString()}`
+}
 export const CLAIMS_REVIEW_PATH = "/claims-review"
 export const MODERATION_REVIEW_PATH = "/moderation"
 export const MODERATION_RULES_PATH = "/moderation/rules"

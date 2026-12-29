@@ -13,6 +13,10 @@ type WikilinkSuggestionListProps = {
   onApply: (candidate: WikilinkCandidate) => void
   activeQuery?: string
   onCreateNote?: (title: string) => void
+  /** The listbox name; defaults to "Wikilink suggestions". */
+  ariaLabel?: string
+  /** The live count announcement; defaults to "N notes". */
+  formatCount?: (count: number) => string
 }
 
 /** Room the list needs below the caret before it opens above it instead (max-h-56 plus its frame). */
@@ -61,7 +65,9 @@ export const WikilinkSuggestionList = ({
   selectionIndex,
   onApply,
   activeQuery,
-  onCreateNote
+  onCreateNote,
+  ariaLabel,
+  formatCount
 }: WikilinkSuggestionListProps) => {
   const { t } = useTranslation(['option'])
   const trimmedQuery = String(activeQuery || '').trim()
@@ -105,7 +111,7 @@ export const WikilinkSuggestionList = ({
     }
   }, [selectionIndex, showList])
 
-  const countText = String(
+  const countText = formatCount ? formatCount(suggestions.length) : String(
     t('option:notesSearch.wikilinkSuggestionCount', {
       count: suggestions.length,
       defaultValue: '{{count}} notes',
@@ -125,7 +131,7 @@ export const WikilinkSuggestionList = ({
             id={listboxId}
             className="max-h-56 overflow-y-auto"
             role="listbox"
-            aria-label={t('option:notesSearch.wikilinkSuggestionsLabel', {
+            aria-label={ariaLabel ?? t('option:notesSearch.wikilinkSuggestionsLabel', {
               defaultValue: 'Wikilink suggestions'
             })}
             data-testid="notes-wikilink-suggestions"

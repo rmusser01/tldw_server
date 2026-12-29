@@ -94,6 +94,48 @@ export const toggleChecklistItemMarker = (
 export const getNextTaskStatus = (checked: boolean): NoteTaskStatus =>
   checked ? "open" : "done"
 
+// Names match case-insensitively, like the server's task parser.
+const TASK_TOKEN_RE = /@(due|priority|estimate)\(([^)]*)\)/gi
+const FENCE_LINE_RE = /^\s*(`{3,}|~{3,})(.*)$/
+
+const formatTaskToken = (token: string, kind: string, value: string): string => {
+  const text = value.trim()
+  if (!text) return token
+  const name = kind.toLowerCase()
+  return name === "priority" ? `*${text} priority*` : `*${name} ${text}*`
+}
+
+/**
+ * Show `@due(…)`, `@priority(…)` and `@estimate(…)` on task lines as text in
+ * the preview. Lines in ``` or ~~~ fences stay as written, and the line count
+ * never changes, so a preview line is still the editor line.
+ */
+export const formatTaskTokensForPreview = (markdown: string): string => {
+  const taskLines = new Set(parseChecklistItems(markdown).map((item) => item.lineIndex))
+  if (taskLines.size === 0) return markdown
+  let fence: { marker: string; length: number } | null = null
+  return markdown
+    .split("\n")
+    .map((line, index) => {
+      const fenceMatch = FENCE_LINE_RE.exec(line)
+      if (fenceMatch) {
+        const [, run, rest] = fenceMatch
+        if (!fence) {
+          // A backtick fence's info string cannot contain a backtick.
+          if (run[0] !== "`" || !rest.includes("`")) {
+            fence = { marker: run[0], length: run.length }
+          }
+        } else if (run[0] === fence.marker && run.length >= fence.length && !rest.trim()) {
+          fence = null
+        }
+        return line
+      }
+      if (fence || !taskLines.has(index)) return line
+      return line.replace(TASK_TOKEN_RE, formatTaskToken)
+    })
+    .join("\n")
+}
+
 const stripHtmlCommentMetadata = (text: string): string => {
   let sanitized = ""
   let cursor = 0

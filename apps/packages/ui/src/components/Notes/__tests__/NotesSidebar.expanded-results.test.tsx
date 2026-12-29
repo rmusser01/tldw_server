@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NotesSidebar from '../NotesSidebar'
 import { buildNotesSidebarProps } from './notes-sidebar-test-props'
+import { openFilterSortPanel, openRecentSection } from './notes-filter-sort-helpers'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -68,12 +69,10 @@ describe('Notes expanded sidebar result access', () => {
   it('bounds expanded controls and reserves a scrollable result area with five notes and three recents', async () => {
     const user = userEvent.setup()
     render(<NotesSidebar {...expandedProps} />)
-    const filters = screen.getByTestId('notes-section-filters-toggle')
-    if (filters.getAttribute('aria-expanded') !== 'true')
-      await user.click(filters)
-    expect(
-      screen.getByTestId('notes-section-view-organize-toggle')
-    ).toHaveAttribute('aria-expanded', 'true')
+    await openFilterSortPanel()
+    const filters = screen.getByTestId('notes-filter-sort-toggle')
+    expect(screen.getByTestId('notes-view-select')).toBeVisible()
+    await openRecentSection()
     expect(screen.getAllByTestId(/^notes-recent-item-/)).toHaveLength(3)
     const controls = screen.getByTestId('notes-sidebar-controls')
     expect(controls.style.maxHeight).toBe('50%')
@@ -105,12 +104,10 @@ describe('Notes expanded sidebar result access', () => {
   it('retains expanded controls after reload and keeps results available on resize and mobile', async () => {
     const user = userEvent.setup()
     const view = render(<NotesSidebar {...expandedProps} />)
-    const filters = screen.getByTestId('notes-section-filters-toggle')
-    if (filters.getAttribute('aria-expanded') !== 'true')
-      await user.click(filters)
+    await openFilterSortPanel()
     view.unmount()
     const restored = render(<NotesSidebar {...expandedProps} />)
-    expect(screen.getByTestId('notes-section-filters-toggle')).toHaveAttribute(
+    expect(screen.getByTestId('notes-filter-sort-toggle')).toHaveAttribute(
       'aria-expanded',
       'true'
     )

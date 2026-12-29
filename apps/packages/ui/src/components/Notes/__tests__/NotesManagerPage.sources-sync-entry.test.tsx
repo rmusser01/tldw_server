@@ -125,14 +125,6 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   }
 }))
 
-vi.mock("@/components/Notes/NotesListPanel", () => ({
-  default: ({ onSyncFolder }: { onSyncFolder?: () => void }) => (
-    <button type="button" onClick={() => onSyncFolder?.()}>
-      Sync folder
-    </button>
-  )
-}))
-
 const renderPage = () => {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -175,7 +167,8 @@ describe("NotesManagerPage Sources folder sync entry", () => {
   it("navigates to the notes folder sync Sources preset", async () => {
     renderPage()
 
-    fireEvent.click(await screen.findByRole("button", { name: "Sync folder" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Notes actions" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sync folder…" }))
 
     await waitFor(() => {
       expect(mockNavigate).toHaveBeenCalledWith("/sources/new?preset=notes-folder-sync")

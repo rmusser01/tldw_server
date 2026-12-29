@@ -6,6 +6,7 @@ import { ConfigProvider } from "antd"
 import NotesManagerPage from "../NotesManagerPage"
 import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 const {
   mockBgRequest,
   mockMessageSuccess,
@@ -342,6 +343,8 @@ describe("NotesManagerPage stage 21 accessibility overlay and view focus handoff
 
   it("closes keyword picker with Escape and restores focus to Browse tags trigger", async () => {
     renderPage()
+
+    await openFilterSortPanel()
 
     const browseButton = screen.getByRole("button", { name: "Browse tags" })
     browseButton.focus()

@@ -21,6 +21,7 @@ import {
   releaseNoteAttachmentObjectUrl
 } from "@/services/note-attachment-images"
 import { MermaidDiagramBlock } from "./MermaidDiagramBlock"
+import { rehypeTaskSourceLines, type TaskLabel } from "./rehype-task-source-lines"
 import { preprocessLaTeX } from "@/utils/latex"
 import { useStorage } from "@plasmohq/storage/hook"
 import { highlightText } from "@/utils/text-highlight"
@@ -225,6 +226,9 @@ function MarkdownContent({
   enableMermaidDiagrams = false,
   enableMermaidArtifactActions = false,
   artifactContextId,
+  onTaskToggle,
+  isTaskToggleEnabled,
+  taskLabel,
 }: {
   variant?: MarkdownVariant
   message: string
@@ -240,6 +244,12 @@ function MarkdownContent({
   enableMermaidDiagrams?: boolean
   enableMermaidArtifactActions?: boolean
   artifactContextId?: string
+  /** Enables task checkboxes; called with the item's 1-based source line. */
+  onTaskToggle?: (sourceLine: number, checked: boolean) => void
+  /** Whether a click can change the task at this line; absent, every task can. */
+  isTaskToggleEnabled?: (sourceLine: number) => boolean
+  /** Names each task box; absent, the English "Task: <text>". */
+  taskLabel?: TaskLabel
 }) {
   const inheritedHeadingOffset = React.useContext(MarkdownHeadingOffsetContext)
   const resolvedHeadingOffset = Math.max(
@@ -357,6 +367,14 @@ function MarkdownContent({
     ]
   )
   const processedMessage = React.useMemo(() => preprocessLaTeX(message), [message])
+  // onTaskToggle reports lines of `message` split on "\n". Remark also counts
+  // a lone "\r", and a literal LaTeX placeholder makes preprocessLaTeX add
+  // lines, so toggles stay off unless the parsed text keeps the same lines.
+  const taskToggle =
+    onTaskToggle &&
+    processedMessage.split(/\r\n|\r|\n/).length === message.split("\n").length
+      ? onTaskToggle
+      : undefined
   const stCompatHtml = React.useMemo(() => {
     if (richTextMode !== "st_compat") return ""
     const html = renderStCompatMarkdownToHtml(
@@ -418,6 +436,8 @@ function MarkdownContent({
       headingAnchorIds,
       headingIndexRef,
       headingOffset: resolvedHeadingOffset,
+      isTaskToggleEnabled,
+      onTaskToggle: taskToggle,
       searchQuery
     }),
     [
@@ -430,11 +450,14 @@ function MarkdownContent({
       enableMermaidArtifactActions,
       enableMermaidDiagrams,
       headingAnchorIds,
+      isTaskToggleEnabled,
       resolvedAllowExternalImages,
       resolvedHeadingOffset,
-      searchQuery
+      searchQuery,
+      taskToggle
     ]
   )
+  const rehypePlugins = nestHeadings ? CHAT_REHYPE_PLUGINS : REHYPE_PLUGINS
 
   if (
     richTextMode === "st_compat" &&
@@ -460,7 +483,12 @@ function MarkdownContent({
       <MarkdownRenderContext.Provider value={renderContext}>
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={nestHeadings ? CHAT_REHYPE_PLUGINS : REHYPE_PLUGINS}
+          // Without onTaskToggle the tree, and so chat output, stays as it was.
+          rehypePlugins={
+            taskToggle
+              ? [[rehypeTaskSourceLines, { label: taskLabel }], ...rehypePlugins]
+              : rehypePlugins
+          }
           urlTransform={transformMarkdownUrl}
           components={MARKDOWN_COMPONENTS}
         >
@@ -491,6 +519,8 @@ type MarkdownRenderContextValue = {
   headingAnchorIds?: string[]
   headingIndexRef: React.MutableRefObject<number>
   headingOffset: number
+  isTaskToggleEnabled?: (sourceLine: number) => boolean
+  onTaskToggle?: (sourceLine: number, checked: boolean) => void
   searchQuery?: string
 }
 
@@ -775,6 +805,23 @@ const MARKDOWN_COMPONENTS: Components = {
   table({ children }) {
     // TableBlock renders the <table> itself (AX-10).
     return <TableBlock>{children}</TableBlock>
+  },
+  // remark-gfm disables task checkboxes. With onTaskToggle, a checkbox that
+  // rehypeTaskSourceLines tagged is enabled and reports its source line,
+  // unless isTaskToggleEnabled says a click there cannot change the task.
+  input: function MarkdownInput({ node, ...props }) {
+    const { onTaskToggle, isTaskToggleEnabled } = useMarkdownRenderContext()
+    const sourceLine = Number(node?.properties.dataSourceLine)
+    if (!onTaskToggle || !sourceLine || isTaskToggleEnabled?.(sourceLine) === false) {
+      return <input {...props} />
+    }
+    const { disabled: _disabled, ...enabledProps } = props
+    return (
+      <input
+        {...enabledProps}
+        onChange={(event) => onTaskToggle(sourceLine, event.target.checked)}
+      />
+    )
   },
   p: function MarkdownParagraph({ children, className, ...props }) {
     const { codeBlockVariant, searchQuery } =

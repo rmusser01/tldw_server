@@ -4,6 +4,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+const clickSaveAndNew = async () => {
+  fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Save & new" }))
+}
+
 const notesConnectionConfig = {
   serverUrl: "https://notes.example.test",
   authMode: "multi-user" as const,
@@ -295,7 +300,7 @@ describe("NotesManagerPage stage 1 editor reliability", () => {
       target: { value: "Capture this and keep moving." }
     })
 
-    fireEvent.click(screen.getByTestId("notes-save-and-new-button"))
+    await clickSaveAndNew()
 
     await waitFor(() => {
       expect(createCalls()).toHaveLength(1)
@@ -341,7 +346,7 @@ describe("NotesManagerPage stage 1 editor reliability", () => {
       target: { value: "The save failed, so this text must remain." }
     })
 
-    fireEvent.click(screen.getByTestId("notes-save-and-new-button"))
+    await clickSaveAndNew()
 
     await waitFor(() => {
       expect(createCalls()).toHaveLength(1)

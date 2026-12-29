@@ -95,7 +95,8 @@ vi.mock("@/hooks/useServerCapabilities", () => ({
 }))
 
 vi.mock("@/hooks/useMediaQuery", () => ({
-  useMobile: () => responsiveState.isMobile
+  useMobile: () => responsiveState.isMobile,
+  useMediaQuery: () => false
 }))
 
 vi.mock("@/components/Common/confirm-danger", () => ({
@@ -223,8 +224,7 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
     expect(screen.getByTestId("notes-sidebar-header-label")).toHaveTextContent("Trash")
     expect(screen.getByTestId("notes-trash-guidance")).toHaveAttribute("id", "notes-editor-region")
     expect(screen.queryByTestId("notes-editor-empty-create")).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Import" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Export" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Notes actions" })).not.toBeInTheDocument()
   })
 
   it("says how long Trash keeps notes when the server reports it (R2-SAF-02)", async () => {

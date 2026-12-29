@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 const {
   mockBgRequest,
   mockMessageSuccess,
@@ -194,6 +195,8 @@ describe("NotesManagerPage stage 24 keyword picker prioritization", () => {
   it("defaults to frequency sorting and supports alphabetical sort toggles", async () => {
     renderPage()
 
+    await openFilterSortPanel()
+
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))
     await waitFor(() => {
       expect(screen.getByTestId("notes-keyword-picker-sort-select")).toBeInTheDocument()
@@ -222,6 +225,8 @@ describe("NotesManagerPage stage 24 keyword picker prioritization", () => {
     const user = userEvent.setup()
     renderPage()
 
+    await openFilterSortPanel()
+
     await user.click(screen.getByRole("button", { name: "Browse tags" }))
     await waitFor(() => {
       expect(screen.getByText("Apply filters")).toBeInTheDocument()
@@ -233,6 +238,8 @@ describe("NotesManagerPage stage 24 keyword picker prioritization", () => {
     expect(screen.getByRole("checkbox", { name: "beta (5)" })).toBeChecked()
     expect(screen.getByRole("checkbox", { name: "alpha (2)" })).toBeChecked()
     await user.click(screen.getByRole("button", { name: "Apply filters" }))
+
+    await openFilterSortPanel()
 
     await user.click(screen.getByRole("button", { name: "Browse tags" }))
     const recentSection = await screen.findByTestId("notes-keyword-picker-recent-section")

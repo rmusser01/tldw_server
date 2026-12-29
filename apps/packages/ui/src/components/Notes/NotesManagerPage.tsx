@@ -64,6 +64,7 @@ import NotesSidebar from "@/components/Notes/NotesSidebar"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { createNotesGraphAuthorityScope, useNotesGraphAuthorityScope } from "@/components/Notes/hooks/useNotesGraphAuthorityScope"
 import { useNotesFormattingKeyDown } from "@/components/Notes/hooks/useNotesFormattingKeys"
+import { useNotesSlashMenu } from "@/components/Notes/hooks/useNotesSlashMenu"
 import { useNotesSelectionReport, type NotesSelectionListener } from "@/components/Notes/hooks/useNotesSelectionReport"
 import {
   useNotesKeywords,
@@ -83,7 +84,7 @@ import { clearSetting, getSetting } from "@/services/settings/registry"
 import { useFlashcardsGenerateTransfer, useStudyPackTransfer } from "@/hooks/useFlashcardsGenerateTransfer"
 import { FlashcardsHandoffError } from "@/services/tldw/flashcards-generate-handoff"
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
-import { buildSourcesNewPath } from "@/routes/route-paths"
+import { buildSourcesNewPath, DOCUMENT_WORKSPACE_PATH } from "@/routes/route-paths"
 import { deriveNoteStudio, getNoteStudioState, regenerateNoteStudio, updateNoteStudioDiagrams } from "@/services/notes-studio"
 import { reconcileNoteTasks } from "@/services/notes-tasks"
 import { useMobile } from "@/hooks/useMediaQuery"
@@ -138,7 +139,6 @@ import {
   syncEditableCheckboxes,
   revealTextareaOffset,
   extractMarkdownHeadings,
-  LARGE_NOTES_PAGINATION_THRESHOLD,
   TRASH_LOOKUP_PAGE_SIZE,
   TRASH_LOOKUP_MAX_PAGES,
   sortNotesByPinnedIds,
@@ -187,6 +187,11 @@ type BulkTagUndoSnapshot = {
 type NotePath = `/api/v1/notes/${string}`
 
 const notePath = (noteId: string): NotePath => `/api/v1/notes/${encodeURIComponent(noteId)}`
+
+// The app routes a Preview link opens in-app: the path, then the end or ?, # or /.
+const PREVIEW_APP_ROUTES = [DOCUMENT_WORKSPACE_PATH, '/notes']
+const isPreviewAppRoute = (href: string) =>
+  PREVIEW_APP_ROUTES.some((route) => href.startsWith(route) && /^(?:[/?#]|$)/.test(href.slice(route.length)))
 
 const fetchNote = (noteId: string, ownedRequest: NotesOwnedRequestOptions) =>
   bgRequest<unknown>({ ...ownedRequest, path: notePath(noteId), method: 'GET' })
@@ -2802,7 +2807,26 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     event.preventDefault()
     handleWysiwygInput(event)
   }, [editorDisabled, handleWysiwygInput])
-  const handleMarkdownEditorKeyDown = useNotesFormattingKeyDown(wl.handleEditorKeyDown, applyMarkdownToolbarAction)
+  const applySlashEdit = React.useCallback((next: { content: string; cursor: number }) => {
+    ed.setContentDirty(next.content)
+    ed.setEditorCursorIndex(next.cursor)
+    window.requestAnimationFrame(() => {
+      const textarea = ed.contentTextareaRef.current
+      if (!textarea) return
+      textarea.focus()
+      textarea.setSelectionRange(next.cursor, next.cursor)
+      ed.resizeEditorTextarea()
+    })
+  }, [ed])
+  const slash = useNotesSlashMenu({
+    content: ed.content,
+    cursorIndex: ed.editorCursorIndex,
+    enabled: !editorDisabled && ed.editorInputMode === 'markdown' && ed.editorMode !== 'preview',
+    applyEdit: applySlashEdit
+  })
+  const handleMarkdownEditorKeyDown = useNotesFormattingKeyDown((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!slash.handleKeyDown(e)) wl.handleEditorKeyDown(e)
+  }, applyMarkdownToolbarAction)
 
   const handleWysiwygPaste = React.useCallback((event: React.ClipboardEvent<HTMLDivElement>) => {
     if (editorDisabled) return
@@ -2892,14 +2916,25 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   )
 
   // Preview link click: open a resolved wikilink, or offer to create a missing note.
+  // A plain click on an app route (an excerpt's source page) navigates in-app, which
+  // also works under the extension's HashRouter; modified clicks keep browser behaviour.
+  // Any other path, such as an attachment under /api/, keeps opening in a new tab.
   const handlePreviewLinkClick = React.useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
       const target = event.target as HTMLElement | null
       if (!target) return
       const anchor = target.closest('a')
       if (!(anchor instanceof HTMLAnchorElement)) return
-      const wikilink = parseWikilinkHref(String(anchor.getAttribute('href') || ''))
-      if (!wikilink) return
+      const href = String(anchor.getAttribute('href') || '')
+      const wikilink = parseWikilinkHref(href)
+      if (!wikilink) {
+        const plainClick = event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+        if (plainClick && isPreviewAppRoute(href)) {
+          event.preventDefault()
+          navigate(href)
+        }
+        return
+      }
       event.preventDefault()
       if (wikilink.kind === 'create') {
         void handleCreateNoteFromWikilink(wikilink.title)
@@ -2907,7 +2942,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       }
       void ed.handleSelectNote(wikilink.noteId)
     },
-    [ed, handleCreateNoteFromWikilink]
+    [ed, handleCreateNoteFromWikilink, navigate]
   )
 
   const closeNotesStudioCreateModal = React.useCallback(() => {
@@ -3107,6 +3142,26 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     navigate(`/chat?${params.toString()}`)
   }, [ed.content, ed.selectedId, ed.title, navigate])
 
+  // Insert an Ask answer, never replacing anything: at the Markdown caret, else at the end.
+  // ponytail: the rich editor appends at the end; mapping its caret to Markdown is not worth it yet.
+  const handleInsertAskAnswer = React.useCallback((markdown: string) => {
+    if (editorDisabled) return
+    const current = ed.contentRef.current
+    const textarea = ed.editorInputMode === 'wysiwyg' ? null : ed.contentTextareaRef.current
+    const at = textarea?.selectionEnd ?? current.length
+    const before = current.slice(0, at)
+    const after = current.slice(at)
+    const lead = before.trim().length > 0 ? (before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n') : ''
+    const next = `${before}${lead}${markdown}${after.length === 0 || after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n'}${after}`
+    flushSync(() => {
+      ed.setContentDirty(next)
+      if (ed.editorInputMode === 'wysiwyg') {
+        ed.replaceWysiwygHtml(markdownToWysiwygHtml(next))
+        ed.setWysiwygSessionDirty(true)
+      }
+    })
+  }, [ed, editorDisabled])
+
   const handleGenerateQuizFromNote = React.useCallback(() => {
     const params = new URLSearchParams()
     if (ed.selectedId != null) params.set('sourceId', String(ed.selectedId))
@@ -3284,8 +3339,6 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     return { countText, detailsText: details.join(' + ') }
   }, [kw.keywordTokens, list, t])
 
-  const showLargeListPaginationHint =
-    list.listMode === 'active' && list.listViewMode !== 'moodboard' && list.total >= LARGE_NOTES_PAGINATION_THRESHOLD
   const showEditorEmptyState =
     ed.selectedId == null &&
     !hasActiveDraft &&
@@ -3651,7 +3704,6 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         capsLoading={capsLoading}
         capabilities={capabilities || null}
         queuedOfflineDraftCount={ed.queuedOfflineDraftCount}
-        showLargeListPaginationHint={showLargeListPaginationHint}
         conversationLabelById={conversationLabelById}
         importSubmitting={imp.importSubmitting}
         exportProgress={exp.exportProgress}
@@ -3906,6 +3958,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         onSearchManualLinks={setManualLinkSearchQuery}
         canSearchMoreNotes={list.total > 1}
         onChatAboutNote={handleChatAboutNote}
+        onInsertAskAnswer={handleInsertAskAnswer}
+        onOpenNote={(noteId) => { void ed.handleSelectNote(noteId) }}
         onGenerateQuiz={handleGenerateQuizFromNote}
         onOpenTasksWorkspace={() => {
           list.setListViewMode('tasks')
@@ -3969,6 +4023,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         handleSelectNote={async (id) => {
           await ed.handleSelectNote(id)
         }}
+        recentNotes={ed.recentNotes}
         openGraphWorkspace={openGraphWorkspace}
         createManualLink={createManualLink}
         removeManualLink={removeManualLink}
@@ -3993,6 +4048,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         handleEditorKeyDown={handleMarkdownEditorKeyDown}
         handleEditorSelectionUpdate={handleEditorSelectionUpdate}
         applyWikilinkSuggestion={wl.applyWikilinkSuggestion}
+        slashMenu={slash}
       />
       )}
       {attachments.attachmentDialog && <NotesAttachmentDialog {...attachments.attachmentDialog} />}

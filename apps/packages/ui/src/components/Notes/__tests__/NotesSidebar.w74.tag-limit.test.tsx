@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import NotesSidebar from '../NotesSidebar'
 import { buildNotesSidebarProps, translateWithDefaults } from './notes-sidebar-test-props'
+import { openFilterSortPanel } from './notes-filter-sort-helpers'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translateWithDefaults })
@@ -45,6 +46,7 @@ const renderWithFilter = (
 }
 
 const openTagOptions = async (): Promise<HTMLElement[]> => {
+  await openFilterSortPanel()
   fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Filter by tag' }))
   return waitFor(() => {
     const options = Array.from(
@@ -56,7 +58,8 @@ const openTagOptions = async (): Promise<HTMLElement[]> => {
 }
 
 // The section remembers being open, so open it only when it is closed.
-const openOrganize = () => {
+const openOrganize = async () => {
+  await openFilterSortPanel()
   const toggle = screen.getByTestId('notes-section-organize-toggle')
   if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle)
 }
@@ -101,7 +104,7 @@ describe('NotesSidebar tag limit (W7-4)', () => {
     expect(extra).not.toHaveClass('ant-select-item-option-disabled')
   })
 
-  it('names the tags an older saved filter left out when it was trimmed to 20', () => {
+  it('names the tags an older saved filter left out when it was trimmed to 20', async () => {
     const notebook = savedFilter(tags(20, 's'), ['s21', 's22', 's23'])
     render(
       <NotesSidebar
@@ -112,14 +115,14 @@ describe('NotesSidebar tag limit (W7-4)', () => {
         })}
       />
     )
-    openOrganize()
+    await openOrganize()
 
     expect(screen.getByTestId('notes-notebook-trimmed-notice')).toHaveTextContent(
       'This saved filter had 23 tags. Notes search takes at most 20, so it uses the first 20. Left out: s21, s22, s23.'
     )
   })
 
-  it('shows no trimmed notice for a filter that fits', () => {
+  it('shows no trimmed notice for a filter that fits', async () => {
     const notebook = savedFilter(tags(5, 's'))
     render(
       <NotesSidebar
@@ -130,7 +133,7 @@ describe('NotesSidebar tag limit (W7-4)', () => {
         })}
       />
     )
-    openOrganize()
+    await openOrganize()
 
     expect(screen.queryByTestId('notes-notebook-trimmed-notice')).not.toBeInTheDocument()
   })

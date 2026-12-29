@@ -73,9 +73,6 @@ describe("NotesListPanel stage 18 selected-state accessibility", () => {
         onOpenSettings={vi.fn()}
         onOpenHealth={vi.fn()}
         onRestoreNote={vi.fn()}
-        onExportAllMd={vi.fn()}
-        onExportAllCsv={vi.fn()}
-        onExportAllJson={vi.fn()}
       />
     )
 
@@ -115,9 +112,6 @@ describe("NotesListPanel stage 18 selected-state accessibility", () => {
         onOpenSettings={vi.fn()}
         onOpenHealth={vi.fn()}
         onRestoreNote={vi.fn()}
-        onExportAllMd={vi.fn()}
-        onExportAllCsv={vi.fn()}
-        onExportAllJson={vi.fn()}
       />
     )
 
@@ -149,9 +143,6 @@ describe("NotesListPanel stage 18 selected-state accessibility", () => {
         onOpenSettings={vi.fn()}
         onOpenHealth={vi.fn()}
         onRestoreNote={vi.fn()}
-        onExportAllMd={vi.fn()}
-        onExportAllCsv={vi.fn()}
-        onExportAllJson={vi.fn()}
       />
     )
 
@@ -199,9 +190,6 @@ describe("NotesListPanel stage 18 selected-state accessibility", () => {
         onOpenSettings={vi.fn()}
         onOpenHealth={vi.fn()}
         onRestoreNote={vi.fn()}
-        onExportAllMd={vi.fn()}
-        onExportAllCsv={vi.fn()}
-        onExportAllJson={vi.fn()}
       />
     )
 

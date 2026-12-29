@@ -57,6 +57,8 @@ import {
   useCommandPaletteContentResults
 } from "./command-palette-content"
 
+const NOTES_ROUTE_LEAD_IDS = ["action-new-note"]
+
 export type { CommandPaletteContentProvider } from "./command-palette-content"
 
 type CommandShortcut = { key: string; modifiers: ShortcutModifier[] }
@@ -760,13 +762,19 @@ export function CommandPalette({
         useBuddyManagementStore.getState().show()
       }
     }
-    return [
+    const commands = [
       buddyCommand,
       ...defaultCommands,
       ...additionalCommands,
       ...settingCommands
     ]
-  }, [defaultCommands, additionalCommands, settingCommands, t])
+    if (!location.pathname.startsWith("/notes")) return commands
+    // Stable partition: lead commands first, everything else keeps its order.
+    return [
+      ...commands.filter((c) => NOTES_ROUTE_LEAD_IDS.includes(c.id)),
+      ...commands.filter((c) => !NOTES_ROUTE_LEAD_IDS.includes(c.id))
+    ]
+  }, [defaultCommands, additionalCommands, settingCommands, t, location.pathname])
 
   const getCanonicalCommandTargetPath = useCallback((targetPath: string) => {
     if (targetPath === "/settings/mcp-hub") return "/mcp-hub"
@@ -1026,7 +1034,7 @@ export function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             aria-label={t("common:commandPalette.searchCommands", "Search commands")}
-            placeholder={t("common:commandPalette.placeholder", "Search commands, settings, and prompts…")}
+            placeholder={t("common:commandPalette.placeholder", "Search notes, chats and commands…")}
             className={cn(
               "flex-1 rounded-md bg-transparent text-base text-text placeholder:text-text-subtle",
               focusRingClasses

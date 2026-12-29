@@ -1,7 +1,8 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import type { MarkdownPreviewProps } from "@/components/Common/MarkdownPreview"
 import NotesManagerPage from "../NotesManagerPage"
 
 // Pin the notes authority scope like stage44. Without it, whether the notes
@@ -165,11 +166,31 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   }
 }))
 
+// The preview task toggle test swaps in the real MarkdownPreview: its line
+// numbers must survive every rewrite made before Markdown parses the note.
+const realPreview = vi.hoisted(() => ({
+  Component: null as React.ComponentType<MarkdownPreviewProps> | null
+}))
+
+// Lets a test add a line to the rendered preview, as a future rewrite might.
+const previewRewrite = vi.hoisted(() => ({ prefix: "" }))
+vi.mock("@/components/Notes/wikilinks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/Notes/wikilinks")>()
+  return {
+    ...actual,
+    renderContentWithResolvedWikilinks: (
+      ...args: Parameters<typeof actual.renderContentWithResolvedWikilinks>
+    ) => previewRewrite.prefix + actual.renderContentWithResolvedWikilinks(...args)
+  }
+})
+
 // A stand-in preview that renders the wikilink anchors the page emitted. The
 // real Markdown rendering is covered by wikilinks.ux-contract.test.tsx and
 // wikilinks.markdown-render.test.tsx.
 vi.mock("@/components/Common/MarkdownPreview", () => ({
-  MarkdownPreview: ({ content }: { content: string }) => {
+  MarkdownPreview: (props: MarkdownPreviewProps) => {
+    if (realPreview.Component) return <realPreview.Component {...props} />
+    const { content } = props
     const links = Array.from(
       content.matchAll(/\]\((#note(?:-new)?:[^\s)]+)(?:\s+"([^"]*)")?\)/g)
     )
@@ -220,6 +241,8 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
   beforeEach(() => {
     // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
     localStorage.setItem("notes-inspector-open", "true")
+    realPreview.Component = null
+    previewRewrite.prefix = ""
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
@@ -513,6 +536,99 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     })
     // The new note is a draft: its body is empty and ready for typing.
     expect(getEditor()).toHaveValue("")
+  })
+
+  // RN-TSK-01 (Review Focus 2): a rewritten wikilink on line 1, a fenced
+  // checklist line and inline math must not shift the line a Preview tick edits.
+  it("ticks the task on its own editor line from the Preview", async () => {
+    realPreview.Component = (
+      await vi.importActual<typeof import("@/components/Common/MarkdownPreview")>(
+        "@/components/Common/MarkdownPreview"
+      )
+    ).MarkdownPreview
+    await import("@/components/Common/Markdown")
+    const note = "See [[Alpha]]\n\n```md\n- [ ] not a task\n```\n\n$x$\n- [ ] first\n- [ ] second"
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: note } })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+
+    const surface = await screen.findByTestId("notes-preview-surface")
+    // Wait for the server's answer, so line 1 holds the rewritten create-note link.
+    await within(surface).findByRole("link", { name: "[[Alpha]]" }, { timeout: 15_000 })
+    fireEvent.click(within(surface).getAllByRole("checkbox")[1])
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }))
+    const expected = note.split("\n")
+    expected[8] = "- [x] second"
+    await waitFor(() => expect(getEditor()).toHaveValue(expected.join("\n")))
+  })
+
+  // A Preview line that no longer matches its editor line would tick another
+  // task, so the pane turns Preview ticks off when the line counts differ.
+  it("keeps Preview tasks read-only when the preview shifts the note's lines", async () => {
+    realPreview.Component = (
+      await vi.importActual<typeof import("@/components/Common/MarkdownPreview")>(
+        "@/components/Common/MarkdownPreview"
+      )
+    ).MarkdownPreview
+    await import("@/components/Common/Markdown")
+    previewRewrite.prefix = "Shifted\n"
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "- [ ] first\n- [ ] second" } })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+
+    const surface = await screen.findByTestId("notes-preview-surface")
+    const boxes = await within(surface).findAllByRole("checkbox", {}, { timeout: 15_000 })
+    expect(boxes).toHaveLength(2)
+    for (const box of boxes) expect(box).toBeDisabled()
+  })
+
+  // RN-SRC-01: an excerpt's source link opens the Document Workspace in-app;
+  // a modified click keeps the browser's own behaviour.
+  it("opens an app link from the Preview in-app, but not on a modified click", async () => {
+    realPreview.Component = (
+      await vi.importActual<typeof import("@/components/Common/MarkdownPreview")>(
+        "@/components/Common/MarkdownPreview"
+      )
+    ).MarkdownPreview
+    await import("@/components/Common/Markdown")
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "[Source](/document-workspace?open=12&page=3)" } })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+
+    const surface = await screen.findByTestId("notes-preview-surface")
+    const link = await within(surface).findByRole("link", { name: "Source" }, { timeout: 15_000 })
+    const modified = createEvent.click(link, { metaKey: true })
+    fireEvent(link, modified)
+    expect(modified.defaultPrevented).toBe(false)
+    expect(mockNavigate).not.toHaveBeenCalledWith("/document-workspace?open=12&page=3")
+
+    fireEvent.click(link)
+    expect(mockNavigate).toHaveBeenCalledWith("/document-workspace?open=12&page=3")
+  })
+
+  // An attachment link is a server path, not an app route: it keeps opening in a new tab.
+  it("leaves a plain click on an attachment link to the browser", async () => {
+    realPreview.Component = (
+      await vi.importActual<typeof import("@/components/Common/MarkdownPreview")>(
+        "@/components/Common/MarkdownPreview"
+      )
+    ).MarkdownPreview
+    await import("@/components/Common/Markdown")
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "[a.pdf](/api/v1/notes/n1/attachments/a.pdf)" } })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+
+    const surface = await screen.findByTestId("notes-preview-surface")
+    const link = await within(surface).findByRole("link", { name: "a.pdf" }, { timeout: 15_000 })
+    const click = createEvent.click(link)
+    fireEvent(link, click)
+    expect(click.defaultPrevented).toBe(false)
+    expect(mockNavigate).not.toHaveBeenCalledWith("/api/v1/notes/n1/attachments/a.pdf")
   })
 
   it("shows the note that links here by [[Title]] under Backlinks", async () => {

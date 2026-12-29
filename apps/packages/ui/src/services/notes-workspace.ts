@@ -1,6 +1,8 @@
 import { bgRequest, type BgRequestInit } from "@/services/background-proxy"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import { appendPathQuery, toAllowedPath } from "@/services/tldw/path-utils"
+import { isDefinitiveWriteRejection } from "@/services/tldw/api-error"
+import { toNoteVersion } from "@/utils/note-version"
 
 export type NoteDetailSummary = {
   id?: string | number
@@ -119,6 +121,57 @@ export const searchNotesByTitle = async (
       title: String(row.title || "").trim()
     }))
     .filter((row) => Boolean(row.id))
+}
+
+// Same test the editor uses for a stale expected-version (useNotesEditorState isVersionConflictError).
+const isVersionConflict = (error: unknown): boolean => {
+  if (!isDefinitiveWriteRejection(error)) return false
+  const e = error as { message?: unknown; status?: unknown; response?: { status?: unknown } }
+  const lower = String(e?.message || "").toLowerCase()
+  return (
+    (e?.status ?? e?.response?.status) === 409 ||
+    lower.includes("expected-version") ||
+    lower.includes("expected_version") ||
+    lower.includes("version mismatch")
+  )
+}
+
+/** Codes on `appendToNote` errors, for callers to show translated copy. */
+export type AppendToNoteErrorCode = "note_without_version"
+
+/**
+ * Appends Markdown to the end of an existing note, never replacing its content.
+ * A failed read or a note without a version throws before anything is written;
+ * a version conflict re-reads and retries once. A note that already ends with
+ * the Markdown (a write whose response was lost) is left as it is.
+ */
+export const appendToNote = async (
+  noteId: string,
+  markdown: string
+): Promise<{ id: string; title: string }> => {
+  for (let attempt = 0; ; attempt += 1) {
+    const note = await fetchNoteDetailSummary(noteId)
+    const version = toNoteVersion(note)
+    if (version == null) {
+      const code: AppendToNoteErrorCode = "note_without_version"
+      throw Object.assign(new Error("This note has no version, so it was not changed."), { code })
+    }
+    const existing = typeof note?.content === "string" ? note.content.trimEnd() : ""
+    if (existing.endsWith(markdown.trimEnd())) {
+      return { id: String(noteId), title: String(note?.title || "") }
+    }
+    try {
+      await bgRequest<unknown, AllowedPath, "PUT">({
+        path: toAllowedPath(`/api/v1/notes/${encodeId(noteId)}`),
+        method: "PUT",
+        headers: { "expected-version": String(version) },
+        body: { content: existing ? `${existing}\n\n${markdown}` : markdown }
+      })
+      return { id: String(noteId), title: String(note?.title || "") }
+    } catch (error) {
+      if (attempt > 0 || !isVersionConflict(error)) throw error
+    }
+  }
 }
 
 export const deleteManualNoteLink = async (edgeId: string): Promise<void> => {

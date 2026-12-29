@@ -60,7 +60,6 @@ export const buildNotesSidebarProps = (
     capsLoading: false,
     capabilities: { hasNotes: true } as NotesSidebarProps['capabilities'],
     queuedOfflineDraftCount: 0,
-    showLargeListPaginationHint: false,
     conversationLabelById: {},
     importSubmitting: false,
     exportProgress: null,

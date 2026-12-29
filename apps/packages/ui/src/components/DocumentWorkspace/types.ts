@@ -181,6 +181,9 @@ export interface EpubLocation {
   chapterTitle?: string
 }
 
+/** A page or EPUB location to open once its document is active (RN-SRC-01). */
+export type DocumentJump = { documentId: number; page?: number; cfi?: string }
+
 // Store state interface
 export interface DocumentWorkspaceState {
   workspaceAuthority: string | null
@@ -201,6 +204,7 @@ export interface DocumentWorkspaceState {
   activeSidebarTab: SidebarTab
   activeRightTab: RightPanelTab
   pendingSelectionPrompt: { documentId: number; prompt: string } | null
+  pendingJump: DocumentJump | null
   focusedAnnotationId: string | null
   annotationsSearchPrefill: string
 
@@ -269,6 +273,7 @@ export interface DocumentWorkspaceActions {
   queueSelectionPrompt: (documentId: number, workspaceAuthority: string | null, prompt: string) => boolean
 
   // Viewer
+  setPendingJump: (jump: DocumentJump | null) => void
   setCurrentPage: (page: number) => void
   setTotalPages: (total: number) => void
   setZoomLevel: (zoom: number) => void
@@ -335,6 +340,7 @@ export const DEFAULT_DOCUMENT_WORKSPACE_STATE: DocumentWorkspaceState = {
   activeSidebarTab: "toc",
   activeRightTab: "chat",
   pendingSelectionPrompt: null,
+  pendingJump: null,
   focusedAnnotationId: null,
   annotationsSearchPrefill: "",
   currentPage: 1,

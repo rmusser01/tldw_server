@@ -5,7 +5,6 @@ import React from 'react'
 import { Button, Pagination, Spin, Tooltip } from 'antd'
 import { Clock3 as ClockIcon, Link2 as LinkIcon, MessageSquare as ChatIcon, Star as StarIcon, Tag as TagIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { MenuButton } from '@/components/a11y/MenuButton'
 import type { ServerCapabilities } from '@/services/tldw/server-capabilities'
 import type { NoteListItem } from '@/components/Notes/types'
 import { moveNotesListRowFocus } from './notes-list-keyboard'
@@ -19,6 +18,12 @@ const RECENT_EDIT_WINDOW_MS = 24 * 60 * 60 * 1000
 /** Row checkbox and pin targets: 24x24 px, 44x44 px on touch screens (WCAG 2.5.8, AX-16). */
 const ROW_CONTROL_TARGET_CLASS =
   'inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
+
+/** Row checkboxes stay in the DOM and the a11y tree; they only fade in on hover, focus or selection. */
+const quietCheckboxClass = (anySelected: boolean) =>
+  anySelected
+    ? 'opacity-100'
+    : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100'
 
 const truncateText = (value?: string | null, max?: number) => {
   if (!value) return ''
@@ -136,13 +141,6 @@ type NotesListPanelProps = {
   onPurgeNote?: (id: string | number, version?: number) => void
   /** A bulk action is running: row Restore waits for it (NL-05). */
   restoreDisabled?: boolean
-  onExportAllMd: () => void
-  onExportAllCsv: () => void
-  onExportAllJson: () => void
-  onImportNotes?: () => void
-  onSyncFolder?: () => void
-  importInProgress?: boolean
-  syncFolderInProgress?: boolean
   exportProgress?: {
     format: 'md' | 'csv' | 'json'
     fetchedNotes: number
@@ -191,13 +189,6 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
   onRestoreNote,
   onPurgeNote,
   restoreDisabled = false,
-  onExportAllMd,
-  onExportAllCsv,
-  onExportAllJson,
-  onImportNotes,
-  onSyncFolder,
-  importInProgress = false,
-  syncFolderInProgress = false,
   exportProgress = null,
   onCancelExport
 }) => {
@@ -250,51 +241,6 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
   }, [focusedRowId, notes, selectedId])
   const startItem = hasNotes ? (page - 1) * pageSize + 1 : 0
   const endItem = hasNotes ? Math.min(page * pageSize, total) : 0
-  const isExporting = exportProgress != null
-  const exportDisabled = !isOnline || !hasNotes || isTrashView || isExporting
-  const importDisabled = !isOnline || isTrashView || importInProgress
-  const canSyncFolder =
-    isOnline &&
-    !isTrashView &&
-    !capsLoading &&
-    Boolean(capabilities?.hasNotes) &&
-    Boolean(capabilities?.hasIngestionSources) &&
-    capabilities?.canCreateLocalDirectoryIngestionSource !== false
-  const syncFolderDisabled = !canSyncFolder || syncFolderInProgress
-  const syncFolderDisabledReason = (() => {
-    if (syncFolderInProgress) {
-      return t('option:notesSearch.syncFolderOpening', {
-        defaultValue: 'Opening folder sync...'
-      })
-    }
-    if (isTrashView) {
-      return t('option:notesSearch.syncFolderTrashDisabled', {
-        defaultValue: 'Switch to Notes view to sync folders'
-      })
-    }
-    if (!isOnline) {
-      return t('option:notesSearch.syncFolderOfflineDisabled', {
-        defaultValue: 'Connect to sync folders'
-      })
-    }
-    if (capsLoading) {
-      return t('option:notesSearch.syncFolderChecking', {
-        defaultValue: 'Checking folder sync availability'
-      })
-    }
-    if (!capabilities?.hasNotes || !capabilities?.hasIngestionSources) {
-      return t('option:notesSearch.syncFolderSourcesUnsupported', {
-        defaultValue: 'Sources are not available on this server'
-      })
-    }
-    if (capabilities?.canCreateLocalDirectoryIngestionSource === false) {
-      return t('option:notesSearch.syncFolderEntitlementDisabled', {
-        defaultValue: 'Ask an administrator to enable server folder sync for this account'
-      })
-    }
-    return undefined
-  })()
-
   const renderEmptyStateSurface = (
     variant: 'demo' | 'connect' | 'unsupported' | 'empty' | 'no-results' | 'error',
   ) => (
@@ -330,8 +276,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
 
   return (
     <div className="flex min-h-0 flex-col h-full">
-      {/* Export header */}
-      <div className="flex-shrink-0 px-4 py-2 border-b border-border bg-surface2">
+      {/* Export header. RN-NAV-01: desktop chrome around the list stays compact so 12 rows fit at 1440×900. */}
+      <div className="flex-shrink-0 px-4 py-2 md:py-1 border-b border-border bg-surface2">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             {showSelectAllOnPage && (
@@ -357,111 +303,16 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 : t('option:notesSearch.resultsLabel', { defaultValue: 'Results' })}
             </span>
           </div>
-          {/* Import, folder sync and export do not apply to Trash (NL-15). */}
-          {!isTrashView && (
-            <div className="flex items-center gap-1">
-              <Tooltip
-                title={
-                  importDisabled
-                    ? t('option:notesSearch.importDisabled', {
-                        defaultValue: isOnline
-                          ? 'Switch to Notes view to import'
-                          : 'Connect to import notes'
-                      })
-                    : undefined
-                }
-              >
-                <Button
-                  size="small"
-                  type="text"
-                  className="text-xs"
-                  disabled={importDisabled}
-                  loading={importInProgress}
-                  onClick={() => onImportNotes?.()}
-                >
-                  {t('option:notesSearch.importMenuTrigger', {
-                    defaultValue: 'Import'
-                  })}
-                </Button>
-              </Tooltip>
-              <Tooltip title={syncFolderDisabled ? syncFolderDisabledReason : undefined}>
-                <Button
-                  size="small"
-                  type="text"
-                  className="text-xs"
-                  disabled={syncFolderDisabled}
-                  loading={syncFolderInProgress}
-                  title={syncFolderDisabled ? syncFolderDisabledReason : undefined}
-                  onClick={() => onSyncFolder?.()}
-                >
-                  {t('option:notesSearch.syncFolder', {
-                    defaultValue: 'Sync folder'
-                  })}
-                </Button>
-              </Tooltip>
-              <Tooltip
-                title={
-                  exportDisabled
-                    ? isExporting
-                      ? t('option:notesSearch.exportProgressDisabled', {
-                          defaultValue: 'Export in progress'
-                        })
-                      : t('option:notesSearch.exportDisabled', {
-                          defaultValue: isOnline
-                            ? 'No results to export'
-                            : 'Connect to export notes'
-                        })
-                    : undefined
-                }>
-                <span className="inline-flex">
-                  <MenuButton
-                    disabled={exportDisabled}
-                    menu={{
-                      items: [
-                        {
-                          key: 'md',
-                          label: t('option:notesSearch.exportMdTooltip', {
-                            defaultValue: 'Export matching notes as Markdown (.md)'
-                          })
-                        },
-                        {
-                          key: 'csv',
-                          label: t('option:notesSearch.exportCsvTooltip', {
-                            defaultValue: 'Export matching notes as CSV'
-                          })
-                        },
-                        {
-                          key: 'json',
-                          label: t('option:notesSearch.exportJsonTooltip', {
-                            defaultValue: 'Export matching notes as JSON'
-                          })
-                        }
-                      ],
-                      onClick: ({ key }) => {
-                        if (exportDisabled) return
-                        if (key === 'md') onExportAllMd()
-                        if (key === 'csv') onExportAllCsv()
-                        if (key === 'json') onExportAllJson()
-                      }
-                    }}>
-                    {(triggerProps) => (
-                      <Button
-                        {...triggerProps}
-                        size="small"
-                        type="text"
-                        className="text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                        disabled={exportDisabled && !isExporting}
-                        aria-disabled={isExporting || undefined}
-                      >
-                        {t('option:notesSearch.exportMenuTrigger', {
-                          defaultValue: 'Export'
-                        })}
-                      </Button>
-                    )}
-                  </MenuButton>
-                </span>
-              </Tooltip>
-            </div>
+          {/* The range shares this bar, so the footer is one row of pages. */}
+          {hasNotes && (
+            <span className="text-xs text-text-muted">
+              {t('option:notesSearch.showingRange', {
+                defaultValue: 'Showing {{start}}-{{end}} of {{total}}',
+                start: startItem,
+                end: endItem,
+                total
+              })}
+            </span>
           )}
         </div>
         {exportProgress && (
@@ -559,7 +410,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
       {/* With no rows to focus, the scrolling area itself is the Tab stop so
           keyboard users can scroll it (axe scrollable-region-focusable). */}
       <div
-        className="min-h-0 flex-1 overflow-auto p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+        className="min-h-0 flex-1 overflow-auto p-4 md:py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
         data-testid="notes-results-scroll"
         {...(hasNotes
           ? {}
@@ -663,7 +514,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 return (
                   <div
                     key={itemIdText}
-                    className={`w-full py-2 text-left transition-colors ${
+                    // Compact only for a desktop pointer; touch keeps the roomier rows.
+                    className={`group w-full py-2 [@media(min-width:768px)_and_(hover:hover)]:py-1 text-left transition-colors ${
                       isTrashView
                         ? isBulkSelected ? 'bg-surface2/70 px-4' : 'px-4'
                         : isSelectedNote
@@ -678,7 +530,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 {!isTrashView && (
                   <div className="flex items-start gap-2">
                     {/* The label is the 24px (44px on touch) hit area for the 16px checkbox (AX-16). */}
-                    <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
+                    <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer ${quietCheckboxClass(bulkSelectedIds.length > 0)}`}>
                       <input
                         type="checkbox"
                         className="rounded border-border bg-surface text-primary"
@@ -732,7 +584,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                       onClick={() => {
                         onSelectNote(item.id)
                       }}
-                      className="w-full text-left"
+                      // Block, not inline-block: no strut gap under the two-line row.
+                      className="block w-full text-left"
                       aria-current={isSelectedNote ? "true" : undefined}
                       aria-describedby={rowDescribedBy}
                       tabIndex={tabStopRowId === itemIdText ? 0 : -1}
@@ -839,7 +692,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         {item.snippet ? (
                           <NoteSearchSnippet id={`${rowDomId}-preview`} segments={item.snippet} />
                         ) : previewText && (
-                          <div id={`${rowDomId}-preview`} className="mt-0.5 overflow-hidden text-ellipsis whitespace-pre text-xs text-text-muted">
+                          <div id={`${rowDomId}-preview`} className="mt-0.5 md:mt-0 overflow-hidden text-ellipsis whitespace-pre text-xs text-text-muted">
                             {renderHighlightedText(
                               previewText,
                               searchTerms
@@ -910,7 +763,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 {isTrashView && (
                   <div className="flex items-start gap-2">
                   {/* Trash rows select for "Restore selected" (NL-05). */}
-                  <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
+                  <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer ${quietCheckboxClass(bulkSelectedIds.length > 0)}`}>
                     <input
                       type="checkbox"
                       className="rounded border-border bg-surface text-primary"
@@ -994,17 +847,10 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
 
       {/* Pagination Footer */}
       {hasNotes && (
-        <div className="flex-shrink-0 px-4 py-3 border-t border-border bg-surface">
-          {/* Wraps and shows fewer page buttons so the page-size picker stays inside the sidebar (R2-ORG-02). */}
+        <div className="flex-shrink-0 px-4 py-3 md:py-2 border-t border-border bg-surface">
+          {/* Wraps and shows fewer page buttons; the page size lives in the Filter & sort panel so the footer fits (R2-ORG-02, RN-NAV-01).
+              Trash has no such panel, so its footer keeps the size changer. */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
-            <div>
-              {t('option:notesSearch.showingRange', {
-                defaultValue: 'Showing {{start}}-{{end}} of {{total}}',
-                start: startItem,
-                end: endItem,
-                total
-              })}
-            </div>
             <Pagination
               size="small"
               current={page}
@@ -1013,9 +859,9 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
               onChange={(p, ps) => {
                 onChangePage(p, ps)
               }}
-              showSizeChanger
+              showSizeChanger={isTrashView}
+              pageSizeOptions={['20', '50', '100']}
               showLessItems
-              pageSizeOptions={["20", "50", "100"]}
             />
           </div>
         </div>

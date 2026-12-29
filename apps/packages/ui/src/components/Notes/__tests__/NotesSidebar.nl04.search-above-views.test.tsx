@@ -25,20 +25,21 @@ describe('NotesSidebar search placement', () => {
     const newNote = screen.getByTestId('notes-new-note-button')
     const search = screen.getByRole('textbox', { name: 'Search notes' })
     const sort = screen.getByTestId('notes-sort-select')
-    const views = screen.getByTestId('notes-section-view-organize')
+    const views = screen.getByTestId('notes-list-mode-switch')
 
     expect(precedes(newNote, search)).toBe(true)
     expect(precedes(search, sort)).toBe(true)
     expect(precedes(sort, views)).toBe(true)
   })
 
-  it('keeps the filters below Views', () => {
+  // The Filter & sort panel opens straight under the search it belongs to, above the views row (RN-NAV-01).
+  it('keeps the filters in the panel under the search, above Views', () => {
     render(<NotesSidebar {...buildNotesSidebarProps()} />)
 
     expect(
       precedes(
-        screen.getByTestId('notes-section-view-organize'),
-        screen.getByTestId('notes-section-filters')
+        screen.getByTestId('notes-section-filters'),
+        screen.getByTestId('notes-list-mode-switch')
       )
     ).toBe(true)
   })
@@ -57,7 +58,7 @@ describe('NotesSidebar search placement', () => {
     expect(
       precedes(
         screen.getByTestId('notes-trash-search'),
-        screen.getByTestId('notes-section-view-organize')
+        screen.getByTestId('notes-list-mode-switch')
       )
     ).toBe(true)
   })
