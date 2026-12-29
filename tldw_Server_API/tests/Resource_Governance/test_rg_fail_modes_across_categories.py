@@ -473,10 +473,10 @@ async def test_partial_lease_failure_preserves_the_selected_workers_count(
     keys = {name: rg._keys.lease("p", category, name, value) for name, value in [("global", "*"), ("user", "1")]}
 
     class PartialOutage(InMemoryAsyncRedis):
-        """Fail one scope on the non-script path after the capability probe fails."""
+        """Fail one scope on the non-script path."""
 
         async def zcard(self, key: str) -> int:
-            if key.endswith(":__rg_probe__") or (command == "zcard" and key == keys[scope]):
+            if command == "zcard" and key == keys[scope]:
                 raise RedisConnectionError("unable to read")
             return await super().zcard(key)
 

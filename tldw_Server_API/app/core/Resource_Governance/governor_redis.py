@@ -1234,8 +1234,9 @@ class RedisResourceGovernor(ResourceGovernor):
                     )
                     category_details = per_category[category]
                     category_details.update(daily_details)
-                    category_details["allowed"] = category_details["allowed"] and daily_allowed
-                    category_details["retry_after"] = max(int(category_details["retry_after"]), daily_ra)
+                    if not daily_allowed:
+                        category_details["allowed"] = False
+                        category_details["retry_after"] = max(int(category_details["retry_after"]), daily_ra)
                     if category not in ("requests", "tokens") and not category_details.get("limit"):
                         category_details["limit"] = daily_cap
 

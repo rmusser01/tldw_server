@@ -125,11 +125,11 @@ class ResourceGovernor:
                     units=units,
                     op_id=daily_op_id,
                 )
-                retry_after = max(retry_after, int(daily_ra or 0))
                 current = dict(categories.get(category) or {})
                 current.update(daily_details or {})
-                current["retry_after"] = max(int(current.get("retry_after") or 0), int(daily_ra or 0))
                 if not allowed:
+                    retry_after = max(retry_after, int(daily_ra or 0))
+                    current["retry_after"] = max(int(current.get("retry_after") or 0), int(daily_ra or 0))
                     current["allowed"] = False
                     categories[category] = current
                     return RGDecision(
@@ -615,7 +615,7 @@ class MemoryResourceGovernor(ResourceGovernor):
                 )
                 if not daily_allowed:
                     allowed = False
-                retry_after = max(int(retry_after or 0), int(daily_ra or 0))
+                    retry_after = max(int(retry_after or 0), int(daily_ra or 0))
                 with contextlib.suppress(AttributeError, TypeError, ValueError):
                     details.update(daily_details or {})
                 # Provide limit/remaining for daily-only categories
