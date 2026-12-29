@@ -9676,6 +9676,40 @@ class SyncDatabase:
         )
         return _envelope_from_row(row) if row is not None else None
 
+    def get_current_heads_for_objects(
+        self,
+        dataset_id: str,
+        domain: SyncDomain,
+        object_ids: list[str],
+        *,
+        connection: Any | None = None,
+    ) -> dict[str, SyncEnvelope]:
+        """Return canonical current heads for many dataset-scoped objects in bounded chunks."""
+        unique_ids = list(dict.fromkeys(str(object_id) for object_id in object_ids))
+        if not unique_ids:
+            return {}
+        heads: dict[str, SyncEnvelope] = {}
+        for chunk_start in range(0, len(unique_ids), 500):
+            chunk = unique_ids[chunk_start : chunk_start + 500]
+            placeholders = ",".join("?" * len(chunk))
+            rows = self.execute(
+                f"""
+                SELECT envelope.*
+                  FROM sync_current_heads AS head
+                  JOIN sync_envelopes AS envelope
+                    ON envelope.server_sequence = head.latest_server_cursor
+                 WHERE head.dataset_id = ?
+                   AND head.domain = ?
+                   AND head.object_id IN ({placeholders})
+                """,  # nosec B608 - placeholders only; values bound
+                (dataset_id, domain, *chunk),
+                connection=connection,
+            ).rows
+            for row in rows:
+                envelope = _envelope_from_row(row)
+                heads[str(envelope.object_id)] = envelope
+        return heads
+
     def list_current_heads(
         self,
         dataset_id: str,

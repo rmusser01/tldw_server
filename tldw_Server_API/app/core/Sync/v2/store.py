@@ -1656,6 +1656,21 @@ class SyncV2Store:
             connection=self._connection,
         )
 
+    def get_current_heads_for_objects(
+        self,
+        dataset_id: str,
+        domain: SyncDomain,
+        object_ids: list[str],
+    ) -> dict[str, SyncEnvelope]:
+        """Return canonical current heads for many dataset-scoped objects in bounded chunks."""
+
+        return self.db.get_current_heads_for_objects(
+            dataset_id,
+            domain,
+            object_ids,
+            connection=self._connection,
+        )
+
     def list_current_heads(
         self,
         dataset_id: str,

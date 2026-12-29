@@ -155,15 +155,18 @@ class NoteProvenanceStore:
 
     def get_retained_for_notes(self, note_ids: list[str]) -> dict[str, dict[str, Any]]:
         """Read owned sidecars, including tombstones needed for portable exports."""
-        records = {}
+        records: dict[str, dict[str, Any]] = {}
+        unique_ids = list(dict.fromkeys(str(nid) for nid in note_ids))
+        if not unique_ids:
+            return records
         owner = self._db.owner_user_id
-        for start in range(0, len(note_ids), 500):
-            batch = note_ids[start : start + 500]
+        for start in range(0, len(unique_ids), 500):
+            batch = unique_ids[start : start + 500]
             placeholders = ",".join("?" * len(batch))
             query = f"""SELECT p.note_id, p.payload_json, p.version, p.object_hash, p.deleted
                         FROM notes_knowledge_provenance p
                         JOIN notes n ON n.id = p.note_id AND n.client_id = p.owner_user_id
-                        WHERE p.owner_user_id = ? AND p.note_id IN ({placeholders})"""  # nosec B608
+                        WHERE p.owner_user_id = ? AND p.note_id IN ({placeholders})"""  # nosec B608 - placeholders only; values bound
             rows = self._db.execute_query(query, (owner, *batch), read_only=True)
             for row in rows.fetchall():
                 records[str(row["note_id"])] = self._decode_record(row)

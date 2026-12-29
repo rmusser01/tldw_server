@@ -1557,6 +1557,31 @@ def _attach_note_provenance(db: CharactersRAGDB, note: dict[str, Any], *, portab
     return provenance_response(note, record, supported=store is not None, portable=portable)
 
 
+def _validate_provenance_head_pair(
+    note: dict[str, Any],
+    record: dict[str, Any] | None,
+    head: Any,
+    parent: Any,
+) -> None:
+    """Refuse mixed product and Sync snapshots when a provenance head exists."""
+    if head is None:
+        return
+    # Acceptance precedes product projection; checkpoint failures can also
+    # leave products ahead of both applied heads. Never mix these snapshots.
+    if (
+        head.apply_status != "applied"
+        or parent is None
+        or parent.apply_status != "applied"
+        or parent.object_revision != note["version"]
+        or (parent.operation == "tombstone") != bool(note.get("deleted"))
+        or record is None
+        or record["version"] != head.object_revision
+        or record["object_hash"] != head.payload_hash
+        or record["deleted"] != (head.operation == "tombstone")
+    ):
+        raise _note_sync_http_error(SyncStoreError("notes_provenance_projection_incomplete"))
+
+
 def _check_provenance_heads(
     note: dict[str, Any],
     record: dict[str, Any] | None,
@@ -1564,26 +1589,11 @@ def _check_provenance_heads(
     dataset: SyncDataset | None,
 ) -> None:
     """Refuse mixed product and Sync snapshots for either read path."""
-    if service is not None:
-        head = (
-            service.store.get_current_head(dataset.dataset_id, "notes.provenance", str(note["id"])) if dataset else None
-        )
-        if head is not None and dataset is not None:
+    if service is not None and dataset is not None:
+        head = service.store.get_current_head(dataset.dataset_id, "notes.provenance", str(note["id"]))
+        if head is not None:
             parent = service.store.get_current_head(dataset.dataset_id, "notes.note", str(note["id"]))
-            # Acceptance precedes product projection; checkpoint failures can also
-            # leave products ahead of both applied heads. Never mix these snapshots.
-            if (
-                head.apply_status != "applied"
-                or parent is None
-                or parent.apply_status != "applied"
-                or parent.object_revision != note["version"]
-                or (parent.operation == "tombstone") != bool(note.get("deleted"))
-                or record is None
-                or record["version"] != head.object_revision
-                or record["object_hash"] != head.payload_hash
-                or record["deleted"] != (head.operation == "tombstone")
-            ):
-                raise _note_sync_http_error(SyncStoreError("notes_provenance_projection_incomplete"))
+            _validate_provenance_head_pair(note, record, head, parent)
 
 
 def _replay_local_provenance(
@@ -4285,7 +4295,8 @@ def _selected_export_rows(db: CharactersRAGDB, note_ids: list[str], include_keyw
     """Read each active note once, then restore the requested order and duplicates."""
     if not note_ids:
         return []
-    notes = db.get_notes_by_ids(list(dict.fromkeys(note_ids)))
+    requested_ids = [str(nid) for nid in note_ids]
+    notes = db.get_notes_by_ids(list(dict.fromkeys(requested_ids)))
     if not notes:
         return []
     by_id = {str(note["id"]): note for note in notes}
@@ -4294,13 +4305,30 @@ def _selected_export_rows(db: CharactersRAGDB, note_ids: list[str], include_keyw
     store = getattr(db, "note_provenance_store", None)
     records = store.get_retained_for_notes(ids) if store is not None else {}
     keywords = db.get_keywords_for_notes(ids) if include_keywords else {}
+    prov_heads = (
+        service.store.get_current_heads_for_objects(dataset.dataset_id, "notes.provenance", ids)
+        if service is not None and dataset is not None
+        else {}
+    )
+    parent_heads = (
+        service.store.get_current_heads_for_objects(dataset.dataset_id, "notes.note", list(prov_heads))
+        if service is not None and dataset is not None and prov_heads
+        else {}
+    )
     for note_id, note in by_id.items():
         record = records.get(note_id)
-        _check_provenance_heads(note, record, service, dataset)
+        if service is not None and dataset is not None:
+            _validate_provenance_head_pair(note, record, prov_heads.get(note_id), parent_heads.get(note_id))
         provenance_response(note, record, supported=store is not None, portable=True)
         if include_keywords:
             note["keywords"] = keywords.get(note_id, [])
-    return [dict(by_id[nid]) for nid in note_ids if nid in by_id]
+    if include_keywords:
+        return [
+            {**by_id[nid], "keywords": list(by_id[nid]["keywords"])}
+            for nid in requested_ids
+            if nid in by_id
+        ]
+    return [dict(by_id[nid]) for nid in requested_ids if nid in by_id]
 
 
 @router.post(
