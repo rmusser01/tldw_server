@@ -1088,7 +1088,7 @@ class ACPSessionsDB:
         return dict(row) if row else None
 
     def acknowledge_close(
-        self, session_id: str, owner_user_id: int, created_at: str, action: str, actor_user_id: int
+        self, session_id: str, owner_user_id: int, created_at: str | None, action: str, actor_user_id: int
     ) -> dict[str, Any]:
         """Commit the runner receipt separately so a failed final write is resumable."""
         with self._transaction(immediate=True) as conn:
@@ -1104,6 +1104,23 @@ class ACPSessionsDB:
                     acknowledged_at TEXT NOT NULL
                 )
                 """)
+            if created_at is None:
+                now = _utcnow_iso()
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO sessions (
+                        session_id, user_id, agent_type, status, created_at, last_activity_at
+                    ) VALUES (?, ?, 'custom', 'active', ?, ?)
+                    """,
+                    (session_id, owner_user_id, now, now),
+                )
+                live = conn.execute(
+                    "SELECT user_id, created_at FROM sessions WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()
+                if live is None or int(live["user_id"]) != owner_user_id:
+                    raise RuntimeError("ACP session changed during runner close")
+                created_at = str(live["created_at"])
             conn.execute(
                 """
                 INSERT INTO session_close_receipts (
@@ -1122,7 +1139,7 @@ class ACPSessionsDB:
 
     def finish_acknowledged_close(self, session_id: str, receipt: dict[str, Any]) -> bool:
         """Close an acknowledged session only if it still belongs to the same owner and generation."""
-        with self._transaction() as conn:
+        with self._transaction(immediate=True) as conn:
             updated = conn.execute(
                 """
                 UPDATE sessions SET status = 'closed', last_activity_at = ?

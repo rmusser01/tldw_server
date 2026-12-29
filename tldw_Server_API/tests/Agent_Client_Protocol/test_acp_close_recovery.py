@@ -47,6 +47,7 @@ async def harness(monkeypatch, tmp_path):
         yield state
     finally:
         api._ACP_RECONCILIATION.pop(SID, None)
+        api._ACP_RECONCILIATION.pop("another-session", None)
         await bus.unsubscribe(state.events)
         state.store.get_db().close()
         audit.close()
@@ -104,13 +105,20 @@ async def test_success_is_idempotent_after_restart(harness, action):
     assert harness.audit.get_hot_cache()[-1]["metadata"]["owner_user_id"] == OWNER
     assert harness.audit.get_hot_cache()[-1]["user_id"] == (ADMIN if action == "admin_close" else OWNER)
     _restart(harness)
-    assert (await _invoke(action))["status"] == "ok"
+    repeated = await _invoke(action)
+    assert repeated["status"] == "ok"
+    if action == "reconcile":
+        assert repeated["reconciliation"]["status"] == "reconciled"
     harness.runner.close_session.assert_awaited_once_with(SID)
     assert harness.events.qsize() == 1
     event = harness.events.get_nowait()
     assert event["event"] == "acp_session_closed"
     assert event["data"] == {"session_id": SID, "user_id": OWNER}
     assert harness.audit.get_hot_cache()[-1]["action"] == f"{action}_noop"
+    if action == "reconcile":
+        _restart(harness)
+        recon_view = await api.acp_session_reconciliation(SID, user=SimpleNamespace(id=OWNER))
+        assert recon_view["reconciliation"]["status"] == "reconciled"
 
 
 @pytest.mark.parametrize("action", ACTIONS)
@@ -287,3 +295,32 @@ async def test_unapplied_status_write_cannot_report_a_closed_session(harness):
     assert (await _invoke("close"))["status"] == "ok"
     harness.runner.close_session.assert_awaited_once_with(SID)
     assert harness.events.qsize() == 1
+
+
+async def test_admin_close_http_route_maps_errors_and_service_principal(harness, monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(admin.router, prefix="/api/v1/admin")
+    app.dependency_overrides[admin.get_auth_principal] = lambda: SimpleNamespace(user_id=None)
+
+    harness.runner.close_session.side_effect = ACPResponseError("private runner detail")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        failed = await client.post(f"/api/v1/admin/acp/sessions/{SID}/close")
+        assert failed.status_code == 502
+        assert "private runner detail" not in failed.text
+
+        harness.runner.close_session.side_effect = None
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                harness.store, "finish_acknowledged_close", AsyncMock(side_effect=RuntimeError("db down"))
+            )
+            storage_err = await client.post(f"/api/v1/admin/acp/sessions/{SID}/close")
+        assert storage_err.status_code == 503
+        assert "db down" not in storage_err.text
+
+        ok = await client.post(f"/api/v1/admin/acp/sessions/{SID}/close")
+        assert ok.status_code == 200
+        assert ok.json() == {"status": "ok", "session_id": SID}
+    assert harness.audit.get_hot_cache()[-1]["user_id"] == 0

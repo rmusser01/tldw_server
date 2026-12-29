@@ -9,13 +9,11 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import OrderedDict, deque
+from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
-from weakref import WeakValueDictionary
 
-from anyio import CancelScope
 from fastapi import (
     APIRouter,
     Depends,
@@ -99,11 +97,25 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     verify_ws_credential,
 )
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
+from tldw_Server_API.app.services import admin_acp_sessions_service as _acp_sessions_service
 from tldw_Server_API.app.services.acp_runtime_policy_service import ACPRuntimePolicyService
+from tldw_Server_API.app.services.admin_acp_sessions_service import (
+    _ACP_CLOSE_LOCKS as _ACP_CLOSE_LOCKS,
+)
+from tldw_Server_API.app.services.admin_acp_sessions_service import (
+    _ACP_RECONCILIATION as _ACP_RECONCILIATION,
+)
+from tldw_Server_API.app.services.admin_acp_sessions_service import (
+    _ACP_RECONCILIATION_LOCK as _ACP_RECONCILIATION_LOCK,
+)
 from tldw_Server_API.app.services.admin_acp_sessions_service import (
     ACPSessionStore,
     SessionRecord,
     get_acp_session_store,
+    mark_acp_reconciliation,
+)
+from tldw_Server_API.app.services.admin_acp_sessions_service import (
+    get_acp_reconciliation as _acp_get_reconciliation,
 )
 
 if TYPE_CHECKING:
@@ -202,9 +214,6 @@ _ACP_WS_ACTIVE_BY_SESSION: dict[str, int] = {}
 _ACP_CONTROL_RATE_LIMITER = SlidingWindowLimiter()
 _ACP_AUDIT_LOCK = threading.Lock()
 _ACP_AUDIT_EVENTS: deque[dict[str, Any]] = deque(maxlen=5000)
-_ACP_CLOSE_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-_ACP_RECONCILIATION_LOCK = threading.Lock()
-_ACP_RECONCILIATION: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _ACP_DIAGNOSTIC_REASON_MAP: dict[str, str] = {
     "acp_governance_blocked": "blocked",
     "governance_blocked": "blocked",
@@ -484,35 +493,13 @@ def _acp_mark_reconciliation(
     reason_code: str,
     error: str | None = None,
 ) -> dict[str, Any]:
-    key = str(session_id)
-    payload = {
-        "session_id": key,
-        "status": str(status_value),
-        "reason_code": str(reason_code),
-        "error": str(error) if error else None,
-        "updated_at": _now_iso(),
-    }
-    with _ACP_RECONCILIATION_LOCK:
-        _ACP_RECONCILIATION.pop(key, None)
-        _ACP_RECONCILIATION[key] = payload
-        max_entries = _acp_reconciliation_max_entries()
-        while len(_ACP_RECONCILIATION) > max_entries:
-            _ACP_RECONCILIATION.popitem(last=False)
-    return dict(payload)
-
-
-def _acp_get_reconciliation(session_id: str) -> dict[str, Any]:
-    with _ACP_RECONCILIATION_LOCK:
-        existing = _ACP_RECONCILIATION.get(str(session_id))
-        if existing:
-            return dict(existing)
-    return {
-        "session_id": str(session_id),
-        "status": "not_recorded",
-        "reason_code": "not_recorded",
-        "error": None,
-        "updated_at": None,
-    }
+    return mark_acp_reconciliation(
+        session_id=session_id,
+        status_value=status_value,
+        reason_code=reason_code,
+        error=error,
+        max_entries=_acp_reconciliation_max_entries(),
+    )
 
 
 def _sanitize_diagnostic_message(message: Any) -> str:
@@ -3584,119 +3571,24 @@ async def acp_session_capabilities_preview(
     }
 
 
-def _close_failure(
-    session_id: str, actor_id: int, action: str, metadata: dict[str, Any], reason: str, code: int
-) -> HTTPException:
-    """Record a bounded failure without echoing runner or storage details."""
-    label = "close" if action == "admin_close" else action
-    message = f"ACP session {label} failed"
-    logger.error("ACP {} failed for user {} ({})", action, actor_id, reason)
-    record = _acp_mark_reconciliation(
-        session_id=session_id,
-        status_value="reconcile_failed" if action == "reconcile" else "teardown_failed",
-        reason_code=reason,
-        error=message,
-    )
-    _acp_record_audit_event(
-        action=f"{action}_failed", user_id=actor_id, session_id=session_id, metadata={**metadata, "reason_code": reason}
-    )
-    return HTTPException(status_code=code, detail=message if label == "close" else record)
+async def _emit_acp_closed_event(event: str, data: dict[str, Any], *, category: str = "acp") -> None:
+    from tldw_Server_API.app.api.v1.endpoints.admin.admin_events_stream import emit_admin_event
+
+    await emit_admin_event(event, data, category=category)
 
 
-async def _close_acp_session(session_id: str, *, actor_id: int, action: str, store: ACPSessionStore) -> dict[str, Any]:
+async def _close_acp_session(session_id: str, *, actor_id: int, action: str) -> dict[str, Any]:
     """Close the runner once and retry only the durable write after acknowledgement."""
-    async with _ACP_CLOSE_LOCKS.setdefault(session_id, asyncio.Lock()):
-        return await _close_session_locked(session_id, actor_id=actor_id, action=action, store=store)
-
-
-async def _close_session_locked(
-    session_id: str, *, actor_id: int, action: str, store: ACPSessionStore
-) -> dict[str, Any]:
-    """Coordinate a single close using a fresh owner check after acquiring the lock."""
-    admin = action == "admin_close"
-    metadata: dict[str, Any] = {}
-    try:
-        session, receipt = await store.get_close_state(session_id)
-        if (admin and not session) or (not admin and session and session.user_id != actor_id):
-            raise HTTPException(status_code=404, detail="session_not_found")
-        owner_id = session.user_id if session else actor_id
-        metadata["owner_user_id"] = owner_id
-        if session and session.status == "closed":
-            _acp_record_audit_event(action=f"{action}_noop", user_id=actor_id, session_id=session_id, metadata=metadata)
-            current = _acp_get_reconciliation(session_id)
-            if current["status"] in {"teardown_completed", "reconciled"}:
-                return current
-            return _acp_mark_reconciliation(
-                session_id=session_id, status_value="teardown_completed", reason_code="success"
-            )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise _close_failure(session_id, actor_id, action, metadata, "failed_persistence", 503) from exc
-
-    if receipt is None:
-        try:
-            client = (
-                await _runner_client.get_runner_client()
-                if admin
-                else await _authorized_runner(get_runner_client, session_id=session_id, user_id=owner_id)
-            )
-            _acp_mark_reconciliation(
-                session_id=session_id, status_value="teardown_started", reason_code="teardown_requested"
-            )
-            await client.close_session(session_id)
-        except HTTPException:
-            raise
-        except Exception as exc:
-            # ACPProtocolClient wraps an RPC deadline in a transport error.
-            if isinstance(exc, TimeoutError) or isinstance(exc.__cause__, TimeoutError):
-                raise _close_failure(session_id, actor_id, action, metadata, "timed_out", 504) from exc
-            raise _close_failure(session_id, actor_id, action, metadata, "failed_runtime", 502) from exc
-
-    async def persist_close(session: SessionRecord | None, receipt: dict[str, Any] | None) -> dict[str, Any]:
-        """Record the runner reply and publish the transition under the session lock."""
-        try:
-            if receipt is None:
-                if session is None:
-                    # Runtime creation may have succeeded while metadata storage was down.
-                    session = await store.register_session(session_id, user_id=owner_id)
-                receipt = await store.acknowledge_close(session, action, actor_id)
-            metadata.update(acknowledged_action=receipt["action"], acknowledged_by=receipt["actor_user_id"])
-            closed = await store.finish_acknowledged_close(session_id, receipt)
-        except Exception as exc:
-            raise _close_failure(session_id, actor_id, action, metadata, "failed_persistence", 503) from exc
-
-        record = _acp_mark_reconciliation(
-            session_id=session_id,
-            status_value="reconciled" if action == "reconcile" else "teardown_completed",
-            reason_code="success",
-        )
-        _acp_record_audit_event(
-            action=action if closed else f"{action}_noop", user_id=actor_id, session_id=session_id, metadata=metadata
-        )
-        if closed:
-            from tldw_Server_API.app.api.v1.endpoints.admin.admin_events_stream import emit_admin_event
-
-            await emit_admin_event("acp_session_closed", {"session_id": session_id, "user_id": owner_id}, category="acp")
-        return record
-
-    # The runner has replied. Keep the lock until a retry can see the receipt
-    # and the caller that committed the transition has published its event.
-    finalization = asyncio.create_task(persist_close(session, receipt))
-    try:
-        return await asyncio.shield(finalization)
-    except asyncio.CancelledError:
-        with CancelScope(shield=True):
-            while not finalization.done():
-                try:
-                    await asyncio.shield(finalization)
-                except asyncio.CancelledError:
-                    continue
-                except Exception:
-                    break
-        if not finalization.cancelled() and finalization.exception() is not None:
-            logger.error("ACP close finalization failed after caller cancellation")
-        raise
+    return await _acp_sessions_service.close_acp_session(
+        session_id,
+        actor_id=actor_id,
+        action=action,
+        store_provider=get_acp_session_store,
+        runner_provider=get_runner_client,
+        emit_closed_event=_emit_acp_closed_event,
+        record_audit_event=_acp_record_audit_event,
+        reconciliation_max_entries=_acp_reconciliation_max_entries,
+    )
 
 
 @router.post(
@@ -3708,9 +3600,7 @@ async def acp_session_close(
     user: User = Depends(get_request_user),
 ) -> dict:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="close")
-    await _close_acp_session(
-        payload.session_id, actor_id=int(user.id), action="close", store=await get_acp_session_store()
-    )
+    await _close_acp_session(payload.session_id, actor_id=int(user.id), action="close")
     return {"status": "ok"}
 
 
@@ -3723,9 +3613,7 @@ async def acp_session_teardown(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="teardown")
-    record = await _close_acp_session(
-        session_id, actor_id=int(user.id), action="teardown", store=await get_acp_session_store()
-    )
+    record = await _close_acp_session(session_id, actor_id=int(user.id), action="teardown")
     return {"status": "ok", "reconciliation": record}
 
 
@@ -3750,7 +3638,11 @@ async def acp_session_reconciliation(
             error="ACP session close pending persistence",
         )
     elif receipt and _acp_get_reconciliation(session_id)["status"] not in {"teardown_completed", "reconciled"}:
-        _acp_mark_reconciliation(session_id=session_id, status_value="teardown_completed", reason_code="success")
+        _acp_mark_reconciliation(
+            session_id=session_id,
+            status_value="reconciled" if receipt.get("action") == "reconcile" else "teardown_completed",
+            reason_code="success",
+        )
     _acp_record_audit_event(
         action="reconciliation_query",
         user_id=int(user.id),
@@ -3768,9 +3660,7 @@ async def acp_session_reconcile(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="reconcile")
-    record = await _close_acp_session(
-        session_id, actor_id=int(user.id), action="reconcile", store=await get_acp_session_store()
-    )
+    record = await _close_acp_session(session_id, actor_id=int(user.id), action="reconcile")
     return {"status": "ok", "reconciliation": record}
 
 
