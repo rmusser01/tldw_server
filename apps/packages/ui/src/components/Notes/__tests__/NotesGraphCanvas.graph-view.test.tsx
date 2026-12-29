@@ -1166,7 +1166,8 @@ describe("NotesGraphToolbar controls", () => {
       "Tree",
       "Circle",
       "Grid",
-      "Rings"
+      "Rings",
+      "By tag"
     ])
 
     fireEvent.keyDown(panel, { key: "Escape" })
