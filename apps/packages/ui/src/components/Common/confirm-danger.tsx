@@ -40,7 +40,7 @@ export function useConfirmDanger() {
         okText,
         cancelText,
         okButtonProps: { danger },
-        maskClosable: false,
+        mask: { closable: false },
         keyboard: true,
         focusable: { autoFocusButton },
         onOk: () => {

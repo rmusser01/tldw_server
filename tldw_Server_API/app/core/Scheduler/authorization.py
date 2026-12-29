@@ -235,7 +235,7 @@ class TaskAuthorizer:
             return True, None
 
         # Users can cancel their own tasks
-        if task_owner == context.user_id:
+        if task_owner and task_owner == context.user_id:
             return True, None
 
         # Check if user has cancel permission

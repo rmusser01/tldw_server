@@ -259,20 +259,20 @@ export const buildFriendlyErrorMessage = (
       lower.includes("unsupported_file_type") ||
       lower.includes("unsupported_export_format"))
   ) {
-    summary = i18n.t(
+    summary = translateErrorText(
       "common:error.imageArtifactsUnsupportedSummary",
       "Your tldw server doesn't support image generation yet."
     )
-    hint = i18n.t(
+    hint = translateErrorText(
       "common:error.imageArtifactsUnsupportedHint",
       "Update to a tldw_server2 build with file artifacts enabled, then try again."
     )
   } else if (lower.includes("image_backend_unavailable")) {
-    summary = i18n.t(
+    summary = translateErrorText(
       "common:error.imageBackendUnavailableSummary",
       "Image generation isn't available on your server."
     )
-    hint = i18n.t(
+    hint = translateErrorText(
       "common:error.imageBackendUnavailableHint",
       "Enable an image backend (e.g., Flux-Klein or ZTurbo) in your tldw server config, then try again."
     )
@@ -284,20 +284,20 @@ export const buildFriendlyErrorMessage = (
     (lower.includes("provider") &&
       (lower.includes("not configured") || lower.includes("no api key")))
   ) {
-    summary = i18n.t(
+    summary = translateErrorText(
       "common:error.friendlyNoProviderSummary",
       "No LLM provider is configured on your server."
     )
-    hint = i18n.t(
+    hint = translateErrorText(
       "common:error.friendlyNoProviderHint",
       "Add an API key for OpenAI, Anthropic, or another provider in your server's .env file, then restart the server and try again."
     )
   } else if (lower.includes("stream timeout: no updates received")) {
-    summary = i18n.t(
+    summary = translateErrorText(
       "common:error.friendlyTimeoutSummary",
       "Your chat timed out."
     )
-    hint = i18n.t(
+    hint = translateErrorText(
       "common:error.friendlyTimeoutHint",
       "The server stopped streaming responses. Try again, or open Health & diagnostics to check server status."
     )
@@ -324,11 +324,11 @@ export const buildFriendlyErrorMessage = (
     lower.includes("chunking failed") ||
     lower.includes("unable to chunk")
   ) {
-    summary = i18n.t(
+    summary = translateErrorText(
       "common:error.friendlyChunkerSummary",
       "This file couldn't be processed."
     )
-    hint = i18n.t(
+    hint = translateErrorText(
       "common:error.friendlyChunkerHint",
       "The server had trouble splitting the file into chunks. Try a different format or a smaller file."
     )
@@ -339,11 +339,11 @@ export const buildFriendlyErrorMessage = (
     lower.includes("gateway timeout") ||
     lower.includes("504")
   ) {
-    summary = i18n.t(
+    summary = translateErrorText(
       "common:error.friendlyProcessingTimeoutSummary",
       "Processing took too long."
     )
-    hint = i18n.t(
+    hint = translateErrorText(
       "common:error.friendlyProcessingTimeoutHint",
       "Try a smaller file, or increase the timeout in Settings."
     )
@@ -355,11 +355,11 @@ export const buildFriendlyErrorMessage = (
     lower.includes("failed to fetch") ||
     lower.includes("err_connection")
   ) {
-    summary = i18n.t(
+    summary = translateErrorText(
       "common:error.friendlyConnectionSummary",
       "Lost connection to the server."
     )
-    hint = i18n.t(
+    hint = translateErrorText(
       "common:error.friendlyConnectionHint",
       "Check that the server is running, then try again. Open Health & diagnostics for more details."
     )
@@ -370,17 +370,17 @@ export const buildFriendlyErrorMessage = (
     lower.includes("upgrade your plan")
   ) {
     const billingInfo = parseBillingLimitError(rawError)
-    summary = i18n.t(
+    summary = translateErrorText(
       "common:error.billingLimitSummary",
       "You've reached a plan limit."
     )
     hint = billingInfo?.category
-      ? i18n.t(
+      ? translateErrorText(
           "common:error.billingLimitHint",
           "Your {{category}} usage has reached the limit for your current plan. Upgrade to continue.",
           { category: billingInfo.category.replace(/_/g, " ") }
         )
-      : i18n.t(
+      : translateErrorText(
           "common:error.billingFeatureHint",
           "This feature is not available on your current plan. Upgrade to unlock it."
         )
@@ -392,11 +392,11 @@ export const buildFriendlyErrorMessage = (
       category: billingInfo?.category,
     })
   } else {
-    summary = i18n.t(
+    summary = translateErrorText(
       "common:error.friendlyGenericSummary",
       "Something went wrong while talking to your tldw server."
     )
-    hint = i18n.t(
+    hint = translateErrorText(
       "common:error.friendlyGenericHint",
       "Try again in a moment, or open Health & diagnostics to inspect server health."
     )

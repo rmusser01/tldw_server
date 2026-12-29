@@ -2,15 +2,18 @@
 
 ``user_to_check`` decides whether a call is checked at all. ``check_user_sync``
 and ``check_user_async`` run the decision on the accounting loop, wherever the
-call runs, and raise ``LLMQuotaExceededError`` when it refuses. Anything else
-that goes wrong admits the call: a check must never break an LLM call.
+call runs, and raise ``LLMQuotaExceededError`` when it refuses. These token and cost
+prechecks remain best-effort. The separate daily call reservation is mandatory
+for assigned users, including calls already prechecked at the HTTP boundary.
 """
 
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
 
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.config import usage_quotas_enabled
@@ -23,11 +26,13 @@ from tldw_Server_API.app.core.Usage.llm_call_context import (
     in_accounted_call,
 )
 from tldw_Server_API.app.core.Usage.quota_checks import (
+    LLM_CALLS_PER_DAY_KEY,
     LLM_COST_PER_DAY_KEY,
     LLM_COST_PER_MONTH_KEY,
     LLM_TOKENS_PER_MONTH_KEY,
     LLMQuotaRefusal,
     as_quota_user_id,
+    consume_daily_llm_call,
     llm_quota_refusal,
 )
 from tldw_Server_API.app.core.Usage.quota_resolver import cached_limits
@@ -72,6 +77,19 @@ def user_to_check(credential_source: str | None = None) -> int | None:
         return None
 
 
+def daily_call_user(credential_source: str | None) -> int | None:
+    """Capture the chargeable user before handing a stream to a different context."""
+    if credential_source == USER_KEY_SOURCE or in_accounted_call() or current_llm_call_context().exempt:
+        return None
+    uid = as_quota_user_id(current_llm_user_id())
+    if uid is None or not usage_quotas_enabled():
+        return None
+    limits = cached_limits(uid)
+    if limits is not None and limits.get(LLM_CALLS_PER_DAY_KEY) is None:
+        return None
+    return uid
+
+
 def _raise_if_refused(refusal: LLMQuotaRefusal | None) -> None:
     """Raise the 402 for a refusal."""
     if refusal is not None:
@@ -84,6 +102,71 @@ def _running_loop() -> asyncio.AbstractEventLoop | None:
         return asyncio.get_running_loop()
     except RuntimeError:
         return None
+
+
+def _submit_daily(user_id: int, loop: asyncio.AbstractEventLoop) -> Future[LLMQuotaRefusal | None]:
+    """Hand admission to the loop that owns the AuthNZ pool."""
+    coro = consume_daily_llm_call(user_id)
+    try:
+        return asyncio.run_coroutine_threadsafe(coro, loop)
+    except BaseException:
+        coro.close()
+        raise
+
+
+async def reserve_daily_async(user_id: int | None) -> None:
+    """Reserve before provider I/O, without exposing storage errors to clients."""
+    if user_id is None:
+        return
+    try:
+        loop = get_accounting_loop()
+        if loop is None or loop is _running_loop():
+            refusal = await consume_daily_llm_call(user_id)
+        else:
+            future = asyncio.wrap_future(_submit_daily(user_id, loop))
+            refusal = await asyncio.wait_for(future, CHECK_TIMEOUT_SECONDS)
+    except Exception as error:  # noqa: BLE001 - redact storage failures and deny dispatch
+        logger.warning("Daily LLM admission unavailable ({})", type(error).__name__)
+        raise HTTPException(503, "Daily LLM admission unavailable") from None
+    _raise_if_refused(refusal)
+
+
+async def _isolated_daily(user_id: int) -> LLMQuotaRefusal | None:
+    """A blocking call cannot wait on its own event loop or borrow its pool."""
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+
+    pool = DatabasePool()
+    try:
+        await pool.initialize()
+        return await consume_daily_llm_call(user_id, db_pool=pool)
+    finally:
+        await pool.close()
+
+
+# Only for synchronous calls made directly on the accounting thread or outside
+# a server. Keep the blocking bridge bounded and keep its pool off the server loop.
+_daily_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="llm-daily")
+
+
+def reserve_daily_sync(user_id: int | None) -> None:
+    """Wait for an atomic reservation before a blocking provider can dispatch."""
+    if user_id is None:
+        return
+    try:
+        loop = get_accounting_loop()
+        if loop is None or loop is _running_loop():
+            future = _daily_worker.submit(lambda: asyncio.run(_isolated_daily(user_id)))
+        else:
+            future = _submit_daily(user_id, loop)
+        try:
+            refusal = future.result(timeout=CHECK_TIMEOUT_SECONDS)
+        except TimeoutError:
+            future.cancel()
+            raise
+    except Exception as error:  # noqa: BLE001 - redact storage failures and deny dispatch
+        logger.warning("Daily LLM admission unavailable ({})", type(error).__name__)
+        raise HTTPException(503, "Daily LLM admission unavailable") from None
+    _raise_if_refused(refusal)
 
 
 def check_user_sync(user_id: int) -> bool:
