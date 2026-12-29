@@ -1,7 +1,11 @@
 """Owner-scoped erasure using production content schemas and disposable stores."""
 
+import io
+import shutil
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -348,3 +352,84 @@ async def test_conflicting_chat_receipts_block_the_entire_category(store, tmp_pa
                     assert conn.execute("SELECT 1 FROM messages WHERE conversation_id=?", (cid,)).fetchone()
         finally:
             db.close_connection()
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+async def older_note_files(request, tmp_path, monkeypatch):
+    """Upload one file per owner through the older path, and yield each owner's attachment folder."""
+    from fastapi import UploadFile
+
+    from tldw_Server_API.app.api.v1.endpoints import notes as notes_api
+    from tldw_Server_API.app.core.config import load_comprehensive_config
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", request.param)
+    monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    backend = None
+    if request.param == "postgresql":
+        config = request.getfixturevalue("pg_database_config")
+        monkeypatch.setenv("TLDW_CONTENT_PG_DSN", config.postgres_connection_string())
+        backend = content_backend.get_content_backend(load_comprehensive_config())
+    folders = {}
+    try:
+        for owner in (7, 8):
+            with scoped_context(user_id=owner), chacha_operation(independent=True):
+                db = CharactersRAGDB(service.DatabasePaths.get_chacha_db_path(owner), client_id=str(owner), backend=backend)
+                try:
+                    note_id = db.add_note(title="Sample", content=f"Note {owner}")
+                finally:
+                    db.close_connection()
+            note_dir = notes_api._get_note_attachments_dir(owner, note_id, create=True)
+            for name in ("first.txt", "second.txt"):
+                upload = UploadFile(io.BytesIO(f"private {owner}".encode()), filename=name)
+                await notes_api._store_legacy_attachment(upload, note_dir, name, name, 1024, None)
+            # Files of a note purged earlier, whose own cleanup failed, are the subject's too.
+            (note_dir.parent / "purged-note").mkdir()
+            (note_dir.parent / "purged-note" / "old.txt").write_text(f"private {owner}")
+            folders[owner] = note_dir.parent
+        yield folders
+    finally:
+        content_backend.clear_cached_backend()
+
+
+def _files(folder):
+    return {str(path.relative_to(folder)): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+async def test_notes_erasure_removes_older_attachment_files_only_for_subject(older_note_files):
+    other_before = _files(older_note_files[8])
+    assert len(_files(older_note_files[7])) == len(other_before) == 5
+
+    assert await service._erase_notes(7) == 1
+
+    assert not older_note_files[7].exists()
+    assert _files(older_note_files[8]) == other_before
+    assert await service._erase_notes(7) == 0
+
+
+async def test_interrupted_attachment_erasure_is_finished_by_the_next_attempt(older_note_files, monkeypatch):
+    repo = MagicMock()
+    repo.erasure_guard.return_value = nullcontext()
+    repo.update_request_status = AsyncMock(side_effect=lambda *_args, **_kwargs: {})
+
+    async def execute():
+        return await service.execute_dsr_erasure(
+            request_id=1, user_id=7, selected_categories=["notes"], dsr_repo=repo
+        )
+
+    def remove_one_file_then_fail(folder, ignore_errors=False, onerror=None, **_kwargs):
+        next(path for path in Path(folder).rglob("*") if path.is_file()).unlink()
+        if not ignore_errors and onerror is None:
+            raise OSError("private file name")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", remove_one_file_then_fail)
+        assert (await execute())["status"] == "failed"
+    assert len(_files(older_note_files[7])) == 4
+    assert await service._count_notes(7) == 0
+
+    assert (await execute())["status"] == "completed"
+    assert not older_note_files[7].exists()
+    assert _files(older_note_files[8])

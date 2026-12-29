@@ -1,0 +1,42 @@
+---
+id: TASK-18615
+title: Remove older note attachment files during data-subject erasure
+status: Done
+labels:
+- notes
+- privacy
+- admin
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Data-subject erasure of Notes deletes the notes but leaves the files that the older attachment upload path and the Web Clipper store in the user's `notes_attachments` folder, and still reports the request as completed. Follow-up from ADR-373 (TASK-18590). The Sync v2 attachment store is out of scope.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Erasing Notes removes the subject's older attachment files on SQLite and PostgreSQL
+- [x] #2 Other users' attachment files are unchanged
+- [x] #3 A failure while files are removed fails the category, and the next attempt finishes the job
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: no. Reason: applies the existing erasure rules to one more folder of the same category.
+The Notes handler removes the user's whole `notes_attachments` folder after the notes are gone. The folder holds only note attachments, so this also covers files left by an earlier failed trash cleanup. The category is checkpointed only after the files are gone, so an interrupted or failed attempt runs again.
+Reproduced first: on the old code the files stayed on SQLite and PostgreSQL, and the request still reported completed.
+Verification: 128 erasure, admin and semantic erasure tests passed, including the PostgreSQL cases on PostgreSQL 18; 3 existing SQLite-only tests skip. Ruff and Bandit: no findings.
+Known gaps:
+- A Web Clipper save already running during the erasure can write files again, because it does not recheck that its note still exists. The fix belongs in `WebClipper/service.py`.
+- After a failed file removal, the retry records zero deleted notes. The server log keeps the number.
+- Users whose Notes were erased earlier need a new Notes erasure. Its preview counts notes, not files.
+- ADR-373 (PR 6102) lists these files as a follow-up; that sentence is out of date once both changes land.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Erasing a user's Notes now also removes the attachment files that the older upload path and the Web Clipper store beside the Notes database, on SQLite and PostgreSQL. Other users' files stay, and a failed removal fails the category so that the next attempt finishes it.
+<!-- SECTION:FINAL_SUMMARY:END -->

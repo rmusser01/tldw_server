@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import shutil
 import sqlite3
 from functools import partial
 from pathlib import Path
@@ -26,6 +27,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_privac
     has_workspace_chat_startup_receipts,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import legacy_attachment_base_directory
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.DB_Management.subject_content import subject_records
 from tldw_Server_API.app.services import admin_scope_service
@@ -572,8 +574,23 @@ def _notes_content_backend_is_postgres() -> bool:
     return settings.backend_type == BackendType.POSTGRESQL
 
 
+def _erase_older_note_files(user_id: int) -> None:
+    """Remove the attachment folder beside the user's Notes database, on either content backend."""
+    folder = legacy_attachment_base_directory(user_id)
+    try:
+        folder.lstat()
+    except FileNotFoundError:
+        return
+    try:
+        shutil.rmtree(folder)
+    except OSError as exc:
+        # Any failure must fail the category so that it runs again. The message can hold private file names.
+        logger.error("Older note attachment removal failed for user {}: {}", user_id, type(exc).__name__)
+        raise
+
+
 async def _erase_notes(user_id: int, *, require_existing: bool = False) -> int:
-    """Atomically finalize semantic state and canonical owner Notes."""
+    """Atomically finalize semantic state and canonical owner Notes, then remove older attachment files."""
 
     from tldw_Server_API.app.core.Notes_Graph.semantic_erasure import (
         SemanticErasureError,
@@ -599,6 +616,10 @@ async def _erase_notes(user_id: int, *, require_existing: bool = False) -> int:
             "notes_semantic_erasure_backend_unavailable"
         ) from None
     result = await coordinator.erase()
+    # A retry finds no notes left to count, so keep the number in the log.
+    logger.info("Notes erased, removing attachment files: user_id={} notes={}", user_id, result.deleted_notes)
+    # Files go after the notes, so that a new upload is refused. A Web Clipper save already running can still add some.
+    await asyncio.to_thread(_erase_older_note_files, user_id)
     return int(result.deleted_notes)
 
 

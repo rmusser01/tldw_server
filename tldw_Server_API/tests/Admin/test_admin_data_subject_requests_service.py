@@ -84,8 +84,11 @@ async def test_list_data_subject_requests_passes_org_scope_to_repo(monkeypatch) 
 
 
 @pytest.mark.asyncio
-async def test_erase_notes_returns_transactional_finalizer_count(monkeypatch) -> None:
+async def test_erase_notes_returns_transactional_finalizer_count(monkeypatch, tmp_path: Path) -> None:
     from tldw_Server_API.app.services import admin_data_subject_requests_service as service
+
+    # Erasure also removes the user's attachment folder, which must not be a real one.
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
 
     class _Coordinator:
         async def erase(self):
