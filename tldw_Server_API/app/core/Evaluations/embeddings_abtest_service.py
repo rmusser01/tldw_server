@@ -935,24 +935,30 @@ async def run_abtest_full(
     run_start = time.monotonic()
     run_logger = logger.bind(test_id=test_id)
     run_logger.info("Embeddings A/B test run starting")
+    owner = user_id or None
+    row = db.get_abtest(test_id, created_by=owner)
+    # A run without an account may only touch a test that has no owner.
+    if not row or (owner is None and row.get("created_by")):
+        raise EmbeddingsABTestRunError("A/B test not found", retryable=False)
     try:
         execution_id = execution_id or uuid.uuid4().hex
         prefix = abtest_result_prefix(execution_id)
         started = db.set_abtest_status(
-            test_id, "running", stats_json={"progress": {"phase": 0.05}}, score_run=prefix, admit_run=True,
+            test_id, "running", created_by=owner, stats_json={"progress": {"phase": 0.05}},
+            score_run=prefix, admit_run=True,
         )
         if started is False:
-            if db.get_abtest(test_id) is None:
+            if db.get_abtest(test_id, created_by=owner) is None:
                 raise EmbeddingsABTestRunError(f"A/B test not found: {test_id}", retryable=False)
             return
         validate_abtest_policy(config)
         arm_info = await build_collections_vector_only(db, config, test_id, user_id, media_db)
         db.set_abtest_status(
-            test_id, "running", stats_json={"progress": {"phase": 0.5}}, score_run=prefix,
+            test_id, "running", created_by=owner, stats_json={"progress": {"phase": 0.5}}, score_run=prefix,
         )
         aggregates = await run_vector_search_and_score(db, config, test_id, user_id, arm_info, execution_id=execution_id, media_db=media_db)
         sig = compute_significance(db, test_id, metric="ndcg", result_prefix=prefix)
-        published = db.set_abtest_status(test_id, "completed", score_run=prefix, stats_json={
+        published = db.set_abtest_status(test_id, "completed", created_by=owner, score_run=prefix, stats_json={
             "aggregates": aggregates, "significance": sig, "score_run": prefix, "progress": {"phase": 1.0}
         })
         with contextlib.suppress(*_ABTEST_NONCRITICAL_EXCEPTIONS):
@@ -967,7 +973,7 @@ async def run_abtest_full(
                 try:
                     await asyncio.to_thread(
                         cleanup_abtest_resources, db, user_id, test_id, delete_db=False, delete_idempotency=False,
-                        created_by=user_id or None,
+                        created_by=owner,
                     )
                 except _ABTEST_CLEANUP_EXCEPTIONS as exc:
                     # The run succeeded. Retain its results and retry only the vector cleanup.

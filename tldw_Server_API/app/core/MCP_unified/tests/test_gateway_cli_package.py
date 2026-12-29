@@ -1887,13 +1887,17 @@ def test_gateway_cli_tool_events_export_output_uses_thread_offload(
             assert format == "json"
             return '[{"ok":true}]'
 
-    calls: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
+    import threading
 
-    async def fake_to_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
-        calls.append((fn, args, kwargs))
-        return fn(*args, **kwargs)
+    caller = threading.get_ident()
+    writers: list[int] = []
+    replace = os.replace
 
-    monkeypatch.setattr(gateway_cli.asyncio, "to_thread", fake_to_thread)
+    def record_writer(source: Path, destination: Path) -> None:
+        writers.append(threading.get_ident())
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", record_writer)
     output_path = tmp_path / "events.json"
     args = gateway_cli.argparse.Namespace(
         effective_tool_name=None,
@@ -1913,8 +1917,8 @@ def test_gateway_cli_tool_events_export_output_uses_thread_offload(
 
     assert payload == {"format": "json", "ok": True, "output": str(output_path)}
     assert output_path.read_text(encoding="utf-8") == '[{"ok":true}]'
-    assert calls
-    assert calls[0][0] == output_path.write_text
+    assert len(writers) == 1
+    assert writers[0] != caller
 
 
 def test_gateway_cli_tool_events_cleanup_deletes_over_limit(

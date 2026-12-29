@@ -141,14 +141,12 @@ from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
     StandaloneHtmlValidationPool,
     get_app_standalone_html_validation_pool,
 )
+from tldw_Server_API.app.core.Slides.visual_style_catalog import BUILTIN_VISUAL_STYLE_IDS
 from tldw_Server_API.app.core.Slides.visual_style_generation import slide_body_with_visuals, visual_blocks
 from tldw_Server_API.app.core.Slides.visual_style_resolver import (
     ResolvedBuiltinVisualStyle,
 )
-from tldw_Server_API.app.core.Slides.visual_styles import (
-    get_builtin_visual_style,
-    list_builtin_visual_styles,
-)
+from tldw_Server_API.app.core.Slides.visual_styles import get_builtin_visual_style
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
 
 _VALIDATION_POOL_ATTR = VALIDATION_POOL_ATTR
@@ -1189,7 +1187,7 @@ def _resolve_media_source_text(
 
     try:
         latest_document = _api.get_document_version(
-            db_instance=media_db,
+            media_db,
             media_id=media_id,
             version_number=None,
             include_content=True,
@@ -2096,20 +2094,22 @@ async def list_visual_styles(
     offset: int = Query(0, ge=0),
     db: SlidesDatabase = Depends(get_slides_db_for_user),
 ) -> VisualStyleListResponse:
-    builtin_presets = list_builtin_visual_styles()
-    builtin_total = len(builtin_presets)
-    builtin_slice = builtin_presets[offset : offset + limit]
+    builtin_total = len(BUILTIN_VISUAL_STYLE_IDS)
+    builtin_slice = BUILTIN_VISUAL_STYLE_IDS[offset : offset + limit]
     remaining = limit - len(builtin_slice)
     user_offset = max(offset - builtin_total, 0)
     user_rows: list[VisualStyleRow] = []
     if remaining > 0:
-        user_rows, _ = db.list_visual_styles(limit=remaining, offset=user_offset)
-    total_count = builtin_total + db.count_visual_styles()
+        user_rows, user_total = db.list_visual_styles(limit=remaining, offset=user_offset)
+    else:
+        user_total = db.count_visual_styles()
+    total_count = builtin_total + user_total
     styles = [
         *(
             _visual_style_response_from_builtin(resolved)
             for resolved in (
-                _visual_style_resolver.resolve_builtin_visual_style(style.style_id, include_custom_css=False) for style in builtin_slice
+                _visual_style_resolver.resolve_builtin_visual_style(style_id, include_custom_css=False)
+                for style_id in builtin_slice
             )
             if resolved is not None
         ),
