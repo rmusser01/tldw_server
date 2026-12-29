@@ -13,7 +13,7 @@ Job contract (domain/queue/job_type):
 Payload fields:
 - test_id: str (required)
 - config: dict (optional; falls back to stored config_json)
-- user_id: str|int (optional; owner_user_id preferred)
+- user_id: optional metadata. Only the queue owner_user_id selects an account.
 - request_id, trace_id (optional)
 
 Usage:
@@ -119,8 +119,10 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
         raise EmbeddingsABTestJobError("Missing test_id in job payload", retryable=False)
 
     job_id = job.get("uuid") or job.get("id")
-    owner = job.get("owner_user_id") or payload.get("user_id")
-    user_id_str = _normalize_user_id(owner)
+    try:
+        user_id_str = _normalize_user_id(job.get("owner_user_id"))
+    except ValueError as exc:
+        raise EmbeddingsABTestJobError("Missing A/B job owner", retryable=False) from exc
     job_logger = logger.bind(
         test_id=str(test_id),
         job_id=str(job_id) if job_id is not None else None,
@@ -183,6 +185,7 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
                 svc.db.set_abtest_status(
                     str(test_id),
                     "failed",
+                    created_by=user_id_str,
                     stats_json=error_payload,
                     score_run=guard, admit_run=True,
                 )
@@ -191,6 +194,7 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
                 svc.db.set_abtest_status(
                     str(test_id),
                     "running",
+                    created_by=user_id_str,
                     stats_json={"last_error": str(exc), "retry_count": retry_count + 1, "max_retries": max_retries},
                     score_run=guard, admit_run=True,
                 )

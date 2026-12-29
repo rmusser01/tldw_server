@@ -1,5 +1,7 @@
+import json
 import re
-from pathlib import Path
+import tomllib
+from pathlib import Path, PurePosixPath
 
 DOCKER_README = Path("tldw_Server_API/app/core/MCP_unified/docker/README.md")
 DOCKERFILE = Path("tldw_Server_API/app/core/MCP_unified/docker/Dockerfile")
@@ -82,3 +84,34 @@ def test_root_dockerfile_installs_standalone_mcp_package_source() -> None:
     _ensure(copy_index >= 0, "Root Docker image must copy standalone MCP Unified source")
     _ensure(install_index >= 0, "Root Docker image must install the root package")
     _ensure(copy_index < install_index, "Standalone MCP Unified source must be copied before pip install")
+
+
+def test_experimental_image_builds_all_installed_packages() -> None:
+    """Ensure the wheel sees every source root declared in the host manifest."""
+    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    roots = project["tool"]["setuptools"]["packages"]["find"]["where"]
+    recipe = DOCKERFILE.read_text(encoding="utf-8")
+    build, install, _ = recipe.partition("pip install --no-cache-dir .")
+    _ensure(bool(install), "Install the distribution before copying its runtime environment")
+    # A parent copy includes both source and data files for the profile package.
+    copies = {
+        PurePosixPath(src)
+        for src, dst in re.findall(r"^COPY (\S+) (\S+)$", build, re.MULTILINE)
+        if PurePosixPath(src) == PurePosixPath(dst)
+    }
+    for root in roots:
+        source = "tldw_Server_API" if root == "." else root
+        _ensure(
+            any(PurePosixPath(source).is_relative_to(path) for path in copies),
+            f"Missing package source {source}",
+        )
+    _ensure("pip install -e" not in recipe, "An editable checkout will not survive the builder")
+
+
+def test_experimental_image_uses_the_host_asgi_target() -> None:
+    """Keep the runtime command importable outside a source checkout."""
+    recipe = DOCKERFILE.read_text(encoding="utf-8")
+    command = json.loads(next(line[4:] for line in recipe.splitlines() if line.startswith("CMD ")))
+    _ensure("tldw_Server_API.app.main:app" in command, "Start the installed host app")
+    _ensure("USER mcp" in recipe, "Run the host as the MCP user")
+    _ensure("/api/v1/mcp/health" in recipe, "Probe the embedded MCP router")

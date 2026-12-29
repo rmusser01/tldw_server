@@ -176,7 +176,6 @@ class BillingEnforcer:
         self.soft_limit_percent = soft_limit_percent
         self.grace_period_days = grace_period_days
         self._usage_cache: dict[int, dict[LimitCategory, tuple[int, float]]] = {}
-        self._limits_cache: dict[int, tuple[dict[str, Any], float]] = {}
         # Use provided TTL, env var, or default to 60s
         self._cache_ttl = cache_ttl if cache_ttl is not None else BILLING_CACHE_TTL_SECONDS
         self._overage_policy: Any = _BILLING_ENFORCEMENT_POLICY_UNSET
@@ -290,22 +289,11 @@ class BillingEnforcer:
         )
 
     async def get_org_limits(self, org_id: int) -> dict[str, Any]:
-        """Get subscription limits for an organization with caching."""
-        now = time.time()
-
-        # Check cache
-        if org_id in self._limits_cache:
-            cached, cached_at = self._limits_cache[org_id]
-            if now - cached_at < self._cache_ttl:
-                return cached
-
-        # Fetch from service
+        """Recheck entitlements on each request, even within the usage cache TTL."""
         try:
             from tldw_Server_API.app.core.Billing.subscription_service import get_subscription_service
             service = await get_subscription_service()
-            limits = await service.get_org_limits(org_id)
-            self._limits_cache[org_id] = (limits, now)
-            return limits
+            return await service.get_org_limits(org_id)
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
             if self._fail_closed_on_data_error():
                 logger.error(
@@ -870,13 +858,11 @@ class BillingEnforcer:
         return bool(limits.get(feature, False))
 
     def invalidate_cache(self, org_id: int | None = None) -> None:
-        """Invalidate usage/limits cache for an org or all orgs."""
+        """Invalidate usage cache for an org or all orgs."""
         if org_id is not None:
             self._usage_cache.pop(org_id, None)
-            self._limits_cache.pop(org_id, None)
         else:
             self._usage_cache.clear()
-            self._limits_cache.clear()
 
     def apply_usage_delta(self, org_id: int, category: LimitCategory, units: int) -> bool:
         """
