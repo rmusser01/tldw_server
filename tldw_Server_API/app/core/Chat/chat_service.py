@@ -2908,11 +2908,15 @@ def _moderation_unavailable_http_error() -> HTTPException:
 
 
 def _current_user_text_for_guardian(request_data: Any) -> str:
-    """Only a trailing user turn can introduce a new Guardian alert."""
-    current = request_data.messages[-1] if request_data and request_data.messages else None
-    if getattr(current, "role", None) != "user":
-        return ""
-    return extract_text_from_content(getattr(current, "content", None))
+    """Only a trailing user turn (ignoring trailing system instructions) can introduce a new Guardian alert."""
+    for message in reversed((getattr(request_data, "messages", None) if request_data else None) or ()):
+        role = getattr(message, "role", None)
+        if role == "system":
+            continue
+        if role != "user":
+            return ""
+        return extract_text_from_content(getattr(message, "content", None))
+    return ""
 
 
 async def moderate_input_messages(
