@@ -84,8 +84,8 @@ async def _execute(
     credentials: Any,
     request_config: dict[str, Any] | None,
 ) -> None:
-    from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import users_own_key_credentials
     from tldw_Server_API.app.core.Evaluations.eval_runner import run_llm_provider
+    from tldw_Server_API.app.core.Usage.own_key_credentials import users_own_key_credentials
 
     run = claim["run"]
     run_id, eval_id = run["id"], run["eval_id"]
@@ -163,13 +163,20 @@ async def dispatch_run(
     finished = False
     try:
         if claim["run"]["status"] in ACTIVE_RUN_STATUSES:
-            if request_config is None:
-                with llm_call_root(claim["owner"], operation="evaluation"):
-                    if claim["request"].get("prechecked"):
-                        mark_llm_quota_prechecked()
+            try:
+                if request_config is None:
+                    with llm_call_root(claim["owner"], operation="evaluation"):
+                        if claim["request"].get("prechecked"):
+                            mark_llm_quota_prechecked()
+                        await _execute(service, repo, claim, credentials, request_config)
+                else:
                     await _execute(service, repo, claim, credentials, request_config)
-            else:
-                await _execute(service, repo, claim, credentials, request_config)
+            except asyncio.CancelledError:
+                run = service.db.get_run(run_id)
+                if run and run["status"] not in ACTIVE_RUN_STATUSES:
+                    await _notify_outcome(service, repo, claim, run)
+                    finished = True
+                raise
         run = service.db.get_run(run_id)
         if run and run["status"] not in ACTIVE_RUN_STATUSES:
             await _notify_outcome(service, repo, claim, run)
@@ -189,14 +196,34 @@ async def recover_pending_runs(service: UnifiedEvaluationService, stop_event: as
     for run_id in await asyncio.to_thread(RunDispatch(service.db).due):
         if stop_event and stop_event.is_set():
             break
+        child = asyncio.create_task(dispatch_run(service, run_id))
+        stopper = asyncio.create_task(stop_event.wait()) if stop_event is not None else None
         try:
-            count += await asyncio.create_task(dispatch_run(service, run_id))
+            if stopper is not None:
+                done, _ = await asyncio.wait(
+                    {child, stopper}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if child not in done:
+                    child.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await child
+                    break
+            count += await child
         except asyncio.CancelledError:
             current = asyncio.current_task()
             if current and current.cancelling():
                 raise
         except Exception:  # noqa: BLE001 - leave transient recovery failures eligible for the next scan
             logger.warning("Could not resume evaluation {}", run_id)
+        finally:
+            if stopper is not None and not stopper.done():
+                stopper.cancel()
+                with suppress(asyncio.CancelledError):
+                    await stopper
+            if not child.done():
+                child.cancel()
+                with suppress(asyncio.CancelledError):
+                    await child
     return count
 
 

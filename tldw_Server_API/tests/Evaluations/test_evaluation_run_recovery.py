@@ -231,8 +231,8 @@ async def test_real_worker_finds_committed_sqlite_store_without_user_request(tmp
 
 
 async def test_recovery_never_substitutes_server_key_for_unavailable_owner_key(reopen, monkeypatch):
-    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
     from tldw_Server_API.app.core.DB_Management.evaluation_dispatch import RunDispatch
+    from tldw_Server_API.app.core.Usage import own_key_credentials
 
     service = reopen()
     evaluation = service.db.create_evaluation("test", "model_graded", {"provider": "openai"}, created_by="17")
@@ -251,7 +251,7 @@ async def test_recovery_never_substitutes_server_key_for_unavailable_owner_key(r
     assert claimed["request"]["own_key"] is True
     queue.release(run["id"], claimed["token"], finished=False)
     lookup = AsyncMock(return_value=None)
-    monkeypatch.setattr(usage_quota_deps, "users_own_key_credentials", lookup)
+    monkeypatch.setattr(own_key_credentials, "users_own_key_credentials", lookup)
     restarted = reopen()
     never = AsyncMock()
     monkeypatch.setattr(restarted.runner, "run_evaluation", never)
@@ -333,8 +333,81 @@ async def test_remote_cancel_still_interrupts_active_runner(reopen, monkeypatch)
         with pytest.raises(asyncio.CancelledError):
             await asyncio.shield(task)
     assert task.cancelled()  # nosec B101 - pytest verifies active execution interrupted.
-    assert await reopen().recover_pending_runs() == 1  # nosec B101 - pytest verifies cancellation event recovered.
+    assert await reopen().recover_pending_runs() == 0  # nosec B101 - pytest verifies cancelled dispatch retired immediately.
     assert service.db.get_run(run["id"])["status"] == "cancelled"  # nosec B101 - pytest verifies terminal state preserved.
+
+
+async def test_active_cancel_delivers_cancelled_webhook_and_retires_dispatch(reopen, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.evaluation_dispatch import RunDispatch
+
+    service = reopen()
+    started = asyncio.Event()
+    delivered: list[tuple[WebhookEvent, str]] = []
+
+    async def evaluate(**kwargs):
+        started.set()
+        await asyncio.Future()
+
+    async def record_webhook(*, user_id, event, evaluation_id, data):
+        delivered.append((event, evaluation_id))
+
+    monkeypatch.setattr(service.runner, "_eval_exact_match", evaluate)
+    monkeypatch.setattr(service.webhook_manager, "send_webhook", record_webhook)
+    run = await accept(service)
+    task = service.runner.running_tasks[run["id"]]
+    async with asyncio.timeout(5):
+        await started.wait()
+        assert await service.cancel_run(run["id"], created_by="17") is True  # nosec B101 - pytest verifies cancel succeeded.
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.shield(task)
+    assert service.db.get_run(run["id"])["status"] == "cancelled"  # nosec B101 - pytest verifies cancelled status.
+    assert (WebhookEvent.EVALUATION_CANCELLED, run["id"]) in delivered  # nosec B101 - pytest verifies immediate cancellation webhook.
+    assert RunDispatch(service.db).due() == []  # nosec B101 - pytest verifies dispatch retired without background worker.
+
+
+async def test_recover_pending_runs_stops_promptly_on_stop_event(reopen, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.evaluation_dispatch import RunDispatch
+    from tldw_Server_API.app.core.Evaluations import run_recovery
+
+    service = reopen()
+    with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
+        run = await accept(service)
+    queue = RunDispatch(service.db)
+    claimed = queue.claim(run["id"], initial=True)
+    queue.release(run["id"], claimed["token"], finished=False)
+    entered = asyncio.Event()
+    child_cancelled = asyncio.Event()
+
+    async def slow_evaluate(**kwargs):
+        entered.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            child_cancelled.set()
+            raise
+
+    restarted = reopen()
+    monkeypatch.setattr(restarted.runner, "_eval_exact_match", slow_evaluate)
+    stop_event = asyncio.Event()
+    recovery = asyncio.create_task(run_recovery.recover_pending_runs(restarted, stop_event))
+    async with asyncio.timeout(5):
+        await entered.wait()
+        stop_event.set()
+        count = await recovery
+        await child_cancelled.wait()
+    assert count == 0  # nosec B101 - pytest verifies interrupted run was not counted complete.
+    assert restarted.db.get_run(run["id"])["status"] in {"pending", "running"}  # nosec B101 - pytest verifies run stays recoverable.
+
+
+async def test_recovery_preserves_initial_started_at(reopen):
+    service = reopen()
+    with patch.object(asyncio, "create_task", side_effect=lambda coro: coro.close()):
+        run = await accept(service)
+    assert service.db.update_run_status(run["id"], "running") is True  # nosec B101 - pytest verifies initial running transition.
+    initial_started_at = service.db.get_run(run["id"])["started_at"]
+    assert initial_started_at is not None  # nosec B101 - pytest verifies started_at recorded.
+    assert service.db.update_run_status(run["id"], "running") is True  # nosec B101 - pytest verifies resumed running transition.
+    assert service.db.get_run(run["id"])["started_at"] == initial_started_at  # nosec B101 - pytest verifies started_at preserved.
 
 
 async def test_postgres_worker_ignores_cached_sqlite_service(reopen, monkeypatch, request, pg_database_config):

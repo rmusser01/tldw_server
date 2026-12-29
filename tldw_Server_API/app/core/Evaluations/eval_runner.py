@@ -844,8 +844,17 @@ class EvaluationRunner:
 
                 # Ephemeral indexing: build collection if dataset provides corpus and index_namespace is set
                 offset = idx * len(samples)
-                if all(offset + i in saved for i in range(len(samples))) and samples:
+                all_saved = bool(samples) and all(offset + i in saved for i in range(len(samples)))
+                if all_saved:
                     chunk_index_stats = None
+                    collection_name = next(
+                        (
+                            saved[offset + i].get("collection_name")
+                            for i in range(len(samples))
+                            if saved[offset + i].get("collection_name")
+                        ),
+                        None,
+                    )
                 else:
                     collection_name, chunk_index_stats = await self._prepare_ephemeral_collection(
                         base_namespace=base_namespace,
@@ -1058,9 +1067,10 @@ class EvaluationRunner:
                             "chunk_separation": (chunk_index_stats or {}).get("separation_mean"),
                         }
                         has_weighted_score = any(weights.get(name) and value is not None for name, value in evidence.items())
-                    if dispatch and not dispatch.save_item(
-                        run_id, position, {"record": rec, "scored": has_weighted_score}
-                    ):
+                    saved_item: dict[str, Any] = {"record": rec, "scored": has_weighted_score}
+                    if chunk_index_stats is not None:
+                        saved_item["collection_name"] = collection_name
+                    if dispatch and not dispatch.save_item(run_id, position, saved_item):
                         raise asyncio.CancelledError("Evaluation attempt expired")
                     if has_weighted_score:
                         scored_samples += 1
@@ -1080,7 +1090,8 @@ class EvaluationRunner:
                         },
                     )
 
-                if dispatch and saved:
+                prior_completed = (eval_config.get("_progress") or {}).get("completed_samples", 0)
+                if dispatch and saved and completed >= prior_completed:
                     self._update_active_progress(
                         run_id,
                         {"completed_samples": completed, "total_samples": total_work, "failed_samples": failed},
@@ -1141,7 +1152,7 @@ class EvaluationRunner:
                     },
                     "per_sample": per_sample,
                 }
-                if chunk_index_stats is not None:
+                if chunk_index_stats is not None or (all_saved and collection_name):
                     config_summary["collection_name"] = collection_name
                 per_config_results.append(config_summary)
                 if config_score is None:

@@ -2759,7 +2759,10 @@ class EvaluationsDatabase:
             if error_message:
                 updates["error_message"] = error_message
 
-            set_clause = ", ".join([f"{k} = ?" for k in updates])
+            set_clause = ", ".join(
+                "started_at = COALESCE(started_at, ?)" if k == "started_at" else f"{k} = ?"
+                for k in updates
+            )
             values = list(updates.values()) + [run_id]
 
             update_run_sql_template = """
