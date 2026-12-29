@@ -179,6 +179,7 @@ def provide_content_jobs_worker_specs(
                 _inprocess_content_worker_enabled,
                 flag_key="TELEGRAM_ASK_JOBS_WORKER_ENABLED",
                 route_key="telegram",
+                default_stable=False,
             ),
         ),
         stop_event_worker_spec(

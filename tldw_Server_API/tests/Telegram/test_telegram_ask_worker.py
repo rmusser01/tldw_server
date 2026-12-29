@@ -38,7 +38,10 @@ def _spec():
 def test_telegram_worker_tracks_route_and_sidecar(monkeypatch):
     spec = _spec()
     monkeypatch.delenv("TELEGRAM_ASK_JOBS_WORKER_ENABLED", raising=False)
-    live = replace(_context(route_enabled=lambda key, **_: key == "telegram"), test_mode=False)
+    live = replace(
+        _context(route_enabled=lambda key, *, default_stable=True: key == "telegram" and not default_stable),
+        test_mode=False,
+    )
     assert spec.enabled(live)
     assert not spec.enabled(replace(live, sidecar_mode=True))
     assert not spec.enabled(replace(live, route_enabled=lambda *_a, **_kw: False))
@@ -328,7 +331,7 @@ def test_lease_lost_during_staging_rolls_back_exchange(client, ask, monkeypatch)
     lock = ask.manager.lock_live_lease
     held = False
     entered = []
-    save = ask.db.add_message
+    save = ask.db.message_store.add_message
 
     @contextmanager
     def observe_lock(*args):
@@ -349,7 +352,7 @@ def test_lease_lost_during_staging_rolls_back_exchange(client, ask, monkeypatch)
         return result
 
     monkeypatch.setattr(ask.manager, "lock_live_lease", observe_lock)
-    monkeypatch.setattr(ask.db, "add_message", after_stage)
+    monkeypatch.setattr(ask.db.message_store, "add_message", after_stage)
     with pytest.raises(ask.worker.WorkerLeaseLost):
         client.portal.call(ask.worker.handle_telegram_ask, ask.manager, claim)
     assert entered == [("user", False), ("assistant", False)]
@@ -382,3 +385,55 @@ def test_soft_deleted_telegram_conversation_is_restored_on_ask(client, ask):
     restored = ask.db.get_conversation_by_id(conversation)
     assert restored is not None and not restored.get("deleted")
     ask.transport.assert_called_once()
+
+
+def test_soft_delete_between_transient_delivery_retries_reuses_saved_answer(client, ask):
+    """Soft-deleting the conversation after a 429 must not re-run LLM inference or loop on ConflictError."""
+    ask.transport.side_effect = [
+        _DummyResponse(429, {"ok": False, "error_code": 429, "description": "Too Many Requests"}),
+        ask.sent,
+    ]
+    claim = _claim(ask)
+    with pytest.raises(ask.worker.AskFailure) as exc_info:
+        client.portal.call(ask.worker.handle_telegram_ask, ask.manager, claim)
+    assert exc_info.value.retryable is True
+    conversation = claim["payload"]["session"]["assistant_conversation_id"]
+    existing = ask.db.conversation_store.get_conversation_by_id(conversation)
+    assert existing is not None
+    assert ask.db.soft_delete_conversation(conversation, int(existing["version"]))
+
+    receipt = client.portal.call(ask.worker.handle_telegram_ask, ask.manager, claim)
+    assert receipt["status"] == "sent"
+    ask.model.assert_awaited_once()
+    assert ask.transport.call_count == 2
+
+
+def test_post_call_content_filter_fails_permanently_through_worker_sdk(client, ask):
+    """Output moderation (finish_reason=content_filter) must fail without retry and skip Telegram delivery."""
+    ask.model.return_value = {
+        "choices": [
+            {
+                "message": {"role": "assistant", "content": "Output violates moderation policy"},
+                "finish_reason": "content_filter",
+            }
+        ]
+    }
+    result = client.portal.call(_run, ask)
+    assert result["status"] == "failed"
+    assert "telegram_policy_refused" in str(result)
+    ask.transport.assert_not_called()
+
+
+def test_byok_resolution_policy_error_fails_without_retry(client, ask):
+    """Permanent BYOK policy/config errors fail fast instead of burning retries."""
+    from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+
+    ask.factory.return_value.resolve.side_effect = ByokResolutionError(
+        "credential_scope_revoked", "ollama"
+    )
+    claim = _claim(ask)
+    with pytest.raises(ask.worker.AskFailure) as exc_info:
+        client.portal.call(ask.worker.handle_telegram_ask, ask.manager, claim)
+    assert exc_info.value.failure_code == "telegram_provider_misconfigured"
+    assert exc_info.value.retryable is False
+    ask.transport.assert_not_called()

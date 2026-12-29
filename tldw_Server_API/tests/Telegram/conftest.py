@@ -13,6 +13,7 @@ from tldw_Server_API.app.api.v1.utils.chatops import telegram_support
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
+from tldw_Server_API.app.services import telegram_ask_worker
 from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
 
 
@@ -27,8 +28,9 @@ def back_principal(client_user_only, monkeypatch, tmp_path):
     async def _get_pool():
         return pool
 
-    # Patches get_db_pool for telegram_support only; the runtime repo uses the global pool, so two pools coexist in one test.
+    # Patches get_db_pool for bot secret lookups only; the runtime repo uses the global pool, so two pools coexist in one test.
     monkeypatch.setattr(telegram_support, "get_db_pool", _get_pool)
+    monkeypatch.setattr(telegram_ask_worker, "_get_secret_db_pool", _get_pool)
 
     async def _seed(principal: AuthPrincipal) -> AuthPrincipal:
         await pool.initialize()
