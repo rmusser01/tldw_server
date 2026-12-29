@@ -108,6 +108,10 @@ class Observer:
     """Controlled socket that can suspend replay or fail during setup."""
 
     headers: dict[str, str] = {}
+    query_params: dict[str, str] = {}
+    cookies: dict[str, str] = {}
+    url: Any = type("URL", (), {"path": "/api/v1/acp/sessions/replay-handoff/stream"})()
+    state: Any = type("State", (), {})()
 
     def __init__(self, failure: str = "", pause_at: int = 1) -> None:
         self.failure = failure
@@ -155,16 +159,27 @@ class Observer:
 @pytest.fixture
 async def session(monkeypatch: pytest.MonkeyPatch):
     """Use the real endpoint, callback registry and sender with an authorized local runner."""
+    from types import SimpleNamespace
+
     from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as endpoint
+    from tldw_Server_API.app.core.Agent_Client_Protocol import config as acp_config
+    from tldw_Server_API.app.core.Agent_Client_Protocol import event_bus as event_bus_mod
+    from tldw_Server_API.app.core.Agent_Client_Protocol import runner_client as runner_mod
+    from tldw_Server_API.app.core.AuthNZ import websocket_principal as ws_principal_mod
 
     bus = SessionEventBus(SESSION)
     await publish(bus, 2)
     runner = ACPRunnerClient(ACPRunnerConfig(command="controlled-peer", args=[]))
     runner._session_owners[SESSION] = 7
-    monkeypatch.setattr(endpoint, "_authenticate_ws", AsyncMock(return_value=7))
-    monkeypatch.setattr(endpoint, "get_runner_client", AsyncMock(return_value=runner))
-    monkeypatch.setattr(endpoint, "get_session_event_bus", lambda _: bus)
-    monkeypatch.setattr(endpoint, "_resolve_acp_session_persona_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(acp_config, "load_acp_sandbox_config", lambda: None)
+    monkeypatch.setattr(runner_mod, "_runner_client", runner)
+    monkeypatch.setattr(ACPRunnerClient, "is_running", property(lambda self: True))
+    monkeypatch.setitem(event_bus_mod._SESSION_EVENT_BUSES, SESSION, bus)
+    monkeypatch.setattr(
+        ws_principal_mod,
+        "resolve_ws_principal",
+        AsyncMock(return_value=SimpleNamespace(user_id=7)),
+    )
     try:
         yield endpoint.acp_session_stream, runner, bus
     finally:
@@ -369,3 +384,55 @@ async def test_initial_replay_unwraps_mirrored_update_permission_and_ask_user_fr
     finally:
         ws.disconnect.set()
         await asyncio.wait_for(task, 2)
+
+
+async def test_reconnect_unwraps_plan_update_prompt_settled_and_replay_gap_frames(session) -> None:
+    """Dedicated WS reconnect delivers typed plan_update, prompt_settled, and replay_gap without duplicates."""
+    stream, runner, bus = session
+    plan = {"type": "plan_update", "session_id": SESSION, "tasks": [{"id": "t1", "status": "done"}]}
+    settled = {"type": "prompt_settled", "session_id": SESSION}
+    await bus.publish(AgentEvent(SESSION, AgentEventKind.LIFECYCLE, plan.copy()))
+    await bus.publish(AgentEvent(SESSION, AgentEventKind.LIFECYCLE, settled.copy()))
+
+    ws = Observer()
+    ws.resume.set()
+    task = asyncio.create_task(stream(ws, SESSION, last_sequence=1))
+    try:
+        await ws.wait_for(type="connected")
+        # Live mirrored plan_update + prompt_settled delivered via both bus and runner broadcast.
+        live_plan = {"type": "plan_update", "session_id": SESSION, "tasks": [{"id": "t2", "status": "running"}]}
+        await bus.publish(AgentEvent(SESSION, AgentEventKind.LIFECYCLE, live_plan.copy()))
+        seq_plan = bus.current_sequence
+        await runner._broadcast_to_session(SESSION, {**live_plan, "sequence": seq_plan})
+        await bus.publish(AgentEvent(SESSION, AgentEventKind.LIFECYCLE, settled.copy()))
+        seq_settled = bus.current_sequence
+        await runner._broadcast_to_session(SESSION, settled.copy())
+        await ws.wait_for(sequence=seq_settled)
+
+        plan_frames = [f for f in ws.sent if f.get("type") == "plan_update"]
+        settled_frames = [f for f in ws.sent if f.get("type") == "prompt_settled"]
+        assert [f["sequence"] for f in plan_frames] == [3, seq_plan]
+        assert [f["sequence"] for f in settled_frames] == [4, seq_settled]
+        assert all("payload" not in f for f in plan_frames + settled_frames)
+    finally:
+        ws.disconnect.set()
+        await asyncio.wait_for(task, 2)
+
+    # Also verify replay_gap emits a typed top-level error frame on /stream.
+    small_bus = SessionEventBus(SESSION, max_buffer=3)
+    await publish(small_bus, 6)
+    from tldw_Server_API.app.core.Agent_Client_Protocol import event_bus as event_bus_mod
+
+    event_bus_mod._SESSION_EVENT_BUSES[SESSION] = small_bus
+    ws_gap = Observer()
+    ws_gap.resume.set()
+    gap_task = asyncio.create_task(stream(ws_gap, SESSION, last_sequence=1))
+    try:
+        await ws_gap.wait_for(type="connected")
+        gap_frames = [f for f in ws_gap.sent if f.get("type") == "error" and f.get("code") == "replay_gap"]
+        assert len(gap_frames) == 1
+        assert gap_frames[0]["payload"]["requested_sequence"] == 1
+        assert gap_frames[0]["payload"]["available_sequence"] == 4
+    finally:
+        ws_gap.disconnect.set()
+        await asyncio.wait_for(gap_task, 2)

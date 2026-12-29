@@ -1431,17 +1431,41 @@ async def _serve_acp_session_stream(
         # Sequenced notifications reach the runner callback and the bus. On
         # reconnect use the bus order, retaining the runner channel for direct
         # replies, pending cards, and unsequenced broadcasts.
-        mirrored_types = {"update", "permission_request", "ask_user_request"}
+        mirrored_types = {
+            "update",
+            "permission_request",
+            "ask_user_request",
+            "plan_update",
+            "prompt_settled",
+        }
         bus = get_session_event_bus(session_id)
         use_bus_replay = bus is not None and last_sequence > 0
 
         async def _send_callback(message: dict[str, Any]) -> None:
-            if use_bus_replay and "sequence" in message:
-                if message.get("type") in mirrored_types:
-                    return
-                payload = message.get("payload")
-                if isinstance(payload, dict) and payload.get("type") in mirrored_types:
-                    message = {**payload, "sequence": message["sequence"]}
+            if use_bus_replay:
+                if "kind" not in message:
+                    if message.get("type") == "prompt_settled":
+                        return
+                    if "sequence" in message and message.get("type") in mirrored_types:
+                        return
+                else:
+                    payload = message.get("payload")
+                    if isinstance(payload, dict):
+                        if payload.get("type") in mirrored_types:
+                            message = {**payload, "sequence": message["sequence"]}
+                        elif (
+                            message.get("kind") == "error"
+                            and payload.get("code") == "replay_gap"
+                        ):
+                            message = {
+                                "type": "error",
+                                "code": "replay_gap",
+                                "message": "Requested replay history has expired",
+                                "session_id": session_id,
+                                "sequence": message["sequence"],
+                                "payload": payload,
+                                "data": payload,
+                            }
             await stream.send_json(message)
 
         send_callback = _send_callback
@@ -1584,9 +1608,6 @@ async def _serve_acp_session_stream(
         if delivery_watch is not None:
             delivery_watch.cancel()
             await asyncio.gather(delivery_watch, return_exceptions=True)
-        if send_callback is not None:
-            with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                await client.unregister_websocket(session_id, send_callback)
         # D5: Closing a browser socket detaches an observer only. Never cancel an
         # accepted server-owned prompt on disconnect; it settles in _DETACHED_PROMPT_TASKS.
         if reconnect_broadcaster is not None:
@@ -1596,6 +1617,9 @@ async def _serve_acp_session_stream(
 
             # logs (never silently suppresses) cleanup failures
             await stop_reconnect_replay(reconnect_broadcaster, reconnect_conn_id)
+        if send_callback is not None:
+            with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                await client.unregister_websocket(session_id, send_callback)
         await stream.stop()
 
 

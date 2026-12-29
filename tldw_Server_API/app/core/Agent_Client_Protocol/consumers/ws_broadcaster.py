@@ -107,7 +107,8 @@ class WSBroadcaster(EventConsumer):
             try:
                 await replay_events(self._bus, from_sequence, _emit)
             except (Exception, asyncio.CancelledError):
-                self.remove_connection(conn_id)
+                if self._connections.get(conn_id) is info:
+                    self.remove_connection(conn_id)
                 raise
             finally:
                 info.ready.set()
@@ -171,8 +172,14 @@ class WSBroadcaster(EventConsumer):
         queue = bus.subscribe(self.consumer_id, from_sequence=from_sequence)
         self._queue = queue
         if replay_to is not None:
-            for event in queue.initial_replay():
-                await replay_to(json.dumps(event.to_dict()))
+            try:
+                for event in queue.initial_replay():
+                    await replay_to(json.dumps(event.to_dict()))
+            except BaseException:
+                bus.unsubscribe(self.consumer_id)
+                self._bus = None
+                self._queue = None
+                raise
         self._task = asyncio.create_task(self._consume_loop())
 
     async def stop(self) -> None:

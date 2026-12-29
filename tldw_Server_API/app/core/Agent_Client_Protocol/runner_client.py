@@ -1576,8 +1576,11 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                         attempt_id=op_now.attempt_id if op_now else None,
                         generation=op_now.generation if op_now else 0,
                     )
-                    await _publish_acp_bus_event(session_id, "plan_update", plan_snap)
-                    await self._broadcast_to_session(session_id, plan_snap)
+                    seq = await _publish_acp_bus_event(session_id, "plan_update", plan_snap)
+                    await self._broadcast_to_session(
+                        session_id,
+                        {**plan_snap, "sequence": seq} if seq > 0 else plan_snap,
+                    )
             except Exception as exc:  # noqa: BLE001 - preserve best-effort delivery of other ACP events
                 logger.warning("ACP plan update failed error_type={}", type(exc).__name__)
 
