@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...Notes_Graph.semantic_endpoint import canonical_semantic_endpoint_origin
 from ..ChaChaNotes_DB import BackendConnectionWrapper, BackendType
+from ..subject_replay import stage_snapshot_cleanup
 from .note_semantic_models import (
     SemanticChunkRecord,
     SemanticDesiredState,
@@ -2310,6 +2311,9 @@ class NoteSemanticStore:
                         (self.owner_user_id, dataset),
                     )
 
+                clear_snapshots = stage_snapshot_cleanup(
+                    conn.execute, "notes", pg_owner=self.owner_user_id if self.is_postgres else None,
+                )
                 if self.is_postgres:
                     conn.execute(
                         "DELETE FROM note_edges WHERE user_id=?",
@@ -2327,6 +2331,13 @@ class NoteSemanticStore:
                     conn.execute("DELETE FROM note_edges")
                     conn.execute("DELETE FROM note_wikilink_edges")
                     deleted = conn.execute("DELETE FROM notes").rowcount
+                clear_snapshots()
+                remaining = (
+                    conn.execute("SELECT 1 FROM notes WHERE client_id=? LIMIT 1", (self.owner_user_id,))
+                    if self.is_postgres else conn.execute("SELECT 1 FROM notes LIMIT 1")
+                )
+                if remaining.fetchone() is not None:
+                    raise _SemanticCASMiss
         except _SemanticCASMiss:
             raise SemanticIndexingError(
                 "notes_semantic_erasure_finalization_fence_lost"

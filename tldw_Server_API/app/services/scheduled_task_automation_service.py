@@ -430,7 +430,6 @@ class ScheduledTaskAutomationService:
         self._repository = repository
         self._message_store: AutomationMessageStore | None = message_store
         self._message_store_ready: set[tuple[int, str]] = set()
-        self._schema_ready_keys: set[tuple[int, str]] = set()
         self._execution_certification_resolver = (
             execution_certification_resolver
         )
@@ -1209,10 +1208,7 @@ class ScheduledTaskAutomationService:
 
     def _repo(self, owner_id: int) -> ScheduledTasksDatabase:
         repo = self._repository or ScheduledTasksDatabase.for_user(owner_id)
-        schema_key = (owner_id, str(repo.db_path))
-        if schema_key not in self._schema_ready_keys:
-            repo.ensure_schema()
-            self._schema_ready_keys.add(schema_key)
+        repo.ensure_schema_once()
         return repo
 
     def _create_preview(

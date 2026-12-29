@@ -16,7 +16,7 @@ export default defineConfig({
       'pa-tesseract.js': path.resolve(__dirname, './node_modules/pa-tesseract.js'),
       '@tanstack/react-virtual': path.resolve(
         __dirname,
-        './node_modules/@tanstack/react-virtual'
+        './node_modules/@tanstack/react-virtual/dist/esm/index.js'
       ),
       '@plasmohq/storage/hook': path.resolve(
         __dirname,

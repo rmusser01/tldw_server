@@ -7,6 +7,8 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.sql_utils import normalized_text_key
+
 
 def slot_identity(slot: Mapping[str, Any]) -> str:
     """Return the v1 update identity for a VN asset slot."""
@@ -56,19 +58,43 @@ def item_identity_candidates(item: Mapping[str, Any]) -> list[dict[str, Any]]:
     return candidates
 
 
-def detect_conflicts(
+def select_pack_candidates(
     *,
     repo: Any | None,
     owner_user_id: int,
     manifest: Mapping[str, Any],
     pack: Mapping[str, Any],
+) -> tuple[str, tuple[int, ...]]:
+    """Return the title key and ordered local IDs for a single preview or commit check."""
+    title_key = normalized_text_key(pack.get("title") or manifest.get("pack_title"))
+    if repo is None or not title_key:
+        return title_key, ()
+    return title_key, repo.import_candidate_ids(owner_user_id=owner_user_id, title_key=title_key)
+
+
+def detect_conflicts(
+    *,
+    repo: Any | None,
+    title_key: str,
+    candidate_ids: tuple[int, ...],
+    manifest: Mapping[str, Any],
     slots: list[Mapping[str, Any]],
     items: list[Mapping[str, Any]],
     character: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Detect deterministic import conflicts without choosing destructive actions."""
-    conflicts: list[dict[str, Any]] = []
-    conflicts.extend(_pack_conflicts(repo=repo, owner_user_id=owner_user_id, manifest=manifest, pack=pack))
+    fingerprint = manifest.get("canonical_payload_fingerprint")
+    conflicts: list[dict[str, Any]] = [
+        {
+            "conflict_id": _stable_id("pack", pack_id, title_key, fingerprint),
+            "kind": "pack_candidate",
+            "severity": "review",
+            "local_pack_id": pack_id,
+            "signals": ["pack_title"],
+            "allowed_actions": ["create_new", "update_existing", "fail_on_conflict"],
+        }
+        for pack_id in candidate_ids
+    ]
     conflicts.extend(_character_conflicts(repo=repo, character=character))
 
     slot_identities = [slot_identity(slot) for slot in slots]
@@ -116,87 +142,27 @@ def build_update_existing_plan(
     pack: Mapping[str, Any],
     slots: list[Mapping[str, Any]],
     items: list[Mapping[str, Any]],
+    candidate_ids: tuple[int, ...] | None = None,
 ) -> dict[str, Any]:
-    """Build non-destructive update candidates for local packs."""
+    """Build non-destructive updates, reselecting at commit when no preview IDs were supplied."""
     if repo is None:
         return {"allowed": False, "candidate_packs": []}
+    if candidate_ids is None:
+        _, candidate_ids = select_pack_candidates(repo=repo, owner_user_id=owner_user_id, manifest=manifest, pack=pack)
     candidates = [
-        _build_update_candidate(repo=repo, target_pack=target_pack, slots=slots, items=items)
-        for target_pack in _candidate_update_packs(
-            repo=repo,
-            owner_user_id=owner_user_id,
-            manifest=manifest,
-            pack=pack,
-        )
+        _build_update_candidate(repo=repo, target_pack_id=pack_id, slots=slots, items=items)
+        for pack_id in candidate_ids
     ]
-    return {
-        "allowed": bool(candidates),
-        "candidate_packs": sorted(candidates, key=lambda candidate: int(candidate["target_pack_id"])),
-    }
-
-
-def _pack_conflicts(
-    *,
-    repo: Any | None,
-    owner_user_id: int,
-    manifest: Mapping[str, Any],
-    pack: Mapping[str, Any],
-) -> list[dict[str, Any]]:
-    if repo is None:
-        return []
-    list_packs = getattr(repo, "list_packs", None)
-    if not callable(list_packs):
-        return []
-    imported_title = _normalized_text(pack.get("title") or manifest.get("pack_title"))
-    source_fingerprint = manifest.get("canonical_payload_fingerprint")
-    conflicts: list[dict[str, Any]] = []
-    for local_pack in list_packs(owner_user_id=owner_user_id):
-        signals: list[str] = []
-        if imported_title and _normalized_text(local_pack.get("title")) == imported_title:
-            signals.append("pack_title")
-        if not signals:
-            continue
-        conflicts.append(
-            {
-                "conflict_id": _stable_id("pack", local_pack.get("id"), imported_title, source_fingerprint),
-                "kind": "pack_candidate",
-                "severity": "review",
-                "local_pack_id": int(local_pack["id"]),
-                "signals": signals,
-                "allowed_actions": ["create_new", "update_existing", "fail_on_conflict"],
-            }
-        )
-    return conflicts
-
-
-def _candidate_update_packs(
-    *,
-    repo: Any,
-    owner_user_id: int,
-    manifest: Mapping[str, Any],
-    pack: Mapping[str, Any],
-) -> list[Mapping[str, Any]]:
-    list_packs = getattr(repo, "list_packs", None)
-    if not callable(list_packs):
-        return []
-    imported_title = _normalized_text(pack.get("title") or manifest.get("pack_title"))
-    if not imported_title:
-        return []
-    return [
-        local_pack
-        for local_pack in list_packs(owner_user_id=owner_user_id)
-        if _normalized_text(local_pack.get("title")) == imported_title
-    ]
+    return {"allowed": bool(candidates), "candidate_packs": candidates}
 
 
 def _build_update_candidate(
     *,
     repo: Any,
-    target_pack: Mapping[str, Any],
+    target_pack_id: int,
     slots: list[Mapping[str, Any]],
     items: list[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    target_pack_id = int(target_pack["id"])
     local_slots = repo.list_slots(target_pack_id)
     local_slots_by_identity = {slot_identity(slot): slot for slot in local_slots}
     imported_slot_to_local: dict[int, Mapping[str, Any]] = {}
@@ -531,7 +497,7 @@ def _index_local_items_by_variant(
 def _character_conflicts(*, repo: Any | None, character: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     if repo is None or character is None:
         return []
-    character_name = _normalized_text(character.get("name"))
+    character_name = normalized_text_key(character.get("name"))
     if not character_name:
         return []
     db = getattr(repo, "db", None)
@@ -605,10 +571,6 @@ def _duplicates(values: list[str]) -> set[str]:
             duplicates.add(value)
         seen.add(value)
     return duplicates
-
-
-def _normalized_text(value: Any) -> str:
-    return " ".join(str(value or "").strip().lower().split())
 
 
 def _normal_mapping(value: Any) -> dict[str, Any]:

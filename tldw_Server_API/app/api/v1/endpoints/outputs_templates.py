@@ -16,9 +16,9 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.outputs_templates_schemas import (
     OutputTemplate,
     OutputTemplateCreate,
@@ -27,9 +27,10 @@ from tldw_Server_API.app.api.v1.schemas.outputs_templates_schemas import (
     TemplatePreviewRequest,
     TemplatePreviewResponse,
 )
+from tldw_Server_API.app.api.v1.utils.legacy_media_items import iter_media_item_fields
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.DB_Management.media_db.api import search_media
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.services.outputs_service import (
     OutputTemplateError,
     build_items_context_from_content_items,
@@ -173,83 +174,30 @@ async def delete_output_template(
     return {"success": True}
 
 
-def _domain_from_url(url: str | None) -> str:
-    if not url:
-        return ""
-    try:
-        from urllib.parse import urlparse
-        return urlparse(url).hostname or ""
-    except (ValueError, TypeError, AttributeError):
-        return ""
-
-
 def _build_items_context_from_media_ids(media_db, item_ids: list[int], limit: int) -> list[dict[str, object]]:
     if not item_ids:
         return []
-    # Leverage search_media_db to fetch multiple items at once
     try:
-        rows, total = search_media(
+        rows, _ = search_media(
             media_db,
             search_query=None,
             media_ids_filter=item_ids[:limit],
             page=1,
             results_per_page=min(limit, max(1, len(item_ids))),
+            include_analysis=True,
             include_deleted=False,
             include_trash=False,
         )
     except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
-        rows, _total = [], 0
+        return []
 
-    items: list[dict[str, object]] = []
-    for r in rows:
-        mid = int(r.get("id"))
-        title = r.get("title") or "Untitled"
-        url = r.get("url") or None
-        domain = _domain_from_url(url)
-        # Latest version to get analysis/safe_metadata
-        latest = None
-        try:
-            from tldw_Server_API.app.core.DB_Management.media_db.api import (
-                fetch_keywords_for_media,
-                get_document_version,
-            )
-            latest = get_document_version(media_db, media_id=mid, version_number=None, include_content=False)
-            tags = fetch_keywords_for_media(db=media_db, media_id=mid) or []
-        except (ImportError, AttributeError, ValueError, TypeError, KeyError, RuntimeError):
-            tags = []
-        published_at = None
-        if isinstance(latest, dict):
-            sm = latest.get("safe_metadata")
-            if isinstance(sm, str):
-                try:
-                    import json as _json
-                    sm = _json.loads(sm)
-                except (json.JSONDecodeError, TypeError, ValueError):
-                    sm = None
-            if isinstance(sm, dict):
-                published_at = sm.get("published_at") or sm.get("date")
-        if not published_at:
-            dt = r.get("ingestion_date")
-            published_at = dt if isinstance(dt, str) else None
-        summary = None
-        if isinstance(latest, dict):
-            summary = latest.get("analysis_content") or None
-        if not summary:
-            content = r.get("content") or ""
-            if isinstance(content, str) and content:
-                summary = (content[:500] + "...") if len(content) > 500 else content
-
-        items.append(
-            {
-                "id": mid,
-                "title": title,
-                "url": url,
-                "domain": domain,
-                "summary": summary or "",
-                "published_at": published_at or "",
-                "tags": tags,
-            }
-        )
+    items = []
+    for row, fields in iter_media_item_fields(media_db, rows):
+        ingestion_date = row.get("ingestion_date")
+        fields["url"] = fields["url"] or None
+        fields["published_at"] = fields["published_at"] or (ingestion_date if isinstance(ingestion_date, str) else "")
+        fields["summary"] = fields["summary"] or ""
+        items.append(fields)
     return items
 
 
