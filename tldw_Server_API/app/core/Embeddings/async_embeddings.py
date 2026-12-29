@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Embeddings.vector_validation import (
     validated_embedding_vectors,
 )
 from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import encode_huggingface_model_path
 from tldw_Server_API.app.core.Utils.tokenizer import count_tokens as _count_tokens
 
@@ -153,8 +154,8 @@ def _is_array_unsupported_error(exc: Exception) -> bool:
     return isinstance(exc, NetworkError) and _embedding_error_status(exc) in {400, 422}
 
 
-def _is_auth_failure(exc: Exception) -> bool:
-    return _embedding_error_status(exc) in {401, 403}
+def _is_auth_or_rate_limit_failure(exc: Exception) -> bool:
+    return _embedding_error_status(exc) in {401, 403, 429}
 
 
 def _normalize_embedding_response(payload: Any) -> list[float]:
@@ -780,98 +781,98 @@ class AsyncLocalProvider(AsyncEmbeddingProvider):
         self.max_models_in_memory = max(1, int(max_models_in_memory))
         self.model_ttl_seconds = max(0, int(model_ttl_seconds)) if model_ttl_seconds is not None else 0
         self.executor = ThreadPoolExecutor(max_workers=2)
-        self._model_locks: dict[str, asyncio.Lock] = {}
-        self._model_locks_guard = asyncio.Lock()
-        self._models_guard = asyncio.Lock()
+        self._loading: set[str] = set()
+        self._admission = asyncio.Lock()
+        self._capacity_changed = asyncio.Event()
 
-    async def _get_model_lock(self, model_name: str) -> asyncio.Lock:
-        """Return a per-model lock to prevent duplicate loads."""
-        async with self._model_locks_guard:
-            lock = self._model_locks.get(model_name)
-            if lock is None:
-                lock = asyncio.Lock()
-                self._model_locks[model_name] = lock
-            return lock
+    @staticmethod
+    def _load_model(model_name: str) -> Any:
+        """Construct model weights in the provider's bounded executor."""
+        from sentence_transformers import SentenceTransformer
 
-    async def _mark_in_use(self, model_name: str) -> None:
-        async with self._models_guard:
-            self.model_in_use[model_name] = self.model_in_use.get(model_name, 0) + 1
+        return SentenceTransformer(model_name)
 
-    async def _release_in_use(self, model_name: str) -> None:
-        async with self._models_guard:
-            current = self.model_in_use.get(model_name, 0)
-            if current <= 1:
-                self.model_in_use.pop(model_name, None)
-            else:
-                self.model_in_use[model_name] = current - 1
-
-    async def _touch_model(self, model_name: str) -> None:
-        async with self._models_guard:
-            self.model_last_used[model_name] = time.time()
-
-    async def _drop_model(self, model_name: str) -> None:
-        async with self._models_guard:
-            model = self.models.pop(model_name, None)
-            self.model_last_used.pop(model_name, None)
-            self.model_in_use.pop(model_name, None)
-        if model is not None:
-            try:
-                if hasattr(model, "cpu"):
-                    model.cpu()
-            except _ASYNC_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                pass
+    @staticmethod
+    def _offload(model: Any) -> None:
+        """Release device memory for an idle or abandoned model."""
+        try:
+            if hasattr(model, "cpu"):
+                model.cpu()
+        except _ASYNC_EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Local model cleanup failed ({})", type(exc).__name__)
 
     async def _evict_if_needed(self, keep: Optional[str] = None) -> None:
-        to_drop: list[str] = []
-        async with self._models_guard:
-            now = time.time()
-            if self.model_ttl_seconds > 0:
-                expired = [
-                    name for name, last_used in self.model_last_used.items()
-                    if name != keep and (now - last_used) > self.model_ttl_seconds
-                ]
-                for name in expired:
-                    if self.model_in_use.get(name, 0) > 0:
-                        continue
-                    to_drop.append(name)
+        """Under admission, retire expired and least-recently-used idle models."""
+        now = time.time()
+        target = self.max_models_in_memory - len(self._loading)
+        if keep is not None and keep not in self.models:
+            target -= 1
+        idle = sorted(
+            (self.model_last_used.get(name, 0.0), name)
+            for name in self.models
+            if name != keep and not self.model_in_use.get(name)
+        )
+        for last_used, name in idle:
+            expired = self.model_ttl_seconds > 0 and now - last_used > self.model_ttl_seconds
+            if len(self.models) <= target and not expired:
+                break
+            model = self.models.pop(name)
+            self.model_last_used.pop(name, None)
+            self.model_in_use.pop(name, None)
+            try:
+                await await_owned_worker(asyncio.get_running_loop().run_in_executor(self.executor, self._offload, model))
+            finally:
+                self._capacity_changed.set()
 
-            # Reserve capacity only when `keep` names a model that is not loaded yet.
-            reserve_slot = 1 if keep is not None and keep not in self.models else 0
-            target_loaded = max(0, self.max_models_in_memory - reserve_slot)
-            while len(self.models) - len(to_drop) > target_loaded:
-                candidates = [
-                    (name, last_used) for name, last_used in self.model_last_used.items()
-                    if name != keep and self.model_in_use.get(name, 0) <= 0 and name not in to_drop
-                ]
-                if not candidates:
-                    break
-                lru_name = min(candidates, key=lambda item: item[1])[0]
-                to_drop.append(lru_name)
+    def _claim_model(self, name: str) -> Any:
+        """Pin a resident model before another task can evict it."""
+        self.model_in_use[name] = self.model_in_use.get(name, 0) + 1
+        self.model_last_used[name] = time.time()
+        return self.models[name]
 
-        for name in to_drop:
-            await self._drop_model(name)
+    async def _acquire_model(self, name: str) -> Any:
+        """Reserve capacity before starting a load, sharing each in-flight model by name."""
+        while True:
+            async with self._admission:
+                if name in self.models:
+                    return self._claim_model(name)
+                if name not in self._loading:
+                    await self._evict_if_needed(keep=name)
+                    if len(self.models) + len(self._loading) < self.max_models_in_memory:
+                        self._loading.add(name)
+                        break
+                # Releases and load completions are synchronous on this loop.
+                # No task can change the predicate between this check and wait.
+                self._capacity_changed.clear()
+            await self._capacity_changed.wait()
 
-    async def _load_model(self, model_name: str):
-        """Load model if not already loaded"""
-        if model_name not in self.models:
-            lock = await self._get_model_lock(model_name)
-            async with lock:
-                if model_name in self.models:
-                    return
-                await self._evict_if_needed(keep=model_name)
-                # Run model loading in thread pool to avoid blocking
-                loop = asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
+        try:
+            self.models[name] = await await_owned_worker(
+                loop.run_in_executor(self.executor, self._load_model, name),
+                on_cancel_result=lambda model: loop.run_in_executor(self.executor, self._offload, model),
+            )
+            logger.info("Loaded local model: {}", name)
+            return self._claim_model(name)
+        finally:
+            self._loading.remove(name)
+            self._capacity_changed.set()
 
-                def load():
-                    from sentence_transformers import SentenceTransformer
-                    return SentenceTransformer(model_name)
-
-                self.models[model_name] = await loop.run_in_executor(
-                    self.executor,
-                    load
+    async def _encode(self, texts: str | list[str], model: str) -> list:
+        """Hold one model lease until the executor finishes, including on cancellation."""
+        instance = await self._acquire_model(model)
+        try:
+            return await await_owned_worker(
+                asyncio.get_running_loop().run_in_executor(
+                    self.executor, lambda: instance.encode(texts, convert_to_tensor=False).tolist()
                 )
-                await self._touch_model(model_name)
-                logger.info(f"Loaded local model: {model_name}")
+            )
+        finally:
+            self.model_in_use[model] -= 1
+            if not self.model_in_use[model]:
+                del self.model_in_use[model]
+                self.model_last_used[model] = time.time()
+                self._capacity_changed.set()
 
     async def create_embedding(
         self,
@@ -882,26 +883,32 @@ class AsyncLocalProvider(AsyncEmbeddingProvider):
         base_url_override: Optional[str] = None,
         credentials_resolved: bool = False,
     ) -> list[float]:
-        """Create embedding using local model"""
-        del api_key_override, base_url_override, credentials_resolved
+        """Encode a single text with the local model."""
+        return await self._encode(text, model)
 
-        # Load model if needed
-        await self._load_model(model)
-
-        # Run encoding in thread pool
-        loop = asyncio.get_running_loop()
-        await self._mark_in_use(model)
-        try:
-            await self._touch_model(model)
-            model_instance = self.models[model]
-            embedding = await loop.run_in_executor(
-                self.executor,
-                lambda: model_instance.encode(text, convert_to_tensor=False)
+    async def create_embeddings_batch(
+        self,
+        texts: list[str],
+        model: str,
+        user_id: Optional[str] = None,
+        api_key_override: Optional[str] = None,
+        base_url_override: Optional[str] = None,
+        credentials_resolved: bool = False,
+        _provider_call_credentials: object | None = None,
+        _require_provider_call_credentials: bool = False,
+    ) -> list[list[float]]:
+        """Submit the entire ordered local batch to sentence-transformers once."""
+        if _provider_call_credentials is not None or _require_provider_call_credentials:
+            # Preserve the common rejection of credentials bound to a remote provider.
+            return await super().create_embeddings_batch(
+                texts, model,
+                _provider_call_credentials=_provider_call_credentials,
+                _require_provider_call_credentials=_require_provider_call_credentials,
             )
-        finally:
-            await self._release_in_use(model)
-
-        return embedding.tolist()
+        if not texts:
+            return []
+        vectors = await self._encode(texts, model)
+        return _validate_runtime_embedding_batch(vectors, expected=len(texts), provider=self.provider_name)
 
 
 class AsyncEmbeddingService:
@@ -1076,7 +1083,7 @@ class AsyncEmbeddingService:
 
         # Use batching if enabled
         primary_provider_dispatched = False
-        if use_batching and self.batcher.enabled:
+        if use_batching and self.config.batching.enabled and self.batcher.enabled:
             embedding = await self.batcher.submit_request(
                 text=text,
                 model=model,
@@ -1119,7 +1126,7 @@ class AsyncEmbeddingService:
                         code=error_code,
                         status_code=error_status,
                     ) from None
-                if _is_auth_failure(e):
+                if isinstance(e, (EmbeddingCredentialError, EmbeddingEndpointError)) or _is_auth_or_rate_limit_failure(e):
                     raise
                 # Try fallback provider
                 embedding, actual_provider, actual_model = await self._try_fallback_providers(
@@ -1366,12 +1373,12 @@ class AsyncEmbeddingService:
         """Try fallback providers when primary fails"""
 
         # Get provider config
-        provider_config = self.config.get_provider(failed_provider)
+        provider_config = self._get_provider_config(failed_provider)
 
         if provider_config and provider_config.fallback_provider:
-            fallback = provider_config.fallback_provider
+            fallback = self._resolve_provider_alias(provider_config.fallback_provider)
 
-            if fallback in self.providers:
+            if fallback != failed_provider and fallback in self.providers:
                 logger.warning(
                     f"Provider {failed_provider} failed, trying fallback {fallback}"
                 )
@@ -1379,8 +1386,10 @@ class AsyncEmbeddingService:
                 try:
                     provider_instance = self.providers[fallback]
                     fallback_model = model
-                    fallback_config = self.config.get_provider(fallback)
-                    if fallback_config and fallback_config.fallback_model:
+                    fallback_config = self._get_provider_config(fallback)
+                    if provider_config.fallback_model:
+                        fallback_model = provider_config.fallback_model
+                    elif fallback_config and fallback_config.fallback_model:
                         fallback_model = fallback_config.fallback_model
                     else:
                         available_models = (fallback_config.models or []) if fallback_config else []
@@ -1405,8 +1414,8 @@ class AsyncEmbeddingService:
                     embedding = await provider_instance.create_embedding(**call_kwargs)
                     used_model = fallback_model or model
                     return embedding, fallback, used_model
-                except _ASYNC_EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(f"Fallback provider {fallback} also failed: {e}")
+                except _ASYNC_EMBEDDINGS_PROVIDER_EXCEPTIONS as e:
+                    logger.error("Fallback provider {} also failed ({})", fallback, type(e).__name__)
 
         # No fallback available or fallback failed
         raise original_error

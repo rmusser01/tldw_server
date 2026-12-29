@@ -116,7 +116,7 @@ def test_resolve_rag_request_does_not_override_explicit_search_agent_fields() ->
     assert resolved.payload["discussion_platforms"] == ["quora"]
 
 
-def test_resolve_rag_request_preserves_explicit_user_id_before_current_user() -> None:
+def test_resolve_rag_request_binds_authenticated_user_before_explicit_user_id() -> None:
     resolved = resolve_rag_request(
         {
             "query": None,
@@ -128,10 +128,10 @@ def test_resolve_rag_request_preserves_explicit_user_id_before_current_user() ->
         get_profile_kwargs_fn=lambda profile: {},
     )
 
-    assert resolved.user_id == "explicit-user"
-    assert resolved.feedback_user_id == "explicit-user"
-    assert resolved.payload["user_id"] == "explicit-user"
-    assert resolved.payload["feedback_user_id"] == "explicit-user"
+    assert resolved.user_id == "77"
+    assert resolved.feedback_user_id == "77"
+    assert resolved.payload["user_id"] == "77"
+    assert resolved.payload["feedback_user_id"] == "77"
     assert resolved.query == "fallback query"
     assert resolved.strategy == "standard"
     assert resolved.payload["query"] == "fallback query"
@@ -154,3 +154,36 @@ def test_legacy_standard_request_payload_matches_identity_contract() -> None:
     assert resolved.payload["feedback_user_id"] == "user-1"
     assert resolved.payload["index_namespace"] == "tenant-a"
     assert resolved.payload["rag_profile"] == "fast"
+
+
+@pytest.mark.parametrize(
+    ("principal", "expected"),
+    [
+        (SimpleNamespace(id=91), "91"),
+        (SimpleNamespace(id_int=71, id="single_user"), "71"),
+        (SimpleNamespace(id="single_user"), "42"),
+        (SimpleNamespace(user_id=36), "36"),
+    ],
+)
+def test_authenticated_scope_replaces_both_hints(principal, expected):
+    hints = {"user_id": "88", "feedback_user_id": "77", "query": "same"}
+    resolved = resolve_rag_request(hints, current_user=principal, single_user_id_resolver=lambda: 42)
+    assert (resolved.user_id, resolved.feedback_user_id) == (expected, expected)
+    assert (resolved.payload["user_id"], resolved.payload["feedback_user_id"]) == (expected, expected)
+    assert hints == {"user_id": "88", "feedback_user_id": "77", "query": "same"}
+
+
+@pytest.mark.parametrize("principal", [SimpleNamespace(), SimpleNamespace(id=" "), SimpleNamespace(id="single_user")])
+def test_unresolved_principal_never_adopts_a_body_or_default_scope(principal):
+    with pytest.raises(ValueError, match="owner"):
+        resolve_rag_request(
+            {"query": "same", "user_id": "88", "feedback_user_id": "77"},
+            current_user=principal,
+            single_user_id_resolver=lambda: None,
+        )
+
+
+def test_trusted_internal_request_keeps_independent_explicit_scopes():
+    resolved = resolve_rag_request({"query": "same", "user_id": "88", "feedback_user_id": "77"})
+    assert (resolved.user_id, resolved.feedback_user_id) == ("88", "77")
+    assert (resolved.payload["user_id"], resolved.payload["feedback_user_id"]) == ("88", "77")
