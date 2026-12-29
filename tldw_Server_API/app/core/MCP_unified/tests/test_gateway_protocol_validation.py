@@ -11,6 +11,7 @@ import os
 import signal
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import replace
 from functools import partial
 from importlib import import_module
@@ -37,24 +38,27 @@ def _validation_api() -> Any:
     return protocol_validation
 
 
-def _crash_worker(*_args: object) -> None:
-    """Exit abnormally inside a real spawned validation child."""
-
-    os._exit(7)
-
-
-def _hang_worker(*_args: object) -> None:
-    """Keep a real spawned child alive until cancellation or shutdown reaps it."""
-
-    time.sleep(60)
-
-
 @pytest.fixture
-def shutdown_workers(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+def shutdown_workers(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
     """Let spawn import the same standalone helper in both protocol test trees."""
     # A package-qualified import initializes the server before the child can signal.
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
-    return import_module("mcp_unified_artifact_test_utils")
+    helper_dir = Path(__file__).resolve().parent
+    expected_path = (helper_dir / "mcp_unified_artifact_test_utils.py").resolve()
+    preexisting = sys.modules.get("mcp_unified_artifact_test_utils")
+    if preexisting is not None and (
+        getattr(preexisting, "__file__", None) is None
+        or Path(preexisting.__file__).resolve() != expected_path
+    ):
+        monkeypatch.delitem(sys.modules, "mcp_unified_artifact_test_utils")
+    monkeypatch.syspath_prepend(str(helper_dir))
+    module = import_module("mcp_unified_artifact_test_utils")
+    assert module.__file__ is not None
+    assert Path(module.__file__).resolve() == expected_path
+    try:
+        yield module
+    finally:
+        if preexisting is None:
+            sys.modules.pop("mcp_unified_artifact_test_utils", None)
 
 
 class _TrackingSpawnContext:
@@ -406,12 +410,16 @@ async def test_validate_schema_only_checks_catastrophic_regex_syntax() -> None:
 @pytest.mark.parametrize("outcome", ["success", "invalid", "crash", "timeout"])
 async def test_validate_schema_reaps_before_releasing_its_process_permit(
     outcome: str,
+    shutdown_workers: ModuleType,
 ) -> None:
     """Every compile verdict must reap its real worker before permit release."""
 
     api = _validation_api()
     context = _TrackingSpawnContext()
-    worker_target = {"crash": _crash_worker, "timeout": _hang_worker}.get(outcome)
+    worker_target = {
+        "crash": shutdown_workers._crash_worker,
+        "timeout": shutdown_workers._hang_worker,
+    }.get(outcome)
     limits = replace(
         GatewayLimits(),
         schema_validation_timeout_seconds=0.15 if outcome == "timeout" else 1.0,
@@ -436,6 +444,8 @@ async def test_validate_schema_reaps_before_releasing_its_process_permit(
                     schema,
                     profile=PROTOCOL_PROFILES["2026-07-28"],
                 )
+            if outcome == "crash":
+                assert context.processes[0].exitcode == 7
         assert semaphore.acquired == 1
         assert semaphore.released == 1
         assert manager.live_process_count == 0
@@ -447,6 +457,7 @@ async def test_validate_schema_reaps_before_releasing_its_process_permit(
 @pytest.mark.parametrize("shutdown", ["cancel", "close"])
 async def test_validate_schema_cancel_and_close_reap_live_workers(
     shutdown: str,
+    shutdown_workers: ModuleType,
 ) -> None:
     """Cancellation and close must drain compile-only children before release."""
 
@@ -454,7 +465,7 @@ async def test_validate_schema_cancel_and_close_reap_live_workers(
     context = _TrackingSpawnContext()
     manager = api.GatewaySchemaValidationManager(
         process_context=context,
-        _worker_target=_hang_worker,
+        _worker_target=shutdown_workers._hang_worker,
     )
     semaphore = _ReapCheckingSemaphore(context)
     manager._semaphore = semaphore
@@ -785,14 +796,15 @@ async def test_catastrophic_pattern_times_out_and_next_validation_succeeds() -> 
 @pytest.mark.parametrize("outcome", ["success", "invalid", "crash", "timeout"])
 async def test_worker_permit_is_released_only_after_real_process_is_reaped(
     outcome: str,
+    shutdown_workers: ModuleType,
 ) -> None:
     """Success, failure, crash, and timeout must share reap-before-release cleanup."""
 
     api = _validation_api()
     context = _TrackingSpawnContext()
     worker_target = {
-        "crash": _crash_worker,
-        "timeout": _hang_worker,
+        "crash": shutdown_workers._crash_worker,
+        "timeout": shutdown_workers._hang_worker,
     }.get(outcome)
     limits = replace(
         GatewayLimits(),
@@ -821,6 +833,8 @@ async def test_worker_permit_is_released_only_after_real_process_is_reaped(
                     instance,
                     profile=PROTOCOL_PROFILES["2026-07-28"],
                 )
+            if outcome == "crash":
+                assert context.processes[0].exitcode == 7
         assert semaphore.acquired == 1
         assert semaphore.released == 1
         assert manager.live_process_count == 0
@@ -829,14 +843,16 @@ async def test_worker_permit_is_released_only_after_real_process_is_reaped(
 
 
 @pytest.mark.asyncio
-async def test_cancellation_reaps_real_child_before_releasing_permit() -> None:
+async def test_cancellation_reaps_real_child_before_releasing_permit(
+    shutdown_workers: ModuleType,
+) -> None:
     """Cancelling a validation coroutine must not orphan its spawned worker."""
 
     api = _validation_api()
     context = _TrackingSpawnContext()
     manager = api.GatewaySchemaValidationManager(
         process_context=context,
-        _worker_target=_hang_worker,
+        _worker_target=shutdown_workers._hang_worker,
     )
     semaphore = _ReapCheckingSemaphore(context)
     manager._semaphore = semaphore
@@ -860,14 +876,16 @@ async def test_cancellation_reaps_real_child_before_releasing_permit() -> None:
 
 
 @pytest.mark.asyncio
-async def test_manager_close_reaps_live_children_releases_permits_and_rejects_work() -> None:
+async def test_manager_close_reaps_live_children_releases_permits_and_rejects_work(
+    shutdown_workers: ModuleType,
+) -> None:
     """Shutdown must synchronously drain real validation children before returning."""
 
     api = _validation_api()
     context = _TrackingSpawnContext()
     manager = api.GatewaySchemaValidationManager(
         process_context=context,
-        _worker_target=_hang_worker,
+        _worker_target=shutdown_workers._hang_worker,
     )
     semaphore = _ReapCheckingSemaphore(context)
     manager._semaphore = semaphore
@@ -995,6 +1013,48 @@ def test_default_worker_target_uses_lightweight_top_level_spawn_module() -> None
     manager = api.GatewaySchemaValidationManager()
 
     assert manager._worker_target.__module__ == "mcp_unified._schema_worker"  # noqa: SLF001
+
+
+def test_shutdown_workers_spawn_without_importing_validation_suite(
+    shutdown_workers: ModuleType,
+) -> None:
+    """Spawned test workers must not load the validation suite or jsonschema."""
+
+    for worker in (
+        shutdown_workers._crash_worker,
+        shutdown_workers._hang_worker,
+        shutdown_workers._ignore_sigterm_worker,
+        shutdown_workers._ignore_sigterm_queue_worker,
+    ):
+        assert worker.__module__ == "mcp_unified_artifact_test_utils"
+
+    ctx = multiprocessing.get_context("spawn")
+    queue = ctx.Queue()
+    process = ctx.Process(
+        target=shutdown_workers._report_loaded_modules_worker,
+        args=(queue,),
+    )
+    process.start()
+    try:
+        loaded_modules = queue.get(timeout=5.0)
+        process.join(timeout=5.0)
+        assert process.exitcode == 0
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=2.0)
+        queue.close()
+        queue.join_thread()
+
+    assert not any("test_gateway_protocol_validation" in name for name in loaded_modules)
+    assert not any(
+        name == "tldw_Server_API" or name.startswith("tldw_Server_API.")
+        for name in loaded_modules
+    )
+    assert not any(
+        name == "jsonschema" or name.startswith("jsonschema.")
+        for name in loaded_modules
+    )
 
 
 def test_parent_preloads_validator_classes_before_bounded_spawn() -> None:
@@ -1232,7 +1292,9 @@ async def test_embedded_resources_and_changed_base_resolve_without_retrieval() -
 
 
 @pytest.mark.asyncio
-async def test_close_drains_multiple_saturated_real_workers() -> None:
+async def test_close_drains_multiple_saturated_real_workers(
+    shutdown_workers: ModuleType,
+) -> None:
     """Shutdown must reap every running permit holder under full saturation."""
 
     api = _validation_api()
@@ -1241,7 +1303,7 @@ async def test_close_drains_multiple_saturated_real_workers() -> None:
     manager = api.GatewaySchemaValidationManager(
         limits=limits,
         process_context=context,
-        _worker_target=_hang_worker,
+        _worker_target=shutdown_workers._hang_worker,
     )
     tasks = [
         asyncio.create_task(
@@ -1551,14 +1613,16 @@ async def test_close_kills_and_reaps_every_real_sigterm_survivor(
 
 
 @pytest.mark.asyncio
-async def test_cancellation_preserves_cancelled_error_when_cleanup_reports_failure() -> None:
+async def test_cancellation_preserves_cancelled_error_when_cleanup_reports_failure(
+    shutdown_workers: ModuleType,
+) -> None:
     """Cleanup diagnostics must not replace an active task cancellation."""
 
     api = _validation_api()
     context = _TrackingSpawnContext()
     manager = api.GatewaySchemaValidationManager(
         process_context=context,
-        _worker_target=_hang_worker,
+        _worker_target=shutdown_workers._hang_worker,
     )
     task = asyncio.create_task(
         manager.validate(

@@ -25,6 +25,18 @@ STANDALONE_PROJECT_ROOT = REPO_ROOT / "apps" / "mcp-unified"
 
 # The standalone protocol tree also copies this module. Spawned children
 # must signal readiness without importing the validation suite and jsonschema.
+def _crash_worker(*_args: object) -> None:
+    """Exit abnormally inside a real spawned validation child."""
+
+    os._exit(7)
+
+
+def _hang_worker(*_args: object) -> None:
+    """Keep a real spawned child alive until cancellation or shutdown reaps it."""
+
+    time.sleep(60)
+
+
 def _ignore_sigterm_worker(ready: Any, *_args: object) -> None:
     """Stay alive through terminate so cleanup must exercise kill and reap."""
 
@@ -39,6 +51,12 @@ def _ignore_sigterm_queue_worker(ready: Any, *_args: object) -> None:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     ready.put(os.getpid())
     time.sleep(60)
+
+
+def _report_loaded_modules_worker(queue: Any, *_args: object) -> None:
+    """Report loaded module names from a spawned child for isolation checks."""
+
+    queue.put(sorted(sys.modules))
 
 
 def _declared_build_requirements() -> list[str]:

@@ -24,6 +24,7 @@ Spawning a SIGTERM survivor imports the protocol validation test module and JSON
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR assessment — no new ADR. Only test helpers change. Use the helper already copied to the independent test tree, keep production and release admission unchanged, then verify the real shutdown cases and combined suite.
 Before the change, a clean interpreter loading the worker references also loaded the validation suite. With the change, the same probe loaded only the standalone helper for both workers. All 106 validation and release-copy checks passed in the repository and all 104 validation tests passed in the copied tree. The full combined run with #5517 and #5930 passed all 1,126 checks using the original seed 1675669190. Bandit reported identical findings with suppressions ignored. The Python guard, Ruff and shard checks passed. Mypy excludes these test files.
+ADR required: no (test-only helper move; no production or architecture changes). Review fixes: moved _crash_worker and _hang_worker to mcp_unified_artifact_test_utils, hardened shutdown_workers fixture teardown, asserted exitcode==7 on crash outcomes, and added automated spawn isolation regression test.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
