@@ -6382,10 +6382,13 @@ async def upload_note_attachment(
                 ) from exc
         else:
             attachment_dir = _get_note_attachments_dir(current_user.id, note_id, create=True)
-            target = await _store_legacy_attachment(
-                file, attachment_dir, safe_file_name, file_name, attachment_max_bytes, dataset_id,
-            )
-            if remove_files_if_note_purged(db, user_id=current_user.id, note_id=note_id):
+            try:
+                target = await _store_legacy_attachment(
+                    file, attachment_dir, safe_file_name, file_name, attachment_max_bytes, dataset_id,
+                )
+            finally:
+                note_purged = remove_files_if_note_purged(db, user_id=current_user.id, note_id=note_id)
+            if note_purged:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
             logger.info("User {} uploaded attachment '{}' for note '{}'", current_user.id, target.name, note_id)
             return _to_attachment_response(note_id, target)

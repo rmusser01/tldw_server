@@ -380,15 +380,16 @@ def cleanup_local_note_attachments(user_id: int | str, note_ids: Sequence[str]) 
 def remove_files_if_note_purged(db: CharactersRAGDB, *, user_id: int | str, note_id: str) -> bool:
     """Remove files just written for a note that was permanently deleted meanwhile.
 
-    A writer calls this after its last write. Every permanent delete removes the
-    row before the files, so either the delete's cleanup sees the new files or
-    this check sees that the row is gone. A note in Trash keeps its files.
+    A writer calls this after its last write. A purge here and data-subject
+    erasure delete the row before the files, so either their cleanup sees the new
+    files or this check sees that the row is gone. A note in Trash keeps its files.
 
     Returns:
         ``True`` when the note no longer exists.
     """
     if db.get_note_by_id(note_id, include_deleted=True) is not None:
         return False
+    # ponytail: a clip saved again under this id right here loses its files, as in a purge; lock per note if it matters.
     cleanup_local_note_attachments(user_id, (note_id,))
     return True
 

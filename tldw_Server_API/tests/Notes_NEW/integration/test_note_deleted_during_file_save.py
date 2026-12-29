@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi import FastAPI
@@ -59,7 +60,9 @@ def _purge(db: CharactersRAGDB, note_id: str) -> None:
 
 
 def _erase(_db: CharactersRAGDB, _note_id: str) -> None:
-    assert asyncio.run(erasure._erase_notes(OWNER)) == 1
+    # Its own thread, as in a real erasure: another connection, and no running event loop.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        assert worker.submit(asyncio.run, erasure._erase_notes(OWNER)).result() == 1
 
 
 permanent_deletes = pytest.mark.parametrize("delete_note", [_purge, _erase], ids=["trash-purge", "erasure"])
@@ -164,8 +167,8 @@ def upload(notes_db):
     app.dependency_overrides[get_rate_limiter_dep] = lambda: _NoopRateLimiter()
     note_id = notes_db.add_note(title="Sample", content="Body")
     with TestClient(app) as client:
-        yield note_id, lambda: client.post(
-            f"/api/v1/notes/{note_id}/attachments", files={"file": ("upload.txt", b"private", "text/plain")}
+        yield lambda content=b"private": client.post(
+            f"/api/v1/notes/{note_id}/attachments", files={"file": ("upload.txt", content, "text/plain")}
         )
 
 
@@ -179,21 +182,27 @@ def _before_upload_creates_its_folder(monkeypatch, action) -> None:
     monkeypatch.setattr(notes_endpoint, "_get_note_attachments_dir", act_then_get_dir)
 
 
-def test_upload_leaves_no_files_when_its_note_is_deleted_after_the_note_check(notes_db, upload, monkeypatch):
-    _note_id, post = upload
-    _before_upload_creates_its_folder(monkeypatch, lambda note_id: _purge(notes_db, note_id))
+@permanent_deletes
+def test_upload_leaves_no_files_when_its_note_is_deleted_after_the_note_check(
+    notes_db, upload, monkeypatch, delete_note
+):
+    _before_upload_creates_its_folder(monkeypatch, lambda note_id: delete_note(notes_db, note_id))
 
-    response = post()
-
-    assert response.status_code == 404
+    assert upload().status_code == 404
     assert _files() == []
 
 
+def test_refused_upload_leaves_no_folder_of_a_deleted_note(notes_db, upload, monkeypatch):
+    _before_upload_creates_its_folder(monkeypatch, lambda note_id: _purge(notes_db, note_id))
+
+    assert upload(b"").status_code == 400
+    assert list((DatabasePaths.get_user_base_directory(OWNER) / "notes_attachments").iterdir()) == []
+
+
 def test_upload_keeps_the_file_of_a_note_moved_to_trash_meanwhile(notes_db, upload, monkeypatch):
-    _note_id, post = upload
     _before_upload_creates_its_folder(monkeypatch, lambda note_id: _trash(notes_db, note_id))
 
-    assert post().status_code == 201
+    assert upload().status_code == 201
     assert _files() == ["upload.txt", "upload.txt.meta.json"]
 
 

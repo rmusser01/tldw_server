@@ -986,7 +986,7 @@ class WebClipperService:
         finally:
             # Also after an error: a purge can take a file while it is being written and leave its metadata.
             if seen_slots and remove_files_if_note_purged(self.db, user_id=self.user_id, note_id=note_id):
-                raise ConflictError("Note was permanently deleted.", entity="notes", entity_id=note_id)  # noqa: TRY003
+                raise ConflictError("Note was permanently deleted.", entity="notes", entity_id=note_id)
         return persisted
 
     def _persist_attachment(
