@@ -347,8 +347,8 @@ async def create_feed_subscription(
 
     failure_log = "collections_feeds_create_source_failed"
     try:
-        watchlist_id = db.ensure_default_watchlist().id
         with db.transaction() as conn:
+            watchlist_id = db.ensure_default_watchlist(connection=conn).id
             source = db.create_collection_feed_source(
                 name=name,
                 url=str(payload.url),
@@ -578,6 +578,8 @@ async def update_feed_subscription(
         except (DatabaseError, *_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS):
             logger.error("collections_feeds_schedule_sync_failed")
     else:
+        if tags is not None:
+            patch["tags"] = tags
         try:
             if payload.url is None:
                 source = db.update_source(feed_id, patch)
@@ -588,12 +590,6 @@ async def update_feed_subscription(
         except (DatabaseError, *_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS) as exc:
             logger.error("collections_feeds_update_source_failed")
             raise HTTPException(status_code=400, detail="feed_update_failed") from exc
-        if tags is not None:
-            try:
-                db.set_source_tags(feed_id, tags)
-                source = db.get_source(feed_id)
-            except (DatabaseError, *_COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS):
-                logger.error("collections_feeds_update_tags_failed")
 
     response = _to_feed_response(source, job_row=job, settings=settings)
     if activity_patch:
