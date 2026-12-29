@@ -16,28 +16,19 @@ _storage_backend_instance: FileSystemStorage | None = None
 
 
 def media_storage_root() -> Path:
-    """Resolve the current profile's durable blob root, retaining explicit overrides."""
-    import os
-
-    from tldw_Server_API.app.core.config import settings
+    """Resolve the quota scan location without initializing a storage backend."""
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
-    configured = os.getenv("FILE_STORAGE_PATH", "").strip() or getattr(settings, "file_storage_path", None)
-    root = Path(configured) if configured else DatabasePaths.get_user_db_base_dir() / "user_files"
-    return root.expanduser().resolve()
+    return DatabasePaths.media_storage_root()
 
 
 def get_storage_backend() -> StorageBackend:
-    """Use the filesystem backend matching the current durable blob root."""
-    from tldw_Server_API.app.core.config import settings
+    """Resolve the current profile's durable blob root, retaining explicit overrides."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
     global _storage_backend_instance
 
-    storage_type = getattr(settings, "storage_backend", "filesystem")
-    if storage_type != "filesystem":
-        raise ValueError(f"Unknown storage backend: {storage_type}")
-
-    root = media_storage_root()
+    root = DatabasePaths.resolve_file_storage_root()
     backend = _storage_backend_instance
     if backend is None or backend.base_path != root:
         backend = FileSystemStorage(base_path=root)

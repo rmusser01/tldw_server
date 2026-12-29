@@ -94,7 +94,7 @@ def _prepare_media_ingest_inputs(
         sources = [{"uri": uri}]
     owner = context.get("user_id")
     if indexing.get("index_in_rag") and (
-        isinstance(owner, bool) or not str(owner).isdecimal() or int(owner) <= 0
+        owner is None or isinstance(owner, bool) or not str(owner).isdecimal() or int(owner) <= 0
     ):
         return config, [], indexing, {"error": "missing_user_id"}
     return config, sources, indexing, None
@@ -151,7 +151,7 @@ def _chunk_local_ingest_text(
                     chunks_desc.append({
                         "id": f"{idx}-{i}",
                         "order": i,
-                        "level": md.get("ancestry_titles") and len(md.get("ancestry_titles")) or 1,
+                        "level": len(md.get("ancestry_titles") or ()) or 1,
                         "parent_id": None,
                         "chunker_name": method,
                         "chunker_version": "1.0.0",
@@ -269,6 +269,8 @@ async def run_media_ingest_adapter(config: dict[str, Any], context: dict[str, An
             # Optional: persist to Media DB if indexing requested
             try:
                 if indexing.get("index_in_rag") and extracted_text:
+                    if owner is None:
+                        return {"error": "missing_user_id"}
                     try:
                         from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
                         _mdb_path = str(DatabasePaths.get_media_db_path(int(owner)))

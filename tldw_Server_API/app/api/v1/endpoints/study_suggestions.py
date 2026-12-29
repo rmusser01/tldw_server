@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator
 from functools import partial
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, TypedDict, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.StudySuggestions.actions import (
     release_generation_link_reservation,
     reserve_generation_link,
     resolve_lineage_equivalent_topic_selection,
+    resolve_review_follow_up,
     resolve_selected_topic_identity_groups,
     resolve_selected_topic_labels,
     resolve_selected_topic_normalization_version,
@@ -253,6 +254,12 @@ def _build_selection_fingerprint_variants(
     return selection_fingerprint, tuple(legacy_fingerprints)
 
 
+class _GenerationLinkKey(TypedDict):
+    snapshot_id: int
+    target_service: str
+    target_type: str
+
+
 def _list_generation_link_candidates(
     note_db: CharactersRAGDB,
     *,
@@ -312,31 +319,14 @@ def _resolve_quiz_sources(
         workspace_id = quiz.get("workspace_id")
         workspace_tag = quiz.get("workspace_tag")
     elif anchor_type == "flashcard_review_session":
-        session = note_db.flashcard_store.get_flashcard_review_session(anchor_id)
-        if not session:
-            raise HTTPException(status_code=404, detail="Flashcard review session not found")
-        deck_id = session.get("deck_id")
-        if deck_id is None:
-            raise HTTPException(status_code=400, detail="Flashcard review session has no deck lineage for quiz follow-up")
-        deck = note_db.flashcard_store.get_deck(int(deck_id))
+        session, deck, cards = resolve_review_follow_up(note_db, anchor_id, for_quiz=True)
         workspace_id = str(deck.get("workspace_id") or "").strip() or None if deck else None
-        tag_filter = str(session.get("tag_filter") or "").strip() or None
-        if tag_filter:
-            cards = note_db.flashcard_store.list_flashcards(
-                deck_id=int(deck_id),
-                tag=tag_filter,
-                due_status="all",
-                limit=25,
-            )
-            sources = [
-                {"source_type": "flashcard_card", "source_id": str(card["uuid"])}
-                for card in cards
-                if str(card.get("uuid") or "").strip()
-            ]
-            if not sources:
-                sources = [{"source_type": "flashcard_deck", "source_id": str(int(deck_id))}]
+        if cards:
+            sources = [{"source_type": "flashcard_card", "source_id": str(card["uuid"])} for card in cards]
+        elif session.get("deck_id") is not None:
+            sources = [{"source_type": "flashcard_deck", "source_id": str(session["deck_id"])}]
         else:
-            sources = [{"source_type": "flashcard_deck", "source_id": str(int(deck_id))}]
+            raise HTTPException(status_code=400, detail="Flashcard review session has no deck lineage for quiz follow-up")
     else:
         raise HTTPException(status_code=400, detail="Quiz follow-up actions require quiz-attempt or flashcard-session lineage")
     if not sources:
@@ -553,7 +543,8 @@ def refresh_suggestion_snapshot(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return SuggestionJobAcceptedResponse.model_validate({"job": _serialize_job(job)})
+    accepted: SuggestionJobAcceptedResponse = SuggestionJobAcceptedResponse.model_validate({"job": _serialize_job(job)})
+    return accepted
 
 
 _ActionPreparation = tuple[dict[str, Any], dict[str, str], list[str], GenerationReservation] | SuggestionActionResponse
@@ -620,7 +611,7 @@ def _prepare_locked_action(
         generator_version=payload.generator_version,
         normalization_version=normalization_version,
     )
-    key = {
+    key: _GenerationLinkKey = {
         "snapshot_id": snapshot_id,
         "target_service": action_contract["target_service"],
         "target_type": action_contract["target_type"],
@@ -634,6 +625,7 @@ def _prepare_locked_action(
     previous_target = None
     direct_target = None
     retired = []
+    link: dict[str, Any] | None
     for link, fingerprint in candidates:
         target_id = str(link["target_id"])
         if is_pending_generation_target_id(target_id):
@@ -667,12 +659,12 @@ def _prepare_locked_action(
         if ancestor_link:
             previous_target = str(ancestor_link["target_id"])
     if previous_target and not payload.force_regenerate:
-        return SuggestionActionResponse(
-            disposition="opened_existing",
+        return SuggestionActionResponse.model_validate({
             **key,
-            selection_fingerprint=selection_fingerprint,
-            target_id=previous_target,
-        )
+            "disposition": "opened_existing",
+            "selection_fingerprint": selection_fingerprint,
+            "target_id": previous_target,
+        })
 
     reservation = reserve_generation_link(
         db,

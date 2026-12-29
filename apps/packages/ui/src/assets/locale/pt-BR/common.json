@@ -1006,5 +1006,12 @@
     "failed": "Não foi possível confirmar a resposta continuada. Sua troca original e seu rascunho foram mantidos. Recarregue este chat e verifique se a resposta foi salva antes de tentar novamente."
   },
   "saveToNotesUnavailable": "Notas não está disponível neste servidor.",
-  "openNote": "Abrir nota"
+  "openNote": "Abrir nota",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }

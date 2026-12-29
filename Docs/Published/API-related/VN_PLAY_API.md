@@ -250,6 +250,8 @@ Validation errors returned as HTTP 400 include:
 
 `GET /sessions/{session_id}/events` returns append-only ordered events. Scene state is derived from these events and persisted for fast reads. Omitting branch filter query parameters preserves the legacy unbounded event list behavior.
 
+The chat adapter receives the newest 12 events in chronological order on both submission and retry. Event pages still start at the oldest matching event. Play turns and scripted actions advance the stored scene from its last applied event. If the saved position or state is missing or incompatible, the server rebuilds it from the session log.
+
 Optional branch filter query parameters:
 
 - `branch_id`: filter events to one Story branch.

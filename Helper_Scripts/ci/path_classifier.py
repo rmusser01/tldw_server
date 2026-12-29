@@ -187,7 +187,6 @@ _RAG_NEW_INTEGRATION = [
     "test_rag_integration",
     "test_rag_request_contract_parity",
     "test_rag_retrieval_owner",
-    "test_rag_simple_health",
     "test_rag_source_health_endpoint",
     "test_rag_stream_parity",
     "test_rag_strict_extractive_nli_api",
@@ -218,6 +217,12 @@ RAG_PIPELINE_GATE_EXCLUDED: dict[str, str] = {
     ),
     f"{_RAG_NEW}integration/test_rag_agentic_api.py": "it skips on HTTP 500",
     f"{_RAG_NEW}integration/test_rag_benchmarks_ablation.py": "it skips without TestClient lifespan",
+    f"{_RAG_NEW}integration/test_rag_principal_identity.py": (
+        "kept out of dev-PR CI by owner decision (2026-12-25); it runs in the full suite"
+    ),
+    f"{_RAG_NEW}integration/test_rag_simple_health.py": (
+        "runs in full suite rag-new-integration-core without modifying .github/workflows/"
+    ),
 }
 
 # Paths that run the required `chat-executors` job (TASK-13950.25): the golden-output test and the chat
@@ -364,17 +369,12 @@ ADMIN_UI_GLOBS = [
 ]
 
 E2E_BACKEND_GLOBS = [
+    "tldw_Server_API/app/api/v1/API_Deps/prompt_access.py",
+    "tldw_Server_API/app/api/v1/API_Deps/vector_store_deps.py",
     "tldw_Server_API/app/api/v1/endpoints/**",
     "tldw_Server_API/app/api/v1/schemas/**",
     "tldw_Server_API/app/api/v1/utils/**",
-    "tldw_Server_API/app/core/Chat/completion_admission.py",
-    "tldw_Server_API/app/core/Chat/completion_errors.py",
-    "tldw_Server_API/app/core/Chat/completion_execution.py",
-    "tldw_Server_API/app/core/Chat/completion_macros.py",
-    "tldw_Server_API/app/core/Chat/completion_persona.py",
-    "tldw_Server_API/app/core/Chat/completion_preparation.py",
-    "tldw_Server_API/app/core/Chat/completion_settings.py",
-    "tldw_Server_API/app/core/Chat/completion_stream_response.py",
+    "tldw_Server_API/app/core/Chat/completion_*.py",
     "tldw_Server_API/app/core/Chat/conversation_scope.py",
     "tldw_Server_API/app/core/Chat/persistence_service.py",
     "tldw_Server_API/app/core/Sandbox/default_service.py",

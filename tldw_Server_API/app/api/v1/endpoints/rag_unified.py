@@ -94,6 +94,7 @@ from tldw_Server_API.app.core.RAG.rag_service.request_bundle import (
 from tldw_Server_API.app.core.RAG.rag_service.request_resolution import (
     ResolvedRAGRequest,
     resolve_rag_request,
+    resolve_rag_user_id,
 )
 from tldw_Server_API.app.core.RAG.rag_service.resilience import HealthStatus
 from tldw_Server_API.app.core.RAG.rag_service.retrieval_health import retrieval_readiness
@@ -433,7 +434,8 @@ def _build_standard_request_bundle(
 ) -> ResolvedRequestBundle:
     """Resolve a standard request once and attach endpoint-owned pipeline resources."""
     if current_user is not None or request.strategy == "agentic":
-        request = _copy_rag_request_with_updates(request, {"user_id": _authenticated_retrieval_owner(current_user)})
+        # Guard only (401 for an unusable principal); the resolver binds the owner itself.
+        _authenticated_retrieval_owner(current_user)
     return rag_transport.build_standard_request_bundle(
         request=request,
         current_user=current_user,
@@ -694,44 +696,8 @@ def _resolve_implicit_feedback_user_id(
     request_user_id: Optional[str],
     current_user: Optional[User],
 ) -> Optional[str]:
-    """
-    Resolve a stable user identifier for implicit-feedback personalization state.
-
-    Prefer explicit request user_id when provided, but normalize legacy
-    ``single_user`` aliases to a numeric user id to avoid filesystem-path
-    validation failures.
-    """
-    raw_request = str(request_user_id).strip() if request_user_id is not None else ""
-    if raw_request:
-        if raw_request.lower() == "single_user":
-            if current_user is not None:
-                current_id = getattr(current_user, "id_int", None)
-                if isinstance(current_id, int):
-                    return str(current_id)
-                fallback_id = getattr(current_user, "id", None)
-                if fallback_id is not None:
-                    fallback_raw = str(fallback_id).strip()
-                    if fallback_raw:
-                        return fallback_raw
-            try:
-                return str(DatabasePaths.get_single_user_id())
-            except (RuntimeError, ValueError, OSError, TypeError):
-                pass
-        return raw_request
-
-    if current_user is None:
-        return None
-
-    current_id = getattr(current_user, "id_int", None)
-    if isinstance(current_id, int):
-        return str(current_id)
-
-    fallback_id = getattr(current_user, "id", None)
-    if fallback_id is None:
-        return None
-
-    fallback_raw = str(fallback_id).strip()
-    return fallback_raw or None
+    """Use the canonical storage identity for personalization as well."""
+    return resolve_rag_user_id(request_user_id, current_user)
 
 
 def _authenticated_retrieval_owner(current_user: Optional[User]) -> str:
@@ -744,25 +710,9 @@ def _authenticated_retrieval_owner(current_user: Optional[User]) -> str:
 
 def _resolve_kanban_db_path(current_user: Optional[User], request_user_id: Optional[str] = None) -> Optional[str]:
     """Resolve the Kanban DB path for the active user context."""
-    user_id: Optional[Any] = None
-    try:
-        if current_user is not None:
-            for attr in ("id", "id_int", "username"):
-                value = getattr(current_user, attr, None)
-                if value is not None:
-                    user_id = value
-                    break
-        elif request_user_id:
-            user_id = request_user_id
-    except (AttributeError, TypeError):
-        logger.debug("Failed to resolve user_id for kanban DB path", exc_info=True)
-        user_id = request_user_id if current_user is None else None
+    user_id = resolve_rag_user_id(request_user_id or "single_user", current_user)
     if user_id is None:
-        try:
-            user_id = DatabasePaths.get_single_user_id()
-        except (RuntimeError, ValueError, OSError, TypeError):
-            logger.debug("Failed to resolve single-user ID for kanban DB path", exc_info=True)
-            return None
+        return None
     try:
         return str(DatabasePaths.get_kanban_db_path(user_id))
     except (RuntimeError, ValueError, OSError, TypeError):
@@ -800,21 +750,20 @@ def _build_source_health_source_sets(
     )
 
 
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
-from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
+import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
 import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
-import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
+import tldw_Server_API.app.core.config as _config
 import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 import tldw_Server_API.app.core.RAG.rag_service.agentic_chunker as _agentic_chunker
 import tldw_Server_API.app.core.RAG.rag_service.analytics_system as _analytics_system
 import tldw_Server_API.app.core.RAG.rag_service.response_mapping as _response_mapping
 import tldw_Server_API.app.core.RAG.rag_service.streaming_executor as _streaming_executor
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as _unified_pipeline
-import tldw_Server_API.app.core.config as _config
-
 from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.DB_Management.notes_purge_exports import owner_epoch as _notes_deletion_epoch
 
 router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"], route_class=NotesPublicationRoute)
@@ -1674,11 +1623,11 @@ async def rag_implicit_feedback(
     request: ImplicitFeedbackEvent,
     current_user: User = Depends(get_request_user),
 ):
+    user_id = _authenticated_retrieval_owner(current_user)
     try:
         from tldw_Server_API.app.core.config import implicit_feedback_enabled
         if not implicit_feedback_enabled():
             return {"ok": True, "disabled": True}
-        user_id = _resolve_implicit_feedback_user_id(request.user_id, current_user)
         collector = _analytics_system.UnifiedFeedbackSystem()
         await collector.record_implicit_interaction(
             user_id=user_id,
@@ -2669,8 +2618,8 @@ async def unified_health_simple(request: Request) -> dict[str, str | bool]:
     """Report unified retrieval readiness without opening user data or running the pipeline."""
     try:
         ready = retrieval_readiness() is HealthStatus.HEALTHY
-    except Exception:  # noqa: BLE001 - keep probe errors generic and preserve the HTTP 200 contract
-        logger.error("RAG retrieval readiness check failed")
+    except Exception as exc:  # noqa: BLE001 - keep probe errors generic and preserve the HTTP 200 contract
+        logger.error("RAG retrieval readiness check failed (error_type={})", type(exc).__name__)
         ready = False
 
     response: dict[str, str | bool] = {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -162,6 +163,10 @@ class CrawlReport:
             tuple(reason if reason in INTERRUPTION_REASONS else "execution_failed" for reason in self.diagnostics),
         )
 
+    def attach_to_cancellation(self, error: asyncio.CancelledError) -> None:
+        """Keep the original cancellation and expose its safe report to the caller."""
+        vars(error)["report"] = self
+
     @classmethod
     def interrupted(
         cls, articles: Iterable[dict[str, Any]], stop_reason: str, diagnostics: tuple[str, ...] = ()
@@ -169,6 +174,7 @@ class CrawlReport:
         """Classify interruption without treating failed page attempts as articles."""
         values = tuple(articles)
         successful = tuple(article for article in values if successful_article(article))
+        state: Literal["cancelled", "partial", "failed"]
         state = "cancelled" if stop_reason == "cancelled" else ("partial" if successful else "failed")
         failures = ("execution_failed",) if len(successful) != len(values) else ()
         return cls(values, CrawlOutcome(state, stop_reason, bool(successful)), diagnostics + failures)

@@ -96,9 +96,9 @@ _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS = (
     json.JSONDecodeError,
 )
 
-_OVERVIEW_HEALTHY_SOURCE_STATUSES = frozenset({"ok", "healthy", "ready", "running", "pending", "queued"})
+_OVERVIEW_HEALTHY_SOURCE_STATUSES = frozenset({"ok", "healthy", "ready", "running", "pending", "queued", "deferred"})
 _OVERVIEW_DEGRADED_SOURCE_STATUSES = frozenset(
-    {"backoff", "deferred", "stale", "warning", "error", "failed", "unreachable", "forum disabled"}
+    {"backoff", "stale", "warning", "error", "failed", "unreachable", "forum disabled"}
 )
 
 
@@ -188,7 +188,7 @@ _SOURCE_TAG_BATCH_CHUNK = 900
 _VALID_WATCHLIST_DOMAINS = {"cti_osint", "news", "sports", "culture", "creator", "general"}
 _VALID_WATCHLIST_STATUSES = {"active", "paused", "archived"}
 _VALID_WATCHLIST_PRIORITIES = {"low", "medium", "high", "critical"}
-_VALID_CONTENT_ALERT_RULE_KINDS = {"keyword", "regex", "descriptor", "classification", "entity", "ioc", "cve"}
+_VALID_CONTENT_ALERT_RULE_KINDS = {"keyword", "phrase", "regex", "descriptor", "classification", "entity", "ioc", "cve"}
 _VALID_CONTENT_ALERT_MATCH_MODES = {"contains", "exact", "regex"}
 _VALID_CONTENT_ALERT_SEVERITIES = {"info", "low", "medium", "high", "critical"}
 _VALID_CONTENT_ALERT_STATUSES = {"unread", "read", "dismissed"}
@@ -196,6 +196,7 @@ _VALID_ITEM_SAVED_VIEW_FILTER_KEYS = {
     "run_id",
     "job_id",
     "source_id",
+    "group_id",
     "status",
     "reviewed",
     "queued_for_briefing",
@@ -304,6 +305,7 @@ class WatchlistRow:
     archived_at: str | None = None
     deleted_at: str | None = None
     restore_expires_at: str | None = None
+    paused_job_ids_json: str | None = None
 
 
 @dataclass
@@ -1052,6 +1054,7 @@ class WatchlistsDatabase:
                 archived_at TEXT,
                 deleted_at TEXT,
                 restore_expires_at TEXT,
+                paused_job_ids_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1423,6 +1426,7 @@ class WatchlistsDatabase:
                 archived_at TEXT,
                 deleted_at TEXT,
                 restore_expires_at TEXT,
+                paused_job_ids_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1815,6 +1819,12 @@ class WatchlistsDatabase:
                     "ALTER TABLE scraped_items ADD COLUMN queued_for_briefing INTEGER NOT NULL DEFAULT 0",
                     (),
                 )
+        if not _col_exists("watchlists", "paused_job_ids_json"):
+            with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+                self.backend.execute(
+                    "ALTER TABLE watchlists ADD COLUMN paused_job_ids_json TEXT",
+                    (),
+                )
         self._ensure_preference_default_indexes()
         ensure_watchlist_identities(self.backend)
 
@@ -1971,7 +1981,7 @@ class WatchlistsDatabase:
         row = self.backend.execute(
             f"""
             SELECT id, user_id, name, description, objective, domain, status, priority,
-                   tags_json, archived_at, deleted_at, restore_expires_at, created_at, updated_at
+                   tags_json, archived_at, deleted_at, restore_expires_at, paused_job_ids_json, created_at, updated_at
             FROM watchlists
             WHERE {where}
             """,  # nosec B608
@@ -2081,42 +2091,87 @@ class WatchlistsDatabase:
         *,
         restore_window_seconds: int = 7 * 24 * 60 * 60,
     ) -> tuple[bool, str | None]:
-        try:
-            self.get_watchlist(watchlist_id)
-        except KeyError:
-            return False, None
         now = _utcnow_iso()
         expires_at = self._restore_expires_at(restore_window_seconds)
-        result = self.backend.execute(
-            """
-            UPDATE watchlists
-            SET status = 'archived',
-                archived_at = COALESCE(archived_at, ?),
-                deleted_at = ?,
-                restore_expires_at = ?,
-                updated_at = ?
-            WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-            """,
-            (now, now, expires_at, now, watchlist_id, self.user_id),
-        )
-        return bool(result.rowcount > 0), expires_at
+        with self.backend.transaction() as conn:
+            try:
+                self.get_watchlist(watchlist_id, connection=conn)
+            except KeyError:
+                return False, None
+            active_rows = self.backend.execute(
+                """
+                SELECT id FROM scrape_jobs
+                WHERE watchlist_id = ? AND user_id = ? AND active = 1
+                """,
+                (watchlist_id, self.user_id),
+                connection=conn,
+            ).rows
+            paused_job_ids = [int(r["id"]) for r in active_rows]
+            if paused_job_ids:
+                self.backend.execute(
+                    """
+                    UPDATE scrape_jobs
+                    SET active = 0, updated_at = ?
+                    WHERE watchlist_id = ? AND user_id = ? AND active = 1
+                    """,
+                    (now, watchlist_id, self.user_id),
+                    connection=conn,
+                )
+            paused_json = json.dumps(paused_job_ids) if paused_job_ids else None
+            result = self.backend.execute(
+                """
+                UPDATE watchlists
+                SET status = 'archived',
+                    archived_at = COALESCE(archived_at, ?),
+                    deleted_at = ?,
+                    restore_expires_at = ?,
+                    paused_job_ids_json = ?,
+                    updated_at = ?
+                WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+                """,
+                (now, now, expires_at, paused_json, now, watchlist_id, self.user_id),
+                connection=conn,
+            )
+            return bool(result.rowcount > 0), expires_at
 
     def restore_watchlist(self, watchlist_id: int) -> WatchlistRow:
-        row = self.get_watchlist(watchlist_id, include_deleted=True)
-        if self._is_restore_expired(row.restore_expires_at):
-            raise KeyError("watchlist_restore_expired")
         now = _utcnow_iso()
-        self.backend.execute(
-            """
-            UPDATE watchlists
-            SET deleted_at = NULL,
-                restore_expires_at = NULL,
-                updated_at = ?
-            WHERE id = ? AND user_id = ?
-            """,
-            (now, watchlist_id, self.user_id),
-        )
-        return self.get_watchlist(watchlist_id)
+        with self.backend.transaction() as conn:
+            row = self.get_watchlist(watchlist_id, include_deleted=True, connection=conn)
+            if self._is_restore_expired(row.restore_expires_at):
+                raise KeyError("watchlist_restore_expired")
+            paused_job_ids: list[int] = []
+            if row.paused_job_ids_json:
+                try:
+                    raw_ids = json.loads(row.paused_job_ids_json)
+                    if isinstance(raw_ids, list):
+                        paused_job_ids = [int(jid) for jid in raw_ids if isinstance(jid, int) or str(jid).isdigit()]
+                except (ValueError, TypeError):
+                    paused_job_ids = []
+            self.backend.execute(
+                """
+                UPDATE watchlists
+                SET deleted_at = NULL,
+                    restore_expires_at = NULL,
+                    paused_job_ids_json = NULL,
+                    updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (now, watchlist_id, self.user_id),
+                connection=conn,
+            )
+            if paused_job_ids:
+                placeholders = ",".join("?" for _ in paused_job_ids)
+                self.backend.execute(
+                    f"""
+                    UPDATE scrape_jobs
+                    SET active = 1, updated_at = ?
+                    WHERE user_id = ? AND watchlist_id = ? AND id IN ({placeholders})
+                    """,  # nosec B608
+                    (now, self.user_id, watchlist_id, *paused_job_ids),
+                    connection=conn,
+                )
+            return self.get_watchlist(watchlist_id, connection=conn)
 
     def add_source_to_watchlist(
         self, watchlist_id: int, source_id: int, *, expected_source: SourceRow | None = None
@@ -2210,7 +2265,7 @@ class WatchlistsDatabase:
         tags_map = self._fetch_tags_for_source_ids([int(row.get("id")) for row in rows])
         for row in rows:
             sid = int(row.get("id"))
-            out.append(SourceRow(tags=tags_map.get(sid, []), **row))  # type: ignore[arg-type]
+            out.append(SourceRow(tags=tags_map.get(sid, []), **row))
         return out, total
 
     def get_watchlist_summaries(self, watchlist_ids: list[int]) -> dict[int, dict[str, Any]]:
@@ -2230,7 +2285,7 @@ class WatchlistsDatabase:
         if not ids:
             return summaries
         placeholders = ",".join("?" for _ in ids)
-        params = tuple([self.user_id, *ids])
+        params = (self.user_id, *ids)
         for sql in (
             """
             SELECT sj.watchlist_id, COUNT(*) AS unread
@@ -2434,7 +2489,7 @@ class WatchlistsDatabase:
         # B608 rationale: only placeholder tokens are generated; values are parameter-bound.
         rows = self.backend.execute(
             f"SELECT id FROM groups WHERE user_id = ? AND id IN ({placeholders})",  # nosec B608
-            tuple([self.user_id, *clean_ids]),
+            (self.user_id, *clean_ids),
         ).rows
         found_ids: set[int] = set()
         for row in rows:
@@ -2594,8 +2649,8 @@ class WatchlistsDatabase:
             "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
             (sid,),
         ).rows
-        tags = [r.get("name") for r in trows if r.get("name")]
-        return SourceRow(tags=tags, **row)  # type: ignore[arg-type]
+        tags = [r["name"] for r in trows if r.get("name")]
+        return SourceRow(tags=tags, **row)
 
     def _fetch_tags_for_source_ids(
         self, source_ids: Iterable[int], *, connection: Any | None = None,
@@ -2655,7 +2710,7 @@ class WatchlistsDatabase:
             raise KeyError("source_not_found")
         sid = int(row["id"])
         tags = self._fetch_tags_for_source_ids([sid], connection=connection)[sid]
-        return SourceRow(tags=tags, **row)  # type: ignore[arg-type]
+        return SourceRow(tags=tags, **row)
 
     def get_sources_by_ids(self, source_ids: Iterable[int]) -> dict[int, SourceRow]:
         """Batch-fetch sources by ID: ``{source_id: SourceRow}``.
@@ -2692,7 +2747,7 @@ class WatchlistsDatabase:
                 FROM sources
                 WHERE user_id = ? AND id IN ({placeholders})
                 """,  # nosec B608
-                tuple([self.user_id, *chunk]),
+                (self.user_id, *chunk),
             ).rows
             for row in rows:
                 if row.get("id") is not None:
@@ -2701,7 +2756,7 @@ class WatchlistsDatabase:
             return {}
         tags_map = self._fetch_tags_for_source_ids(list(rows_by_id))
         return {
-            sid: SourceRow(tags=tags_map.get(sid, []), **row)  # type: ignore[arg-type]
+            sid: SourceRow(tags=tags_map.get(sid, []), **row)
             for sid, row in rows_by_id.items()
         }
 
@@ -2773,11 +2828,21 @@ class WatchlistsDatabase:
         return [selected[sid] for sid in ordered if sid in selected]
 
     def iter_opml_sources(
-        self, tag_names: list[str] | None, group_ids: list[int] | None,
+        self,
+        tag_names: list[str] | None,
+        group_ids: list[int] | None,
+        *,
+        watchlist_id: int | None = None,
     ) -> Generator[dict[str, str], None, None]:
         """Read only the feed projection from one ordered statement, in bounded blocks."""
         with self._operation_backend_pin() as backend, backend.get_pool().connection() as conn:
-            where, params = self._source_selection(None, tag_names, group_ids, connection=conn)
+            where, params = self._source_selection(
+                None,
+                tag_names,
+                group_ids,
+                watchlist_id=watchlist_id,
+                connection=conn,
+            )
             if group_ids:
                 where += " AND active = 1"
             sql, bindings = prepare_backend_statement(
@@ -2803,6 +2868,7 @@ class WatchlistsDatabase:
         watchlist_id: int | None = None,
         *,
         source_type: str | None = None,
+        health_status: str | None = None,
         connection: Any | None = None,
     ) -> tuple[str, list[Any]]:
         where = ["user_id = ?"]
@@ -2848,6 +2914,22 @@ class WatchlistsDatabase:
                 marks = ", ".join("?" for _ in ids)
                 where.append(f"EXISTS (SELECT 1 FROM source_tags st WHERE st.source_id = sources.id AND st.tag_id IN ({marks}))")  # nosec B608
                 params.extend(ids)
+        if health_status:
+            normalized_health = str(health_status).strip().lower()
+            error_predicate = (
+                "(COALESCE(consec_errors, 0) > 0 "
+                "OR LOWER(COALESCE(status, '')) LIKE 'error%' "
+                "OR LOWER(COALESCE(status, '')) LIKE 'partial:%' "
+                "OR LOWER(COALESCE(status, '')) IN ('deferred', 'forum_disabled'))"
+            )
+            if normalized_health == "paused":
+                where.append("active = 0 AND LOWER(COALESCE(status, '')) LIKE 'paused%'")
+            elif normalized_health == "inactive":
+                where.append("active = 0 AND LOWER(COALESCE(status, '')) NOT LIKE 'paused%'")
+            elif normalized_health == "error":
+                where.append(f"active = 1 AND {error_predicate}")
+            elif normalized_health == "healthy":
+                where.append(f"active = 1 AND NOT {error_predicate}")
         return " AND ".join(where), params
 
     def list_collection_feeds(self, *, q: str | None, limit: int, offset: int) -> tuple[list[SourceRow], int]:
@@ -2892,11 +2974,32 @@ class WatchlistsDatabase:
         group_ids: list[int] | None = None,
         watchlist_id: int | None = None,
         source_type: str | None = None,
+        health_status: str | None = None,
     ) -> tuple[list[SourceRow], int]:
         where_sql, params = self._source_selection(
-            q, tag_names, group_ids, watchlist_id, source_type=source_type
+            q, tag_names, group_ids, watchlist_id, source_type=source_type, health_status=health_status
         )
         return self._source_page(where_sql, params, limit, offset)
+
+    def count_paused_sources(
+        self,
+        *,
+        q: str | None = None,
+        tag_names: list[str] | None = None,
+        group_ids: list[int] | None = None,
+        watchlist_id: int | None = None,
+        source_type: str | None = None,
+    ) -> int:
+        where_sql, params = self._source_selection(
+            q, tag_names, group_ids, watchlist_id, source_type=source_type, health_status="paused"
+        )
+        return int(
+            self.backend.execute(
+                f"SELECT COUNT(*) AS cnt FROM sources WHERE {where_sql}",  # nosec B608
+                tuple(params),
+            ).scalar
+            or 0
+        )
 
     def _source_page(
         self, where_sql: str, params: list[Any], limit: int, offset: int, *, connection: Any | None = None
@@ -2921,7 +3024,7 @@ class WatchlistsDatabase:
         tags_map = self._fetch_tags_for_source_ids([int(r["id"]) for r in rows], connection=connection)
         for r in rows:
             sid = int(r.get("id"))
-            out.append(SourceRow(tags=tags_map.get(sid, []), **r))  # type: ignore[arg-type]
+            out.append(SourceRow(tags=tags_map.get(sid, []), **r))
         return out, total
 
     def list_source_urls(self, watchlist_id: int | None = None) -> list[str]:
@@ -3131,7 +3234,7 @@ class WatchlistsDatabase:
         # B608 rationale: only placeholder tokens are generated; values are parameter-bound.
         owned_rows = self.backend.execute(
             f"SELECT id FROM sources WHERE user_id = ? AND id IN ({placeholders})",  # nosec B608
-            tuple([self.user_id, *clean_source_ids]),
+            (self.user_id, *clean_source_ids),
         ).rows
         owned_ids: set[int] = set()
         for row in owned_rows:
@@ -3435,7 +3538,7 @@ class WatchlistsDatabase:
             ORDER BY s.created_at DESC, s.id DESC
             LIMIT ? OFFSET ?
             """.format_map(locals()),  # nosec B608
-            tuple([self.user_id, *group_ids, int(limit), int(offset)]),
+            (self.user_id, *group_ids, int(limit), int(offset)),
         ).rows
         out: list[SourceRow] = []
         tags_map = self._fetch_tags_for_source_ids([int(r.get("id")) for r in rows])
@@ -3448,6 +3551,8 @@ class WatchlistsDatabase:
     # Groups
     # ------------------------
     def create_group(self, name: str, description: str | None, parent_group_id: int | None) -> GroupRow:
+        if parent_group_id is not None:
+            self.get_group(parent_group_id)
         # Idempotent by (user_id, name)
         try:
             res = self._execute_insert(
@@ -3499,6 +3604,8 @@ class WatchlistsDatabase:
                 fields.append(f"{key} = ?")
                 params.append(patch[key])
         if "parent_group_id" in patch:
+            if patch["parent_group_id"] is not None:
+                self.get_group(patch["parent_group_id"])
             fields.append("parent_group_id = ?")
             params.append(patch["parent_group_id"])
         if fields:
@@ -3508,6 +3615,38 @@ class WatchlistsDatabase:
                 tuple(params),
             )
         return self.get_group(group_id)
+
+    def count_sources_by_group_ids(
+        self,
+        group_ids: list[int],
+        *,
+        watchlist_id: int | None = None,
+    ) -> dict[int, int]:
+        unique_ids = list(dict.fromkeys(int(gid) for gid in group_ids))
+        if not unique_ids:
+            return {}
+        placeholders = ",".join("?" for _ in unique_ids)
+        where = [
+            f"sg.group_id IN ({placeholders})",
+            "s.user_id = ?",
+        ]
+        params: list[Any] = [*unique_ids, self.user_id]
+        if watchlist_id is not None:
+            where.append(
+                "EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = s.id AND ws.watchlist_id = ?)"
+            )
+            params.append(int(watchlist_id))
+        rows = self.backend.execute(
+            f"""
+            SELECT sg.group_id, COUNT(DISTINCT sg.source_id) AS cnt
+            FROM source_groups sg
+            JOIN sources s ON s.id = sg.source_id
+            WHERE {' AND '.join(where)}
+            GROUP BY sg.group_id
+            """,  # nosec B608
+            tuple(params),
+        ).rows
+        return {int(r["group_id"]): int(r.get("cnt") or 0) for r in rows}
 
     def delete_group(self, group_id: int) -> bool:
         res = self.backend.execute("DELETE FROM groups WHERE id = ? AND user_id = ?", (group_id, self.user_id))
@@ -3678,19 +3817,49 @@ class WatchlistsDatabase:
         Returns a dict in the normalized shape {"filters": [...]}. Invalid or missing
         payloads yield {"filters": []}.
         """
-        row = self.get_job(job_id)
-        raw = getattr(row, "job_filters_json", None)
-        if not raw:
-            return {"filters": []}
+        payload = self._parse_job_filters(self.get_job(job_id).job_filters_json)
+        return {"filters": payload["filters"]}
+
+    @staticmethod
+    def _parse_job_filters(raw: str | None) -> dict[str, Any]:
+        """Normalize legacy lists while retaining settings on object-shaped payloads."""
         try:
-            data = json.loads(raw)
-            if isinstance(data, dict) and isinstance(data.get("filters"), list):
-                return {"filters": list(data.get("filters") or [])}
-            if isinstance(data, list):
-                return {"filters": data}
-        except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-            pass
-        return {"filters": []}
+            data = json.loads(raw) if raw else {}
+        except (TypeError, ValueError):
+            return {"filters": []}
+        if isinstance(data, list):
+            return {"filters": data}
+        if not isinstance(data, dict):
+            return {"filters": []}
+        if not isinstance(data.get("filters"), list):
+            data["filters"] = []
+        return data
+
+    def append_job_filters(self, job_id: int, additions: list[dict[str, Any]]) -> dict[str, Any]:
+        """Append an ordered batch and read back this writer's snapshot before releasing the lock."""
+        if not additions:
+            return self._parse_job_filters(self.get_job(job_id).job_filters_json)
+
+        with self.transaction() as conn:
+            # SQLite already holds the writer lock via BEGIN IMMEDIATE.
+            query = "SELECT job_filters_json FROM scrape_jobs WHERE id = ? AND user_id = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+
+            def read_payload() -> dict[str, Any]:
+                row = self.backend.execute(query, (job_id, self.user_id), connection=conn).first
+                if not row:
+                    raise KeyError("job_not_found")
+                return self._parse_job_filters(row["job_filters_json"])
+
+            payload = read_payload()
+            payload["filters"].extend(additions)
+            self.backend.execute(
+                "UPDATE scrape_jobs SET job_filters_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (json.dumps(payload, ensure_ascii=False), _utcnow_iso(), job_id, self.user_id),
+                connection=conn,
+            )
+            return read_payload()
 
     def update_job(
         self, job_id: int, patch: dict[str, Any], *,
@@ -3698,7 +3867,7 @@ class WatchlistsDatabase:
     ) -> JobRow:
         if not patch:
             return self.get_job(job_id, connection=connection)
-        fields = []
+        fields: list[str] = []
         params: list[Any] = []
         for key in (
             "name",
@@ -4276,6 +4445,60 @@ class WatchlistsDatabase:
                 )
         return self._count_source_error_runs_batched(run_where_sql, run_params)
 
+    @staticmethod
+    def _summarize_source_health(src_rows: list[dict[str, Any]]) -> dict[str, int]:
+        sources_summary = {
+            "total": 0,
+            "active": 0,
+            "healthy": 0,
+            "degraded": 0,
+            "paused": 0,
+            "inactive": 0,
+            "unknown": 0,
+        }
+        for row in src_rows:
+            cnt = int(row.get("cnt") or 0)
+            is_active = bool(row.get("active"))
+            has_errors = bool(row.get("has_errors"))
+            is_deferred = bool(row.get("is_deferred"))
+            normalized = _normalize_overview_source_status(row.get("status"))
+            is_quiet_deferral = (
+                not has_errors
+                and (
+                    normalized.startswith("not modified")
+                    or normalized.startswith("304")
+                    or normalized == "deferred"
+                )
+            )
+            sources_summary["total"] += cnt
+            if is_active:
+                sources_summary["active"] += cnt
+            if normalized.startswith("paused"):
+                sources_summary["paused"] += cnt
+            elif not is_active:
+                sources_summary["inactive"] += cnt
+            elif is_quiet_deferral:
+                sources_summary["healthy"] += cnt
+            elif (
+                has_errors
+                or is_deferred
+                or normalized.startswith("error")
+                or normalized.startswith("partial")
+                or normalized in _OVERVIEW_DEGRADED_SOURCE_STATUSES
+            ):
+                sources_summary["degraded"] += cnt
+            elif not normalized:
+                sources_summary["unknown"] += cnt
+            elif (
+                normalized.startswith("not modified")
+                or normalized.startswith("304")
+                or normalized in _OVERVIEW_HEALTHY_SOURCE_STATUSES
+            ):
+                sources_summary["healthy"] += cnt
+            else:
+                sources_summary["unknown"] += cnt
+        return sources_summary
+
     def get_overview_summary(self, watchlist_id: int | None = None) -> dict[str, Any]:
         """Return server-aggregated source, job, run, alert, and unread-item counts."""
         wl_id = int(watchlist_id) if watchlist_id is not None else None
@@ -4301,48 +4524,9 @@ class WatchlistsDatabase:
             WHERE {src_where_sql}
             GROUP BY s.active, s.status, has_errors, is_deferred
             """,  # nosec B608
-            tuple([now_iso, *src_params]),
+            (now_iso, *src_params),
         ).rows
-        sources_summary = {
-            "total": 0,
-            "active": 0,
-            "healthy": 0,
-            "degraded": 0,
-            "paused": 0,
-            "inactive": 0,
-            "unknown": 0,
-        }
-        for row in src_rows:
-            cnt = int(row.get("cnt") or 0)
-            is_active = bool(row.get("active"))
-            has_errors = bool(row.get("has_errors"))
-            is_deferred = bool(row.get("is_deferred"))
-            normalized = _normalize_overview_source_status(row.get("status"))
-            sources_summary["total"] += cnt
-            if is_active:
-                sources_summary["active"] += cnt
-            if normalized.startswith("paused"):
-                sources_summary["paused"] += cnt
-            elif not is_active:
-                sources_summary["inactive"] += cnt
-            elif (
-                has_errors
-                or is_deferred
-                or normalized.startswith("error")
-                or normalized.startswith("partial")
-                or normalized in _OVERVIEW_DEGRADED_SOURCE_STATUSES
-            ):
-                sources_summary["degraded"] += cnt
-            elif not normalized:
-                sources_summary["unknown"] += cnt
-            elif (
-                normalized.startswith("not modified")
-                or normalized.startswith("304")
-                or normalized in _OVERVIEW_HEALTHY_SOURCE_STATUSES
-            ):
-                sources_summary["healthy"] += cnt
-            else:
-                sources_summary["unknown"] += cnt
+        sources_summary = self._summarize_source_health(src_rows)
 
         paused_source_rows = self.backend.execute(
             f"""
@@ -4380,9 +4564,10 @@ class WatchlistsDatabase:
             job_params.append(wl_id)
         job_rows = self.backend.execute(
             f"""
-            SELECT active, schedule_expr, wf_schedule_id, next_run_at
+            SELECT id, name, active, schedule_expr, schedule_timezone, wf_schedule_id, next_run_at
             FROM scrape_jobs
             WHERE {' AND '.join(job_where)}
+            ORDER BY id ASC
             """,  # nosec B608
             tuple(job_params),
         ).rows
@@ -4391,11 +4576,21 @@ class WatchlistsDatabase:
         jobs_without_schedule = 0
         earliest_dt: datetime | None = None
         earliest_iso: str | None = None
+        earliest_job: dict[str, Any] | None = None
+        first_active_job: dict[str, Any] | None = None
         for row in job_rows:
             jobs_total += 1
             if not bool(row.get("active")):
                 continue
             jobs_active += 1
+            job_entry = {
+                "id": int(row["id"]),
+                "name": str(row.get("name") or "") or None,
+                "next_run_at": str(row["next_run_at"]) if row.get("next_run_at") else None,
+                "timezone": str(row.get("schedule_timezone") or "UTC").strip() or "UTC",
+            }
+            if first_active_job is None:
+                first_active_job = job_entry
             has_schedule = bool(
                 str(row.get("schedule_expr") or "").strip()
                 or str(row.get("wf_schedule_id") or "").strip()
@@ -4407,11 +4602,13 @@ class WatchlistsDatabase:
             if next_dt is not None and (earliest_dt is None or next_dt < earliest_dt):
                 earliest_dt = next_dt
                 earliest_iso = str(next_run_raw)
+                earliest_job = job_entry
         jobs_summary = {
             "total": jobs_total,
             "active": jobs_active,
             "without_schedule": jobs_without_schedule,
             "next_run_at": earliest_iso,
+            "next_active_job": earliest_job or first_active_job,
         }
 
         # 3. Runs summary + recent problem runs (failed + partial, up to 10)
@@ -5533,7 +5730,7 @@ class WatchlistsDatabase:
                 if not self._source_belongs_to_watchlist(watchlist_id=watchlist_id, source_id=source_id):
                     raise ValueError("source_not_in_watchlist")
                 normalized[key] = source_id
-            elif key in {"run_id", "job_id", "alert_rule_id"}:
+            elif key in {"run_id", "job_id", "group_id", "alert_rule_id"}:
                 normalized[key] = int(value)
             elif key in {"reviewed", "queued_for_briefing", "has_alert"}:
                 normalized[key] = bool(value)
@@ -6043,6 +6240,7 @@ class WatchlistsDatabase:
         run_id: int | None = None,
         job_id: int | None = None,
         source_id: int | None = None,
+        group_id: int | None = None,
         status: str | None = None,
         reviewed: bool | None = None,
         queued_for_briefing: bool | None = None,
@@ -6056,6 +6254,7 @@ class WatchlistsDatabase:
         alert_severity: str | None = None,
         alert_rule_id: int | None = None,
         include_alert_summary: bool = False,
+        include_noise: bool | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[ScrapedItemRow], int]:
@@ -6071,12 +6270,20 @@ class WatchlistsDatabase:
         if source_id is not None:
             where.append("si.source_id = ?")
             params.append(source_id)
+        if group_id is not None:
+            where.append(
+                "EXISTS (SELECT 1 FROM source_groups sg JOIN groups g ON g.id = sg.group_id "
+                "WHERE sg.source_id = si.source_id AND sg.group_id = ? AND g.user_id = ?)"
+            )
+            params.extend([int(group_id), self.user_id])
         if watchlist_id is not None:
             where.append("sj.watchlist_id = ?")
             params.append(int(watchlist_id))
         if status:
             where.append("si.status = ?")
             params.append(status)
+        elif include_noise is False:
+            where.append("si.status NOT IN ('filtered', 'duplicate')")
         if reviewed is not None:
             where.append("si.reviewed = ?")
             params.append(1 if reviewed else 0)
@@ -6110,6 +6317,8 @@ class WatchlistsDatabase:
             )
             where.append(alert_clause if has_alert is not False else f"NOT {alert_clause}")
             params.extend(alert_params)
+        if include_noise is False and not status:
+            where.append("si.status NOT IN ('filtered', 'duplicate')")
         if run_id is None and job_id is None:
             if not queued_for_briefing and has_alert is None and not alert_filters_requested:
                 where.append(f"NOT {self._repeated_item_clause()}")
@@ -6293,6 +6502,9 @@ class WatchlistsDatabase:
         watchlist_id: int,
         *,
         enabled: bool | None = None,
+        rule_kind: str | None = None,
+        severity: str | None = None,
+        q: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[WatchlistContentAlertRuleRow], int]:
@@ -6302,6 +6514,19 @@ class WatchlistsDatabase:
         if enabled is not None:
             where.append("enabled = ?")
             params.append(1 if enabled else 0)
+        if rule_kind is not None:
+            where.append("rule_kind = ?")
+            params.append(self._validate_content_alert_rule_kind(rule_kind))
+        if severity is not None:
+            where.append("severity = ?")
+            params.append(self._validate_content_alert_severity(severity))
+        if q is not None and q.strip():
+            escaped_query = _escape_like_literal(q.strip().lower())
+            like_pattern = f"%{escaped_query}%"
+            where.append(
+                "(LOWER(COALESCE(name, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(pattern, '')) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([like_pattern, like_pattern])
         where_sql = " AND ".join(where)
         total = int(
             self.backend.execute(
@@ -6323,6 +6548,22 @@ class WatchlistsDatabase:
             tuple(params + [limit, offset]),
         ).rows
         return [WatchlistContentAlertRuleRow(**row) for row in rows], total
+
+    def snapshot_content_alert_rules(self, watchlist_id: int) -> tuple[WatchlistContentAlertRuleRow, ...]:
+        """Read all enabled rules in one statement, independent of API list pagination."""
+        rows = self.backend.execute(
+            """
+            SELECT r.id, r.user_id, r.watchlist_id, r.name, r.enabled, r.rule_kind, r.match_mode,
+                   r.pattern, r.classification, r.descriptor, r.entity_type,
+                   r.source_constraints_json, r.severity, r.metadata_json, r.created_at, r.updated_at
+            FROM watchlist_content_alert_rules r
+            JOIN watchlists w ON w.id = r.watchlist_id AND w.user_id = r.user_id
+            WHERE r.user_id = ? AND r.watchlist_id = ? AND r.enabled = ? AND w.deleted_at IS NULL
+            ORDER BY r.created_at DESC, r.id DESC
+            """,
+            (self.user_id, int(watchlist_id), 1),
+        ).rows
+        return tuple(WatchlistContentAlertRuleRow(**row) for row in rows)
 
     def update_content_alert_rule(
         self,
@@ -6422,8 +6663,66 @@ class WatchlistsDatabase:
         ).first
         return WatchlistContentAlertRow(**row) if row else None
 
-    def content_alert_duplicate_exists(self, dedupe_key: str) -> bool:
-        return self.get_content_alert_by_dedupe_key(dedupe_key) is not None
+    def accept_content_alert_match(
+        self,
+        *,
+        rule: WatchlistContentAlertRuleRow,
+        item: ScrapedItemRow,
+        snippet: str,
+        matched_text: str,
+        evidence: dict[str, Any],
+    ) -> WatchlistContentAlertRow | None:
+        """Only the insert winner may notify. Reject disabled, deleted or unowned rules at write time.
+
+        An edited rule keeps matching with its run snapshot; the edit applies from the next run.
+        """
+        dedupe_key = f"watchlist_content_alert:{rule.watchlist_id}:{rule.id}:{item.id}"
+        row = self.backend.execute(
+            """
+            INSERT INTO watchlist_content_alerts (
+                user_id, watchlist_id, rule_id, item_id, run_id, job_id, source_id,
+                severity, status, title, snippet, matched_text, evidence_json, dedupe_key, created_at
+            )
+            SELECT r.user_id, r.watchlist_id, r.id, i.id, i.run_id, i.job_id, i.source_id,
+                   r.severity, 'unread', i.title, ?, ?, ?, ?, ?
+            FROM watchlist_content_alert_rules r
+            JOIN watchlists w ON w.id = r.watchlist_id AND w.user_id = r.user_id
+            JOIN scrape_jobs j ON j.user_id = r.user_id AND j.id = ?
+            JOIN scrape_runs sr ON sr.id = ? AND sr.job_id = j.id
+            JOIN scraped_items i ON i.job_id = j.id AND i.run_id = sr.id AND i.id = ?
+            JOIN sources s ON s.id = i.source_id AND s.user_id = r.user_id
+            WHERE r.user_id = ? AND r.watchlist_id = ? AND r.id = ?
+              AND r.enabled = ? AND w.deleted_at IS NULL
+              AND i.source_id = ?
+              AND (
+                  j.watchlist_id = w.id
+                  OR EXISTS (
+                      SELECT 1 FROM watchlist_sources ws
+                      WHERE ws.watchlist_id = w.id AND ws.source_id = s.id
+                  )
+              )
+            ON CONFLICT (dedupe_key) DO NOTHING
+            RETURNING id, user_id, watchlist_id, rule_id, item_id, run_id, job_id, source_id,
+                      severity, status, title, snippet, matched_text, evidence_json,
+                      dedupe_key, created_at, read_at, dismissed_at
+            """,
+            (
+                snippet,
+                matched_text,
+                self._json_dict_or_none(evidence, field_name="evidence"),
+                dedupe_key,
+                _utcnow_iso(),
+                item.job_id,
+                item.run_id,
+                item.id,
+                self.user_id,
+                rule.watchlist_id,
+                rule.id,
+                1,
+                item.source_id,
+            ),
+        ).first
+        return WatchlistContentAlertRow(**row) if row else None
 
     def create_content_alert(
         self,
@@ -6450,7 +6749,13 @@ class WatchlistsDatabase:
             return existing
         self.get_watchlist(int(watchlist_id))
         self.get_content_alert_rule(int(rule_id), watchlist_id=int(watchlist_id))
-        self.get_item(int(item_id))
+        item = self.get_item(int(item_id))
+        if (item.run_id, item.job_id, item.source_id) != (int(run_id), int(job_id), int(source_id)):
+            raise KeyError("item_not_found")
+        # get_item scopes the job. Check the other two parents independently.
+        self.get_source(item.source_id)
+        if self.get_run(item.run_id).job_id != item.job_id:
+            raise KeyError("run_not_found")
         clean_severity = self._validate_content_alert_severity(severity)
         clean_status = self._validate_content_alert_status(status)
         evidence_json = self._json_dict_or_none(evidence or {}, field_name="evidence")
@@ -6520,7 +6825,7 @@ class WatchlistsDatabase:
 
     def list_content_alerts(
         self,
-        watchlist_id: int,
+        watchlist_id: int | None = None,
         *,
         status: str | None = None,
         severity: str | None = None,
@@ -6531,9 +6836,12 @@ class WatchlistsDatabase:
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[WatchlistContentAlertRow], int]:
-        self.get_watchlist(int(watchlist_id))
-        where = ["user_id = ?", "watchlist_id = ?"]
-        params: list[Any] = [self.user_id, int(watchlist_id)]
+        where = ["user_id = ?"]
+        params: list[Any] = [self.user_id]
+        if watchlist_id is not None:
+            self.get_watchlist(int(watchlist_id))
+            where.append("watchlist_id = ?")
+            params.append(int(watchlist_id))
         if status is not None:
             where.append("status = ?")
             params.append(self._validate_content_alert_status(status))
@@ -6607,7 +6915,7 @@ class WatchlistsDatabase:
             ORDER BY item_id ASC, created_at ASC, id ASC
             LIMIT ?
             """,  # nosec B608
-            tuple([self.user_id, int(watchlist_id), *unique_ids, max(1, int(limit))]),
+            (self.user_id, int(watchlist_id), *unique_ids, max(1, int(limit))),
         ).rows
         grouped: dict[int, list[WatchlistContentAlertRow]] = {}
         for row in rows:
@@ -6675,12 +6983,62 @@ class WatchlistsDatabase:
             )
         return self.get_content_alert(int(alert_id), watchlist_id=int(watchlist_id))
 
+    def mark_all_content_alerts_read(
+        self,
+        watchlist_id: int | None = None,
+        *,
+        severity: str | None = None,
+        rule_id: int | None = None,
+        source_id: int | None = None,
+        q: str | None = None,
+    ) -> int:
+        where = ["user_id = ?", "status = 'unread'"]
+        params: list[Any] = [self.user_id]
+        if watchlist_id is not None:
+            self.get_watchlist(int(watchlist_id))
+            where.append("watchlist_id = ?")
+            params.append(int(watchlist_id))
+        if severity is not None:
+            where.append("severity = ?")
+            params.append(self._validate_content_alert_severity(severity))
+        if rule_id is not None:
+            where.append("rule_id = ?")
+            params.append(int(rule_id))
+        if source_id is not None:
+            where.append("source_id = ?")
+            params.append(int(source_id))
+        if q is not None and q.strip():
+            escaped_query = _escape_like_literal(q.strip().lower())
+            like_pattern = f"%{escaped_query}%"
+            where.append(
+                "("
+                "LOWER(COALESCE(title, '')) LIKE ? ESCAPE '\\' OR "
+                "LOWER(COALESCE(snippet, '')) LIKE ? ESCAPE '\\' OR "
+                "LOWER(COALESCE(matched_text, '')) LIKE ? ESCAPE '\\' OR "
+                "LOWER(COALESCE(evidence_json, '')) LIKE ? ESCAPE '\\'"
+                ")"
+            )
+            params.extend([like_pattern, like_pattern, like_pattern, like_pattern])
+        now = _utcnow_iso()
+        res = self.backend.execute(
+            f"""
+            UPDATE watchlist_content_alerts
+            SET status = 'read',
+                read_at = COALESCE(read_at, ?),
+                dismissed_at = NULL
+            WHERE {' AND '.join(where)}
+            """,  # nosec B608
+            (now, *params),
+        )
+        return int(res.rowcount or 0)
+
     def get_item_smart_counts(
         self,
         *,
         run_id: int | None = None,
         job_id: int | None = None,
         source_id: int | None = None,
+        group_id: int | None = None,
         status: str | None = None,
         search: str | None = None,
         since: str | None = None,
@@ -6692,6 +7050,7 @@ class WatchlistsDatabase:
         alert_rule_id: int | None = None,
         queue_run_id: int | None = None,
         today_since: str | None = None,
+        include_noise: bool | None = None,
     ) -> dict[str, int]:
         where = ["sj.user_id = ?"]
         params: list[Any] = [self.user_id]
@@ -6704,12 +7063,20 @@ class WatchlistsDatabase:
         if source_id is not None:
             where.append("si.source_id = ?")
             params.append(source_id)
+        if group_id is not None:
+            where.append(
+                "EXISTS (SELECT 1 FROM source_groups sg JOIN groups g ON g.id = sg.group_id "
+                "WHERE sg.source_id = si.source_id AND sg.group_id = ? AND g.user_id = ?)"
+            )
+            params.extend([int(group_id), self.user_id])
         if watchlist_id is not None:
             where.append("sj.watchlist_id = ?")
             params.append(int(watchlist_id))
         if status:
             where.append("si.status = ?")
             params.append(status)
+        elif include_noise is False:
+            where.append("si.status NOT IN ('filtered', 'duplicate')")
         if since:
             where.append("si.created_at >= ?")
             params.append(since)
@@ -6763,7 +7130,7 @@ class WatchlistsDatabase:
               ) scoped
             ) counted
             """,  # nosec B608
-            tuple([today_cutoff, today_cutoff, queue_run_id, *params]),
+            (today_cutoff, today_cutoff, queue_run_id, *params),
         ).first
         return {
             "all": int((row or {}).get("all_count") or 0),
@@ -6866,6 +7233,7 @@ class WatchlistsDatabase:
                 run_id=clean_scope.get("run_id"),
                 job_id=clean_scope.get("job_id"),
                 source_id=clean_scope.get("source_id"),
+                group_id=clean_scope.get("group_id"),
                 status=clean_scope.get("status"),
                 reviewed=clean_scope.get("reviewed"),
                 queued_for_briefing=clean_scope.get("queued_for_briefing"),
@@ -6993,12 +7361,19 @@ class WatchlistsDatabase:
     # RSS item-level dedup helpers
     # ------------------------
     def has_seen_item(self, source_id: int, item_key: str) -> bool:
-        source_id = self._ensure_source_owner(source_id)
+        """Check the dedupe key and owner together without reloading source tags."""
         row = self.backend.execute(
-            "SELECT 1 FROM source_seen_items WHERE source_id = ? AND item_key = ?",
-            (source_id, item_key),
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM source_seen_items WHERE source_id = s.id AND item_key = ?
+            ) AS seen
+            FROM sources s WHERE s.id = ? AND s.user_id = ?
+            """,
+            (item_key, int(source_id), self.user_id),
         ).first
-        return bool(row)
+        if not row:
+            raise KeyError("source_not_found")
+        return bool(row["seen"])
 
     def mark_seen_item(
         self,
@@ -7009,37 +7384,22 @@ class WatchlistsDatabase:
         last_modified: str | None = None,
         seen_at: str | None = None,
     ) -> None:
-        source_id = self._ensure_source_owner(source_id)
+        """Scope the upsert itself to the owner instead of reading the source again."""
         ts = seen_at or _utcnow_iso()
-        # SQLite upsert pattern; backend handles SQL transparently in SQLite/Postgres where available
-        try:
-            self.backend.execute(
-                """
-                INSERT INTO source_seen_items (source_id, item_key, etag, last_modified, first_seen_at, last_seen_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(source_id, item_key) DO UPDATE SET
-                    etag = COALESCE(excluded.etag, source_seen_items.etag),
-                    last_modified = COALESCE(excluded.last_modified, source_seen_items.last_modified),
-                    last_seen_at = excluded.last_seen_at
-                """,
-                (source_id, item_key, etag, last_modified, ts, ts),
-            )
-        except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-            # Fallback for engines without ON CONFLICT support
-            row = self.backend.execute(
-                "SELECT 1 FROM source_seen_items WHERE source_id = ? AND item_key = ?",
-                (source_id, item_key),
-            ).first
-            if row:
-                self.backend.execute(
-                    "UPDATE source_seen_items SET etag = COALESCE(?, etag), last_modified = COALESCE(?, last_modified), last_seen_at = ? WHERE source_id = ? AND item_key = ?",
-                    (etag, last_modified, ts, source_id, item_key),
-                )
-            else:
-                self.backend.execute(
-                    "INSERT INTO source_seen_items (source_id, item_key, etag, last_modified, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (source_id, item_key, etag, last_modified, ts, ts),
-                )
+        row = self.backend.execute(
+            """
+            INSERT INTO source_seen_items (source_id, item_key, etag, last_modified, first_seen_at, last_seen_at)
+            SELECT id, ?, ?, ?, ?, ? FROM sources WHERE id = ? AND user_id = ?
+            ON CONFLICT(source_id, item_key) DO UPDATE SET
+                etag = COALESCE(excluded.etag, source_seen_items.etag),
+                last_modified = COALESCE(excluded.last_modified, source_seen_items.last_modified),
+                last_seen_at = excluded.last_seen_at
+            RETURNING source_id
+            """,
+            (item_key, etag, last_modified, ts, ts, int(source_id), self.user_id),
+        ).first
+        if not row:
+            raise KeyError("source_not_found")
 
     def list_seen_item_keys(self, source_id: int, *, limit: int | None = None) -> list[str]:
         source_id = self._ensure_source_owner(source_id)
@@ -7183,7 +7543,7 @@ class WatchlistsDatabase:
         counts: dict[int, int] = {}
         for row in rows or []:
             try:
-                cluster_id = int(row.get("cluster_id"))
+                cluster_id = int(row["cluster_id"])
                 counts[cluster_id] = int(row.get("cnt") or 0)
             except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
                 continue
@@ -7442,7 +7802,7 @@ class WatchlistsDatabase:
         run_ids: list[int] = []
         for row in rows or []:
             try:
-                run_ids.append(int(row.get("run_id")))
+                run_ids.append(int(row["run_id"]))
             except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
                 continue
         return run_ids

@@ -44,7 +44,7 @@ class _StubKeyIdRepo:
         return dict(self._key_info)
 
 
-async def _noop_async(*args: Any, **kwargs: Any) -> None:  # noqa: ANN002, ANN003
+async def _noop_async(*args: Any, **kwargs: Any) -> None:
     return None
 
 
@@ -89,7 +89,7 @@ def _make_manager(monkeypatch: pytest.MonkeyPatch, repo: _StubKeyIdRepo):
     )
     manager._initialized = True
     monkeypatch.setattr(manager, "_get_repo", lambda: repo, raising=True)
-    manager._update_usage = _noop_async  # type: ignore[method-assign]
+    manager._update_usage = _noop_async  # type: ignore[method-assign]  # Replace usage tracking only on the test manager while exercising its cache.
     return manager
 
 

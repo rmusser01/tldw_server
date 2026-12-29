@@ -1,6 +1,7 @@
 """Read-only generation configuration checks and output estimates."""
 
 from collections.abc import Sequence
+from typing import Literal
 
 from loguru import logger
 
@@ -62,6 +63,7 @@ def generation_preflight(
         requested = (slot.backend_override or "").strip() or (pack.default_backend or "").strip() or None
         backend = registry.resolve_backend(requested)
         entry = catalog.get(backend)
+        status: Literal["configured", "missing_configuration", "unavailable", "unknown"]
         if backend is None:
             status = "unavailable"
             message = "Enable the selected image backend or choose an enabled backend in the pack or slot settings."
@@ -123,6 +125,6 @@ async def populate_preflight_storage(
                 storage.estimate_fits_quota, _ = await storage_service.check_combined_quota(
                     owner_user_id, estimate,
                 )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - advisory quota checks must not block generation preflight.
         logger.warning("VN storage preflight unavailable for pack {} ({})", pack_id, type(exc).__name__)
     return preflight

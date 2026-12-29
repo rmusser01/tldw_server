@@ -544,6 +544,11 @@ async def test_bounded_reader_maps_deep_json_and_disconnect_to_stable_invalid_in
     assert _json_response_body(disconnect_response)["code"] == "invalid_input"
 
 
+def _set_billing_check(monkeypatch, check):
+    """Replace the prebuilt billing guard used by post-validation checks."""
+    monkeypatch.setattr(prompts, "_PROMPT_IMPROVEMENT_BILLING_CHECK", check)
+
+
 @contextmanager
 def _ordered_gate_client(monkeypatch, events: list[str]):
     app = FastAPI()
@@ -609,12 +614,7 @@ def _ordered_gate_client(monkeypatch, events: list[str]):
     monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.enforce_rbac_rate_limit", rbac, raising=False)
     monkeypatch.setattr("tldw_Server_API.app.core.Usage.llm_budget_guard.enforce_llm_budget", budget)
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", get_pool)
-    monkeypatch.setattr(
-        prompts,
-        "_PROMPT_IMPROVEMENT_BILLING_CHECK",
-        billing,
-        raising=False,
-    )
+    _set_billing_check(monkeypatch, billing)
 
     for dependency in route.dependant.dependencies:
         call = dependency.call
@@ -868,11 +868,7 @@ def test_improve_endpoint_enforces_post_validation_operation_gates(
         "tldw_Server_API.app.core.Usage.llm_budget_guard.enforce_llm_budget",
         deny if gate == "budget" else allow,
     )
-    monkeypatch.setattr(
-        prompts,
-        "_PROMPT_IMPROVEMENT_BILLING_CHECK",
-        deny if gate == "billing" else allow,
-    )
+    _set_billing_check(monkeypatch, deny if gate == "billing" else allow)
     monkeypatch.setattr("tldw_Server_API.app.core.Prompt_Management.prompt_improvement_dispatch.dispatch_prompt_improvement", AsyncMock())
 
     with _isolated_prompt_client(bypass_post_validation_gates=False) as (
@@ -1232,12 +1228,7 @@ def test_prompt_improvement_catalog_rate_limit_is_per_user(monkeypatch):
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", get_pool, raising=False)
     monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.consume_deferred_token_quota", allow, raising=False)
     monkeypatch.setattr("tldw_Server_API.app.core.Usage.llm_budget_guard.enforce_llm_budget", allow)
-    monkeypatch.setattr(
-        prompts,
-        "_PROMPT_IMPROVEMENT_BILLING_CHECK",
-        allow,
-        raising=False,
-    )
+    _set_billing_check(monkeypatch, allow)
     monkeypatch.setattr("tldw_Server_API.app.core.Prompt_Management.prompt_improvement_dispatch.dispatch_prompt_improvement", dispatch)
     app.dependency_overrides[auth_deps.get_db_pool] = get_pool
 

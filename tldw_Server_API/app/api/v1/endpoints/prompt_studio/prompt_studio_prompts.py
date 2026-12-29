@@ -41,6 +41,7 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
 # Local imports
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import (
     PageListResponse,
+    PaginationMetadata,
     StandardResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_project import (
@@ -553,9 +554,10 @@ async def create_prompt(
             raise DatabaseError("Prompt creation returned empty record")
 
         logger.info(
-            "Prompt Studio prompt created (project_id={}, prompt_id={})",
+            "Prompt Studio prompt created (project_id={}, prompt_id={}, version={})",
             prompt_data.project_id,
             prompt_record.get("id"),
+            prompt_record.get("version_number"),
         )
 
         # Record idempotency mapping if provided
@@ -653,17 +655,17 @@ async def list_prompts(
         pagination_data = result.get("pagination") or {}
         page_value = int(pagination_data.get("page") or page)
         per_page_value = int(pagination_data.get("per_page") or pagination_data.get("limit") or per_page)
-        total_value = int(pagination_data.get("total") if pagination_data.get("total") is not None else len(prompts))
+        total_value = int(pagination_data["total"] if pagination_data.get("total") is not None else len(prompts))
         total_pages_value = pagination_data.get("total_pages")
         if total_pages_value is None:
             total_pages_value = (total_value + per_page_value - 1) // per_page_value if total_value else 0
         total_pages_value = int(total_pages_value)
-        metadata = {
-            "page": page_value,
-            "per_page": per_page_value,
-            "total": total_value,
-            "total_pages": total_pages_value,
-        }
+        metadata = PaginationMetadata(
+            page=page_value,
+            per_page=per_page_value,
+            total=total_value,
+            total_pages=total_pages_value,
+        )
 
         return PageListResponse(
             success=True,
@@ -764,7 +766,9 @@ async def execute_prompt_simple(
         )
     if runtime_user_id is None:
         try:
-            runtime_user_id = int(user_context.get("user_id"))
+            raw_user_id = user_context.get("user_id")
+            if raw_user_id is not None:
+                runtime_user_id = int(raw_user_id)
         except (AttributeError, TypeError, ValueError):
             runtime_user_id = None
 

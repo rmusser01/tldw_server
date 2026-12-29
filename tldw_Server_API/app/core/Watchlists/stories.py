@@ -15,8 +15,12 @@ _WORD = re.compile(r"\w+")
 _SITE_SUFFIX = re.compile(r"\s+[-|–—]\s+(?:\S+\s*){1,4}$")
 # Words that say nothing about the story. English only; other languages rely on coverage alone.
 _COMMON = frozenset(
-    "about after all and are but can for from had has have his how into its more most new not now off one our out "
-    "over said says she than that the their they this was what when who why will with you your".split()
+    {
+        "about", "after", "all", "and", "are", "but", "can", "for", "from", "had", "has", "have", "his", "how",
+        "into", "its", "more", "most", "new", "not", "now", "off", "one", "our", "out", "over", "said", "says",
+        "she", "than", "that", "the", "their", "they", "this", "was", "what", "when", "who", "why", "will",
+        "with", "you", "your",
+    }
 )
 
 

@@ -477,3 +477,79 @@ def test_output_preset_projection_rejects_corrupt_prefs():
 
     with pytest.raises(json.JSONDecodeError):
         _row_to_output_preset(row)
+
+
+def test_items_group_id_filtering_smart_counts_and_batch_update(client_with_user):
+    client = client_with_user
+    seeded = _seed_items_and_alert(client)
+    watchlist_id = int(seeded["watchlist"]["id"])
+    first_source_id = int(seeded["first_source_id"])
+    second_source_id = int(seeded["second_source_id"])
+    newer_id = int(seeded["newer_id"])
+    older_id = int(seeded["older_id"])
+
+    group_a_resp = client.post("/api/v1/watchlists/groups", json={"name": "Alpha Group"})
+    assert group_a_resp.status_code == 200, group_a_resp.text
+    group_a_id = int(group_a_resp.json()["id"])
+
+    group_b_resp = client.post("/api/v1/watchlists/groups", json={"name": "Beta Group"})
+    assert group_b_resp.status_code == 200, group_b_resp.text
+    group_b_id = int(group_b_resp.json()["id"])
+
+    assert client.patch(
+        f"/api/v1/watchlists/sources/{first_source_id}",
+        json={"group_ids": [group_a_id]},
+    ).status_code == 200
+    assert client.patch(
+        f"/api/v1/watchlists/sources/{second_source_id}",
+        json={"group_ids": [group_b_id]},
+    ).status_code == 200
+
+    # 1. Server-side group_id filtering on /items
+    list_a = client.get(
+        "/api/v1/watchlists/items",
+        params={"watchlist_id": watchlist_id, "group_id": group_a_id, "page": 1, "size": 25},
+    )
+    assert list_a.status_code == 200, list_a.text
+    assert list_a.json()["total"] == 1
+    assert [int(item["id"]) for item in list_a.json()["items"]] == [newer_id]
+
+    # 2. Server-side group_id filtering on /items/smart-counts
+    counts_a = client.get(
+        "/api/v1/watchlists/items/smart-counts",
+        params={"watchlist_id": watchlist_id, "group_id": group_a_id},
+    )
+    assert counts_a.status_code == 200, counts_a.text
+    assert counts_a.json()["all"] == 1
+    assert counts_a.json()["unread"] == 1
+
+    # 3. Group-scoped batch update only mutates Group A items, leaving Group B unread
+    batch_resp = client.post(
+        "/api/v1/watchlists/items/batch-update",
+        json={
+            "watchlist_id": watchlist_id,
+            "scope": {"group_id": group_a_id, "reviewed": False},
+            "reviewed": True,
+        },
+    )
+    assert batch_resp.status_code == 200, batch_resp.text
+    assert batch_resp.json()["changed_ids"] == [newer_id]
+
+    unread_after = client.get(
+        "/api/v1/watchlists/items",
+        params={"watchlist_id": watchlist_id, "reviewed": False},
+    )
+    assert unread_after.status_code == 200, unread_after.text
+    assert [int(item["id"]) for item in unread_after.json()["items"]] == [older_id]
+
+    # 4. Saved item views accept and persist group_id
+    saved_view = client.post(
+        f"/api/v1/watchlists/{watchlist_id}/item-views",
+        json={
+            "name": "Alpha group view",
+            "filters": {"group_id": group_a_id, "smart_filter": "unread"},
+            "sort": "created_desc",
+        },
+    )
+    assert saved_view.status_code == 201, saved_view.text
+    assert saved_view.json()["filters"]["group_id"] == group_a_id
