@@ -25,11 +25,11 @@ Data-subject erasure of Notes deletes the notes but leaves the files that the ol
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Reason: applies the existing erasure rules to one more folder of the same category.
-The Notes handler removes the user's whole `notes_attachments` folder after the notes are gone. The folder holds only note attachments, so this also covers files left by an earlier failed trash cleanup. The category is checkpointed only after the files are gone, so an interrupted or failed attempt runs again.
+The Notes handler removes the user's whole `notes_attachments` folder after the notes are gone. The folder holds only note attachments, so this also covers files left by an earlier failed trash cleanup. The category is checkpointed only after the files are gone, so an interrupted or failed request can be executed again and finishes the job.
 Reproduced first: on the old code the files stayed on SQLite and PostgreSQL, and the request still reported completed.
-Verification: 128 erasure, admin and semantic erasure tests passed, including the PostgreSQL cases on PostgreSQL 18; 3 existing SQLite-only tests skip. Ruff and Bandit: no findings.
+Verification: 128 erasure, admin and semantic erasure tests passed, including the PostgreSQL cases on PostgreSQL 18; 3 existing SQLite-only tests skip. Ruff, Bandit and the mypy ratchet: no new findings. The interruption test fails when removal errors are swallowed. Opus review: two rounds, no open findings except the Web Clipper gap below.
 Known gaps:
-- A Web Clipper save already running during the erasure can write files again, because it does not recheck that its note still exists. The fix belongs in `WebClipper/service.py`.
+- A Web Clipper save already running during the erasure can write files again, because it does not recheck that its note still exists. The fix belongs in `WebClipper/service.py`. A normal upload has the same gap only between its note check and creating the folder.
 - After a failed file removal, the retry records zero deleted notes. The server log keeps the number.
 - Users whose Notes were erased earlier need a new Notes erasure. Its preview counts notes, not files.
 - ADR-373 (PR 6102) lists these files as a follow-up; that sentence is out of date once both changes land.

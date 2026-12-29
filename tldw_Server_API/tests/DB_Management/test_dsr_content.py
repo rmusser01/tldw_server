@@ -356,7 +356,7 @@ async def test_conflicting_chat_receipts_block_the_entire_category(store, tmp_pa
 
 @pytest.fixture(params=["sqlite", "postgresql"])
 async def older_note_files(request, tmp_path, monkeypatch):
-    """Upload one file per owner through the older path, and yield each owner's attachment folder."""
+    """Give each owner two older uploads and a file of a purged note, and yield their attachment folders."""
     from fastapi import UploadFile
 
     from tldw_Server_API.app.api.v1.endpoints import notes as notes_api
@@ -376,7 +376,8 @@ async def older_note_files(request, tmp_path, monkeypatch):
     try:
         for owner in (7, 8):
             with scoped_context(user_id=owner), chacha_operation(independent=True):
-                db = CharactersRAGDB(service.DatabasePaths.get_chacha_db_path(owner), client_id=str(owner), backend=backend)
+                path = service.DatabasePaths.get_chacha_db_path(owner)
+                db = CharactersRAGDB(path, client_id=str(owner), backend=backend)
                 try:
                     note_id = db.add_note(title="Sample", content=f"Note {owner}")
                 finally:
@@ -419,9 +420,9 @@ async def test_interrupted_attachment_erasure_is_finished_by_the_next_attempt(ol
             request_id=1, user_id=7, selected_categories=["notes"], dsr_repo=repo
         )
 
-    def remove_one_file_then_fail(folder, ignore_errors=False, onerror=None, **_kwargs):
+    def remove_one_file_then_fail(folder, ignore_errors=False, onerror=None, *, onexc=None, **_kwargs):
         next(path for path in Path(folder).rglob("*") if path.is_file()).unlink()
-        if not ignore_errors and onerror is None:
+        if not ignore_errors and onerror is None and onexc is None:
             raise OSError("private file name")
 
     with monkeypatch.context() as patch:
