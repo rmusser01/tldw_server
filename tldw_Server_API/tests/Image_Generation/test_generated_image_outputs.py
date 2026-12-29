@@ -147,8 +147,8 @@ def test_cmyk_jpeg_is_converted_to_rgb_png(make_backend, module):
     backend, _ = make_backend(module, source.getvalue(), "image/png")
     result = backend.generate(request_for(backend, "png"))
     with Image.open(io.BytesIO(result.content)) as image:
-        assert (result.content_type, image.format, image.mode) == ("image/png", "PNG", "RGB")  # nosec B101 - pytest result
-        assert image.getpixel((0, 0)) == (255, 0, 0)  # nosec B101 - verify color after conversion
+        assert (result.content_type, image.format, image.mode) == ("image/png", "PNG", "RGB")
+        assert image.getpixel((0, 0)) == (255, 0, 0)
 
 
 @pytest.mark.parametrize("module", PROVIDERS)
@@ -294,3 +294,53 @@ async def test_durable_workflow_output_can_exceed_inline_limit(make_backend, mon
     )
     assert result["count"] == 1, result
     assert next(tmp_path.glob("generated_*.png")).read_bytes() == content
+
+
+def test_multimodal_prose_starting_with_url_is_ignored_without_fetch():
+    from tldw_Server_API.app.core.Image_Generation.adapters import response_images
+
+    expected = raster("PNG")
+    fetched: list[str] = []
+
+    def fail_fetch(url: str) -> tuple[bytes, str]:
+        fetched.append(url)
+        raise AssertionError(f"unexpected fetch: {url}")
+
+    payload = {
+        "choices": [
+            {
+                "message": {
+                    "content": [
+                        "https://example.com is the reference style; here is your image:",
+                        {"type": "image_url", "image_url": {"url": data_url(expected)}},
+                    ]
+                }
+            }
+        ]
+    }
+    content, content_type = response_images.extract_image_content(
+        payload,
+        provider="OpenRouter",
+        containers=("choices", "message", "content"),
+        fetch_url=fail_fetch,
+        max_bytes=4096,
+    )
+    assert fetched == []
+    assert (content, content_type) == (expected, "image/png")
+
+
+def test_decompression_bomb_error_reports_pixel_limit(monkeypatch):
+    from tldw_Server_API.app.core.Utils import image_validation
+
+    def raise_bomb(_content: bytes) -> None:
+        raise Image.DecompressionBombError("exceeds limit")
+
+    monkeypatch.setattr(image_validation, "validate_image_pixel_limit", raise_bomb)
+    with pytest.raises(ImageGenerationError, match="image exceeds pixel limit"):
+        utils.validate_and_convert_image_output(
+            raster("PNG"),
+            "image/png",
+            "png",
+            max_pixels=1024 * 1024,
+            max_bytes=4096,
+        )

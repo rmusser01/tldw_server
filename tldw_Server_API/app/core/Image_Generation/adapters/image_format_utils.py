@@ -188,15 +188,20 @@ def validate_and_convert_image_output(
             image.load()
             if requested_format == actual:
                 return content, content_type_for_format(actual)
-            if image.mode == "CMYK" or (requested_format == "jpg" and image.mode != "RGB"):
-                image = image.convert("RGB")
-            elif requested_format == "png" and image.mode == "P":
-                image = image.convert("RGBA")
+            converted_image: Any = image
+            if converted_image.mode == "CMYK" or (requested_format == "jpg" and converted_image.mode != "RGB"):
+                if converted_image.mode in {"P", "PA"}:
+                    converted_image = converted_image.convert("RGBA")
+                converted_image = converted_image.convert("RGB")
+            elif requested_format in {"png", "webp"} and converted_image.mode in {"P", "PA"}:
+                converted_image = converted_image.convert("RGBA")
             with _BoundedImageBuffer(max_bytes) as output:
-                image.save(output, format=formats[requested_format])
+                converted_image.save(output, format=formats[requested_format])
                 converted = output.getvalue()
     except ImageGenerationError:
         raise
+    except Image.DecompressionBombError as exc:
+        raise ImageGenerationError("image exceeds pixel limit") from exc
     except Exception as exc:
         raise ImageGenerationError("invalid image content") from exc
 

@@ -10,7 +10,10 @@ from pathlib import Path
 from loguru import logger
 
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest, ImageGenResult
-from tldw_Server_API.app.core.Image_Generation.adapters.image_format_utils import validate_and_convert_image_output
+from tldw_Server_API.app.core.Image_Generation.adapters.image_format_utils import (
+    content_type_for_format,
+    validate_and_convert_image_output,
+)
 from tldw_Server_API.app.core.Image_Generation.config import (
     DEFAULT_SD_CPP_CFG_SCALE,
     DEFAULT_SD_CPP_SAMPLER,
@@ -126,7 +129,7 @@ class StableDiffusionCppAdapter:
             with output_path.open("rb") as output:
                 content = output.read(self._config.acquisition_max_bytes + 1)
 
-        content_type = _content_type_for_format(output_format)
+        content_type = content_type_for_format(output_format)
         content, content_type = validate_and_convert_image_output(
             content,
             content_type,
@@ -239,13 +242,3 @@ class StableDiffusionCppAdapter:
                 extra_args.extend([flag, str(value)])
         cmd.extend(cls._resolve_extra_paths(extra_args))
         return cmd
-
-
-def _content_type_for_format(fmt: str) -> str:
-    if fmt == "png":
-        return "image/png"
-    if fmt == "jpg":
-        return "image/jpeg"
-    if fmt == "webp":
-        return "image/webp"
-    return "application/octet-stream"

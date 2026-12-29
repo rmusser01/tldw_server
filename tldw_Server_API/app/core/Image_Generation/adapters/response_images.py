@@ -60,7 +60,7 @@ def extract_image_content(
             raw = node.strip()
             if raw.startswith("data:"):
                 return decode_data_url(raw, max_bytes=max_bytes)
-            if raw.startswith(("http://", "https://")):
+            if raw.startswith(("http://", "https://")) and not any(ch.isspace() for ch in raw):
                 return fetch_url(raw)
             # Text such as "test" is valid base64 in mixed chat content.
             decoded = maybe_decode_base64_image(raw, max_bytes=max_bytes)

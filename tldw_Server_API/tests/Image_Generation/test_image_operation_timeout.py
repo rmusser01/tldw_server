@@ -27,6 +27,7 @@ class _Provider:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, module: Any) -> None:
         self.now = 100.0
         self.calls: list[tuple[str, float, float | None]] = []
+        self.byte_limits: list[tuple[str, int | None]] = []
         self.sleeps: list[float] = []
         self.responses: list[tuple[float, Any]] = []
         config = SimpleNamespace(
@@ -57,10 +58,8 @@ class _Provider:
     def fetch(
         self, url: str, *, method: str = "download", timeout: float, deadline: float | None = None, **kwargs: Any
     ) -> Any:
-        if method != "download":
-            assert kwargs["max_response_bytes"] == 4096  # nosec B101
-        else:
-            assert kwargs["max_bytes"] == 4096  # nosec B101
+        limit_key = "max_bytes" if method == "download" else "max_response_bytes"
+        self.byte_limits.append((method, kwargs.get(limit_key)))
         self.calls.append((method, timeout, deadline))
         if not self.responses:
             pytest.fail(f"Unexpected {method} at {self.now}")
@@ -99,6 +98,7 @@ def test_late_poll_and_short_sleep_use_remaining_time(provider: _Provider) -> No
     with pytest.raises(ImageGenerationError, match="timed out"):
         provider.generate((6, SUBMITTED), (1, PENDING), (0.75, PENDING))
     assert provider.calls == [("POST", 10, 110), ("GET", 4, 110), ("GET", 1, 110)]  # nosec B101
+    assert provider.byte_limits == [("POST", 4096), ("GET", 4096), ("GET", 4096)]
     assert provider.sleeps == [2, 0.25]  # nosec B101
 
 
@@ -106,6 +106,7 @@ def test_result_download_uses_remaining_time(provider: _Provider) -> None:
     result = provider.generate((2, SUBMITTED), (7.75, READY), (0.125, (PNG, "image/png")))
     assert result.content == PNG  # nosec B101
     assert provider.calls == [("POST", 10, 110), ("GET", 8, 110), ("download", 0.25, 110)]  # nosec B101
+    assert provider.byte_limits == [("POST", 4096), ("GET", 4096), ("download", 4096)]
 
 
 @pytest.mark.parametrize(
