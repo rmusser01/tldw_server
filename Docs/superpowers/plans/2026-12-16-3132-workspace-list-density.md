@@ -22,7 +22,7 @@ Before a participant session, run the keyboard checks from `apps/tldw-frontend`.
 
 Use a disposable WebUI browser profile with saved chats and notes. In that site's developer console, run `localStorage.setItem("ff_workspaceListDensity", "true")` and reload. The WebUI storage adapter reads this flag as a JSON boolean. Remove it with `localStorage.removeItem("ff_workspaceListDensity")` and reload after the session.
 
-Open the Notes results or recent Chat history and activate **Compact rows**. Its checkmark indicates the pressed state. Each list starts at normal spacing when mounted. Toggling removes four pixels of padding from each vertical edge. Notes and Chat keep separate choices. In Chat, one control applies to server and on-device rows together, including when switching sources. Folders and collapsed history hide the control.
+Open the Notes results or recent Chat history and activate **Compact rows**. Its checkmark indicates the pressed state. Each list starts at normal spacing when mounted. Toggling removes four pixels of padding from each vertical edge. In Notes it also puts the pin and copy-link buttons side by side. Notes and Chat keep separate choices. In Chat, one control applies to server and on-device rows together, including when switching sources. Folders and collapsed history hide the control.
 
 ## Usability session
 
