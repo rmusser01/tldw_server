@@ -75,6 +75,25 @@ async def test_async_post_lost_response_replay_is_bounded(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("opt_in", [False, True])
+async def test_async_post_missing_location_replay_is_bounded(opt_in: bool) -> None:
+    """Async POST on a 302 missing Location obeys retry_on_unsafe opt-in."""
+    applied: list[bytes] = []
+    policy = hc.RetryPolicy(attempts=3, retry_on_unsafe=opt_in, backoff_base_ms=1)
+
+    def accept(request: httpx.Request) -> httpx.Response:
+        applied.append(request.content)
+        return httpx.Response(302)
+
+    async with hc.create_async_client(transport=httpx.MockTransport(accept)) as client:
+        with pytest.raises(hc.NetworkError) as exc:
+            await hc.afetch(method="POST", url=URL, client=client, content=b"change", retry=policy)
+
+    assert str(exc.value) == "Redirect without Location header"
+    assert applied == [b"change"] * (3 if opt_in else 1)
+
+
+@pytest.mark.asyncio
 async def test_sse_timeout_after_delivery_overrides_retry_opt_in() -> None:
     """Replay permission does not authorize duplicating a delivered event."""
     requests: list[str] = []

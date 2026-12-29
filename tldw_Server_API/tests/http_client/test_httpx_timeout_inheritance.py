@@ -1,6 +1,7 @@
 """HTTPX phase budgets must survive streaming, downloads and address fallback."""
 
 import asyncio
+import contextlib
 
 import httpx
 import pytest
@@ -141,6 +142,8 @@ async def test_inherited_limits_bound_real_waits(saturated):
             await reader.read()
         finally:
             writer.close()
+            with contextlib.suppress(OSError):
+                await writer.wait_closed()
             finished.set()
 
     async with asyncio.timeout(3), await asyncio.start_server(peer, "127.0.0.1", 0) as server:
@@ -188,3 +191,38 @@ async def test_cancel_before_stream_headers_releases_transport_without_retry():
             assert released.is_set()
             assert not client.is_closed
     assert attempts == [_CLIENT.as_dict()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["bytes", "sse"])
+@pytest.mark.parametrize(
+    ("client_timeout", "request_timeout"),
+    [
+        (httpx.Timeout(0.03), None),
+        (httpx.Timeout(10.0), httpx.Timeout(0.03)),
+    ],
+    ids=["inherited_client_timeout", "explicit_request_override"],
+)
+async def test_async_stream_body_inherits_client_timeout(mode, client_timeout, request_timeout):
+    """Post-header body iteration honors client.timeout when request timeout is omitted."""
+
+    class StalledBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await asyncio.Event().wait()
+            yield b""
+
+    def respond(_request):
+        return httpx.Response(200, stream=StalledBody())
+
+    async with hc.create_async_client(transport=httpx.MockTransport(respond), timeout=client_timeout) as client:
+        args = dict(url=_URL, client=client, retry=_RETRY)
+        if request_timeout is not None:
+            args["timeout"] = request_timeout
+        async with asyncio.timeout(2):
+            with pytest.raises(NetworkError, match="StreamTimeout:first_byte"):
+                if mode == "bytes":
+                    async for _ in hc.astream_bytes(method="GET", **args):
+                        pytest.fail("stalled stream should time out")
+                else:
+                    async for _ in hc.astream_sse(**args):
+                        pytest.fail("stalled SSE stream should time out")

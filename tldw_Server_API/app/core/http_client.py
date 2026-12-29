@@ -4870,6 +4870,28 @@ def _validate_sync_deadline(deadline: float | None, client: httpx.Client | None,
             raise ValueError("deadline requires max_response_bytes and an owned client")
 
 
+def _retry_sync_fetch_error(
+    method: str,
+    error: NetworkError,
+    retry: RetryPolicy,
+    attempt: int,
+    attempts: int,
+    sleep_s: float,
+    observability_url: str,
+    deadline: float | None,
+) -> float:
+    """Apply retry policy, metrics, logging, and backoff for a sync fetch NetworkError."""
+    should, rsn = _should_retry(method, None, error, retry)
+    if not should or attempt == attempts:
+        raise error
+    with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
+        get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
+    delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
+    _log_http_retry("fetch", observability_url, attempt, rsn, delay)
+    _sleep_for_sync_retry(delay, deadline)
+    return delay
+
+
 @_with_sensitive_http_log_context
 def _fetch_httpx_response(
     *,
@@ -5118,15 +5140,9 @@ def _fetch_httpx_response(
                                     raise
                                 except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
                                     pass
-                        should, rsn = _should_retry(method, None, NetworkError(reason), retry)
-                        if not should or attempt == attempts:
-                            raise NetworkError(reason)
-                        with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
-                            get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
-                        delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                        _log_http_retry("fetch", observability_url, attempt, rsn, delay)
-                        _sleep_for_sync_retry(delay, deadline)
-                        sleep_s = delay
+                        sleep_s = _retry_sync_fetch_error(
+                            method, NetworkError(reason), retry, attempt, attempts, sleep_s, observability_url, deadline
+                        )
                         break
                     # redirect handling
                     if allow_redirects and resp.status_code in (301, 302, 303, 307, 308):
@@ -5134,13 +5150,10 @@ def _fetch_httpx_response(
                         with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                             resp.close()
                         if not location:
-                            error = NetworkError("Redirect without Location header")
-                            should, _ = _should_retry(method, None, error, retry)
-                            if not should or attempt == attempts:
-                                raise error
-                            delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                            _sleep_for_sync_retry(delay, deadline)
-                            sleep_s = delay
+                            err = NetworkError("Redirect without Location header")
+                            sleep_s = _retry_sync_fetch_error(
+                                method, err, retry, attempt, attempts, sleep_s, observability_url, deadline
+                            )
                             break
                         redirects += 1
                         if redirects > DEFAULT_MAX_REDIRECTS:
@@ -6193,7 +6206,8 @@ async def _astream_bytes_httpx(
                         except Exception as exc:
                             callback_error = exc
                             raise
-                    timed_iter = _iter_bytes_with_timeouts(byte_iter, timeout)
+                    stream_timeout = timeout if timeout is not None else getattr(ac, "timeout", None)
+                    timed_iter = _iter_bytes_with_timeouts(byte_iter, stream_timeout)
                     try:
                         async for chunk in timed_iter:
                             if chunk:
@@ -6802,7 +6816,8 @@ async def _astream_sse_httpx(
                             break  # exit redirect loop to outer attempt
 
                         # Successful response; iterate SSE bytes and yield events
-                        timed_iter = _iter_bytes_with_timeouts(byte_iter, timeout)
+                        stream_timeout = timeout if timeout is not None else getattr(ac, "timeout", None)
+                        timed_iter = _iter_bytes_with_timeouts(byte_iter, stream_timeout)
                         event_stream = _iter_sse_events_from_bytes(
                             timed_iter,
                             on_body_started=mark_body_started,
@@ -7385,7 +7400,7 @@ async def adownload(
     # The worker uses a sync client. Carry over the borrowed client's phase
     # limits without transferring the async connection pool to another thread.
     if timeout is None and client is not None:
-        timeout = client.timeout
+        timeout = getattr(client, "timeout", None)
     return await asyncio.to_thread(
         download,
         url=url,
