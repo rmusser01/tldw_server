@@ -851,7 +851,6 @@ export const RagSearchBar: React.FC<Props> = ({
             <Switch checked={search.draftSettings.collect_feedback} onChange={(checked) => search.updateSetting("collect_feedback", checked)} aria-label={t("sidepanel:rag.collectFeedback", "Collect feedback")} />
             <span className="text-xs text-text">{t("sidepanel:rag.collectFeedback", "Collect feedback")}</span>
           </div>
-          {filter.renderTextInput(t("sidepanel:rag.feedbackUserId", "Feedback user id"), search.draftSettings.feedback_user_id, (next) => search.updateSetting("feedback_user_id", next))}
           <div className="flex items-center gap-2">
             <Switch checked={search.draftSettings.apply_feedback_boost} onChange={(checked) => search.updateSetting("apply_feedback_boost", checked)} aria-label={t("sidepanel:rag.feedbackBoost", "Apply feedback boost")} />
             <span className="text-xs text-text">{t("sidepanel:rag.feedbackBoost", "Apply feedback boost")}</span>
@@ -864,7 +863,6 @@ export const RagSearchBar: React.FC<Props> = ({
       label: t("sidepanel:rag.userContext", "User context"),
       children: (
         <div className="grid gap-3 md:grid-cols-2">
-          {filter.renderTextInput(t("sidepanel:rag.userId", "User ID"), search.draftSettings.user_id || "", (next) => search.updateSetting("user_id", next || null))}
           {filter.renderTextInput(t("sidepanel:rag.sessionId", "Session ID"), search.draftSettings.session_id || "", (next) => search.updateSetting("session_id", next || null))}
         </div>
       )

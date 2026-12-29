@@ -162,3 +162,31 @@ def test_fingerprints_of_ordinary_base64_images_do_not_change() -> None:
         "prompt-v1:sha256:b21e1c8ad7bb61b6a4d7347b110559fa337f6a911c990fef890f368a06bd52ce"
     )
     assert envelope.total_estimated_tokens == 36
+
+
+def test_tool_arguments_count_with_and_without_assistant_text() -> None:
+    def estimate(content: str | None, length: int) -> int:
+        function = {"name": "lookup", "arguments": json.dumps({"query": "x" * length})}
+        message = {"role": "assistant", "content": content, "tool_calls": [{"type": "function", "function": function}]}
+        return build_prompt_cost_envelope([message]).total_estimated_tokens
+
+    for content in (None, "Calling tool"):
+        assert estimate(content, 401) >= estimate(content, 1) + 100
+    assert estimate("Calling tool", 401) >= estimate(None, 401)
+
+
+def test_nested_tool_schema_adds_prompt_safe_estimate() -> None:
+    messages = [{"role": "user", "content": "hi"}]
+
+    def envelope(length: int):
+        description = "private schema text" + "x" * length
+        params = {"properties": {"input": {"items": {"type": "string", "description": description}}}}
+        tools = [{"type": "function", "function": {"name": "lookup", "parameters": params}}]
+        return build_prompt_cost_envelope(messages, tools=tools)
+
+    short, long = envelope(1), envelope(401)
+    assert long.total_estimated_tokens >= short.total_estimated_tokens + 100
+    assert long.aggregate_fingerprint != short.aggregate_fingerprint
+    assert long.message_count == 1
+    assert "private schema text" not in json.dumps(long.to_diagnostics())
+    assert build_prompt_cost_envelope(messages, tools=[]) == build_prompt_cost_envelope(messages)

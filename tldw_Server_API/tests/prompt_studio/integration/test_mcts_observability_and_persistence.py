@@ -6,7 +6,7 @@ import pytest
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.event_broadcaster import EventType
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.mcts_optimizer import MCTSOptimizer
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import OptimizationEngine
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner as StudioTestRunner
 
 pytestmark = pytest.mark.integration
 
@@ -95,7 +95,7 @@ def test_mcts_ws_schema_and_persistence_match_throttle_cadence(
         return {"success": True, "scores": {"aggregate_score": 0.33}}
 
     monkeypatch.setattr(MCTSOptimizer, "_propose_candidates", _fake_props, raising=True)
-    monkeypatch.setattr(TestRunner, "run_single_test", _fake_run_single_test, raising=True)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", _fake_run_single_test, raising=True)
 
     lifecycle_events = []
     completion_statuses = []
@@ -206,7 +206,7 @@ async def test_mcts_cancellation_mid_run(prompt_studio_dual_backend_db, monkeypa
         return {"success": True, "scores": {"aggregate_score": 0.2}}
 
     monkeypatch.setattr(MCTSOptimizer, "_propose_candidates", _fake_props, raising=True)
-    monkeypatch.setattr(TestRunner, "run_single_test", _slow_run_single_test, raising=True)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", _slow_run_single_test, raising=True)
 
     engine = OptimizationEngine(db)
 
@@ -258,7 +258,7 @@ def test_mcts_final_trace_persisted(prompt_studio_dual_backend_db, monkeypatch):
         return {"success": True, "scores": {"aggregate_score": 0.4}}
 
     monkeypatch.setattr(MCTSOptimizer, "_propose_candidates", _fake_props, raising=True)
-    monkeypatch.setattr(TestRunner, "run_single_test", _fake_run_single_test, raising=True)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", _fake_run_single_test, raising=True)
 
     engine = OptimizationEngine(db)
     asyncio.run(engine.optimize(opt["id"]))
@@ -304,7 +304,7 @@ def test_mcts_without_optional_transport_still_persists_results(
         return {"success": True, "scores": {"aggregate_score": 0.33}}
 
     monkeypatch.setattr(MCTSOptimizer, "_propose_candidates", fake_proposals)
-    monkeypatch.setattr(TestRunner, "run_single_test", fake_evaluation)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", fake_evaluation)
     asyncio.run(OptimizationEngine(db).optimize(opt["id"]))
 
     assert db.get_optimization(opt["id"])["status"] == "completed"  # nosec B101

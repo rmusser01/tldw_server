@@ -27,9 +27,9 @@ describe("NotesGraphFilters tag debounce", () => {
       <NotesGraphFilters
         tagOptions={["a", "b", "c"]}
         tag={null}
-        linkedOnly={false}
+        minimumConnections={0}
+        onMinimumConnectionsChange={vi.fn()}
         onTagChange={onTagChange}
-        onLinkedOnlyChange={vi.fn()}
       />
     )
     const select = screen.getByRole("combobox", { name: "Tag" })
