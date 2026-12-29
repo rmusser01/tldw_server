@@ -557,6 +557,10 @@ Fields:
 
 Image files are copied into tldw-owned storage and message metadata is updated. Non-image files are registered in the Media DB when available. File processing remains opt-in through `process_supported_files=true`; with the default `false`, supported non-image files are registered but not processed.
 
+With processing enabled, the worker extracts text from the stored original using the local media importer. Supported formats include PDF, EPUB, plain text, Markdown, HTML, XML, JSON, DOCX and RTF. Run hydration again with processing enabled to extract text from a previously skipped file or retry after a `processing_failed` warning. The worker keeps the same media ID and original, preserves user edits and counts only new successful extractions in `processed_files`.
+
+A failed copy or file registration rolls back the new Media DB changes and removes the attempted copy. Existing files and records remain available for a retry.
+
 Hydration output storage uses `OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH` when set, otherwise `MEDIA_STORAGE_PATH`, otherwise the server's default media storage directory.
 
 Overlapping jobs that hydrate the same image reference on a message return the same image position. Different source keys retain separate positions. For a new non-image original, the job reads the source once and records the size and SHA-256 of the captured bytes. A later edit at the source path leaves the registered original intact.
@@ -753,7 +757,9 @@ Removes a completed or cancelled import job.
 **Endpoint**: `POST /api/v1/chatbooks/cleanup`
 
 **Description**: Remove expired export files to free storage.
-Scheduled cleanup runs via the Chatbooks worker; use this endpoint to trigger a manual sweep.
+The Chatbooks worker runs scheduled sweeps. Use this endpoint to run one immediately.
+
+A sweep expires each eligible download before removing its archive. If removal fails, a later sweep retries the file while the download stays expired. A blocked file does not prevent cleanup of later jobs. `deleted_count` counts only files removed during this sweep. Files already absent or still used by a live export do not increase the count.
 
 **Response**:
 ```json

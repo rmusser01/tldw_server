@@ -1259,7 +1259,7 @@ def load_chat_history_from_file_and_save_to_db(
             # Preserve unknown roles explicitly so downstream can inspect them.
             return False, normalized
 
-        from .character_chat import post_message_to_conversation, start_new_chat_session
+        from .character_chat import _finish_message_batch, post_message_to_conversation, start_new_chat_session
         (
             conversation_id,
             char_data,
@@ -1350,14 +1350,17 @@ def load_chat_history_from_file_and_save_to_db(
                     raise InputError(
                         f"Message limit exceeded. Maximum {max_messages_per_chat} messages per chat."
                     )
-                post_message_to_conversation(
+                message_id = post_message_to_conversation(
                     db=db,
                     conversation_id=conversation_id,
                     character_name=character_name,
                     message_content=message_text,
                     is_user_message=is_user_message,
                     sender_override=sender_override,
+                    defer_conversation_update=True,
                 )
+                if not message_id:
+                    raise CharactersRAGDBError("Failed to persist an imported message")
                 messages_added += 1
                 current_message_count += 1
 
@@ -1413,7 +1416,9 @@ def load_chat_history_from_file_and_save_to_db(
                         else:
                             logger.warning("Skipping malformed message entry (expected dict): {}", entry)
 
-            if messages_added == 0:
+            if messages_added:
+                _finish_message_batch(db, conversation_id, db.owner_user_id)
+            else:
                 logger.info("Chat history import completed but contained no valid messages.")
 
             return conversation_id, character_id

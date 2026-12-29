@@ -417,11 +417,10 @@ def _process_push_items(sub, items: list[dict[str, Any]]) -> int:
             logger.debug("WebSub: upsert failed")
             continue
 
-        # Mark seen
-        if dedupe_key:
-            try:
-                watchlists_db.mark_seen_item(sub.source_id, dedupe_key)
-            except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-                pass
+        # Intentionally do NOT mark Watchlists source_seen_items here:
+        # WebSub push currently writes only to Collections (Reading List) and
+        # does not populate Watchlists scraped_items, content alerts, or briefings.
+        # Marking source_seen_items would cause the next Watchlists poll to skip
+        # pushed items as duplicates.
 
     return count

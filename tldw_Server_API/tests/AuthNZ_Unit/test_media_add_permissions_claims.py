@@ -98,7 +98,9 @@ def _build_app_with_overrides(
     async def _fake_add_media_persist(**_kwargs: Any) -> Dict[str, Any]:
         return {"ok": True}
 
-    app.dependency_overrides[media_add_mod.add_media_persist] = _fake_add_media_persist
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import add_media_persist
+
+    app.dependency_overrides[add_media_persist] = _fake_add_media_persist
 
     return app
 

@@ -2,9 +2,9 @@
 
 from typing import Any
 
+from tldw_Server_API.app.core.config_sections.rag import default_llm_model_env, default_llm_provider_env
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import resolve_provider_model
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
-from tldw_Server_API.app.core.config_sections.rag import default_llm_model_env, default_llm_provider_env
 
 
 def resolve_generation_defaults(

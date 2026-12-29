@@ -277,9 +277,9 @@ class WebSocketExternalMCPAdapter(ExternalMCPTransportAdapter):
     async def _reader_loop(self) -> None:
         """Receive websocket messages and dispatch JSON-RPC responses by id."""
 
-        ws = self._ws
-        if ws is None:
+        if self._ws is None:
             return
+        ws = self._ws
 
         failure: Exception | None = None
         try:

@@ -57,6 +57,7 @@ const AUDITED_ROOT_ROUTES = [
   "/connectors",
   "/integrations",
   "/scheduled-tasks",
+  "/calendar",
   "/watchlists",
   "/workflow-editor",
   "/settings",
@@ -92,7 +93,7 @@ const AUDITED_ROOT_ROUTES = [
 describe("route metadata coverage", () => {
   it("tracks the audited root routes explicitly", () => {
     expect(AUDITED_ROOT_ROUTE_PATHS).toEqual(AUDITED_ROOT_ROUTES)
-    expect(AUDITED_ROOT_ROUTE_PATHS).toHaveLength(77)
+    expect(AUDITED_ROOT_ROUTE_PATHS).toHaveLength(78)
   })
 
   it("defines metadata for every audited root route", () => {

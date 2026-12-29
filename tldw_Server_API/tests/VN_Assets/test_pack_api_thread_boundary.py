@@ -20,6 +20,7 @@ from PIL import Image
 from tldw_Server_API.app.api.v1.endpoints import vn_assets
 from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import VNAssetPackCreate, VNAssetSlotCreate
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Storage import generated_file_helpers
@@ -68,7 +69,7 @@ async def test_pack_request_releases_sqlite_and_allows_concurrent_asgi_requests(
     """A slow pack read/write must neither block the loop nor leak its worker connection."""
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
     monkeypatch.setenv("VN_PACK_IMPORT_PREVIEW_STAGING_ROOT", str(tmp_path))
-    monkeypatch.setattr(vn_assets.DatabasePaths, "get_user_outputs_dir", staticmethod(lambda user_id: tmp_path))
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", staticmethod(lambda user_id: tmp_path))
     jobs = JobManager(db_path=tmp_path / "jobs.db")
     service = VNAssetPackService(owner_db, owner_user_id=42, jobs_manager=jobs)
     character = owner_db.add_character_card({"name": "Mira"})

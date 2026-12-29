@@ -122,7 +122,8 @@ class EvaluationManager:
     @cached_property
     def config(self) -> ConfigParser:
         """Load storage configuration on first access for a deferred manager."""
-        return load_comprehensive_config()
+        config: ConfigParser = load_comprehensive_config()
+        return config
 
     @cached_property
     def db_path(self) -> Path:

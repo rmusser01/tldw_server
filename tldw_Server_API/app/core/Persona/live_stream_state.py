@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict, deque
 from collections.abc import Mapping
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from tldw_Server_API.app.core.Persona import live_stream_dispatch as _dispatch
 from tldw_Server_API.app.core.Persona import live_stream_events as _events
@@ -26,6 +26,18 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _get_persona_tts_max_in_flight_chunks,
     _get_persona_tts_max_total_bytes,
 )
+
+if TYPE_CHECKING:
+    import threading
+
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.Persona.session_manager import SessionManager
+    from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
+
+    class _StreamDependencies(Protocol):
+        """The endpoint proxy resolves its allowed names at call time."""
+
+        def __getattr__(self, name: str) -> Any: ...
 
 
 class PersonaSocket(Protocol):
@@ -105,6 +117,56 @@ class PersonaLiveStream:
     LOCALS = LOCALS
     __slots__ = (*PARAMS, *LOCALS, "deps", "__weakref__")
 
+    if TYPE_CHECKING:
+        allow_delete: bool
+        allow_export: bool
+        allowed_audio_formats: set[str]
+        audio_chunk_max_bytes: int
+        audio_chunks_per_minute: int
+        audio_rate_windows: dict[str, deque[float]]
+        auth_revalidate_interval_s: float
+        auth_revoked_event: asyncio.Event | None
+        auth_watchdog_stop: asyncio.Event | None
+        auth_watchdog_task: asyncio.Task | None
+        authenticated_user_id: str
+        connection_user_id: str
+        conversation_headers: dict[str, str]
+        default_session_id: str
+        deps: _StreamDependencies
+        live_control_stream_user_id: str
+        msg: dict[str, Any]
+        mtype: str
+        observed_live_control_session_ids: set[str]
+        owned_control_tasks: set[asyncio.Task]
+        owned_turn_tasks: set[asyncio.Task]
+        persona_id: str
+        persona_live_processing_notice_tasks_by_session: dict[str, asyncio.Task[Any]]
+        persona_live_stt_state_by_session: dict[str, dict[str, Any]]
+        persona_live_summary_sessions_seen: set[str]
+        persona_live_voice_configs: dict[str, dict[str, Any]]
+        persona_live_wake_state_by_session: dict[str, dict[str, Any]]
+        persona_retired_recognizers: list[Any]
+        persona_scope_db: CharactersRAGDB | None
+        persona_voice_initialization_pending: threading.Event
+        persona_voice_prepare_tasks: set[asyncio.Task[None]]
+        preference_locks: dict[str, asyncio.Lock]
+        runtime_persona_id: str
+        session_manager: SessionManager
+        session_scopes: set[str]
+        stream: WebSocketStream | None
+        transcript_seq_by_session: dict[str, int]
+        tts_audio_send_lock: asyncio.Lock
+        tts_chunk_size_bytes: int
+        tts_in_flight_by_session: dict[str, int]
+        tts_max_chunks: int
+        tts_max_in_flight_chunks: int
+        tts_max_total_bytes: int
+        tts_seq_by_session: dict[str, int]
+        turn_locks: dict[str, asyncio.Lock]
+        voice_connection_id: str
+        voice_transcript_buffer_by_session: dict[str, str]
+        ws_event_seq_by_session: dict[str, int]
+
     # Lifted closures: plain functions bound as class attributes, so `st.<name>(...)` passes `st` first and the state
     # holds no closure and no bound method of itself.
     _is_stream_auth_valid = _events._is_stream_auth_valid
@@ -162,6 +224,20 @@ class PersonaLiveStream:
     _on_cancel = _dispatch._on_cancel
     _on_other_frame = _dispatch._on_other_frame
 
+    @property
+    def active_stream(self) -> WebSocketStream:
+        """Only dispatch frames once the stream has been initialized."""
+        if self.stream is None:
+            raise RuntimeError("Persona stream is not initialized")
+        return self.stream
+
+    @property
+    def active_db(self) -> CharactersRAGDB:
+        """Transcript operations require the authenticated session's database."""
+        if self.persona_scope_db is None:
+            raise RuntimeError("Persona session database is not initialized")
+        return self.persona_scope_db
+
     @classmethod
     def from_call_locals(cls, values: Mapping[str, Any], /) -> PersonaLiveStream:
         """Build the state from the handler's ``locals()``, taken as its first statement (parameters only)."""
@@ -189,10 +265,10 @@ def read_persona_stream_limits(st: PersonaLiveStream) -> None:
     st.tts_max_chunks = _get_persona_tts_max_chunks()
     st.tts_max_total_bytes = _get_persona_tts_max_total_bytes()
     st.tts_max_in_flight_chunks = _get_persona_tts_max_in_flight_chunks()
-    st.audio_rate_windows: dict[str, deque[float]] = defaultdict(deque)
-    st.transcript_seq_by_session: dict[str, int] = defaultdict(int)
-    st.voice_transcript_buffer_by_session: dict[str, str] = defaultdict(str)
-    st.tts_seq_by_session: dict[str, int] = defaultdict(int)
-    st.tts_in_flight_by_session: dict[str, int] = defaultdict(int)
+    st.audio_rate_windows = defaultdict(deque)
+    st.transcript_seq_by_session = defaultdict(int)
+    st.voice_transcript_buffer_by_session = defaultdict(str)
+    st.tts_seq_by_session = defaultdict(int)
+    st.tts_in_flight_by_session = defaultdict(int)
     st.tts_audio_send_lock = asyncio.Lock()
-    st.persona_live_processing_notice_tasks_by_session: dict[str, asyncio.Task[Any]] = {}
+    st.persona_live_processing_notice_tasks_by_session = {}
