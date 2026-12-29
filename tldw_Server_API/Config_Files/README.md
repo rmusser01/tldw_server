@@ -94,9 +94,12 @@ roots are not used for project-root writes.
 - `kept_video_retention_hours` (int): Retention: age cap for video temp files.
 
 ## [Chat-Dictionaries]
-- `enable_chat_dictionaries` (bool): Enable dictionary-based post-gen editing.
-- `post_gen_replacement` (bool): Apply post generation replacement list.
-- `post_gen_replacement_dict` (path): Markdown file with replacements.
+The configuration loader still accepts `enable_chat_dictionaries`,
+`post_gen_replacement` and `post_gen_replacement_dict` for compatibility.
+The retired chat wrapper used those settings to rewrite generated text.
+Changing them has no effect on replies from `/api/v1/chat/completions`.
+Dictionary assignments for native chat input are managed separately.
+
 - `chat_dictionary_chat_prompts` (path): Prompt dictionary for chat.
 - `chat_dictionary_RAG_prompts` (path): Prompt dictionary for RAG.
 - `strategy` (str): Application strategy, e.g., `character_lore_first`.

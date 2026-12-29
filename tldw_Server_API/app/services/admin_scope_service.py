@@ -6,11 +6,7 @@ from typing import Any
 from fastapi import HTTPException, status
 
 from tldw_Server_API.app.api.v1.API_Deps.org_deps import ROLE_HIERARCHY
-from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
-    get_team,
-    list_memberships_for_user,
-    list_org_memberships_for_user,
-)
+from tldw_Server_API.app.core.AuthNZ.orgs_teams import active_admin_scope_roles, get_team
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal, is_single_user_principal
 
 REQUIRED_ADMIN_RANK = ROLE_HIERARCHY.get("admin", 3)
@@ -63,19 +59,8 @@ async def enforce_admin_user_scope(
         )
 
     scope = {"conn": conn} if conn is not None else {}
-    admin_memberships = await list_org_memberships_for_user(principal.user_id, **scope)
-    target_memberships = await list_org_memberships_for_user(target_user_id, **scope)
-
-    admin_org_roles = {
-        m.get("org_id"): str(m.get("role") or "member").strip().lower()
-        for m in admin_memberships
-        if m.get("org_id") is not None
-    }
-    target_org_roles = {
-        m.get("org_id"): str(m.get("role") or "member").strip().lower()
-        for m in target_memberships
-        if m.get("org_id") is not None
-    }
+    admin_org_roles, admin_team_roles = await active_admin_scope_roles(principal.user_id, **scope)
+    target_org_roles, target_team_roles = await active_admin_scope_roles(target_user_id, **scope)
 
     shared_orgs = set(admin_org_roles) & set(target_org_roles)
     if shared_orgs and not require_hierarchy:
@@ -87,20 +72,6 @@ async def enforce_admin_user_scope(
             target_role = target_org_roles.get(org_id)
             if role_rank(admin_role) >= REQUIRED_ADMIN_RANK and role_rank(admin_role) >= role_rank(target_role):
                 return
-
-    admin_team_memberships = await list_memberships_for_user(principal.user_id, **scope)
-    target_team_memberships = await list_memberships_for_user(target_user_id, **scope)
-
-    admin_team_roles = {
-        m.get("team_id"): str(m.get("role") or "member").strip().lower()
-        for m in admin_team_memberships
-        if m.get("team_id") is not None
-    }
-    target_team_roles = {
-        m.get("team_id"): str(m.get("role") or "member").strip().lower()
-        for m in target_team_memberships
-        if m.get("team_id") is not None
-    }
 
     shared_teams = set(admin_team_roles) & set(target_team_roles)
     if shared_teams:
@@ -127,7 +98,7 @@ async def enforce_admin_user_scope(
 async def get_admin_org_ids(
     principal: AuthPrincipal, *, active_only: bool = False, conn: Any | None = None,
 ) -> list[int] | None:
-    """Return readable organizations, optionally requiring an active caller membership."""
+    """Return readable organizations. Only active memberships ever count, whatever ``active_only`` says."""
     if is_platform_admin(principal):
         return None
     if principal.user_id is None:
@@ -136,11 +107,8 @@ async def get_admin_org_ids(
             detail="Not authorized to access organization data",
         )
     scope = {"conn": conn} if conn is not None else {}
-    memberships = await list_org_memberships_for_user(principal.user_id, **scope)
-    return [
-        int(m["org_id"]) for m in memberships
-        if m.get("org_id") is not None and (not active_only or m.get("status") == "active")
-    ]
+    org_roles, _ = await active_admin_scope_roles(principal.user_id, **scope)
+    return sorted(org_roles)
 
 
 async def enforce_admin_org_access(
@@ -156,14 +124,13 @@ async def enforce_admin_org_access(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not authorized to access this organization",
         )
-    memberships = await list_org_memberships_for_user(principal.user_id)
-    membership = next((m for m in memberships if m.get("org_id") == org_id), None)
-    if not membership:
+    org_roles, _ = await active_admin_scope_roles(principal.user_id)
+    if org_id not in org_roles:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not authorized to access this organization",
         )
-    if require_admin and role_rank(membership.get("role")) < REQUIRED_ADMIN_RANK:
+    if require_admin and role_rank(org_roles[org_id]) < REQUIRED_ADMIN_RANK:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Organization admin role required",
