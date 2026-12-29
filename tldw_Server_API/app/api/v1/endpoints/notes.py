@@ -4296,8 +4296,9 @@ async def export_notes_post(
                                 detail="CSV export is available at /api/v1/notes/export.csv")
 
         results: list[dict[str, Any]] = []
+        note_store = db.note_store
         try:
-            fetched = db.note_store.get_notes_by_ids(note_ids) if note_ids else []
+            fetched = note_store.get_notes_by_ids(note_ids) if note_ids else []
         except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
             logger.debug(f"Batch note fetch failed during export: {fetch_err}")
             fetched = []
@@ -4362,8 +4363,9 @@ async def export_notes_post_csv(
         include_keywords = bool(payload.include_keywords)
 
         results: list[dict[str, Any]] = []
+        note_store = db.note_store
         try:
-            fetched = db.note_store.get_notes_by_ids(note_ids) if note_ids else []
+            fetched = note_store.get_notes_by_ids(note_ids) if note_ids else []
         except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
             logger.debug(f"Batch note fetch failed during CSV export: {fetch_err}")
             fetched = []
