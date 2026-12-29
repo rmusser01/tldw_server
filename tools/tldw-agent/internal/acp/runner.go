@@ -43,14 +43,14 @@ type Runner struct {
 }
 
 type Session struct {
-	id           string
-	downstream   *Conn
-	process      *exec.Cmd
-	capabilities map[string]interface{}
-	workspace    *workspace.Session
-	fsTools      *tools.FSTools
-	searchTools  *tools.SearchTools
-	gitTools     *tools.GitTools
+	id            string
+	downstream    *Conn
+	process       *exec.Cmd
+	capabilities  map[string]interface{}
+	workspace     *workspace.Session
+	fsTools       *tools.FSTools
+	searchTools   *tools.SearchTools
+	gitTools      *tools.GitTools
 	terminal      *TerminalManager
 	cleanupOnce   sync.Once
 	promptMu      sync.Mutex
@@ -1198,6 +1198,9 @@ func (r *Runner) terminateProcess(cmd *exec.Cmd) {
 }
 
 func (r *Runner) shutdown() {
+	if r.upstream != nil {
+		r.upstream.markClosed(ErrConnectionClosed)
+	}
 	r.sessionsMu.Lock()
 	r.shuttingDown = true
 	sessions := make([]*Session, 0, len(r.sessions))
