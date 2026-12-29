@@ -10,11 +10,16 @@ const RouteRedirect = dynamic(
   { ssr: false }
 )
 
+const MEDIA_COMPARE_LABEL =
+  getRouteMetadata("/media-multi")?.label ?? "Compare & Batch Review"
+
 function MediaMultiRedirectPage() {
-  return <RouteRedirect to="/media?view=compare" />
+  return (
+    <RouteRedirect
+      to="/media?view=compare"
+      documentTitle={`${MEDIA_COMPARE_LABEL} | tldw`}
+    />
+  )
 }
 
-export default withPageTitle(
-  getRouteMetadata("/media-multi")?.label ?? "Compare & Batch Review",
-  MediaMultiRedirectPage
-)
+export default withPageTitle(MEDIA_COMPARE_LABEL, MediaMultiRedirectPage)

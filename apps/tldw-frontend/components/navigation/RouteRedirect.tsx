@@ -9,6 +9,7 @@ type RouteRedirectProps = {
   title?: string;
   description?: string;
   preserveParams?: boolean;
+  documentTitle?: string;
 };
 
 export const resolveRedirectTarget = (
@@ -48,6 +49,7 @@ export const RouteRedirect: React.FC<RouteRedirectProps> = ({
   title = 'This route has moved',
   description = 'We are sending you to the updated page.',
   preserveParams = true,
+  documentTitle = 'Redirecting | tldw',
 }) => {
   const router = useRouter();
   const redirectedRef = React.useRef(false);
@@ -106,7 +108,7 @@ export const RouteRedirect: React.FC<RouteRedirectProps> = ({
   return (
     <div className="flex min-h-[60vh] w-full items-center justify-center px-6">
       <Head>
-        <title>Redirecting | tldw</title>
+        <title>{documentTitle}</title>
       </Head>
       <div
         className="w-full max-w-lg rounded-xl border border-border bg-surface p-6 text-center shadow-sm"

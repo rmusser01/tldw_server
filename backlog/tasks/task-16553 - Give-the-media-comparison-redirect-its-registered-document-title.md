@@ -24,6 +24,7 @@ The former Media Analysis page now redirects to the comparison view. Clear previ
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Follow-up to completed TASK-16065. ADR required: no. Preserve the ADR-143 comparison destination and use existing route metadata. Dev and #5874 both reproduced an empty title where the old test expected Media Analysis.
 The new registry title assertion failed on dev before the fix. All 33 page title, navigation and media comparison checks passed after the fix. With #5874 all 15 route title checks passed. ESLint and the full WebUI TypeScript check passed. Bandit found no Python in the affected page directories. The existing redirect target is unchanged.
+Review follow-up: added optional documentTitle prop (defaulting to 'Redirecting | tldw') to RouteRedirect so client-mounted /media-multi preserves 'Compare & Batch Review | tldw' after origin/dev commit 3cc46ca4edf; added real RouteRedirect mount assertion under HeadManagerContext in core-route-titles.test.tsx.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
