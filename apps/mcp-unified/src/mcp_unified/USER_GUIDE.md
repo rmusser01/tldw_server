@@ -736,6 +736,9 @@ curl -sS -X POST "$MCP_UNIFIED_GATEWAY_URL/profiles/<profile-id>/tool-preview" \
 Security notes:
 
 - These calls require the gateway admin policy-explain permission remotely.
+- The two HTTP routes share a process-local limit of 120 requests per
+  admin identity and client address in a rolling 60-second window. HTTP 429
+  responses do not extend that window.
 - Calls are audited when audit storage is configured.
 - Responses redact or sanitize sensitive subjects and do not echo raw arguments.
 - Prefer `--args-json-file` or `--args-stdin` over inline `--args-json` for
@@ -1040,8 +1043,18 @@ mcp-unified-gateway import-config \
   --config ./gateway.json
 ```
 
-Snapshots preserve profile, assignment, external server, and credential grant
-metadata. They do not store secret values.
+Snapshots preserve profiles, the effective global default, external servers,
+and credential grant metadata. They do not store secret values.
+
+Export uses the same enabled global default as the running gateway. The most
+recently updated assignment wins, with the lowest ID breaking ties. Export
+writes a copy under the required snapshot ID `gateway-default` and leaves the
+stored ID unchanged. If no global default is active, the exported
+`default_assignment` is null.
+
+Import checks references before writing. A profile or server in the snapshot
+takes precedence over the stored version. Both dry runs and imports look up
+only referenced profiles and servers missing from the snapshot, once per ID.
 
 ## 7. Use Remote Runtime Commands
 

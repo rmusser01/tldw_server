@@ -1375,8 +1375,10 @@ async def test_newer_reconcile_revokes_autostart_during_discovery() -> None:
         assert (await manager.reconcile("research"))["ok"]
     finally:
         candidate.release.set()
-        await older
+        older_result = await older
 
+    assert older_result["ok"] is True
+    assert older_result["errors"] == {}
     assert candidate.close_count == 1
     assert await manager.list_virtual_tools() == []
 
@@ -1412,9 +1414,117 @@ async def test_late_reconcile_refresh_preserves_newer_catalog(
         assert (await manager.reconcile("research"))["ok"]
     finally:
         release.set()
-        await older
+        older_result = await older
 
+    assert older_result["ok"] is True
+    assert older_result["errors"] == {}
+    assert older_result["refreshed_servers"] == 0
     assert [tool.virtual_name for tool in await manager.list_virtual_tools()] == ["ext.research.new"]
+    assert (await manager.list_runtime_servers())["servers"][0]["status"] == "healthy"
+    await manager.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_overlapping_reconcile_preserves_restarting_manual_server() -> None:
+    registry = InMemoryExternalRegistryStore([_server(auto_start=False, command=["python", "-m", "v1"])])
+    first = RecordingExternalTransport(server_id="research", tools=[ExternalToolDefinition(name="v1")])
+    second = GatedDiscoveryTransport()
+    third = RecordingExternalTransport(server_id="research", tools=[ExternalToolDefinition(name="v3")])
+    transports = iter([first, second, third])
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=registry,
+        transport_factory=lambda _: next(transports),
+    )
+    await manager.start_server("research")
+
+    registry.set_server(_server(auto_start=False, command=["python", "-m", "v2"]))
+    older = asyncio.create_task(manager.reconcile("research"))
+    await asyncio.wait_for(second.discovering.wait(), 2)
+    try:
+        registry.set_server(_server(auto_start=False, command=["python", "-m", "v3"]))
+        newer = await manager.reconcile("research")
+    finally:
+        second.release.set()
+        older_result = await older
+
+    assert newer["ok"] is True
+    assert newer["restarted_servers"] == 1
+    assert older_result["ok"] is True
+    assert older_result["errors"] == {}
+    assert first.close_count == 1
+    assert second.close_count == 1
+    assert [tool.virtual_name for tool in await manager.list_virtual_tools()] == ["ext.research.v3"]
+    assert (await manager.list_runtime_servers())["servers"][0]["status"] == "healthy"
+    await manager.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_replaces_pending_explicit_start_when_definition_changes() -> None:
+    registry = InMemoryExternalRegistryStore([_server(auto_start=False, command=["python", "-m", "v1"])])
+    first = GatedDiscoveryTransport()
+    second = RecordingExternalTransport(server_id="research", tools=[ExternalToolDefinition(name="v2")])
+    transports = iter([first, second])
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=registry,
+        transport_factory=lambda _: next(transports),
+    )
+    start = asyncio.create_task(manager.start_server("research"))
+    await asyncio.wait_for(first.discovering.wait(), 2)
+    try:
+        registry.set_server(_server(auto_start=False, command=["python", "-m", "v2"]))
+        reconciled = await manager.reconcile("research")
+    finally:
+        first.release.set()
+
+    with pytest.raises(GatewayExternalRuntimeError) as exc:
+        await start
+    assert exc.value.reason_code == "external_server_start_failed"
+    assert reconciled["ok"] is True
+    assert reconciled["started_servers"] == 1
+    assert first.close_count == 1
+    assert [tool.virtual_name for tool in await manager.list_virtual_tools()] == ["ext.research.v2"]
+    await manager.stop_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_error", [False, True])
+async def test_explicit_refresh_supersedes_inflight_reconcile_discovery(
+    late_error: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = RecordingExternalTransport(server_id="research")
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server()]),
+        transport_factory=lambda _: transport,
+    )
+    await manager.start_server("research")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def list_tools() -> list[ExternalToolDefinition]:
+        if entered.is_set():
+            return [ExternalToolDefinition(name="fresh")]
+        entered.set()
+        await release.wait()
+        if late_error:
+            raise RuntimeError("stale reconcile error")
+        return [ExternalToolDefinition(name="stale")]
+
+    monkeypatch.setattr(transport, "list_tools", list_tools)
+    older = asyncio.create_task(manager.reconcile("research"))
+    await asyncio.wait_for(entered.wait(), 2)
+    try:
+        refreshed = await manager.refresh_server("research")
+    finally:
+        release.set()
+        older_result = await older
+
+    assert refreshed["ok"] is True
+    assert refreshed["refreshed_servers"] == 1
+    assert older_result["ok"] is True
+    assert older_result["errors"] == {}
+    assert older_result["refreshed_servers"] == 0
+    assert [tool.virtual_name for tool in await manager.list_virtual_tools()] == ["ext.research.fresh"]
     assert (await manager.list_runtime_servers())["servers"][0]["status"] == "healthy"
     await manager.stop_all()
 
