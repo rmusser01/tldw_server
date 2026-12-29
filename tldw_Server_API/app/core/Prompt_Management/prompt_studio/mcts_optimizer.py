@@ -42,7 +42,7 @@ from .prompt_decomposer import PromptDecomposer
 from .prompt_executor import PromptExecutor
 from .prompt_quality import PromptQualityScorer
 from .test_runner import TestRunner
-from .types_common import MetricType
+from .types_common import MetricType, UnsupportedMetricError
 
 _MCTS_IMPORT_EXCEPTIONS = (ImportError, OSError, RuntimeError)
 _MCTS_DURABLE_CACHE_VERSION = "v2"
@@ -928,7 +928,8 @@ class MCTSOptimizer:
                     self._eval_cache[eval_cache_key] = score
                     with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
                         self._db_cache_set(db_key, score, ttl_sec=3600)
-        scaled = score * 10.0
+        feedback_scale = 1.0 if target_metric == MetricType.REWARD else 10.0
+        scaled = score * feedback_scale
         if not feedback_enabled or scaled >= feedback_threshold or not self._refiner_cls:
             return score, prompt_id
         refiner = self._refiner_cls(self.db, self.test_runner)
@@ -972,11 +973,13 @@ class MCTSOptimizer:
                 if cand_score > best_score:
                     best_score = cand_score
                     best_prompt_id = cand_id
-                if best_score * 10.0 >= feedback_threshold:
+                if best_score * feedback_scale >= feedback_threshold:
                     break
             except OptimizationBudgetExhausted:
                 # Keep the last fully evaluated rollout if optional refinement runs out.
                 break
+            except UnsupportedMetricError:
+                raise
             except _MCTS_NONCRITICAL_EXCEPTIONS:
                 if strict_provider_errors:
                     raise

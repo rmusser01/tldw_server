@@ -118,7 +118,7 @@ async def test_cached_quality_uses_inclusive_fractional_minimum(
     monkeypatch, temp_ps_db, quality: float, minimum: float, expected_bin: int | None
 ) -> None:
     """Prune cached scores on the same scale while preserving native score bins."""
-    mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
     monkeypatch.setattr(mcts, "_propose_candidates", lambda *_args: ["candidate"])
     monkeypatch.setattr(mcts, "_db_cache_get", lambda _key: quality)
     root = MCTSOptimizer._Node(parent=None, segment_index=0, system_text="base")
@@ -131,6 +131,71 @@ async def test_cached_quality_uses_inclusive_fractional_minimum(
         min_quality=minimum,
     )
     assert (child.score_bin if child is not None else None) == expected_bin
+
+
+@pytest.mark.asyncio
+async def test_mcts_feedback_uses_raw_reward_scale_and_propagates_unsupported_metric(monkeypatch, temp_ps_db) -> None:
+    """Reward scores on [0, 10] are not multiplied by 10 against feedback_threshold."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.types_common import (
+        MetricType,
+        UnsupportedMetricError,
+    )
+
+    prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db)
+    base_prompt = temp_ps_db.get_prompt(prompt_id)
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
+    refinements: list[int] = []
+
+    class FakeRefiner:
+        def __init__(self, db, runner) -> None:
+            pass
+
+        async def optimize(self, *, prompt_id: int, **_kwargs) -> dict[str, int]:
+            refinements.append(prompt_id)
+            return {"optimized_prompt_id": prompt_id + 1}
+
+    mcts._refiner_cls = FakeRefiner
+    scores = iter([0.7, 2.5, 6.5])
+
+    async def fake_eval(*_args, **_kwargs) -> float:
+        return next(scores)
+
+    monkeypatch.setattr(mcts, "_evaluate_prompt", fake_eval)
+    best_score, best_prompt_id = await mcts._evaluate_with_feedback(
+        base_prompt=base_prompt,
+        system_text="sys-reward",
+        user_text="user-reward",
+        test_case_ids=test_ids,
+        model_config={},
+        target_metric=MetricType.REWARD,
+        feedback_enabled=True,
+        feedback_threshold=6.0,
+        feedback_max_retries=3,
+    )
+    assert best_score == 6.5
+    assert len(refinements) == 2
+    assert best_prompt_id == refinements[-1] + 1
+
+    async def raise_unsupported(*_args, **_kwargs) -> float:
+        if refinements:
+            raise UnsupportedMetricError()
+        return 0.5
+
+    refinements.clear()
+    monkeypatch.setattr(mcts, "_evaluate_prompt", raise_unsupported)
+    with pytest.raises(UnsupportedMetricError):
+        await mcts._evaluate_with_feedback(
+            base_prompt=base_prompt,
+            system_text="sys-unsupported",
+            user_text="user-unsupported",
+            test_case_ids=test_ids,
+            model_config={},
+            target_metric=MetricType.PRECISION,
+            feedback_enabled=True,
+            feedback_threshold=6.0,
+            feedback_max_retries=1,
+            strict_provider_errors=False,
+        )
 
 
 @pytest.mark.asyncio

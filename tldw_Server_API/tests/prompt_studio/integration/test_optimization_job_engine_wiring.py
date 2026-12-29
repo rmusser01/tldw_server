@@ -1444,9 +1444,6 @@ async def _create_mipro_job(db, monkeypatch, prompt: dict, case: dict, metric: s
     """Queue one deterministic candidate while retaining the normal job processor and test runner."""
     monkeypatch.setattr(MIPROOptimizer, "_generate_instruction_candidates", AsyncMock(return_value=["Candidate"]))
     monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db))
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access", AsyncMock()
-    )
     optimization_id, job_id, _ = await _create_optimization_via_endpoint(
         db,
         {
@@ -1478,7 +1475,7 @@ async def test_mipro_worker_persists_runner_baseline_and_candidate_delta(
             text = " ".join(words[: next(hits)]) + " extra"
             return {"choices": [{"message": {"content": text}}]}
 
-    monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
     route_gateway_adapters(monkeypatch, lambda _provider: Adapter())
     optimization_id, job = await _create_mipro_job(db, monkeypatch, prompt, case, "accuracy")
     result = await jobs_worker._handle_job(job)
@@ -1503,7 +1500,7 @@ async def test_mipro_worker_distinguishes_reward_from_unsupported_metrics(
     _, db = prompt_studio_dual_backend_db
     _, prompt, case = _seed_prompt_and_case(db)
     db.update_test_case(case["id"], {"expected_outputs": {"runner": "python"}})
-    monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
     monkeypatch.setattr(
         test_runner_mod.ProgramEvaluator,
         "evaluate",
