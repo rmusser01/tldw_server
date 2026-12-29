@@ -35,12 +35,42 @@ def test_text_import_keeps_source_out_of_json_and_yaml_diagnostics(source, diagn
 @pytest.mark.unit
 def test_json_diagnostic_identifies_position_without_source(diagnostics):
     parsed, errors = character_io.import_character_card_from_json_string(
-        '\n{"name":"private-card-25732",\n"data": }', include_validation_errors=True
+        '\u00a0\n{"name":"private-card-25732",\n"data": }', include_validation_errors=True
     )
     assert parsed is None and errors
     output = "".join(diagnostics)
     assert "private-card-25732" not in output
     assert "line 3 column 9" in output
+
+
+@pytest.mark.unit
+def test_valid_and_invalid_card_diagnostics_keep_names_and_specs_out_of_logs(diagnostics):
+    valid_card = {
+        "name": "private-card-name-4821",
+        "description": "d",
+        "personality": "p",
+        "scenario": "s",
+        "first_mes": "hi",
+        "mes_example": "ex",
+    }
+    parsed, errors = character_io.import_character_card_from_json_string(
+        json.dumps(valid_card), include_validation_errors=True
+    )
+    assert parsed and parsed["name"] == "private-card-name-4821" and not errors
+
+    invalid_v2 = {
+        "spec": "chara_card_v2",
+        "spec_version": "private-ver-4821",
+        "data": {"name": "private-name-4821"},
+    }
+    bad_parsed, bad_errors = character_io.import_character_card_from_json_string(
+        json.dumps(invalid_v2), include_validation_errors=True
+    )
+    assert bad_parsed is None and bad_errors
+    output = "".join(diagnostics)
+    assert all(
+        marker not in output for marker in ("private-card-name-4821", "private-ver-4821", "private-name-4821")
+    )
 
 
 @pytest.mark.integration
@@ -63,6 +93,14 @@ def test_skipped_message_diagnostics_include_only_index_and_shape(diagnostics):
         )
         assert any("index 1" in message and "dict" in message for message in diagnostics)
         assert any("index 2" in message and "str" in message for message in diagnostics)
+
+        diagnostics.clear()
+        pair_conversation, _ = character_io.load_chat_history_from_file_and_save_to_db(
+            db, char_id, file_content=json.dumps({"history": {"internal": ["private-pair-4821", ["accepted", "reply"]]}})
+        )
+        assert [msg["content"] for msg in db.get_messages_for_conversation(pair_conversation)] == ["accepted", "reply"]
+        assert "private-pair-4821" not in "".join(diagnostics)
+        assert any("index 0" in message and "str" in message for message in diagnostics)
     finally:
         db.close_connection()
 
@@ -116,10 +154,10 @@ def test_international_text_fallback_enforces_decoded_bytes_and_crc(monkeypatch,
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("header", [b"\x02\0\0\0", b"\x01\x01\0\0", b"\x01", b"\0\0ja\0"])
-def test_international_text_skips_invalid_or_incomplete_headers(png_fallback, header):
+@pytest.mark.parametrize("raw_chunk", [b"chara", b"chara\0\x02\0\0\0", b"chara\0\x01\x01\0\0", b"chara\0\x01", b"chara\0\0\0ja\0"])
+def test_international_text_skips_invalid_or_incomplete_headers(png_fallback, raw_chunk):
     info = PngInfo()
-    info.add(b"iTXt", b"chara\0" + header + b'{"name":"invalid"}')
+    info.add(b"iTXt", raw_chunk + (b"" if raw_chunk == b"chara" else b'{"name":"invalid"}'))
     assert character_io.extract_json_from_image_file(_png(info)) is None
 
 
@@ -128,6 +166,9 @@ def test_uncompressed_international_text_ignores_the_method_byte_like_pillow(png
     info = PngInfo()
     info.add(b"iTXt", b"chara\0\0\x01\0\0" + b'{"name":"kept"}')
     assert character_io.extract_json_from_image_file(_png(info)) == '{"name":"kept"}'
+    empty_kw = PngInfo()
+    empty_kw.add(b"iTXt", b"\0\0\0\0\0" + b'{"name":"kept"}')
+    assert character_io.extract_json_from_image_file(_png(empty_kw)) == '{"name":"kept"}'
 
 
 @pytest.mark.unit
@@ -135,5 +176,8 @@ def test_uncompressed_international_text_ignores_the_method_byte_like_pillow(png
 def test_json_card_with_non_json_whitespace_still_imports(padding):
     card = {"name": "Padded", "description": "d", "personality": "p", "scenario": "s",
             "first_mes": "hi", "mes_example": "ex"}
-    parsed = character_io.import_character_card_from_json_string(padding + json.dumps(card) + padding)
+    raw = padding + json.dumps(card) + padding
+    parsed = character_io.import_character_card_from_json_string(raw)
     assert parsed and parsed["name"] == "Padded"
+    loaded = character_io.load_character_card_from_string_content(raw)
+    assert loaded and loaded["name"] == "Padded"

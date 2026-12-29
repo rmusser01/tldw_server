@@ -453,8 +453,12 @@ def extract_json_from_image_file(image_file_input: Union[str, bytes, io.BytesIO]
                 keyword, _, rest = data.partition(b"\x00")
                 # Flag and method are single bytes; as in Pillow, the method only matters when compressed.
                 # Only the language tag and translated keyword after them are NUL-terminated.
-                fields = rest[2:].split(b"\x00", 2)
-                if len(rest) < 4 or rest[0] not in (0, 1) or (rest[0] == 1 and rest[1] != 0) or len(fields) != 3:
+                if (
+                    len(rest) < 4
+                    or rest[0] not in (0, 1)
+                    or (rest[0] == 1 and rest[1] != 0)
+                    or len(fields := rest[2:].split(b"\x00", 2)) != 3
+                ):
                     continue
                 text = _safe_decompress(fields[2]) if rest[0] == 1 else fields[2]
                 if text is None:
@@ -1367,9 +1371,7 @@ def load_chat_history_from_file_and_save_to_db(
             def _process_pair_history(entries: list[Any]) -> None:
                 for idx, entry in enumerate(entries):
                     if not isinstance(entry, (list, tuple)):
-                        logger.warning(
-                            "Skipping malformed message pair at index {} ({}), expected list", idx, type(entry).__name__
-                        )
+                        logger.warning("Skipping malformed message pair at index {} ({})", idx, type(entry).__name__)
                         continue
 
                     if len(entry) > 2:
@@ -1409,9 +1411,7 @@ def load_chat_history_from_file_and_save_to_db(
                             is_user, sender_override = _resolve_sender(entry.get("role"), entry)
                             _add_message_to_conversation(normalized_content, is_user, sender_override)
                         else:
-                            logger.warning(
-                                "Skipping message at index {} ({}), expected dict", idx, type(entry).__name__
-                            )
+                            logger.warning("Skipping non-dict message at index {} ({})", idx, type(entry).__name__)
 
             if messages_added:
                 _finish_message_batch(db, conversation_id, db.owner_user_id)
