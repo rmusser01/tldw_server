@@ -974,7 +974,7 @@ def prune_transcript_cache(
             continue
         try:
             stat = path.stat()
-        except FileNotFoundError:
+        except OSError:
             continue
         entries.append((path, match["source"], stat.st_mtime, stat.st_size))
 
@@ -1058,7 +1058,7 @@ def _transcript_cache_path(
             "prompt": initial_prompt_if_enabled(),
             "replacements": list(load_replacements().items()),
         }
-        if audio != source:
+        if audio.resolve() != source:
             with audio.open("rb") as stream:
                 settings["converted"] = hashlib.file_digest(stream, "sha256").hexdigest()
         encoded = json.dumps(settings, sort_keys=True, separators=(",", ":")).encode()
@@ -1272,7 +1272,7 @@ def perform_transcription(
             audio_path_obj = safe_audio_path
             audio_file_path = str(safe_audio_path)
         _assert_no_symlink(audio_path_obj, label="Audio output path")
-        if audio_path_obj != Path(video_path).resolve():
+        if audio_path_obj.resolve() != Path(video_path).resolve():
             owned_conversion = audio_path_obj
         _check_cancel(cancel_check, label="post-conversion")
 

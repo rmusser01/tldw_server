@@ -424,11 +424,6 @@
     "params": 7,
     "reason": null
   },
-  "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib:convert_to_wav": {
-    "lines": 328,
-    "params": 6,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib:perform_transcription": {
     "lines": 365,
     "params": 11,

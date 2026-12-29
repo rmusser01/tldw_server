@@ -241,7 +241,8 @@ def test_real_pcm_windows_and_source_replacement(tmp_path, monkeypatch, extensio
 
 
 @pytest.mark.integration
-def test_disk_reuse_after_fresh_module_load(tmp_path, provider):
+def test_disk_reuse_after_fresh_module_load(tmp_path, provider, monkeypatch):
+    monkeypatch.delenv("STT_DISABLE_TRANSCRIPT_CACHE", raising=False)
     source = recording(tmp_path / "talk.wav")
     assert transcribe(tmp_path, source) == "1"  # nosec B101
     spec = importlib.util.spec_from_file_location(stt.__name__, stt.__file__)
