@@ -52,7 +52,7 @@ class _InFlightTracker:
 
 
 class TestContextualChunkingConcurrency:
-    """Stage 5: situate_context fan-out is bounded, ordered, and fast."""
+    """Stage 5: situate_context fan-out is bounded, ordered, and concurrent."""
 
     @pytest.fixture
     def mock_config(self, tmp_path):
@@ -108,7 +108,7 @@ class TestContextualChunkingConcurrency:
             for i in range(count)
         ]
 
-    def test_order_preserved_bounded_and_fast(self, manager):
+    def test_order_preserved_with_eight_calls_at_once(self, manager):
         chunk_texts = self._distinct_chunk_texts(24)
         chunks = [
             {"text": chunk_texts[i], "metadata": {"start_char": i * 20, "end_char": i * 20 + 18}}
@@ -121,20 +121,22 @@ class TestContextualChunkingConcurrency:
 
         def fake_situate(provider, model, doc, chunk, temp=None, **kwargs):
             tracker.enter()
-            eight_at_once.wait()
-            time.sleep(rng.uniform(0.010, 0.050))
-            tracker.exit()
+            try:
+                eight_at_once.wait()
+                time.sleep(rng.uniform(0.010, 0.050))
+            finally:
+                tracker.exit()
             return f"summary::{chunk}"
 
         texts = self._run_contextual(manager, chunks, fake_situate)
+
+        # The default of 8 workers is both reached and never exceeded.
+        assert tracker.max_in_flight == 8
 
         # All 24 results present, reassembled in original chunk order.
         assert len(texts) == 24
         for i, text in enumerate(texts):
             assert text.endswith(f"Contextual Summary: summary::{chunk_texts[i]}")
-
-        # The default of 8 workers is both reached and never exceeded.
-        assert tracker.max_in_flight == 8
 
     def test_per_chunk_failure_fallback_matches_sequential(self, manager, monkeypatch):
         chunk_texts = self._distinct_chunk_texts(6)
@@ -215,6 +217,7 @@ class TestSitemapBoundedConcurrency:
 
         assert [r["url"] for r in results] == urls
         # Pages overlap, up to the default cap of 4.
+        assert ael._sitemap_worker_count() == 4
         assert 1 < tracker.max_in_flight <= 4
 
     def test_scrape_from_filtered_sitemap_respects_the_env_cap(self, tmp_path, monkeypatch):

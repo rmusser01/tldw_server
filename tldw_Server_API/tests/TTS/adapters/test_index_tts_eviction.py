@@ -72,13 +72,15 @@ async def test_eviction_resets_readiness_and_concurrent_requests_reload_once(loc
     previous = weakref.ref(engines.pop())
     await replace_model(manager)
     assert adapter.status is ProviderStatus.EVICTED
-    assert previous() is None
 
     await asyncio.gather(adapter.initialize(), *(adapter.generate(request(str(i))) for i in range(5)))
     assert (await adapter.generate(request("warm"))).audio_data.startswith(b"RIFF")
     assert len(engines) == 1
     assert sorted(engines[0].calls) == ["0", "1", "2", "3", "4", "warm"]
     assert adapter.status is ProviderStatus.AVAILABLE
+    # The pool thread that loaded the evicted engine can hold it just after the load returns.
+    await asyncio.get_running_loop().shutdown_default_executor()
+    assert previous() is None
 
 
 async def test_buffered_request_keeps_selected_engine_across_eviction(local_models, monkeypatch):

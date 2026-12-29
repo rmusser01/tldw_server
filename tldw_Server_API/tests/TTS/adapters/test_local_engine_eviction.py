@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import sys
 import threading
 import weakref
@@ -191,6 +192,9 @@ async def test_pending_stream_uses_original_engine_during_replacement(local, man
     assert await audio(await adapter.generate(speech(provider)))
     assert [engine.calls for engine in engines] == [1, 1]
     retired = weakref.ref(engines.pop(0))
+    # A pool thread can still hold the engine just after its last call returns.
+    await asyncio.get_running_loop().shutdown_default_executor()
+    gc.collect()
     assert retired() is None
 
 
