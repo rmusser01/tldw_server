@@ -941,8 +941,12 @@ async def test_history_work_tracks_only_eligible_snapshots(monkeypatch: pytest.M
     monkeypatch.setenv("AUDIO_STREAM_TRANSCRIBE_PARTIAL_INTERVAL_S", "3600")
     chunks = [f"segment-{idx:03d} alice@example.com" for idx in range(24)]
     results = [
-        {"type": "transcription" if final else "partial", "text": text, "is_final": final}
-        for text in chunks
+        {
+            "type": ("final" if idx % 2 == 0 else "transcription") if final else "partial",
+            "text": text,
+            "is_final": final,
+        }
+        for idx, text in enumerate(chunks)
         for final in (False, False, True)
     ]
     incoming = iter(

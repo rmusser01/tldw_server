@@ -1339,12 +1339,12 @@ async def websocket_transcribe(
             kind = str(result.get("type", "")).strip().lower()
             text = result.get("text")
             if (
-                kind not in {"partial", "transcription", "full_transcript"}
+                kind not in {"partial", "final", "transcription", "full_transcript"}
                 or not isinstance(text, str)
                 or not text.strip()
             ):
                 return False
-            if kind == "full_transcript" or result.get("is_final"):
+            if kind in {"final", "full_transcript"} or result.get("is_final"):
                 return True
             return persistence_partial_enabled and (
                 last_partial_persist_ts is None
@@ -1356,6 +1356,10 @@ async def websocket_transcribe(
             nonlocal persistence_enabled
             snapshot = str(text or "").strip()
             if not snapshot or not persistence_enabled:
+                return
+            if persistence_media_id is None:
+                persistence_enabled = False
+                await _send_persistence_warning("Transcript persistence requested but media_id is missing")
                 return
             original_snapshot = snapshot
             snapshot = await apply_transcript_text_policy_async(
@@ -1369,10 +1373,6 @@ async def websocket_transcribe(
                     policy=effective_stt_policy,
                 ),
             )
-            if persistence_media_id is None:
-                persistence_enabled = False
-                await _send_persistence_warning("Transcript persistence requested but media_id is missing")
-                return
 
             # Await one write at a time so commits cannot overtake partials.
             # Cancellation drains the submitted write and its cleanup before
@@ -1460,11 +1460,12 @@ async def websocket_transcribe(
             nonlocal pending_snapshot
             if not _should_snapshot_transcript(result):
                 return
-            if str(result["type"]).strip().lower() == "full_transcript":
+            kind = str(result["type"]).strip().lower()
+            if kind == "full_transcript":
                 pending_snapshot = (result, result["text"], True)
             else:
                 snapshot = _compose_transcript_snapshot(full_transcript, result["text"])
-                pending_snapshot = (result, snapshot, bool(result.get("is_final")))
+                pending_snapshot = (result, snapshot, kind == "final" or bool(result.get("is_final")))
 
         # Resource Governor: acquire a 'streams' concurrency lease (policy resolved via route_map)
         # Track and enforce minutes chunk-by-chunk
@@ -1900,7 +1901,6 @@ async def websocket_audio_chat_stream(
             request_id=request_id,
         ):
             return
-
         context = await _stream_stt_context(websocket, jwt_user_id, _outer_stream, request_id)
         if context is None:
             return
@@ -3523,7 +3523,8 @@ async def websocket_audio_chat_stream(
         except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
             logger.debug(f"audio.chat.stream outer_stream.stop failed: {exc}")
         try:
-            await websocket.close()
+            if user_id_for_usage is not None:
+                await websocket.close()
         except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
             logger.debug(f"audio.chat.stream websocket close failed in cleanup: {exc}")
 
