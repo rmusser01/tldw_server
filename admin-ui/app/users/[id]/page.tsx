@@ -726,6 +726,7 @@ function UserDetail({ userId }: { userId: string }) {
                             className="h-8 text-xs"
                           />
                           <Select
+                            aria-label="Filter permissions by source"
                             value={permSourceFilter}
                             onChange={(e) => setPermSourceFilter(e.target.value as 'all' | EffectivePermissionSource)}
                             className="h-8 text-xs w-40"

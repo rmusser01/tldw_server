@@ -17,7 +17,7 @@ class _RecordingPromptStudioDB:
             "prompt_id": 10,
             "project_id": 20,
             "test_case_ids": [1],
-            "model_configs": [{"provider": "test"}],
+            "model_configs": [{"provider": "test", "model": "offline"}],
         }
 
     def get_project(self, project_id, *, include_deleted=False):
@@ -60,7 +60,7 @@ async def test_evaluation_job_failure_stores_sanitized_error_message(monkeypatch
             {
                 "prompt_id": 10,
                 "test_case_ids": [1],
-                "model_configs": [{"provider": "test"}],
+                "model_configs": [{"provider": "test", "model": "offline"}],
                 "request_id": "req-test",
             },
             entity_id=99,

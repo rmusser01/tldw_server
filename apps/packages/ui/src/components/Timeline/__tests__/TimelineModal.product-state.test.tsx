@@ -37,7 +37,9 @@ vi.mock("antd", () => ({
         {children}
       </div>
     ) : null,
-  Spin: ({ tip }: { tip?: React.ReactNode }) => <div role="status">{tip}</div>,
+  Spin: ({ description }: { description?: React.ReactNode }) => (
+    <div role="status">{description}</div>
+  ),
 }))
 
 vi.mock("../GraphCanvas", () => ({

@@ -27,7 +27,7 @@ from ..attachment_refs_v2 import (
 from ..errors import SyncMaterializationContractError
 from ..models import SyncDomain, SyncEnvelope, SyncObjectState
 from ..store import SyncV2Store
-from .base import MaterializationResult
+from .base import MaterializationResult, finish_metadata_replay
 from .guarded_product_mutation import GuardedProductMutation
 
 
@@ -127,12 +127,14 @@ class AttachmentRefMaterializer:
             envelope.domain,
             object_id,
         )
-        if _already_materialized(envelope, current_state):
-            store.mark_envelope_apply_status(
-                server_cursor,
-                apply_status="applied",
-            )
-            return MaterializationResult(status="applied")
+        replay = finish_metadata_replay(
+            envelope,
+            current_state,
+            store=store,
+            same_cursor_matches=_already_materialized(envelope, current_state),
+        )
+        if replay is not None:
+            return replay
         conflict_reason = _v2_state_conflict(envelope, current_state)
         if conflict_reason is not None:
             return _mark_v2_conflict(envelope, store, conflict_reason)
@@ -298,6 +300,10 @@ class AttachmentRefMaterializer:
             envelope.domain,
             object_id,
         )
+        replay = finish_metadata_replay(envelope, current_state, store=store)
+        if replay is not None:
+            return replay
+
         if envelope.operation == "upsert":
             if current_state is not None:
                 if current_state.deleted:
