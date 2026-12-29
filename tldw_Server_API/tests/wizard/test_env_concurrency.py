@@ -181,3 +181,138 @@ def test_cli_preview_does_not_bootstrap_server_storage(tmp_path: Path) -> None:
     assert json.loads(result.stdout)["status"] == "ok"
     assert not (tmp_path / "Databases").exists()
     assert not list(tmp_path.glob(".env*"))
+
+
+@pytest.mark.parametrize("command", ["auth", "doctor", "providers"])
+def test_checkout_overlapping_first_runs_share_config_files_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """In a checkout without --env-file, target resolution stays under lock so no stray root .env is created."""
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'tldw'\n", encoding="utf-8")
+    config_dir = tmp_path / "tldw_Server_API" / "Config_Files"
+    config_dir.mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    for name in ("AUTH_MODE", "SINGLE_USER_API_KEY", "API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cli.detect_utils, "has_ffmpeg", lambda: True)
+    monkeypatch.setattr(cli.detect_utils, "has_cuda", lambda: False)
+    monkeypatch.setattr(cli.git_utils, "is_git_repo", lambda _: False)
+    monkeypatch.setattr(cli, "_port_available", lambda _: True)
+    monkeypatch.setattr(cli, "_emit", lambda *_: None)
+
+    ready, release = Event(), Event()
+    generated: list[str] = []
+
+    def pause() -> str:
+        value = format_api_key("abcdef123456", f"checkout-{len(generated)}")
+        generated.append(value)
+        if not ready.is_set():
+            ready.set()
+            assert release.wait(5)
+        return value
+
+    monkeypatch.setattr(env, "generate_single_user_api_key", pause)
+
+    def initialize() -> None:
+        cli.init(
+            default=True,
+            install_dir=tmp_path,
+            profile="local-single",
+            env_file=None,
+            admin_username=None,
+            admin_password=None,
+            admin_email=None,
+            non_interactive=True,
+            debug=False,
+            dry_run=False,
+            json_out=True,
+            yes=False,
+            no_format=True,
+            no_color=True,
+            quiet=True,
+        )
+
+    def contender() -> None:
+        if command == "auth":
+            cli.auth(mode="single_user", env_file=None, yes=True, dry_run=False, json_out=True)
+        elif command == "doctor":
+            cli.doctor(env_file=None, yes=True, dry_run=False, json_out=True)
+        else:
+            monkeypatch.setenv("OPENAI_API_KEY", "sk-checkout-test")
+            cli.providers(env_file=None, json_out=True, dry_run=False, check_provider=False, write_config=False)
+
+    _overlap(initialize, contender, ready, release)
+    configured_env = config_dir / ".env"
+    assert configured_env.exists()
+    assert not (tmp_path / ".env").exists()
+    assert len(generated) == 1
+    loaded = env.load_env(configured_env)
+    assert loaded["SINGLE_USER_API_KEY"] == generated[0]
+    if command == "providers":
+        assert loaded["OPENAI_API_KEY"] == "sk-checkout-test"
+
+
+def test_windows_file_lock_seeks_and_retries_transient_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows msvcrt locking seeks to offset 0 and retries EDEADLK/EACCES before succeeding."""
+    import errno
+    import types
+
+    seeks: list[tuple[int, int]] = []
+    calls: list[int] = []
+    orig_lseek = os.lseek
+
+    def fake_lseek(fd: int, pos: int, how: int) -> int:
+        seeks.append((pos, how))
+        return orig_lseek(fd, pos, how)
+
+    fake_msvcrt = types.ModuleType("msvcrt")
+    setattr(fake_msvcrt, "LK_LOCK", 1)
+    setattr(fake_msvcrt, "LK_UNLCK", 0)
+
+    def fake_locking(_fd: int, mode: int, _nbytes: int) -> None:
+        calls.append(mode)
+        if mode == 1 and len(calls) == 1:
+            raise OSError(errno.EDEADLK, "lock timeout")
+
+    setattr(fake_msvcrt, "locking", fake_locking)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
+    monkeypatch.setattr(env.sys, "platform", "win32")
+    monkeypatch.setattr(env.os, "lseek", fake_lseek)
+    monkeypatch.setattr(env.time, "sleep", lambda _: None)
+
+    target = tmp_path / ".env"
+    result = env.ensure_env(target, updates={"WIN": "1"})
+    assert result.changed and result.created
+    assert env.load_env(target) == {"WIN": "1"}
+    assert (tmp_path / ".env.lock").exists()
+    assert calls == [1, 1, 0]
+    assert seeks == [(0, os.SEEK_SET), (0, os.SEEK_SET), (0, os.SEEK_SET)]
+
+
+def test_authnz_confirm_prompt_does_not_hold_env_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interactive confirmation must not block other .env writers."""
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "AUTH_MODE=multi_user\nDATABASE_URL=postgresql://user:pass@localhost:5432/tldw\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cli, "_emit", lambda *_: None)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    confirmed = False
+
+    def fake_confirm(_prompt: str, default: bool = False) -> bool:
+        nonlocal confirmed
+        # Another writer must be able to acquire .env.lock immediately during prompt.
+        with env.env_writer(env_path, dry_run=False) as write:
+            write(updates={"PROMPT_PROBE": "ok"})
+        confirmed = True
+        return default
+
+    monkeypatch.setattr(cli.typer, "confirm", fake_confirm)
+    cli.auth(mode="multi_user", env_file=env_path, yes=False, dry_run=False, json_out=True)
+    assert confirmed is True
+    assert env.load_env(env_path)["PROMPT_PROBE"] == "ok"

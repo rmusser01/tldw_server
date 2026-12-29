@@ -11,8 +11,11 @@ import socket
 import subprocess  # nosec B404
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -479,6 +482,44 @@ def _deployment_env(env_path: Path) -> dict[str, str]:
     return env
 
 
+@contextmanager
+def _locked_env_writer(
+    *,
+    profile: profile_utils.SetupProfile | None = None,
+    start_dir: Path | None = None,
+    explicit_env_file: Path | None = None,
+    dry_run: bool = False,
+) -> Iterator[tuple[Path, partial[env_utils.EnvUpdateResult]]]:
+    """Resolve the deployment .env target under lock so checkout first runs cannot split across two files."""
+    if dry_run:
+        env_path = profile_utils.resolve_env_path(
+            profile=profile, start_dir=start_dir, explicit_env_file=explicit_env_file
+        )
+        yield env_path, partial(env_utils._write_env, env_path, dry_run=True)
+        return
+
+    with ExitStack() as stack:
+        repo_root = None if explicit_env_file is not None else profile_utils.resolve_repo_root(start_dir)
+        if repo_root is not None:
+            configured = repo_root / "tldw_Server_API" / "Config_Files" / ".env"
+            configured_write = stack.enter_context(env_utils.env_writer(configured, dry_run=False))
+            env_path = profile_utils.resolve_env_path(
+                profile=profile, start_dir=start_dir, explicit_env_file=None
+            )
+            if env_path == configured:
+                yield env_path, configured_write
+                return
+            write_env = stack.enter_context(env_utils.env_writer(env_path, dry_run=False))
+            yield env_path, write_env
+            return
+
+        env_path = profile_utils.resolve_env_path(
+            profile=profile, start_dir=start_dir, explicit_env_file=explicit_env_file
+        )
+        write_env = stack.enter_context(env_utils.env_writer(env_path, dry_run=False))
+        yield env_path, write_env
+
+
 def _initialize_authnz(
     env_path: Path, *, docker: bool, dry_run: bool, yes: bool, non_interactive: bool, json_out: bool
 ) -> dict[str, Any]:
@@ -503,9 +544,10 @@ def _initialize_authnz(
         cmd.append("--non-interactive")
     stream = subprocess.DEVNULL if quiet else None
     try:
-        proc = subprocess.run(  # nosec B603
-            cmd, check=False, env=_deployment_env(env_path), stdout=stream, stderr=stream
-        )
+        with env_utils.env_writer(env_path, dry_run=False):
+            proc = subprocess.run(  # nosec B603
+                cmd, check=False, env=_deployment_env(env_path), stdout=stream, stderr=stream
+            )
     except OSError:
         return {**action, "status": "failed", "reason": "Could not start the AuthNZ initializer."}
     return {**action, "status": "failed" if proc.returncode else "completed", "returncode": proc.returncode}
@@ -569,8 +611,9 @@ def init(
         _emit(result, json_out)
         raise typer.Exit(2) from exc
 
-    env_path = profile_utils.resolve_env_path(profile=setup_profile, start_dir=base, explicit_env_file=env_file)
-    with env_utils.env_writer(env_path, dry_run=dry_run) as write_env:
+    with _locked_env_writer(
+        profile=setup_profile, start_dir=base, explicit_env_file=env_file, dry_run=dry_run
+    ) as (env_path, write_env):
         actions = []
         if not env_path.exists():
             actions.append({"create": str(env_path)})
@@ -662,15 +705,15 @@ def init(
                 (profile_utils.resolve_repo_root(base) or base) / ".gitignore", entries=_ENV_GITIGNORE_ENTRIES
             )
 
-        if auth_mode == "multi_user":
-            initializer_action = _initialize_authnz(
-                env_path,
-                docker=uses_structured_postgres,
-                dry_run=dry_run,
-                yes=yes,
-                non_interactive=non_interactive,
-                json_out=json_out,
-            )
+    if auth_mode == "multi_user":
+        initializer_action = _initialize_authnz(
+            env_path,
+            docker=uses_structured_postgres,
+            dry_run=dry_run,
+            yes=yes,
+            non_interactive=non_interactive,
+            json_out=json_out,
+        )
     if updates:
         actions.append({"set_env": env_utils.mask_env_values(updates)})
     if validation_action:
@@ -706,8 +749,7 @@ def auth(
     if mode not in {"single_user", "multi_user"}:
         typer.echo("Invalid mode. Use single_user or multi_user.")
         raise typer.Exit(2)
-    env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
-    with env_utils.env_writer(env_path, dry_run=dry_run) as write_env:
+    with _locked_env_writer(explicit_env_file=env_file, dry_run=dry_run) as (env_path, write_env):
         existing_env = env_utils.load_env(env_path)
         updates: dict[str, str | None] = {"AUTH_MODE": mode}
         notes = []
@@ -759,15 +801,16 @@ def auth(
             if not _structured_postgres(existing_env):
                 updates["DATABASE_URL"] = db_url
         env_result = None if dry_run else write_env(updates=updates)
-        if mode == "multi_user":
-            initializer_action = _initialize_authnz(
-                env_path,
-                docker=_structured_postgres(existing_env),
-                dry_run=dry_run,
-                yes=yes,
-                non_interactive=False,
-                json_out=json_out,
-            )
+        uses_structured_postgres = _structured_postgres(existing_env)
+    if mode == "multi_user":
+        initializer_action = _initialize_authnz(
+            env_path,
+            docker=uses_structured_postgres,
+            dry_run=dry_run,
+            yes=yes,
+            non_interactive=False,
+            json_out=json_out,
+        )
     masked = env_utils.mask_env_values({k: v for k, v in updates.items() if v is not None})
     actions.append({"set_env": masked})
     if env_result and env_result.backup_path:
@@ -1004,104 +1047,112 @@ def providers(
     ),
 ):
     """Collect/store provider keys."""
-    env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
-    existing_env = env_utils.load_env(env_path)
+    has_shell_provider_env = any(
+        os.getenv(env_key) for provider in _PROVIDER_SOURCES for env_key in provider["env_keys"]
+    )
     actions: list[dict[str, Any]] = []
     notes: list[str] = []
     env_updates: dict[str, str] = {}
     config_updates: dict[str, str] = {}
     provider_status: list[dict[str, Any]] = []
 
-    for provider in _PROVIDER_SOURCES:
-        value = None
-        source = None
-        used_key = None
-        for env_key in provider["env_keys"]:
-            env_value = os.getenv(env_key)
-            if env_value:
-                value = env_value
-                source = "env"
-                used_key = env_key
-                break
-        if value is None:
+    with _locked_env_writer(
+        explicit_env_file=env_file,
+        dry_run=dry_run or not (has_shell_provider_env or write_config),
+    ) as (env_path, write_env):
+        existing_env = env_utils.load_env(env_path)
+
+        for provider in _PROVIDER_SOURCES:
+            value = None
+            source = None
+            used_key = None
             for env_key in provider["env_keys"]:
-                env_value = existing_env.get(env_key)
+                env_value = os.getenv(env_key)
                 if env_value:
                     value = env_value
-                    source = "env_file"
+                    source = "env"
                     used_key = env_key
                     break
+            if value is None:
+                for env_key in provider["env_keys"]:
+                    env_value = existing_env.get(env_key)
+                    if env_value:
+                        value = env_value
+                        source = "env_file"
+                        used_key = env_key
+                        break
 
-        if value:
-            provider_status.append(
-                {
-                    "provider": provider["name"],
-                    "label": provider["label"],
-                    "env_key": used_key,
-                    "source": source,
-                    "status": "found",
-                }
-            )
-            if source == "env":
-                env_updates[used_key] = value
-            if write_config:
-                config_updates[provider["config_key"]] = value
-        else:
-            provider_status.append(
-                {
-                    "provider": provider["name"],
-                    "label": provider["label"],
-                    "env_key": provider["env_keys"][0],
-                    "status": "missing",
-                }
-            )
-
-    actions.append({"providers": provider_status})
-
-    if env_updates:
-        env_result = env_utils.ensure_env(env_path, updates=env_updates, dry_run=dry_run)
-        actions.append({"set_env": env_utils.mask_env_values(env_updates)})
-        if env_result.backup_path:
-            actions.append({"backup": str(env_result.backup_path)})
-    else:
-        notes.append("No provider keys found in environment variables.")
-
-    if write_config:
-        from tldw_Server_API.app.core.config_paths import resolve_config_file
-
-        config_path = resolve_config_file()
-        config_content = config_path.read_bytes().decode("utf-8") if config_path.exists() else ""
-        created = False
-        if not config_path.exists():
-            minimal = "[API]\n"
-            if not dry_run:
-                files_utils.atomic_write(config_path, minimal)
-            config_content = minimal
-            created = True
-
-        masked_updates = {key: env_utils.mask_value(value) for key, value in config_updates.items()}
-        updated_content, changed, _missing = _update_ini_section(config_content, "API", config_updates)
-        config_action: dict[str, Any] = {
-            "path": str(config_path),
-            "created": created,
-            "updated_keys": list(masked_updates.keys()),
-        }
-        if changed:
-            if dry_run:
-                config_action["status"] = "would_update"
-                config_action["diff"] = "\n".join(f"Update [API] {key}" for key in config_updates)
+            if value:
+                provider_status.append(
+                    {
+                        "provider": provider["name"],
+                        "label": provider["label"],
+                        "env_key": used_key,
+                        "source": source,
+                        "status": "found",
+                    }
+                )
+                if source == "env":
+                    env_updates[used_key] = value
+                if write_config:
+                    config_updates[provider["config_key"]] = value
             else:
-                backup_path = None
-                if config_path.exists() and config_content:
-                    backup_path = _timestamped_backup(config_path, config_content)
-                files_utils.atomic_write(config_path, updated_content, newline="")
-                config_action["status"] = "updated"
-                if backup_path:
-                    config_action["backup"] = str(backup_path)
+                provider_status.append(
+                    {
+                        "provider": provider["name"],
+                        "label": provider["label"],
+                        "env_key": provider["env_keys"][0],
+                        "status": "missing",
+                    }
+                )
+
+        actions.append({"providers": provider_status})
+
+        if env_updates:
+            env_result = write_env(updates=env_updates)
+            actions.append({"set_env": env_utils.mask_env_values(env_updates)})
+            if env_result.backup_path:
+                actions.append({"backup": str(env_result.backup_path)})
         else:
-            config_action["status"] = "unchanged"
-        config_action["masked_values"] = masked_updates
-        actions.append({"config_txt": config_action})
+            notes.append("No provider keys found in environment variables.")
+
+        if write_config:
+            from tldw_Server_API.app.core.config_paths import resolve_config_file
+
+            config_path = resolve_config_file()
+            with env_utils.file_lock(config_path, dry_run=dry_run):
+                config_content = config_path.read_bytes().decode("utf-8") if config_path.exists() else ""
+                created = False
+                if not config_path.exists():
+                    minimal = "[API]\n"
+                    if not dry_run:
+                        files_utils.atomic_write(config_path, minimal)
+                    config_content = minimal
+                    created = True
+
+                masked_updates = {key: env_utils.mask_value(value) for key, value in config_updates.items()}
+                updated_content, changed, _missing = _update_ini_section(config_content, "API", config_updates)
+                config_action: dict[str, Any] = {
+                    "path": str(config_path),
+                    "created": created,
+                    "updated_keys": list(masked_updates.keys()),
+                }
+                if changed:
+                    if dry_run:
+                        config_action["status"] = "would_update"
+                        config_action["diff"] = "\n".join(f"Update [API] {key}" for key in config_updates)
+                    else:
+                        backup_path = None
+                        if config_path.exists() and config_content:
+                            backup_path = _timestamped_backup(config_path, config_content)
+                        files_utils.atomic_write(config_path, updated_content, newline="")
+                        config_action["status"] = "updated"
+                        if backup_path:
+                            config_action["backup"] = str(backup_path)
+                else:
+                    config_action["status"] = "unchanged"
+                config_action["masked_values"] = masked_updates
+                actions.append({"config_txt": config_action})
 
     should_check = check_provider or is_truthy(os.getenv("TLDW_CHECK_PROVIDER"))
     if should_check:
@@ -1593,10 +1644,10 @@ def doctor(
     else:
         notes.append("Non-interactive session; use --yes to apply fixes.")
 
-    env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
-    env_action: dict[str, Any] = {"path": str(env_path), "status": "ok"}
+    env_action: dict[str, Any] = {"status": "ok"}
     try:
-        with env_utils.env_writer(env_path, dry_run=not apply_fixes) as write_env:
+        with _locked_env_writer(explicit_env_file=env_file, dry_run=not apply_fixes) as (env_path, write_env):
+            env_action["path"] = str(env_path)
             existing_env = env_utils.load_env(env_path)
             env_exists = env_path.exists()
             updates: dict[str, str] = {}

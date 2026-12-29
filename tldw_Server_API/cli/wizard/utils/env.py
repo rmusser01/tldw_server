@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import errno
 import os
 import re
 import sys
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -201,15 +203,10 @@ def generate_single_user_api_key() -> str:
 
 
 @contextmanager
-def env_writer(path: Path, *, dry_run: bool = False) -> Iterator[partial[EnvUpdateResult]]:
-    """Serialize decisions and writes for one target, even across atomic replacements.
-
-    Keep the empty lock file in place so all waiting processes lock the same inode.
-    A preview does not publish a generation and must leave no files behind.
-    """
-    write = partial(_write_env, path, dry_run=dry_run)
+def file_lock(path: Path, *, dry_run: bool = False) -> Iterator[None]:
+    """Acquire an advisory exclusive lock on ``<path>.lock`` unless ``dry_run`` is set."""
     if dry_run:
-        yield write
+        yield
         return
 
     # Importing server Infrastructure starts its registries. Keep CLI startup standalone.
@@ -220,18 +217,39 @@ def env_writer(path: Path, *, dry_run: bool = False) -> Iterator[partial[EnvUpda
         if sys.platform == "win32":
             import msvcrt
 
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            while True:
+                os.lseek(fd, 0, os.SEEK_SET)
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                        raise
+                    time.sleep(0.05)
             try:
-                yield write
+                yield
             finally:
+                os.lseek(fd, 0, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
         else:
             import fcntl
 
             fcntl.flock(fd, fcntl.LOCK_EX)
-            yield write
+            yield
     finally:
         os.close(fd)
+
+
+@contextmanager
+def env_writer(path: Path, *, dry_run: bool = False) -> Iterator[partial[EnvUpdateResult]]:
+    """Serialize decisions and writes for one target, even across atomic replacements.
+
+    Keep the empty lock file in place so all waiting processes lock the same inode.
+    A preview does not publish a generation and must leave no files behind.
+    """
+    write = partial(_write_env, path, dry_run=dry_run)
+    with file_lock(path, dry_run=dry_run):
+        yield write
 
 
 def ensure_env(
