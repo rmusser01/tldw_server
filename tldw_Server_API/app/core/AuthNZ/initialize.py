@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+import asyncpg
+import psycopg
 from dotenv import dotenv_values, load_dotenv
 from loguru import logger
 
@@ -42,6 +44,7 @@ from tldw_Server_API.app.core.AuthNZ.api_key_manager import (
 )
 from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.db_config import get_configured_user_database, is_postgresql
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 from tldw_Server_API.app.core.AuthNZ.migrations import check_migration_status, ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.monitoring import get_authnz_monitor
@@ -58,6 +61,8 @@ from tldw_Server_API.app.core.config_sections.auth import (
     single_user_api_key_env,
 )
 from tldw_Server_API.app.core.config_sections.database import database_url_env
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.connection_diagnostics import database_url_backend_label
 from tldw_Server_API.app.core.DB_Management.Users_DB import ensure_user_directories, get_users_db
 from tldw_Server_API.app.core.testing import is_test_mode
 
@@ -150,37 +155,8 @@ async def _repair_existing_admin_memberships(users_db) -> None:
 
 
 def _sanitize_db_url(url: Optional[str]) -> str:
-    """Strip credentials from DB URL for safe diagnostics."""
-    if not url:
-        return "unknown"
-
-    try:
-        parsed = urlsplit(url)
-
-        # For file-based URLs (e.g., sqlite) that lack a netloc, return as-is.
-        if not parsed.netloc:
-            return url
-
-        netloc_no_auth = parsed.netloc.split("@", 1)[-1]
-        host = parsed.hostname or netloc_no_auth
-        port = f":{parsed.port}" if parsed.port else ""
-        # urlsplit strips IPv6 brackets; restore them when reconstructing
-        if ":" in host and not host.startswith("["):
-            host = f"[{host}]"
-
-        sanitized_netloc = f"{host}{port}"
-        prefix = f"{parsed.scheme}://" if parsed.scheme else ""
-        sanitized_url = f"{prefix}{sanitized_netloc}{parsed.path}"
-
-        if parsed.query:
-            sanitized_url += f"?{parsed.query}"
-        if parsed.fragment:
-            sanitized_url += f"#{parsed.fragment}"
-
-        return sanitized_url or url
-    except _AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS:
-        # Fall back to the original string if parsing fails; avoid raising during diagnostics.
-        return url
+    """Identify the backend without printing credentials, paths or URL options."""
+    return database_url_backend_label(url)
 
 
 def _resolve_sqlite_db_path(db_url: str) -> Optional[Path]:
@@ -557,25 +533,39 @@ async def setup_database():
         # Basic Postgres bootstrap: ensure required tables exist
         print("⚙️  Non-SQLite database detected - attempting basic schema bootstrap (users, sessions, api_keys, RBAC)...")
         try:
+            # Before anything is opened: the store would use the URL, password included, as a file name.
+            if not is_postgresql():
+                raise RuntimeError("TLDW_USER_DB_BACKEND selects another database than DATABASE_URL")
+
             # Ensure connection pool and users table
             users_db = await get_users_db()
             await users_db.initialize()
 
             from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
             from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
+                ensure_admin_monitoring_tables_pg,
                 ensure_admin_webhook_canonical_tables_pg,
                 ensure_api_keys_tables_pg,
                 ensure_authnz_core_tables_pg,
+                ensure_authnz_lockout_tables_pg,
+                ensure_authnz_token_blacklist_pg,
+                ensure_backup_schedules_tables_pg,
                 ensure_billing_tables_pg,
-                ensure_byok_oauth_state_pg,
                 ensure_generated_files_table_pg,
+                ensure_identity_federation_tables_pg,
+                ensure_maintenance_rotation_runs_table_pg,
+                ensure_mcp_hub_tables_pg,
                 ensure_notification_permissions_pg,
-                ensure_org_provider_secrets_pg,
                 ensure_org_stt_settings_pg,
+                ensure_privilege_snapshots_table_pg,
+                ensure_provider_credentials_pg,
+                ensure_resource_daily_ledger_pg,
+                ensure_secret_backend_tables_pg,
                 ensure_sharing_tables_pg,
                 ensure_storage_quota_overrides_backfill_pg,
+                ensure_tool_catalogs_tables_pg,
                 ensure_usage_tables_pg,
-                ensure_user_provider_secrets_pg,
+                ensure_user_timestamp_timezones_pg,
                 ensure_virtual_key_counters_pg,
             )
 
@@ -584,6 +574,24 @@ async def setup_database():
             # Ensure core AuthNZ tables (audit_logs, sessions, registration_codes, RBAC, orgs/teams)
             if not await ensure_authnz_core_tables_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres AuthNZ core tables")
+
+            # The restricted serving role may not create tables, so the owner must create them here.
+            for label, ensure in (
+                ("user timestamp time zones", ensure_user_timestamp_timezones_pg),
+                ("login lockout tables", ensure_authnz_lockout_tables_pg),
+                ("token blacklist", ensure_authnz_token_blacklist_pg),
+                ("resource daily ledger", ensure_resource_daily_ledger_pg),
+                ("admin monitoring tables", ensure_admin_monitoring_tables_pg),
+                ("tool catalogs", ensure_tool_catalogs_tables_pg),
+                ("privilege snapshots", ensure_privilege_snapshots_table_pg),
+                ("MCP Hub tables", ensure_mcp_hub_tables_pg),
+                ("identity federation tables", ensure_identity_federation_tables_pg),
+                ("secret backend tables", ensure_secret_backend_tables_pg),
+                ("backup schedules", ensure_backup_schedules_tables_pg),
+                ("maintenance rotation runs", ensure_maintenance_rotation_runs_table_pg),
+            ):
+                if not await ensure(pool):
+                    raise RuntimeError(f"Failed to ensure Postgres {label}")
 
             if not await ensure_org_stt_settings_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres org STT settings")
@@ -624,10 +632,7 @@ async def setup_database():
             ok_api_keys = await ensure_api_keys_tables_pg(pool)
             if not ok_api_keys:
                 raise RuntimeError("Failed to ensure Postgres api_keys tables")
-            # Ensure BYOK secrets tables
-            await ensure_user_provider_secrets_pg(pool)
-            await ensure_org_provider_secrets_pg(pool)
-            await ensure_byok_oauth_state_pg(pool)
+            await ensure_provider_credentials_pg(pool)
 
             # Ensure usage/LLM usage tables and virtual-key counters for Postgres.
             # The SQLite path is covered by AuthNZ migrations; on Postgres we rely
@@ -664,11 +669,21 @@ async def setup_database():
                     f"(db={db_url_safe}); virtual-key counters tables may be missing: {vk_err}"
                 )
 
+            # Only this store creates registration_code_usage and auth_audit_log, which a
+            # serving role without the CREATE right requires at startup.
+            await asyncio.to_thread(get_configured_user_database)
+
             print(
                 "✅ Basic schema ensured for Postgres (users, api keys, sessions, "
                 "registration_codes, RBAC, orgs/teams, sharing, usage tables)"
             )
-        except _AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS as e:
+        except (
+            *_AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS,
+            AuthNZDatabaseError,
+            BackendDatabaseError,
+            asyncpg.PostgresError,
+            psycopg.Error,
+        ) as e:
             print(f"❌ Failed to bootstrap Postgres schema: {e}")
             logger.exception("Postgres schema bootstrap error")
             return False
@@ -1552,6 +1567,10 @@ async def main(*, non_interactive: bool = False, test_setup: bool = False):
     print()
 
 if __name__ == "__main__":
+    # Loguru's default output prints variable values in tracebacks, which can hold the database password.
+    with contextlib.suppress(ValueError):
+        logger.remove(0)
+    logger.add(sys.stderr, diagnose=False)
     parser = argparse.ArgumentParser(description="Initialize AuthNZ module")
     parser.add_argument(
         "--non-interactive",

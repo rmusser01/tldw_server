@@ -216,3 +216,52 @@ async def test_grant_conflict_reaches_transaction_boundary(context):
             provider=context.provider, user_id=7, mapped_claims={"derived_roles": ["member"]}
         )
     context.managed.upsert_grant.assert_not_awaited()
+
+
+async def test_provider_cannot_claim_grants_created_after_lookup(context):
+    """A different writer won all three inserts after the provider read missing rows."""
+    context.storage.team_parents.return_value = {8: 12}
+    context.storage.assign_role.return_value = False
+    context.orgs.provision_org_membership_on_connection.return_value = SimpleNamespace(
+        org_membership=SimpleNamespace(changed=False)
+    )
+    result = await context.service.apply_mapped_grants(
+        provider={"id": 5, "provisioning_policy": {"mode": "jit_grant_only"}},
+        user_id=7,
+        mapped_claims={"derived_roles": ["member"], "derived_team_ids": [8], "derived_org_ids": [12]},
+    )
+    context.storage.assign_role.assert_awaited_once()
+    context.orgs.provision_org_membership_on_connection.assert_awaited_once()
+    context.managed.upsert_grant.assert_not_awaited()
+    assert not result["applied"]
+
+
+async def test_provider_cannot_claim_a_team_membership_created_after_lookup(context):
+    """The organization is held, so the lost team insert is reached."""
+    context.storage.team_parents.return_value = {8: 12}
+    context.storage.membership_rows.return_value = [{"org_id": 12, "team_id": None, "role": "member"}]
+    context.orgs.add_team_member_on_connection.return_value = {"changed": False}
+    result = await context.service.apply_mapped_grants(
+        provider={"id": 5, "provisioning_policy": {"mode": "jit_grant_only"}},
+        user_id=7,
+        mapped_claims={"derived_team_ids": [8]},
+    )
+    context.orgs.add_team_member_on_connection.assert_awaited_once()
+    context.managed.upsert_grant.assert_not_awaited()
+    assert not result["applied"]
+
+
+async def test_jit_requires_verified_email_before_registration():
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints.auth import _provision_federated_user
+
+    registration = Mock()
+    with pytest.raises(HTTPException) as exc:
+        await _provision_federated_user(
+            mapped_claims={"email": "alice@example.com"},
+            registration_service=registration,
+            default_role="user",
+        )
+    assert exc.value.status_code == 403
+    assert not registration.mock_calls

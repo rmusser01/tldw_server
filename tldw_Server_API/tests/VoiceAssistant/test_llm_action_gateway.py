@@ -364,3 +364,23 @@ async def test_parser_cancellation_propagates_without_retry(voice):
         await IntentParser(voice.registry).parse(TEXT, 1)
 
     _assert_call(voice.provider, TEXT, parsing=True)
+
+
+@pytest.mark.parametrize("code", ["provider_disabled", "provider_unavailable"])
+@pytest.mark.parametrize("parse", [True, False])
+async def test_provider_refusal_is_a_bounded_failure(voice, code, parse):
+    from tldw_Server_API.app.core.exceptions import ChatConfigurationError
+
+    if code == "provider_disabled":
+        voice.provider.side_effect = ChatConfigurationError(PRIVATE, error_code=code)
+    else:
+        voice.provider.return_value = {"error": {"code": code, "message": PRIVATE}}
+    voice.router.parser = IntentParser(voice.registry, llm_enabled=parse)
+
+    result, _ = await voice.router.process_command(TEXT, 1)
+
+    assert result.success is False
+    assert result.error_message == code
+    assert PRIVATE not in json.dumps(result.model_dump())
+    assert PRIVATE not in "\n".join(voice.records)
+    voice.provider.assert_awaited_once()
