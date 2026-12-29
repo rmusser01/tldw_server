@@ -11,6 +11,9 @@ import pytest
 
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import SessionsCtx, bearer, login
 from tldw_Server_API.tests.AuthNZ_SQLite.test_identity_write_limits_sqlite import (  # noqa: F401 - collected here
+    test_admin_email_change_to_an_address_in_use_answers_409,
+    test_admin_profile_patch_to_an_address_in_use_answers_409,
+    test_email_change_to_an_address_in_use_is_refused_on_every_route,
     test_sixth_wrong_password_on_change_password_is_refused,
     test_third_email_change_in_a_day_is_refused,
     test_wrong_passwords_count_across_the_profile_routes_and_change_password,

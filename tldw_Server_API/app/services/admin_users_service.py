@@ -9,6 +9,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from fastapi import HTTPException, status
+from fastapi.responses import JSONResponse
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
@@ -31,6 +32,7 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
 )
 from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock, write_account_audit
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.email_change import EMAIL_IN_USE, EMAIL_IN_USE_DETAIL
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DuplicateUserError,
     RegistrationDisabledError,
@@ -48,6 +50,7 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_profile
+from tldw_Server_API.app.core.DB_Management.user_profile_writes import email_in_use_by_another_user
 from tldw_Server_API.app.core.Usage import quota_resolver
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
 from tldw_Server_API.app.services import admin_scope_service
@@ -423,7 +426,7 @@ async def update_user(
     password_service,
     *,
     is_pg_fn: Callable[[], Awaitable[bool]],
-) -> dict[str, str]:
+) -> dict[str, str] | JSONResponse:
     try:
         await admin_scope_service.enforce_admin_user_scope(
             principal,
@@ -453,6 +456,17 @@ async def update_user(
         profile_visible_fields: list[str] = []
 
         if request.email is not None:
+            # PUT /users/me's refusal (TASK-16023), read on the request transaction the write below uses.
+            # Returned, not raised, as there: nothing but the step-up's own records was written before it.
+            if await email_in_use_by_another_user(db, (request.email,), user_id=user_id, is_postgres=is_pg):
+                return JSONResponse(
+                    status_code=status.HTTP_409_CONFLICT,
+                    content={
+                        "error_code": EMAIL_IN_USE,
+                        "detail": EMAIL_IN_USE_DETAIL,
+                        "errors": [{"key": "email", "message": EMAIL_IN_USE}],
+                    },
+                )
             param_count += 1
             updates.append(f"email = ${param_count}" if is_pg else "email = ?")
             params.append(request.email)

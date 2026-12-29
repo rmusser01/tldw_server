@@ -135,6 +135,11 @@ async def read_lock_state_for_identity_write(connection: Any, *, backend: str, u
     return {"security_locked_at": row[0], "credentials_valid_after": row[1]}
 
 
+def _normalized_addresses(emails: Sequence[str]) -> list[str]:
+    """``emails`` stripped and lowercased, without blanks or duplicates, sorted."""
+    return sorted({str(value).strip().lower() for value in emails if str(value).strip()})
+
+
 async def email_recently_released_by_another_user(
     db_conn: Any, emails: Sequence[str], *, user_id: int, is_postgres: bool
 ) -> bool:
@@ -142,7 +147,7 @@ async def email_recently_released_by_another_user(
 
     Reads on the caller's connection only. Its owner may still take such an address back (TASK-15679).
     """
-    addresses = sorted({str(value).strip().lower() for value in emails if str(value).strip()})
+    addresses = _normalized_addresses(emails)
     if not addresses:
         return False
     if is_postgres:
@@ -157,6 +162,29 @@ async def email_recently_released_by_another_user(
     cursor = await db_conn.execute(
         f"SELECT 1 FROM users WHERE id <> ? AND LOWER(previous_email) IN ({placeholders})"  # nosec B608 - placeholders only
         " AND datetime(email_changed_at) > datetime('now', '-7 days') LIMIT 1",
+        (user_id, *addresses),
+    )
+    return await cursor.fetchone() is not None
+
+
+async def email_in_use_by_another_user(db_conn: Any, emails: Sequence[str], *, user_id: int, is_postgres: bool) -> bool:
+    """Whether another user's ``email`` is one of ``emails``, in any letter case.
+
+    Reads on the caller's connection only (TASK-16023). Unlike the pool-based
+    ``AuthnzUsersRepo.email_in_use_by_another_user`` of the same name, which takes a second pool connection and one
+    address, this reads inside the request transaction and takes several addresses.
+    """
+    addresses = _normalized_addresses(emails)
+    if not addresses:
+        return False
+    if is_postgres:
+        found = await db_conn.fetchval(
+            "SELECT 1 FROM users WHERE id <> $1 AND LOWER(email) = ANY($2::text[]) LIMIT 1", user_id, addresses
+        )
+        return found is not None
+    placeholders = ", ".join("?" for _ in addresses)
+    cursor = await db_conn.execute(
+        f"SELECT 1 FROM users WHERE id <> ? AND LOWER(email) IN ({placeholders}) LIMIT 1",  # nosec B608 - placeholders only
         (user_id, *addresses),
     )
     return await cursor.fetchone() is not None
