@@ -487,6 +487,7 @@ class VoiceCommandRouter:
         *,
         db: Optional[Any] = None,
         persona_id: str | None = None,
+        user_id: int | str | None = None,
     ) -> list[dict[str, Any]]:
         """
         Validate a voice command's action config without executing anything.
@@ -499,7 +500,9 @@ class VoiceCommandRouter:
         steps.append(self._validate_config_schema(command))
 
         # ---- Step 2: action_target -- does the referenced target exist? ----
-        target_step = await self._validate_action_target(command, db=db, persona_id=persona_id)
+        target_step = await self._validate_action_target(
+            command, db=db, persona_id=persona_id, user_id=user_id
+        )
         steps.append(target_step)
 
         # ---- Step 3: phrases -- at least one non-empty phrase ----
@@ -573,13 +576,15 @@ class VoiceCommandRouter:
         *,
         db: Optional[Any] = None,
         persona_id: str | None = None,
+        user_id: int | str | None = None,
     ) -> dict[str, Any]:
         """Check whether the referenced action target (tool, workflow, handler) exists."""
         action_type = command.action_type
         config = command.action_config or {}
 
         if action_type == ActionType.MCP_TOOL:
-            return await self._validate_mcp_tool_exists(config, command.user_id)
+            effective_user_id = user_id if user_id is not None else (command.user_id or 0)
+            return await self._validate_mcp_tool_exists(config, effective_user_id)
 
         if action_type == ActionType.WORKFLOW:
             return self._validate_workflow_target_exists(config)
@@ -602,7 +607,7 @@ class VoiceCommandRouter:
             "details": None,
         }
 
-    async def _validate_mcp_tool_exists(self, config: dict[str, Any], user_id: int) -> dict[str, Any]:
+    async def _validate_mcp_tool_exists(self, config: dict[str, Any], user_id: int | str) -> dict[str, Any]:
         """Check whether an MCP tool name resolves to an available tool."""
         tool_name = config.get("tool_name", "")
         if not tool_name:
@@ -618,6 +623,7 @@ class VoiceCommandRouter:
                 client_id="voice_assistant",
                 tool_name=tool_name,
                 validate_only=True,
+                validate_arguments=False,
             )
         except (ToolExecutionError, RuntimeError, ValueError, TypeError, OSError):
             return {
@@ -1137,7 +1143,8 @@ class VoiceCommandRouter:
             return f"I found {len(results)} results. The top results are: {', '.join(titles)}"
 
         # Handle note creation
-        if "note_id" in result or "id" in result:
+        normalized_tool = (tool_name or "").lower()
+        if "note" in normalized_tool and "create" in normalized_tool and ("note_id" in result or "id" in result):
             return "I've created the note for you."
 
         # Generic success message

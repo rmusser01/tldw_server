@@ -33,7 +33,11 @@ class _BookSearch(BaseModule):
             {
                 "name": "books.search",
                 "description": "Search a fixed local catalog",
-                "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"limit": {"type": "integer"}},
+                    "required": ["limit"],
+                },
                 "annotations": {"readOnlyHint": True},
             }
         ]
@@ -68,9 +72,8 @@ async def catalog(fresh_services, monkeypatch):
         )
         registry.register_command(command)
         router = VoiceCommandRouter(registry=registry)
-        monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_command_router", lambda: router)
-        monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_command_registry", lambda: registry)
-        monkeypatch.setattr(voice_assistant, "get_voice_command_db", lambda *args, **kwargs: command)
+        monkeypatch.setattr("tldw_Server_API.app.core.VoiceAssistant.get_voice_command_router", lambda: router)
+        monkeypatch.setattr("tldw_Server_API.app.core.VoiceAssistant.get_voice_command_registry", lambda: registry)
         validation_spy = AsyncMock(wraps=server.protocol.validate_tool_call)
         monkeypatch.setattr(server.protocol, "validate_tool_call", validation_spy)
         protocol_spy = AsyncMock(wraps=server.protocol.process_request)
@@ -89,12 +92,13 @@ async def test_validation_and_spoken_search_use_the_configured_catalog_and_calle
         "catalog",
         current_user=SimpleNamespace(id=42),
         persona_id=None,
-        db=None,
+        db=SimpleNamespace(execute_query=lambda *args, **kwargs: []),
     )
     assert validation.valid
     validation_spy.assert_awaited_once()
     name, arguments, context = validation_spy.await_args.args
     assert (name, arguments) == ("books.search", {})
+    assert validation_spy.await_args.kwargs == {"validate_arguments": False}
     assert (context.user_id, context.client_id) == ("42", "voice_assistant")
     protocol_spy.assert_not_awaited()
     session = VoiceSessionContext(session_id="library", user_id=42)
@@ -128,31 +132,34 @@ async def test_validation_refuses_a_tool_the_caller_cannot_use(catalog):
         "catalog",
         current_user=SimpleNamespace(id=43),
         persona_id=None,
-        db=None,
+        db=SimpleNamespace(execute_query=lambda *args, **kwargs: []),
     )
     assert not validation.valid
     validation_spy.assert_awaited_once()
     name, arguments, context = validation_spy.await_args.args
     assert (name, arguments) == ("books.search", {})
+    assert validation_spy.await_args.kwargs == {"validate_arguments": False}
     assert (context.user_id, context.client_id) == ("43", "voice_assistant")
     protocol_spy.assert_not_awaited()
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("payload", "speech"),
+    ("tool_name", "payload", "speech"),
     [
-        ({"results": []}, "I didn't find any results."),
-        ({"results": [{"title": None, "name": "Book"}]}, "I found one result: Book"),
-        ({"note_id": "n1"}, "I've created the note for you."),
-        ({"status": "ok"}, "Done."),
+        ("books.search", {"results": []}, "I didn't find any results."),
+        ("books.search", {"results": [{"title": None, "name": "Book"}]}, "I found one result: Book"),
+        ("notes.create", {"note_id": "n1"}, "I've created the note for you."),
+        ("notes.delete", {"note_id": "n1", "action": "soft_deleted", "success": True}, "Done."),
+        ("notes.update", {"note_id": "n1", "updated_fields": ["title"], "success": True}, "Done."),
+        ("books.search", {"status": "ok"}, "Done."),
     ],
 )
-def test_json_content_formats_like_an_unwrapped_result(payload, speech):
+def test_json_content_formats_like_an_unwrapped_result(tool_name, payload, speech):
     router = VoiceCommandRouter()
     content = [{"type": "text", "text": "preface"}, {"type": "json", "json": payload}]
-    assert router._format_tool_result("books.search", {"content": content}) == speech
-    assert router._format_tool_result("books.search", payload) == speech
+    assert router._format_tool_result(tool_name, {"content": content}) == speech
+    assert router._format_tool_result(tool_name, payload) == speech
 
 
 @pytest.mark.unit

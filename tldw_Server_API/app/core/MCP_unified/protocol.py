@@ -2410,14 +2410,22 @@ class MCPProtocol:
         return is_guarded_slides_websocket_metadata(metadata)
 
     async def validate_tool_call(
-        self, tool_name: str, arguments: dict[str, Any], context: RequestContext
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        context: RequestContext,
+        *,
+        validate_arguments: bool = True,
     ) -> None:
         """Validate a named REST tool without invoking approval, hooks or dispatch."""
         if not self._tool_listing_allowed(context):
             raise PermissionError("Tool unavailable")
         self._sync_tool_execution_dependencies()
         checked = await self._tool_execution_security.check_tool_call(
-            {"name": tool_name, "arguments": arguments}, context, dry_run=True
+            {"name": tool_name, "arguments": arguments},
+            context,
+            dry_run=True,
+            validate_arguments=validate_arguments,
         )
         if not checked.within_policy or checked.force_approval:
             raise PermissionError("Tool unavailable")
