@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.core.config import refresh_config_cache
 from tldw_Server_API.app.core.Local_LLM import handler_utils
-from tldw_Server_API.app.core.Local_LLM.llamacpp_config_lock import LockAcquisitionError, llamacpp_config_write_lock
+from tldw_Server_API.app.core.Local_LLM.llamacpp_config_lock import llamacpp_config_write_lock
 from tldw_Server_API.app.core.Setup import setup_manager
 
 PROVIDER_NAME = "llama"
@@ -50,8 +50,6 @@ def commit_provider_endpoint(endpoint: str) -> dict[str, Any]:
         with llamacpp_config_write_lock():
             setup_manager.update_config({PROVIDER_SECTION: {PROVIDER_ENDPOINT_FIELD: endpoint}})
             refresh_config_cache()
-    except LockAcquisitionError as exc:
-        raise ProviderConfigWriteError("Failed to update llama.cpp chat provider endpoint.") from exc
     except Exception as exc:
         raise ProviderConfigWriteError("Failed to update llama.cpp chat provider endpoint.") from exc
 

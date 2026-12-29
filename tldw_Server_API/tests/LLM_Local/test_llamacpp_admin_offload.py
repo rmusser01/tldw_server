@@ -18,7 +18,7 @@ from tldw_Server_API.app.core.Local_LLM import llamacpp_inventory_service as inv
 from tldw_Server_API.app.core.Local_LLM import llamacpp_provider_service as provider
 from tldw_Server_API.tests.LLM_Local.test_llamacpp_provider_and_logs_api import _Handler, _make_app, _Manager
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
+pytestmark = [pytest.mark.asyncio, pytest.mark.unit]
 
 CHAT = ("legacy", "default", "selected")
 BASE = "/api/v1/llamacpp"
@@ -155,6 +155,8 @@ async def test_unavailable_owner_does_not_write_or_fall_back(target, state, stat
     monkeypatch.setattr(provider, "llamacpp_config_write_lock", lock)
     response = await write(target, state)
     assert response.status_code == status, response.text
+    expected = "no such profile" if status == 404 else "not running"
+    assert expected in response.json()["detail"].lower()
     lock.assert_not_called()
 
 

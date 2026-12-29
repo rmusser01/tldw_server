@@ -47,7 +47,9 @@ The `/admin/llamacpp` WebUI is an admin/operator surface for the managed plane. 
 2. **Inventory**: Shows GGUF models discovered from the configured models directory and registered local paths. The UI starts models by stable `model_id` through `POST /api/v1/llamacpp/start-by-model` instead of sending arbitrary absolute paths from the browser.
 3. **Launch**: Preserves structured llama.cpp server options, preset import/export, and advanced flags. Hardware data from `GET /api/v1/llamacpp/hardware` is advisory; missing GPU/RAM probes produce warnings and should not disable launch by themselves.
 
-After a managed server is running, the page shows **Use this in Chat**. This is intentionally explicit: it calls `POST /api/v1/llamacpp/use-in-chat` and updates the provider-plane `llama_api` endpoint only after the admin chooses it. Starting a managed server alone does not mutate chat provider settings.
+After a managed server is running, **Use this in Chat** updates `[Local-API] llama_api_IP`. `POST /api/v1/llamacpp/use-in-chat` uses the supervisor’s default runtime when a supervisor is installed and the legacy handler otherwise. `POST /api/v1/llamacpp/profiles/{profile_id}/use-in-chat` uses only the selected profile. A stopped runtime returns HTTP 409 without changing chat settings. Starting a managed server alone leaves those settings unchanged.
+
+Configuration reads, model registration and inventory scans run in worker threads. Both chat actions and `PUT /api/v1/llamacpp/config` wait for the shared configuration lock in a worker, then write and refresh the cache under that lock. The request waits for completion while the event loop remains available. A lock failure returns HTTP 500. Check `effective` and `warnings` in the chat response for endpoint overrides.
 
 ## Managed Runtime Profiles
 
@@ -74,6 +76,16 @@ The legacy one-server API remains a compatibility wrapper around the reserved `d
 - `POST /api/v1/llamacpp/use-in-chat`
 
 Those endpoints target only the default profile. Multi-profile operators should use `/api/v1/llamacpp/profiles` for desired service definitions and `/api/v1/llamacpp/instances` for observed runtime state across all profiles.
+
+When `log_output_file` is configured, the default profile keeps that file. Each
+named profile appends to a sibling named `<log_output_file>.profile-<digest>`,
+where the digest is the SHA-256 hex digest of its UTF-8 profile ID. Use the
+instance log tail for that profile, including after restarts. Existing shared
+logs stay in place and may contain older output from multiple profiles.
+
+Both launchers validate file arguments against the configured allowed paths,
+including draft models and scaled LoRA adapters. Set host and port through the
+named profile fields. The legacy launcher still accepts them in `server_args`.
 
 Each asset inventory, legacy model inventory, or folder preview examines at most
 `max(1000, 20 × limit)` directory entries across its configured roots, plus one
