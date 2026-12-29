@@ -184,6 +184,7 @@ from tldw_Server_API.app.core.MCP_unified.auth_scope import project_authenticate
 from tldw_Server_API.app.core.MCP_unified.protocol_types import AuthenticatedExecutionScope
 from tldw_Server_API.app.core.Notes_Graph.semantic_publication import run_quiescent_operation
 from tldw_Server_API.app.core.Persona import live_conversation as live_conversation
+from tldw_Server_API.app.core.Persona import live_stream_helpers as _live_helpers
 from tldw_Server_API.app.core.Persona import live_stream_state as _live_state
 from tldw_Server_API.app.core.Persona import session_materialization as _materialization
 from tldw_Server_API.app.core.Persona.buddy import (
@@ -237,7 +238,7 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _coerce_bool,
     _default_session_policy_rules,
     _evaluate_step_policy,
-    _get_persona_memory_top_k,
+    _get_persona_memory_top_k,  # noqa: F401 -- tests import this helper through the endpoint module
     _get_persona_session_scopes,
     _get_persona_state_rows,
     _increment_persona_metric,
@@ -1200,7 +1201,7 @@ def _public_persona_session_preferences(*payloads: Any) -> dict[str, Any]:
 
 def _default_persisted_persona_session_preferences(profile: dict[str, Any] | None) -> dict[str, Any]:
     return _materialization.default_persisted_persona_session_preferences(
-        profile, get_memory_top_k=_get_persona_memory_top_k
+        profile, get_memory_top_k=_live_helpers._get_persona_memory_top_k
     )
 
 

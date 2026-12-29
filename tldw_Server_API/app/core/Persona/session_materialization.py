@@ -264,7 +264,10 @@ def default_persisted_persona_session_preferences(
         ),
         "memory_top_k": (get_memory_top_k or _get_persona_memory_top_k)(),
     }
-    return merge_persisted_persona_session_preferences(payload)
+    return normalize_persisted_persona_session_preferences(
+        payload,
+        get_memory_top_k=get_memory_top_k,
+    )
 
 
 def get_session_preferences_with_activity_surface(

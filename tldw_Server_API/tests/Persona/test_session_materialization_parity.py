@@ -10,10 +10,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import persona as rest
 from tldw_Server_API.app.core import config, feature_flags
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.Persona import live_stream_helpers as stream
 from tldw_Server_API.app.core.Persona import session_manager
@@ -27,15 +29,36 @@ _RULES = [
 ]
 
 
+@pytest.fixture(
+    params=[
+        "sqlite",
+        pytest.param("postgresql", marks=pytest.mark.postgres),
+    ]
+)
+def persona_db_backend(request):
+    """Run parity checks against both SQLite and RLS-enforced PostgreSQL."""
+    if request.param == "postgresql":
+        return request.getfixturevalue("pg_restricted_backend")
+    return None
+
+
 @pytest.fixture(params=["session", "live/sessions"], ids=["rest", "live"])
-def stored_session(request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def stored_session(request, persona_db_backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Read the real row created by each HTTP entry point through both stream and catalog helpers."""
-    db = CharactersRAGDB(str(tmp_path / "persona.db"), client_id="1")
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
+    db = CharactersRAGDB(
+        str(tmp_path / "persona.db"),
+        client_id="1",
+        owner_user_id="1",
+        backend=persona_db_backend,
+    )
     manager = session_manager.SessionManager()
     monkeypatch.setattr(session_manager, "get_session_manager", lambda: manager)
     monkeypatch.setattr(feature_flags, "is_persona_enabled", lambda: True)
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(rest.router, prefix="/persona")
+    app.dependency_overrides[check_rate_limit] = lambda: None
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     app.dependency_overrides[get_request_user] = lambda: User(
         id=1, username="persona-owner", email=None, is_active=True
@@ -51,7 +74,10 @@ def stored_session(request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             row = db.get_persona_session(sid, user_id="1", include_deleted=False)
             yield db, row, payload
     finally:
-        db.close_all_connections()
+        if persona_db_backend is None:
+            db.close_all_connections()
+        else:
+            db.close_connection()
 
 
 @pytest.mark.integration
@@ -162,24 +188,30 @@ def test_failed_runtime_preference_sync_preserves_surface_logging(monkeypatch, s
 def test_setting_adapters_preserve_config_fallback_and_patch_hooks(monkeypatch) -> None:
     monkeypatch.setattr(config, "settings", SimpleNamespace(PERSONA_MEMORY_TOP_K=8))
     invalid = {"memory_top_k": "bad"}
+    # core reads attribute-style settings via getattr, whereas live_stream_helpers expects mapping .get().
     assert core.normalize_persisted_persona_session_preferences(invalid)["memory_top_k"] == 8
     assert stream._normalize_persisted_persona_session_preferences(invalid)["memory_top_k"] == 3
     monkeypatch.setattr(stream, "_get_persona_memory_top_k", lambda: 6)
-    monkeypatch.setattr(rest, "_get_persona_memory_top_k", lambda: 9)
-    assert rest._default_persisted_persona_session_preferences({})["memory_top_k"] == 9
+    assert rest._default_persisted_persona_session_preferences({})["memory_top_k"] == 6
     assert rest._merge_persisted_persona_session_preferences({"memory_top_k": 1}, invalid)["memory_top_k"] == 6
 
 
 @pytest.mark.unit
-def test_legacy_adapters_use_the_core_builders(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("core_name", "invoke"),
+    [
+        ("build_scope_snapshot", lambda: rest._build_scope_snapshot(_RULES)),
+        (
+            "normalize_persisted_persona_session_preferences",
+            lambda: stream._normalize_persisted_persona_session_preferences({"memory_top_k": 4}),
+        ),
+    ],
+)
+def test_legacy_adapters_use_the_core_builders(monkeypatch, core_name: str, invoke) -> None:
     """A future core fix should reach the existing private entry points too."""
-    scope = Mock(wraps=core.build_scope_snapshot)
-    normalize = Mock(wraps=core.normalize_persisted_persona_session_preferences)
-    monkeypatch.setattr(core, "build_scope_snapshot", scope)
-    monkeypatch.setattr(core, "normalize_persisted_persona_session_preferences", normalize)
-    rest._build_scope_snapshot(_RULES)
-    stream._normalize_persisted_persona_session_preferences({"memory_top_k": 4})
-    scope.assert_called_once()
-    normalize.assert_called_once()
+    wrapped = Mock(wraps=getattr(core, core_name))
+    monkeypatch.setattr(core, core_name, wrapped)
+    invoke()
+    wrapped.assert_called_once()
     assert rest._DEFAULT_PERSONA_POLICY_RULES is core.DEFAULT_PERSONA_POLICY_RULES
     assert stream._PERSONA_RUNTIME_MODES is core.PERSONA_RUNTIME_MODES
