@@ -1006,5 +1006,12 @@
     "failed": "Non è stato possibile confermare la risposta continuata. Lo scambio originale e la bozza sono stati conservati. Ricarica questa chat e verifica la presenza della risposta salvata prima di riprovare."
   },
   "saveToNotesUnavailable": "Le Note non sono disponibili su questo server.",
-  "openNote": "Apri nota"
+  "openNote": "Apri nota",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }

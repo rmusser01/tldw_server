@@ -362,6 +362,9 @@ async def _guard_audio_ws_work_start(
             await websocket.close(code=1013, reason="shutdown_draining")
         except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
             pass
+        if outer_stream:
+            with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                await outer_stream.stop()
         return False
 
 
@@ -1783,6 +1786,20 @@ def _resolve_voice_chat_session_id(
     return session_id, persistence_session_id
 
 
+def _reset_chat_stream_turn_state(transcriber: Any | None, turn_detector: Any | None) -> None:
+    """Reset streaming STT and Silero VAD turn state without propagating noncritical errors."""
+    if transcriber is not None:
+        try:
+            transcriber.reset()
+        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - best-effort reset on control frame
+            logger.debug(f"audio.chat.stream transcriber.reset() failed on reset message: {exc}")
+    if turn_detector is not None and hasattr(turn_detector, "reset"):
+        try:
+            turn_detector.reset()
+        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001 - best-effort reset on control frame
+            logger.debug(f"audio.chat.stream turn_detector.reset() failed: {exc}")
+
+
 @ws_router.websocket("/chat/stream")
 async def websocket_audio_chat_stream(
     websocket: WebSocket,
@@ -1862,19 +1879,7 @@ async def websocket_audio_chat_stream(
         flag = str(os.getenv("AUDIO_WS_QUOTA_CLOSE_1008", "0")).strip().lower()
         return 1008 if is_truthy(flag) else 4003
 
-    if not await _guard_audio_ws_work_start(
-        websocket,
-        kind="audio.chat.stream",
-        outer_stream=_outer_stream,
-        request_id=request_id,
-    ):
-        return
-
-    context = await _stream_stt_context(websocket, jwt_user_id, _outer_stream, request_id)
-    if context is None:
-        return
-    user_id_for_usage, effective_stt_policy = context
-
+    user_id_for_usage: Optional[int] = None
     processing_turn = False
     active_turn_id: Optional[str] = None
     active_turn_cancelled = False
@@ -1884,6 +1889,19 @@ async def websocket_audio_chat_stream(
     acquired_stream = False
 
     try:
+        if not await _guard_audio_ws_work_start(
+            websocket,
+            kind="audio.chat.stream",
+            outer_stream=_outer_stream,
+            request_id=request_id,
+        ):
+            return
+
+        context = await _stream_stt_context(websocket, jwt_user_id, _outer_stream, request_id)
+        if context is None:
+            return
+        user_id_for_usage, effective_stt_policy = context
+
         # Concurrency guard
         try:
             ok_stream, msg_stream = await _can_start_stream(user_id_for_usage)
@@ -3411,11 +3429,9 @@ async def websocket_audio_chat_stream(
                     elif decision.should_reset:
                         paused_audio_chunks.clear()
                         control_session.release_paused_audio()
-                        try:
-                            transcriber.reset()
-                        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
-                            logger.debug(f"audio.chat.stream transcriber.reset() failed on reset message: {exc}")
+                        _reset_chat_stream_turn_state(transcriber, turn_detector)
                     elif decision.intent == "commit":
+                        _reset_chat_stream_turn_state(None, turn_detector)
                         await _start_turn(time.time(), auto=False, commit_source="manual_commit")
                     elif decision.intent == "stop":
                         if not moderation_failed:
@@ -3489,7 +3505,7 @@ async def websocket_audio_chat_stream(
                 model=stt_metrics_model,
                 status=stt_request_status,
             )
-        if acquired_stream:
+        if acquired_stream and user_id_for_usage is not None:
             try:
                 await _finish_stream(user_id_for_usage)
             except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
@@ -3739,7 +3755,7 @@ async def websocket_tts(
                 ):
                     await websocket.close(code=1011)
     finally:
-        if acquired_stream:
+        if acquired_stream and user_id_for_usage is not None:
             try:
                 await _finish_stream(user_id_for_usage)
             except EXPECTED_DB_EXC as e:
@@ -4221,7 +4237,7 @@ async def websocket_tts_realtime(
                 "audio.stream.tts.realtime cleanup failed error_type={}",
                 type(cleanup_exc).__name__,
             )
-        if acquired_stream:
+        if acquired_stream and user_id_for_usage is not None:
             try:
                 await _finish_stream(user_id_for_usage)
             except EXPECTED_DB_EXC as e:

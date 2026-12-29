@@ -1006,5 +1006,12 @@
     "failed": "Vi kunde inte bekräfta det fortsatta svaret. Ditt ursprungliga meddelandeutbyte och utkast finns kvar. Läs in den här chatten igen och leta efter det sparade svaret innan du försöker igen."
   },
   "saveToNotesUnavailable": "Anteckningar är inte tillgängligt på den här servern.",
-  "openNote": "Öppna anteckning"
+  "openNote": "Öppna anteckning",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }
