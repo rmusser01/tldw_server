@@ -7,8 +7,18 @@ from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    BackendType,
+    TransientContentionError,
+)
+from tldw_Server_API.app.core.DB_Management.backends.factory import (
+    DatabaseBackendFactory,
+    reset_managed_sqlite_backends,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_backfill_ops import (
+    LegacyEmailTarget,
+)
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 
 pytestmark = pytest.mark.integration
@@ -17,20 +27,27 @@ Workers = tuple[MediaDatabase, MediaDatabase]
 
 @pytest.fixture(params=["sqlite", "postgres"])
 def workers(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Workers]:
-    """Open two clients of the same file or distinct pools of the same test database."""
-    config = request.getfixturevalue("pg_database_config") if request.param == "postgres" else None
-    clients = []
+    """Open two clients of the same file or distinct RLS-enforced pools of the same test DB."""
+    db_path = str(tmp_path / "legacy.db")
+    restricted = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
+    extra_backend = DatabaseBackendFactory.create_backend(restricted.config) if restricted else None
+    clients: list[MediaDatabase] = []
     with scoped_context(user_id=42):
         try:
-            for _ in range(2):
-                backend = DatabaseBackendFactory.create_backend(config) if config else None
-                clients.append(MediaDatabase(str(tmp_path / "legacy.db"), client_id="42", backend=backend))
+            if restricted is not None and extra_backend is not None:
+                clients.append(MediaDatabase(db_path, client_id="42", backend=restricted))
+                clients.append(MediaDatabase(db_path, client_id="42", backend=extra_backend))
+            else:
+                for _ in range(2):
+                    clients.append(MediaDatabase(db_path, client_id="42", backend=None))
             yield clients[0], clients[1]
         finally:
             for db in clients:
                 db.close_connection()
-                if config:
-                    db.backend.get_pool().close_all()
+            if extra_backend is not None:
+                extra_backend.get_pool().close_all()
+            if restricted is None:
+                reset_managed_sqlite_backends(sqlite_targets=[db_path])
 
 
 def _seed(db: MediaDatabase) -> list[int]:
@@ -139,16 +156,67 @@ def test_failed_graph_is_discarded_before_counting_the_failure(
 
 def test_other_tenant_and_other_key_advance_independent_checkpoints(workers: Workers) -> None:
     first, other = workers
-    ids = _seed(first)
-    first.run_email_legacy_backfill_batch(tenant_id="42", backfill_key="a", batch_size=1)
-    for tenant, key in (("84", "a"), ("42", "b")):
-        batch = other.run_email_legacy_backfill_batch(tenant_id=tenant, backfill_key=key, batch_size=2)
-        assert batch["cursor_start"] == 0
-        assert batch["state"]["last_media_id"] == ids[1]
-        assert batch["state"]["processed_count"] == 2
-    original = _state(first, tenant_id="42", backfill_key="a")
-    assert original["last_media_id"] == ids[0]
-    assert original["processed_count"] == 1
+    ids_42 = _seed(first)
+    is_pg = first.backend_type == BackendType.POSTGRESQL
+    tenant_84_db = MediaDatabase(
+        str(first.db_path_str),
+        client_id="84",
+        backend=other.backend if is_pg else None,
+    )
+    try:
+        with scoped_context(user_id=84):
+            ids_84 = _seed(tenant_84_db)
+
+        first.run_email_legacy_backfill_batch(
+            tenant_id="user:42",
+            backfill_key="a",
+            batch_size=1,
+            target=LegacyEmailTarget("user:42", None),
+        )
+        with scoped_context(user_id=84):
+            batch_84 = tenant_84_db.run_email_legacy_backfill_batch(
+                tenant_id="user:84",
+                backfill_key="a",
+                batch_size=2,
+                target=LegacyEmailTarget("user:84", None),
+            )
+            assert batch_84["cursor_start"] == 0
+            assert batch_84["ingested"] == 2
+            assert batch_84["skipped"] == 0
+            assert batch_84["state"]["last_media_id"] == ids_84[1]
+            assert batch_84["state"]["processed_count"] == 2
+
+        batch_42_b = other.run_email_legacy_backfill_batch(
+            tenant_id="user:42",
+            backfill_key="b",
+            batch_size=2,
+            target=LegacyEmailTarget("user:42", None),
+        )
+        assert batch_42_b["cursor_start"] == 0
+        assert batch_42_b["ingested"] == 1
+        assert batch_42_b["skipped"] == 1
+        assert batch_42_b["state"]["last_media_id"] == ids_42[1]
+        assert batch_42_b["state"]["processed_count"] == 2
+
+        original = _state(first, tenant_id="user:42", backfill_key="a")
+        assert original["last_media_id"] == ids_42[0]
+        assert original["processed_count"] == 1
+        with first.read_transaction() as conn:
+            rows_42 = first._fetchall_with_connection(
+                conn,
+                "SELECT media_id FROM email_messages WHERE tenant_id = ? ORDER BY media_id",
+                ("user:42",),
+            )
+        with scoped_context(user_id=84), tenant_84_db.read_transaction() as conn:
+            rows_84 = tenant_84_db._fetchall_with_connection(
+                conn,
+                "SELECT media_id FROM email_messages WHERE tenant_id = ? ORDER BY media_id",
+                ("user:84",),
+            )
+        assert [int(row["media_id"]) for row in rows_42] == ids_42[:2]
+        assert [int(row["media_id"]) for row in rows_84] == ids_84[:2]
+    finally:
+        tenant_84_db.close_connection()
 
 
 def test_stale_or_repeated_ack_cannot_replace_terminal_state(workers: Workers) -> None:
@@ -190,6 +258,8 @@ def test_postgres_locks_only_the_active_checkpoint_during_graph_write(
                 ("42", "a"),
             )
             assert unlocked is None
+            # Independent keys do not contend on checkpoint locks (key "b" skips ids[0]
+            # as already_backfilled; shared source/participant upserts still serialize at graph tables).
             independent = other.run_email_legacy_backfill_batch(tenant_id="42", backfill_key="b", batch_size=1)
             assert independent["state"]["last_media_id"] == ids[0]
         return bool(acknowledge(**kwargs))
@@ -252,3 +322,32 @@ def test_oversized_legacy_attachment_rolls_back_graph_and_does_not_stall_resume(
     assert result["state"]["failed_count"] == 1
     assert result["state"]["status"] == "completed_with_errors"
     assert _graphs(retry) == valid_ids
+
+
+def test_retryable_contention_aborts_row_without_advancing_checkpoint(
+    workers: Workers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, retry = workers
+    ids = _seed(first)
+    upsert = first.upsert_email_message_graph
+
+    def contend_on_second(**kwargs: Any) -> None:
+        if kwargs["media_id"] == ids[1]:
+            raise TransientContentionError("deadlock detected")
+        upsert(**kwargs)
+
+    monkeypatch.setattr(first, "upsert_email_message_graph", contend_on_second)
+    with pytest.raises(TransientContentionError, match="deadlock detected"):
+        first.run_email_legacy_backfill_batch()
+
+    before = _state(retry)
+    assert before["last_media_id"] == ids[0]
+    assert before["processed_count"] == before["success_count"] == 1
+    assert before["failed_count"] == 0
+    assert _graphs(retry) == ids[:1]
+
+    result = retry.run_email_legacy_backfill_worker()
+    assert result["ingested"] == 2
+    assert result["state"]["failed_count"] == 0
+    assert result["state"]["status"] == "completed"
+    assert _graphs(retry) == ids

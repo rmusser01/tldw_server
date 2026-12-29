@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.backends.base import AuthorizationDeniedError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
@@ -15,6 +16,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
+from tldw_Server_API.app.core.DB_Management.retry_policy import is_retryable_contention
 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 # SQLite binds out-of-range attachment sizes with OverflowError instead of a driver error.
@@ -27,7 +29,14 @@ def _backfill_row_transaction(db: Any) -> Iterator[Any]:
     conn = db._get_txn_conn()
     if conn is None:
         with db.transaction() as conn:
-            yield conn
+            try:
+                yield conn
+            except BaseException:
+                # SQLite's MediaDatabase.transaction() only catches MEDIA_NONCRITICAL_EXCEPTIONS;
+                # ensure BaseException/cancellation never leaves an uncommitted persistent conn.
+                if getattr(conn, "in_transaction", False):
+                    conn.rollback()
+                raise
         return
 
     db._execute_with_connection(conn, "SAVEPOINT email_backfill_row")
@@ -172,6 +181,12 @@ def run_email_legacy_backfill_batch(
                     try:
                         _backfill_graph(self, row, cursor_end, resolved_tenant)
                     except _GRAPH_WRITE_ERRORS as exc:
+                        if (
+                            is_retryable_contention(exc)
+                            or isinstance(exc, AuthorizationDeniedError)
+                            or isinstance(exc.__cause__, AuthorizationDeniedError)
+                        ):
+                            raise
                         self._execute_with_connection(conn, "ROLLBACK TO SAVEPOINT email_backfill_graph")
                         row_error = f"{type(exc).__name__}: {exc}"
                     self._execute_with_connection(conn, "RELEASE SAVEPOINT email_backfill_graph")
