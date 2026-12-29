@@ -459,14 +459,23 @@ async def save_callback(
     if moonshot_reasoning and cst.client_moonshot_history:
         structured_events.append(_generation_metadata.moonshot_reasoning_event(moonshot_reasoning))
 
+    autoexec_enabled = (
+        not selected and not post_stream_blocked
+        and isinstance(tool_calls, list)
+        and should_run_legacy_tool_autoexec(cst.cleaned_args)
+    )
+    calls_to_save = tool_calls
+    if autoexec_enabled and tool_calls:
+        calls_to_save, tool_execution_payload = _tool_auto_exec.prepare_tool_batch(tool_calls)
+
     if cst.should_persist and cst.final_conversation_id and not post_stream_blocked and (
-        full_reply_to_save or tool_calls or function_call
+        full_reply_to_save or calls_to_save or function_call
     ):
         message_payload = _persistence_service.build_assistant_message_payload(
             character_card_for_context=cst.character_card_for_context,
             assistant_parent_message_id=cst.assistant_parent_message_id,
             content=full_reply_to_save,
-            tool_calls=tool_calls,
+            tool_calls=calls_to_save,
             function_call=function_call,
             generation_metadata=_stream_generation_metadata(generation, model=cst.model, provider=cst.selected_provider),
             moonshot_reasoning=moonshot_reasoning,
@@ -485,12 +494,7 @@ async def save_callback(
     if selected and not saved_message_id:
         raise _selected_result_unverified()
 
-    if (
-        not selected and not post_stream_blocked
-        and should_run_legacy_tool_autoexec(cst.cleaned_args)
-        and isinstance(tool_calls, list)
-        and tool_calls
-    ):
+    if autoexec_enabled and calls_to_save:
         try:
             req_user_id = None
             try:
@@ -503,7 +507,7 @@ async def save_callback(
                 cst.cleaned_args.get("_chat_max_tool_calls") if isinstance(cst.cleaned_args, dict) else None
             )
             autoexec_result = await _tool_auto_exec.execute_assistant_tool_calls(
-                tool_calls=tool_calls,
+                tool_calls=calls_to_save,
                 user_id=str(req_user_id) if req_user_id is not None else None,
                 client_id=cst.client_id,
                 max_tool_calls=resolve_chat_max_tool_calls(requested_max_tool_calls),

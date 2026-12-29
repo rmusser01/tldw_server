@@ -2479,8 +2479,9 @@ async def test_native_ack_uses_only_owner_saved_id_with_metadata_disabled(monkey
 
 
 @pytest.mark.asyncio
-async def test_durable_user_receipt_is_authoritative_with_metadata_disabled(monkeypatch):
-    monkeypatch.setattr(streaming_utils, "CHAT_STREAM_INCLUDE_METADATA", False)
+@pytest.mark.parametrize("include_metadata", [False, True])
+async def test_durable_user_receipt_is_authoritative(monkeypatch, include_metadata):
+    monkeypatch.setattr(streaming_utils, "CHAT_STREAM_INCLUDE_METADATA", include_metadata)
 
     async def provider():
         yield "data: " + json.dumps({
