@@ -7,7 +7,7 @@ Tests the async write buffer, improved worker pool, and resource management.
 import pytest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock, patch
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from ..config import SchedulerConfig
 from ..core.async_write_buffer import AsyncWriteBuffer, FlushStrategy, BufferMetrics
@@ -293,11 +293,11 @@ class TestImprovedWorkerPool:
 
         # Simulate stale heartbeat
         worker._consecutive_errors = 0
-        worker._last_heartbeat = datetime.utcnow() - timedelta(minutes=2)
+        worker._last_heartbeat = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=2)
         assert worker.is_healthy() == False
 
         # Error state
-        worker._last_heartbeat = datetime.utcnow()
+        worker._last_heartbeat = datetime.now(timezone.utc).replace(tzinfo=None)
         worker.state = WorkerState.ERROR
         assert worker.is_healthy() == False
 
