@@ -73,6 +73,34 @@ def test_rearmed_pr_rejoins_at_the_back() -> None:
     assert [p.number for p in mq.line_of([rearmed, first])] == [1, 2]
 
 
+def test_priority_label_sorts_ahead_of_fifo_and_preserves_tier_fifo() -> None:
+    older_normal = _pr(number=1, armed_at=NOW - timedelta(hours=5))
+    newer_normal = _pr(number=2, armed_at=NOW - timedelta(hours=1), labels=frozenset({"Watchlists"}))
+    older_priority = _pr(number=3, armed_at=NOW - timedelta(minutes=20), labels=frozenset({mq.PRIORITY_LABEL}))
+    newer_priority = _pr(
+        number=4,
+        armed_at=NOW - timedelta(minutes=5),
+        labels=frozenset({"Watchlists", mq.PRIORITY_LABEL}),
+    )
+    unarmed_priority = _pr(number=5, armed_at=None, labels=frozenset({mq.PRIORITY_LABEL}))
+    draft_priority = _pr(number=6, is_draft=True, labels=frozenset({mq.PRIORITY_LABEL}))
+    fork_priority = _pr(number=7, same_repo=False, labels=frozenset({mq.PRIORITY_LABEL}))
+    bot_priority = _pr(number=8, human_author=False, labels=frozenset({mq.PRIORITY_LABEL}))
+    assert [
+        p.number
+        for p in mq.line_of([
+            newer_normal,
+            newer_priority,
+            older_normal,
+            older_priority,
+            unarmed_priority,
+            draft_priority,
+            fork_priority,
+            bot_priority,
+        ])
+    ] == [3, 4, 1, 2]
+
+
 @pytest.mark.parametrize(
     ("runs", "state"),
     [
