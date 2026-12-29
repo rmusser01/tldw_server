@@ -34,6 +34,49 @@ it("has English copy for every Watchlists key the page uses", () => {
   expect(used.length).toBeGreaterThan(1000)
   expect([...new Set(used)].filter((key) => !english.has(key) && !families.has(key))).toEqual([])
 })
+
+const resolveNested = (tree: Record<string, unknown>, dottedKey: string): unknown => {
+  let cursor: unknown = tree
+  for (const segment of dottedKey.split(".")) {
+    if (cursor == null || typeof cursor !== "object" || !(segment in (cursor as Record<string, unknown>))) {
+      return undefined
+    }
+    cursor = (cursor as Record<string, unknown>)[segment]
+  }
+  return cursor
+}
+
+it("never resolves a Watchlists translation key in any namespace to a non-string object", () => {
+  const localeCache = new Map<string, Record<string, unknown>>()
+  const readNamespaceTree = (namespace: string): Record<string, unknown> | null => {
+    if (localeCache.has(namespace)) return localeCache.get(namespace) ?? null
+    const filePath = path.join(root, "en", `${namespace}.json`)
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>
+      localeCache.set(namespace, parsed)
+      return parsed
+    } catch {
+      return null
+    }
+  }
+
+  const objectCollisions: string[] = []
+  for (const file of sourceFiles(path.join(process.cwd(), "src/components/Option/Watchlists"))) {
+    const content = readFileSync(file, "utf8")
+    for (const match of content.matchAll(/\bt\(\s*["']([a-zA-Z0-9_-]+):([\w.-]+[\w-])["']([^)]*)\)/g)) {
+      const [, namespace, key, trailingArgs] = match
+      if (/returnObjects\s*:\s*true/.test(trailingArgs)) continue
+      const tree = readNamespaceTree(namespace)
+      if (!tree) continue
+      const resolved = resolveNested(tree, key)
+      if (resolved !== undefined && typeof resolved !== "string") {
+        objectCollisions.push(`${namespace}:${key} (${path.relative(process.cwd(), file)})`)
+      }
+    }
+  }
+
+  expect([...new Set(objectCollisions)]).toEqual([])
+})
 const placeholders = (text: string): string[] =>
   [...new Set([...text.matchAll(/{{\s*(\w+)\s*}}/g)].map((match) => match[1]))].sort()
 
