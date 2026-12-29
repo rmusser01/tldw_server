@@ -8,6 +8,8 @@ protocol VZBootDriving {
 
 enum VZLinuxVMManagerError: Error {
     case bootNotImplemented
+    case idConflict
+    case stopUnconfirmed
 }
 
 final class PlaceholderVZBootDriver: VZBootDriving {
@@ -43,14 +45,11 @@ final class VZLinuxVMManager {
         readinessTimeoutSeconds: TimeInterval,
         metadata: VMOwnershipMetadata = .unknown
     ) throws -> VMRecord {
-        registry.upsert(
-            vmID: vmID,
-            state: "booting",
-            healthy: false,
-            metadata: metadata,
-            preserveGuestInfo: false,
-            preserveResourceSnapshot: false
-        )
+        if let existing = try registry.reserve(
+            vmID: vmID, templatePath: templatePath, workspacePath: workspacePath, metadata: metadata
+        ) {
+            return existing
+        }
         do {
             let resourceSnapshot = try bootDriver.boot(
                 vmID: vmID,
@@ -60,7 +59,7 @@ final class VZLinuxVMManager {
             )
             try guestBridge.waitUntilReady(vmID: vmID, timeoutSeconds: readinessTimeoutSeconds)
             let guestInfo = guestBridge.guestInfo(vmID: vmID)
-            registry.upsert(
+            return registry.upsert(
                 vmID: vmID,
                 state: "running",
                 healthy: true,
@@ -68,28 +67,33 @@ final class VZLinuxVMManager {
                 resourceSnapshot: resourceSnapshot,
                 preserveGuestInfo: false
             )
-            return registry.status(vmID: vmID) ?? VMRecord(
-                vmID: vmID,
-                state: "running",
-                healthy: true,
-                metadata: metadata,
-                guestInfo: guestInfo,
-                resourceSnapshot: resourceSnapshot
-            )
-        } catch {
-            try? bootDriver.stop(vmID: vmID)
+        } catch VZLinuxVMManagerError.idConflict {
+            // The driver rejected this reservation before taking ownership.
             registry.remove(vmID: vmID)
+            throw VZLinuxVMManagerError.idConflict
+        } catch VZLinuxVMManagerError.stopUnconfirmed {
+            registry.upsert(vmID: vmID, state: "stop_failed", healthy: false)
+            throw VZLinuxVMManagerError.stopUnconfirmed
+        } catch {
+            try stopOwnedVM(vmID: vmID)
             throw error
         }
     }
 
     func terminateVM(vmID: String) throws -> Bool {
-        guard registry.status(vmID: vmID) != nil else {
-            return false
-        }
-        try bootDriver.stop(vmID: vmID)
-        registry.remove(vmID: vmID)
+        guard try registry.beginStop(vmID: vmID) else { return false }
+        try stopOwnedVM(vmID: vmID)
         return true
+    }
+
+    private func stopOwnedVM(vmID: String) throws {
+        do {
+            try bootDriver.stop(vmID: vmID)
+        } catch {
+            registry.upsert(vmID: vmID, state: "stop_failed", healthy: false)
+            throw VZLinuxVMManagerError.stopUnconfirmed
+        }
+        registry.remove(vmID: vmID)
     }
 
     func execGuest(
