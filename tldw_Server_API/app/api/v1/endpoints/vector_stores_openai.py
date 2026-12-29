@@ -160,13 +160,12 @@ def _as_int(val: Any | None) -> int | None:
 
 def _write_limit(key: str, default: int) -> int:
     """Read a positive vector-store ceiling, falling back to a bounded default."""
-    import os
+    from tldw_Server_API.app.core.config_sections.embeddings import vector_store_write_limit
 
     name = f"VECTOR_STORE_MAX_{key}"
     try:
-        raw = os.getenv(name)
-        limit = int(raw if raw is not None else settings.get(name, default))
-    except (ValueError, TypeError, OverflowError):
+        limit = vector_store_write_limit(key, settings.get(name))
+    except (KeyError, ValueError, TypeError, OverflowError):
         return default
     return limit if limit > 0 else default
 
@@ -196,6 +195,8 @@ async def _embed_write_texts(
         if not isinstance(batch, list) or len(batch) != len(inputs):
             raise HTTPException(502, detail="Embedding provider returned an invalid vector batch")
         for vector in batch:
+            if not isinstance(vector, (list, tuple)):
+                raise HTTPException(502, detail="Embedding provider returned an invalid vector batch")
             if len(vector) != dim:
                 raise HTTPException(422, detail=f"Auto-embedded vector length {len(vector)} != store dimension {dim}")
         rows.extend(batch)
@@ -310,6 +311,8 @@ class VectorRecord(BaseModel):
 
 
 class UpsertVectorsRequest(BaseModel):
+    """Endpoint-local HTTP transport request that enforces pre-coercion 413 write bounds."""
+
     records: list[VectorRecord] = Field(..., description="Vectors to upsert.")
 
     @field_validator("records", mode="before")
@@ -330,8 +333,9 @@ class UpsertVectorsRequest(BaseModel):
                 values, content = record.values, record.content
             else:
                 continue  # Leave malformed records to normal schema validation.
-            if isinstance(values, (list, tuple)):
-                width = max(width, len(values))
+            if isinstance(values, (list, tuple)) and len(values) > width:
+                width = len(values)
+                _check_write_shape(width, len(records))
             if isinstance(content, str):
                 characters += len(content)
                 if characters > text_limit:
@@ -749,16 +753,20 @@ async def upsert_vectors(
             registry_dim = md_dim
             with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
                 _STORE_DIMENSIONS[store_id] = md_dim
+            payload.check_registered_shape(registry_dim)
 
-    # Determine emptiness robustly
+    # Determine emptiness without creating a collection before write admission completes.
     is_empty: bool | None = None
     try:
-        coll = adapter.manager.get_or_create_collection(store_id)
-        try:
-            cnt = coll.count()
-            is_empty = (cnt == 0)
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-            is_empty = None
+        manager = getattr(adapter, "manager", None)
+        get_collection = getattr(manager, "get_collection", None)
+        coll = get_collection(store_id) if callable(get_collection) else None
+        if coll is not None:
+            try:
+                cnt = coll.count()
+                is_empty = (cnt == 0)
+            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
+                is_empty = None
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         is_empty = None
     if is_empty is None:
@@ -861,6 +869,7 @@ async def upsert_vectors(
     # The provider batch is complete and rectangular. Consume exactly one row per text.
     generated = iter(embedded)
     vectors = [record.values if record.values is not None else next(generated) for record in payload.records]
+    del generated, embedded
     ids = [record.id or f"vec_{uuid.uuid4().hex[:24]}" for record in payload.records]
     documents = [record.content or "" for record in payload.records]
     metadatas = [record.metadata or {"source": "api"} for record in payload.records]
