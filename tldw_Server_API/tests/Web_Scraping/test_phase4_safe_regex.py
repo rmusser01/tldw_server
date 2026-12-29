@@ -632,7 +632,8 @@ def test_stdlib_worker_startup_does_not_consume_the_engine_deadline(
     )
 
     elapsed = time.monotonic() - started
-    assert elapsed >= startup_delay_s
+    # Windows' monotonic clock moves in 16 ms steps, so compare with the limit, not the delay.
+    assert elapsed > timeout_s
     assert result.matched is True
     assert result.code is None
     assert result.match is not None

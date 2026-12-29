@@ -1,6 +1,7 @@
 """Offline Supertonic generation contracts for both ONNX model families."""
 
 import asyncio
+import gc
 import importlib
 import json
 import weakref
@@ -213,6 +214,9 @@ async def test_styles_reuse_refresh_and_release(adapter_cls, tmp_path, monkeypat
         assert loads == [first, other, first, first, first]
     finally:
         await adapter.close()
+    # Pool threads and the failed reload's traceback can briefly outlive the calls; let both go.
+    await asyncio.get_running_loop().shutdown_default_executor()
+    gc.collect()
     assert all(ref() is None for ref in references)
 
 
@@ -270,4 +274,7 @@ async def test_eviction_releases_cached_styles_and_failed_reload_drops_stale_ent
         assert adapter._load_voice_style is None
     finally:
         await adapter.close()
+    # Pool threads and the failed reload's traceback can briefly outlive the calls; let both go.
+    await asyncio.get_running_loop().shutdown_default_executor()
+    gc.collect()
     assert all(ref() is None for ref in references)

@@ -413,7 +413,7 @@
       {
         "import_kind": "from",
         "imported_name": "Article_Extractor_Lib",
-        "line": 847,
+        "line": 845,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "Article_Extractor_Lib"
@@ -421,7 +421,7 @@
       {
         "import_kind": "from",
         "imported_name": "Article_Extractor_Lib",
-        "line": 870,
+        "line": 868,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "Article_Extractor_Lib"
@@ -429,7 +429,7 @@
       {
         "import_kind": "from",
         "imported_name": "Article_Extractor_Lib",
-        "line": 897,
+        "line": 895,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "Article_Extractor_Lib"
@@ -437,7 +437,7 @@
       {
         "import_kind": "from",
         "imported_name": "Article_Extractor_Lib",
-        "line": 994,
+        "line": 992,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "Article_Extractor_Lib"
@@ -445,7 +445,7 @@
       {
         "import_kind": "from",
         "imported_name": "Article_Extractor_Lib",
-        "line": 1048,
+        "line": 1046,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "Article_Extractor_Lib"
@@ -453,7 +453,7 @@
       {
         "import_kind": "from",
         "imported_name": "Article_Extractor_Lib",
-        "line": 1067,
+        "line": 1065,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "Article_Extractor_Lib"
@@ -461,7 +461,7 @@
       {
         "import_kind": "from",
         "imported_name": "Article_Extractor_Lib",
-        "line": 1093,
+        "line": 1091,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "Article_Extractor_Lib"
@@ -1617,7 +1617,7 @@
       {
         "import_kind": "from",
         "imported_name": "CookieManager",
-        "line": 379,
+        "line": 377,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1625,7 +1625,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 390,
+        "line": 388,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1633,7 +1633,7 @@
       {
         "import_kind": "from",
         "imported_name": "enhanced_web_scraping",
-        "line": 410,
+        "line": 408,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1641,7 +1641,7 @@
       {
         "import_kind": "from",
         "imported_name": "ContentDeduplicator",
-        "line": 435,
+        "line": 433,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1649,7 +1649,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 435,
+        "line": 433,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1657,7 +1657,7 @@
       {
         "import_kind": "from",
         "imported_name": "enhanced_web_scraping",
-        "line": 469,
+        "line": 467,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1665,7 +1665,7 @@
       {
         "import_kind": "from",
         "imported_name": "ContentDeduplicator",
-        "line": 489,
+        "line": 487,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1673,7 +1673,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 489,
+        "line": 487,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1681,7 +1681,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 679,
+        "line": 677,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1689,7 +1689,7 @@
       {
         "import_kind": "from",
         "imported_name": "CookieManager",
-        "line": 767,
+        "line": 765,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1697,7 +1697,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 767,
+        "line": 765,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1705,7 +1705,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 831,
+        "line": 829,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1713,7 +1713,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 1119,
+        "line": 1117,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1721,7 +1721,7 @@
       {
         "import_kind": "from",
         "imported_name": "ScrapingJob",
-        "line": 1119,
+        "line": 1117,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1729,7 +1729,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 1170,
+        "line": 1168,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"
@@ -1737,7 +1737,7 @@
       {
         "import_kind": "from",
         "imported_name": "ScrapingJob",
-        "line": 1170,
+        "line": 1168,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_phase5_adapter_outcomes.py",
         "target_name": "enhanced_web_scraping"

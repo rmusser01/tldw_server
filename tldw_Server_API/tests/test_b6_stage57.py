@@ -116,34 +116,25 @@ class TestContextualChunkingConcurrency:
         ]
         tracker = _InFlightTracker()
         rng = random.Random(20261011)
-        durations = []
-        durations_lock = threading.Lock()
+        # Opens only when eight calls are in flight together, so a slow runner cannot fail it.
+        eight_at_once = threading.Barrier(8, timeout=30)
 
         def fake_situate(provider, model, doc, chunk, temp=None, **kwargs):
-            duration = rng.uniform(0.010, 0.050)
-            with durations_lock:
-                durations.append(duration)
             tracker.enter()
-            time.sleep(duration)
+            eight_at_once.wait()
+            time.sleep(rng.uniform(0.010, 0.050))
             tracker.exit()
             return f"summary::{chunk}"
 
-        start = time.monotonic()
         texts = self._run_contextual(manager, chunks, fake_situate)
-        elapsed = time.monotonic() - start
 
         # All 24 results present, reassembled in original chunk order.
         assert len(texts) == 24
         for i, text in enumerate(texts):
             assert text.endswith(f"Contextual Summary: summary::{chunk_texts[i]}")
 
-        # Concurrency capped at the default of 8 workers.
-        assert tracker.max_in_flight <= 8
-
-        # Wall time well below half the sequential cost.
-        sequential = sum(durations)
-        assert sequential > 0
-        assert elapsed < sequential / 2
+        # The default of 8 workers is both reached and never exceeded.
+        assert tracker.max_in_flight == 8
 
     def test_per_chunk_failure_fallback_matches_sequential(self, manager, monkeypatch):
         chunk_texts = self._distinct_chunk_texts(6)
@@ -220,14 +211,11 @@ class TestSitemapBoundedConcurrency:
         sitemap_file = tmp_path / "sitemap.xml"
         sitemap_file.write_text(_sitemap_xml(urls), encoding="utf-8")
 
-        start = time.monotonic()
         results = ael.scrape_from_filtered_sitemap(str(sitemap_file), lambda u: True)
-        elapsed = time.monotonic() - start
 
         assert [r["url"] for r in results] == urls
-        # 10 URLs at 40ms with concurrency 4 -> ~120ms; bound generously.
-        assert elapsed < 0.35
-        assert tracker.max_in_flight <= 4
+        # Pages overlap, up to the default cap of 4.
+        assert 1 < tracker.max_in_flight <= 4
 
     def test_scrape_from_filtered_sitemap_respects_the_env_cap(self, tmp_path, monkeypatch):
         monkeypatch.setenv("SCRAPER_SITEMAP_CONCURRENCY", "2")
