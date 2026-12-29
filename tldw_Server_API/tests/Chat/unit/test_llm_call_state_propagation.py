@@ -138,12 +138,14 @@ async def call_layer(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "1")
     quota_resolver.invalidate_all()
     monkeypatch.setattr(llm_quota_gate, "llm_quota_refusal", _decide)
+    # The real daily reservation caches this user's (unset) limits, which ends the checks counted here.
+    monkeypatch.setattr(llm_quota_gate, "consume_daily_llm_call", _no_write)
     monkeypatch.setattr(llm_accounting, "_accounting_loop", asyncio.get_running_loop())
     monkeypatch.setattr("tldw_Server_API.app.core.Usage.usage_tracker.log_llm_usage", _no_write)
     return decided
 
 
-async def _no_write(**_kwargs: Any) -> None:
+async def _no_write(*_args: Any, **_kwargs: Any) -> None:
     """Write nothing."""
 
 
