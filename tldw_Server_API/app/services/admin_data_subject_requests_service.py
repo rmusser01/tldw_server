@@ -576,15 +576,16 @@ def _notes_content_backend_is_postgres() -> bool:
 
 def _erase_older_note_files(user_id: int) -> None:
     """Remove the attachment folder beside the user's Notes database, on either content backend."""
-    folder = legacy_attachment_base_directory(user_id)
+
+    def skip_vanished(_function: Any, _path: Any, exc: BaseException) -> None:
+        # There may be no folder, and a save that finds its note deleted can remove the same files.
+        if not isinstance(exc, FileNotFoundError):
+            raise exc
+
     try:
-        folder.lstat()
-    except FileNotFoundError:
-        return
-    try:
-        shutil.rmtree(folder)
+        shutil.rmtree(legacy_attachment_base_directory(user_id), onexc=skip_vanished)
     except OSError as exc:
-        # Any failure must fail the category so that it runs again. The message can hold private file names.
+        # Any other failure must fail the category so that it runs again. The message can hold private file names.
         logger.error("Older note attachment removal failed for user {}: {}", user_id, type(exc).__name__)
         raise
 

@@ -19,6 +19,7 @@ Data-subject erasure of Notes deletes the notes but leaves the files that the ol
 - [x] #1 Erasing Notes removes the subject's older attachment files on SQLite and PostgreSQL
 - [x] #2 Other users' attachment files are unchanged
 - [x] #3 A failure while files are removed fails the category, and the next attempt finishes the job
+- [x] #4 A file that another cleanup removes first does not fail the category
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -29,7 +30,7 @@ The Notes handler removes the user's whole `notes_attachments` folder after the 
 Reproduced first: on the old code the files stayed on SQLite and PostgreSQL, and the request still reported completed.
 Verification: 128 erasure, admin and semantic erasure tests passed, including the PostgreSQL cases on PostgreSQL 18; 3 existing SQLite-only tests skip. Ruff, Bandit and the mypy ratchet: no new findings. The interruption test fails when removal errors are swallowed. Opus review: two rounds, no open findings except the Web Clipper gap below.
 Known gaps:
-- A Web Clipper save already running during the erasure can write files again, because it does not recheck that its note still exists. The fix belongs in `WebClipper/service.py`. A normal upload has the same gap only between its note check and creating the folder.
+- A Web Clipper save already running during the erasure can write files again, because it does not recheck that its note still exists. TASK-18652 (branch `claude/web-clip-deleted-note-files`) fixes this in the writers; those can then remove the same files as an erasure, so the erasure skips files that are already gone. A normal upload has the same gap only between its note check and creating the folder.
 - After a failed file removal, the retry records zero deleted notes. The server log keeps the number.
 - Users whose Notes were erased earlier need a new Notes erasure. Its preview counts notes, not files.
 - ADR-373 (PR 6102) lists these files as a follow-up; that sentence is out of date once both changes land.

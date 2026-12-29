@@ -1,10 +1,9 @@
 """Owner-scoped erasure using production content schemas and disposable stores."""
 
 import io
-import shutil
+import os
 import sqlite3
 from contextlib import closing, nullcontext
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -420,13 +419,18 @@ async def test_interrupted_attachment_erasure_is_finished_by_the_next_attempt(ol
             request_id=1, user_id=7, selected_categories=["notes"], dsr_repo=repo
         )
 
-    def remove_one_file_then_fail(folder, ignore_errors=False, onerror=None, *, onexc=None, **_kwargs):
-        next(path for path in Path(folder).rglob("*") if path.is_file()).unlink()
-        if not ignore_errors and onerror is None and onexc is None:
-            raise OSError("private file name")
+    unlink = os.unlink
+    removed = []
+
+    def fail_after_one_file(path, *, dir_fd=None):
+        if dir_fd is not None and removed:
+            raise PermissionError("private file name")
+        unlink(path, dir_fd=dir_fd)
+        if dir_fd is not None:
+            removed.append(path)
 
     with monkeypatch.context() as patch:
-        patch.setattr(shutil, "rmtree", remove_one_file_then_fail)
+        patch.setattr(os, "unlink", fail_after_one_file)
         assert (await execute())["status"] == "failed"
     assert len(_files(older_note_files[7])) == 4
     assert await service._count_notes(7) == 0
@@ -434,3 +438,18 @@ async def test_interrupted_attachment_erasure_is_finished_by_the_next_attempt(ol
     assert (await execute())["status"] == "completed"
     assert not older_note_files[7].exists()
     assert _files(older_note_files[8])
+
+
+async def test_erasure_continues_when_a_save_removes_the_same_files(older_note_files, monkeypatch):
+    unlink = os.unlink
+
+    def another_cleanup_was_faster(path, *, dir_fd=None):
+        unlink(path, dir_fd=dir_fd)
+        if dir_fd is not None:
+            raise FileNotFoundError("private file name")
+
+    monkeypatch.setattr(os, "unlink", another_cleanup_was_faster)
+    assert await service._erase_notes(7) == 1
+
+    assert not older_note_files[7].exists()
+    assert len(_files(older_note_files[8])) == 5
