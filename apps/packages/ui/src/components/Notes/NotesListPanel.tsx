@@ -5,8 +5,10 @@ import { toPlainPreview } from '@/utils/plain-text-preview'
 import { formatRelativeTime } from '@/utils/dateFormatters'
 import React from 'react'
 import { Button, Pagination, Spin, Tooltip } from 'antd'
-import { Clock3 as ClockIcon, Link2 as LinkIcon, MessageSquare as ChatIcon, Star as StarIcon, Tag as TagIcon } from 'lucide-react'
+import { Clock3 as ClockIcon, Copy as CopyIcon, Link2 as LinkIcon, MessageSquare as ChatIcon, Star as StarIcon, Tag as TagIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { noteRowWikilink } from './wikilinks'
+import { useCopyFeedback } from '@/components/Common/useCopyFeedback'
 import { MenuButton } from '@/components/a11y/MenuButton'
 import type { ServerCapabilities } from '@/services/tldw/server-capabilities'
 import type { NoteListItem } from '@/components/Notes/types'
@@ -200,6 +202,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
   onCancelExport
 }) => {
   const { t, i18n } = useTranslation(['option', 'settings', 'common'])
+  const linkCopy = useCopyFeedback()
   // Dates read in the app's language, not the browser's (NL-04).
   const appLanguage = i18n?.language
   const untitled = untitledNoteLabel(t)
@@ -272,7 +275,12 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
     return ids[0]
   }, [focusedRowId, notes, selectedId])
   const startItem = hasNotes ? (page - 1) * pageSize + 1 : 0
-  const endItem = hasNotes ? Math.min(page * pageSize, total) : 0
+  const endItem = hasNotes ? Math.min(startItem + notes.length - 1, total) : 0
+  // Keep every keyboard target mounted. Larger pages can skip offscreen
+  // layout and paint, reusing measured heights once a row has been seen.
+  const rowRendering = hasNotes && notes.length > 20
+    ? '[content-visibility:auto] [contain-intrinsic-block-size:auto_6rem]'
+    : ''
   const isExporting = exportProgress != null
   const exportDisabled = !isOnline || !hasNotes || isTrashView || isExporting
   const importDisabled = !isOnline || isTrashView || importInProgress
@@ -544,6 +552,15 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
             )}
           </div>
         )}
+        <div aria-live="polite" aria-atomic="true" className="text-caption">
+          {linkCopy.status !== 'idle' && (
+            <span key={linkCopy.attempt} className={linkCopy.failed ? 'text-danger' : 'text-text'}>
+              {linkCopy.failed
+                ? t('option:notesSearch.noteLinkCopyFailed', { defaultValue: 'Could not copy the note link.' })
+                : t('option:notesSearch.noteLinkCopied', { defaultValue: 'Note link copied' })}
+            </span>
+          )}
+        </div>
         {hasListError && hasNotes && (
           <div
             className="mt-2 rounded border border-warn/30 bg-warn/10 px-3 py-2 text-xs text-text"
@@ -645,7 +662,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
             <p id={rowHintId} className="sr-only">
               {t('option:notesSearch.listRowKeyboardHint', {
                 defaultValue:
-                  'Press Enter to open. Use the arrow keys to move between notes, X to select, P to pin, and C to open the chat a note came from.'
+                  'Press Enter to open. Use the arrow keys to move between notes, X to select, P to pin, L to copy a note link, and C to open the chat a note came from.'
               })}
             </p>
           )}
@@ -666,6 +683,11 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 const isSelectedNote =
                   selectedId != null && String(selectedId) === itemIdText
                 const isPinned = pinnedNoteIdSet.has(itemIdText)
+                const rowLink = isTrashView ? null : noteRowWikilink(itemIdText, item.title)
+                const copyLabel = rowLink ? t('option:notesSearch.copyNoteLink', {
+                  defaultValue: 'Copy note link for {{title}}',
+                  title: noteTitle
+                }).replace('{{title}}', () => noteTitle) : undefined
                 const rowDomId = `${listDomId}-row-${itemIdText.replace(/[^a-z0-9_-]/gi, '_')}`
                 const previewText = previewTextById.get(itemIdText) ?? ''
                 const hasRowKeywords = Array.isArray(item.keywords) && item.keywords.length > 0
@@ -695,9 +717,11 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                           : isBulkSelected
                             ? 'bg-surface2/70 px-4'
                             : 'px-4 hover:bg-surface2'
-                    }`}
+                    } ${rowRendering}`}
                     data-testid={isTrashView ? `notes-trash-row-${itemIdText}` : undefined}
                     role="listitem"
+                    aria-posinset={startItem + index}
+                    aria-setsize={total >= startItem + notes.length - 1 ? total : -1}
                   >
                 {!isTrashView && (
                   <div className="flex items-start gap-2">
@@ -720,6 +744,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         }}
                       />
                     </label>
+                    <div className="flex shrink-0 flex-col items-center gap-1">
                     <button
                       type="button"
                       aria-label={
@@ -746,6 +771,19 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         aria-hidden="true"
                       />
                     </button>
+                    {rowLink && (
+                      <button
+                        type="button"
+                        aria-label={copyLabel}
+                        title={copyLabel}
+                        tabIndex={-1}
+                        className={`${ROW_CONTROL_TARGET_CLASS} rounded-lg text-text-muted hover:bg-surface2 hover:text-text`}
+                        onClick={() => { void linkCopy.copy(rowLink) }}
+                      >
+                        <CopyIcon className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
+                    </div>
                     <div className="min-w-0 flex-1">
                     <button
                       type="button"
@@ -759,6 +797,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                       className="w-full text-left"
                       aria-current={isSelectedNote ? "true" : undefined}
                       aria-describedby={rowDescribedBy}
+                      aria-keyshortcuts={rowLink ? 'L' : undefined}
                       tabIndex={tabStopRowId === itemIdText ? 0 : -1}
                       data-testid={`notes-open-button-${itemIdText.replace(/[^a-z0-9_-]/gi, '_')}`}
                       data-notes-list-item
@@ -777,6 +816,11 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         if ((e.key === ' ' || e.key === 'x' || e.key === 'X') && onToggleBulkSelection) {
                           e.preventDefault()
                           onToggleBulkSelection(item.id, !isBulkSelected, e.shiftKey)
+                          return
+                        }
+                        if ((e.key === 'l' || e.key === 'L') && rowLink) {
+                          e.preventDefault()
+                          if (!e.repeat) void linkCopy.copy(rowLink)
                           return
                         }
                         if ((e.key === 'p' || e.key === 'P') && onTogglePinned) {
