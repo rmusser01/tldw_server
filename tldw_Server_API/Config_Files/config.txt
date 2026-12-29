@@ -209,6 +209,7 @@ kept_video_max_storage_mb = 500
 kept_video_retention_hours = 2
 
 [Chat-Dictionaries]
+# Legacy settings retained for compatibility. These three keys have no effect on generated replies.
 enable_chat_dictionaries = True
 post_gen_replacement = False
 post_gen_replacement_dict = ./Helper_Scripts/Chat_Dictionaries/Post_Gen_Replacements.md

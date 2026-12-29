@@ -172,6 +172,6 @@ jobs:
 
       - name: Run remediation-critical Notes backend tests
         run: |
-          python -m pytest -q \
+          python -m pytest -q -p pytest_asyncio.plugin \
             tldw_Server_API/tests/Notes/test_notes_api_integration.py \
             tldw_Server_API/tests/Notes_NEW/unit/test_keyword_management_db.py

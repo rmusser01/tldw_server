@@ -408,7 +408,7 @@ class TokenBlacklist:
             return inserted
 
         except (DatabaseError, OSError, RuntimeError, TypeError, ValueError) as e:
-            logger.error(f"Failed to blacklist token: {e}")
+            logger.bind(error_type=type(e).__name__).error("Failed to blacklist token")
             return None
 
     async def is_blacklisted(self, jti: str, *, strict: bool = False) -> bool:
@@ -587,7 +587,7 @@ class TokenBlacklist:
         except TokenRevocationError:
             raise
         except (DatabaseError, OSError, RedisError, RuntimeError, TypeError, ValueError) as e:
-            logger.error(f"Failed to revoke user tokens: {e}")
+            logger.bind(error_type=type(e).__name__).error("Failed to revoke user tokens")
             raise TokenRevocationError(revoked=tokens_revoked, failed=failed) from e
 
     async def cleanup_expired(self) -> int:

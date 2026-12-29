@@ -121,3 +121,8 @@ def load_embeddings_config(
             config_parser, env_map, "EMBEDDINGS_SYNC_BRIDGE_MAX_INFLIGHT", "sync_bridge_max_inflight", 8
         ),
     )
+
+
+def redis_reclaim_idle_ms() -> int:
+    raw = resolve(("EMBEDDINGS_REDIS_RECLAIM_IDLE_MS",)).value
+    return max(1, _parse_int(raw, 300_000))

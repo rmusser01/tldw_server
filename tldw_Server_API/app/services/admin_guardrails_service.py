@@ -104,7 +104,7 @@ async def _verify_admin_reauth_token(
     elif isinstance(raw_exp, datetime):
         exp_dt = raw_exp if raw_exp.tzinfo is not None else raw_exp.replace(tzinfo=timezone.utc)
 
-    if not jti or exp_dt is None:
+    if not jti or exp_dt is None or exp_dt <= datetime.now(timezone.utc):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin reauthentication failed",
@@ -123,7 +123,8 @@ async def _verify_admin_reauth_token(
         revoked_by=actor_id,
         conn=conn,
     )
-    if not first_use:
+    # A lock wait can outlast the approval even after JWT verification succeeds.
+    if not first_use or exp_dt <= datetime.now(timezone.utc):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin reauthentication failed",

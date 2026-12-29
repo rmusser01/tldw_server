@@ -9,6 +9,7 @@ contrary queries to actively seek evidence that might contradict a claim.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -160,7 +161,7 @@ class AntiContextRetriever:
         # Generate queries
         queries = self._generate_anti_queries(claim)
 
-        for query, strategy in queries[: self.config.max_queries]:
+        for query, strategy in queries[: max(0, self.config.max_queries)]:
             # Check cache
             cache_key = f"{query}:{sources}"
             if cache_key in self._query_cache:
@@ -235,24 +236,20 @@ class AntiContextRetriever:
         Returns:
             List of (query, strategy) tuples
         """
-        queries: list[tuple[str, str]] = []
-
-        # Standard negation templates
+        negations: list[tuple[str, str]] = []
         if self.config.use_negation_templates:
-            for template in NEGATION_TEMPLATES[: 3]:
-                query = template.format(claim=claim.text)
-                queries.append((query, "negation"))
+            negations = [(template.format(claim=claim.text), "negation") for template in NEGATION_TEMPLATES[:3]]
 
-        # Claim-type specific contrary queries
-        if self.config.use_contrary_templates:
-            claim_type_key = claim.claim_type.value if claim.claim_type else None
-            if claim_type_key and claim_type_key in CONTRARY_TEMPLATES:
-                for template in CONTRARY_TEMPLATES[claim_type_key][: 2]:
-                    filled = self._fill_contrary_template(template, claim)
-                    if filled:
-                        queries.append((filled, "contrary"))
+        contrary: list[tuple[str, str]] = []
+        if self.config.use_contrary_templates and claim.claim_type:
+            for template in CONTRARY_TEMPLATES.get(claim.claim_type.value, [])[:2]:
+                filled = self._fill_contrary_template(template, claim)
+                if filled:
+                    contrary.append((filled, "contrary"))
 
-        return queries
+        # Preserve the first negation at a one-query limit. Alternate while
+        # both strategies apply, then use the remaining candidates in order.
+        return [query for pair in zip_longest(negations, contrary) for query in pair if query is not None]
 
     def _fill_contrary_template(
         self, template: str, claim: Claim
@@ -267,33 +264,21 @@ class AntiContextRetriever:
         Returns:
             Filled template string or None if filling failed
         """
-        # Use extracted_values from claim if available
+        fields = {
+            "topic": claim.text[:50],
+            "claim": claim.text,
+            "subject": claim.text[:50],
+            "event": claim.text[:50],
+            "cause": claim.text[:30],
+            "effect": claim.text[:30],
+            "item_a": claim.text[:30],
+            "item_b": "alternatives",
+        }
         if claim.extracted_values:
-            try:
-                return template.format(
-                    topic=claim.text[:50],
-                    claim=claim.text,
-                    subject=claim.text[:50],
-                    event=claim.text[:50],
-                    **claim.extracted_values,
-                )
-            except KeyError:
-                pass
-
-        # Fallback: use claim text for all placeholders
+            fields.update(claim.extracted_values)
         try:
-            return template.format(
-                topic=claim.text[:50],
-                claim=claim.text,
-                subject=claim.text[:50],
-                event=claim.text[:50],
-                cause=claim.text[:30],
-                effect=claim.text[:30],
-                item_a=claim.text[:30],
-                item_b="alternatives",
-            )
+            return template.format_map(fields)
         except KeyError:
-            # Template has unknown placeholders
             return None
 
     def _diversify_by_source(self, docs: list[Document]) -> list[Document]:

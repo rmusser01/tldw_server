@@ -11,12 +11,14 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 from uuid import uuid4
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.embeddings import redis_reclaim_idle_ms
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
+from tldw_Server_API.app.core.Embeddings.content_payload import decode_content_payload
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
 from tldw_Server_API.app.core.Infrastructure.redis_factory import (
     InMemoryAsyncRedis,
@@ -145,6 +147,10 @@ class _Delivery:
         return response[1] if len(response) > 1 else None
 
 
+class _DeliveryToken(TypedDict, total=False):
+    delivery_token: str
+
+
 async def _run_stage(stage: str, payload: dict[str, Any], job: dict[str, Any], root_uuid: str,
                      media_id: int | None, user_id: str) -> tuple[str, dict[str, Any]]:
     embedding_model, embedding_provider = jobs_worker._resolve_model_provider(
@@ -153,7 +159,9 @@ async def _run_stage(stage: str, payload: dict[str, Any], job: dict[str, Any], r
     payload.update(embedding_model=embedding_model, embedding_provider=embedding_provider)
     chunk_size = jobs_worker._coerce_int(payload.get("chunk_size"), 1000)
     chunk_overlap = jobs_worker._coerce_int(payload.get("chunk_overlap"), 200)
-    if stage == "chunking":
+    if stage != "content" and media_id is None:
+        raise jobs_worker.EmbeddingsJobError("Missing media_id in job payload", retryable=False)
+    if stage == "chunking" and media_id is not None:
         result, skip = await jobs_worker._handle_chunking_job(
             job,
             payload,
@@ -170,7 +178,7 @@ async def _run_stage(stage: str, payload: dict[str, Any], job: dict[str, Any], r
         next_payload.update(result)
         return "embedding", next_payload
 
-    if stage == "embedding":
+    if stage == "embedding" and media_id is not None:
         result = await jobs_worker._handle_embedding_job(
             job,
             payload,
@@ -188,7 +196,7 @@ async def _run_stage(stage: str, payload: dict[str, Any], job: dict[str, Any], r
         next_payload["embedding_provider"] = result.get("embedding_provider") or embedding_provider
         return "storage", next_payload
 
-    if stage == "storage":
+    if stage == "storage" and media_id is not None:
         result = await jobs_worker._handle_storage_job(
             job,
             payload,
@@ -219,7 +227,7 @@ async def _run_stage(stage: str, payload: dict[str, Any], job: dict[str, Any], r
 
 async def _decide(stage: str, message_id: str, fields: dict[str, Any],
                   streams: redis_pipeline.RedisEmbeddingsQueues) -> dict[str, Any]:
-    payload = _normalize_payload(fields)
+    payload = dict(fields)
     payload["current_stage"] = stage
     root = payload.get("root_job_uuid") or payload.get("job_id") or payload.get("root_job_id")
     job = {"uuid": message_id, "queue": streams.streams[stage], "job_type": _STAGE_JOB_TYPES[stage],
@@ -230,6 +238,9 @@ async def _decide(stage: str, message_id: str, fields: dict[str, Any],
         if not root:
             raise jobs_worker.EmbeddingsJobError("Missing root_job_uuid in embeddings payload")
         payload["root_job_uuid"] = str(root)
+        if stage == "content":
+            payload = decode_content_payload(payload)
+        payload = _normalize_payload(payload)
         media_id = jobs_worker._job_media_id(_STAGE_JOB_TYPES[stage], payload)
         user_id = jobs_worker._get_user_id(job, payload)
         action, result = await _run_stage(stage, payload, job, str(root), media_id, user_id)
@@ -327,7 +338,7 @@ async def _handle_stage_message(
         root = payload.get("root_job_uuid")
         if not decision.get("projected"):
             projected = None
-            token = {"delivery_token": generation} if delivery else {}
+            token: _DeliveryToken = {"delivery_token": generation} if delivery and generation is not None else {}
             if root:
                 if action == "completed":
                     projected = jobs_worker._update_root_job(root, status=action, result=result, **token)
@@ -337,7 +348,7 @@ async def _handle_stage_message(
             if projected is not False and user is not None and media is not None and jobs_worker._should_track_media_state(
                 _STAGE_JOB_TYPES[stage], payload,
             ):
-                if action == "completed" and delivery and projected:
+                if action == "completed" and delivery and projected and generation is not None:
                     jobs_worker._project_stream_completion(payload=payload, user_id=user, media_id=media, root_uuid=root,
                                                            job={"uuid": message_id}, delivery_token=generation)
                 elif action == "completed":
@@ -438,7 +449,7 @@ async def _worker_loop(stage: str, worker_id: str, stop_event: asyncio.Event) ->
     stream, group = streams.streams[stage], streams.groups[stage]
     batch = max(1, min(100, _env_int("EMBEDDINGS_REDIS_BATCH_SIZE", 1)))
     block_ms = max(1, _env_int("EMBEDDINGS_REDIS_POLL_INTERVAL_MS", 1000))
-    idle_ms = max(1, _env_int("EMBEDDINGS_REDIS_RECLAIM_IDLE_MS", 300_000))
+    idle_ms = redis_reclaim_idle_ms()
     client = await create_async_redis_client(context=f"embeddings-redis-{stage}",
                                              fallback_to_fake=redis_pipeline.allow_stub())
     native = not (isinstance(client, InMemoryAsyncRedis) or getattr(client, "_tldw_is_stub", False))
@@ -450,7 +461,7 @@ async def _worker_loop(stage: str, worker_id: str, stop_event: asyncio.Event) ->
         await _ensure_group(client, stream=stream, group=group)
         while not stop_event.is_set():
             try:
-                claimed = []
+                claimed: list = []
                 if native:
                     cursor, claimed, auto = await _reclaim(client, stream, group, owner, idle_ms, cursor, batch, auto)
                 if claimed:

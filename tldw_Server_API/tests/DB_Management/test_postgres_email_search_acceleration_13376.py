@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
@@ -86,6 +87,21 @@ def test_acceleration_preserves_substrings_boundaries_label_duplicates_and_scope
     with scoped_context(user_id=42, session_role=role):
         rows, total = db.search_email_messages(query=query, tenant_id='email-benchmark:42')
     assert total == len(keys) and {row['media_id'] for row in rows} == {ids[key] for key in keys}
+
+
+def test_label_search_applies_media_constraints_before_count_and_pagination(accelerated_db):
+    db, role, ids = accelerated_db
+    with scoped_context(user_id=42, is_admin=True):
+        db.update_keywords_for_media(media_id=ids['alpha'], keywords=['keep'])
+        db.update_keywords_for_media(media_id=ids['body'], keywords=['keep', 'exclude'])
+    with scoped_context(user_id=42, session_role=role):
+        rows, total = db.search_email_messages(
+            query='label:Inbo', tenant_id='email-benchmark:42', limit=1,
+            must_have_keywords=['KEEP'], must_not_have_keywords=['exclude'],
+            date_range={'start_date': datetime(2000, 1, 1)}, sort_by='title_desc',
+        )
+    assert total == 1
+    assert [row['media_id'] for row in rows] == [ids['alpha']]
 
 
 def test_label_query_binds_resolved_ids_in_same_search_transaction(accelerated_db, monkeypatch):

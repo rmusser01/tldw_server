@@ -68,6 +68,12 @@ Jobs and filters:
 - `PATCH /jobs/{job_id}/filters` (replace)
 - `POST /jobs/{job_id}/filters:add` (append)
 
+The append endpoint adds each batch in request order and keeps duplicates.
+Concurrent appends keep both batches. Each response returns the stored filters
+at the time its batch was applied. An empty batch reads the current filters
+without changing the job. Appending preserves the job's `require_include`
+setting. Use `PATCH /jobs/{job_id}/filters` to replace the rules and settings.
+
 Runs:
 - `POST /jobs/{job_id}/run`
 - `GET /jobs/{job_id}/runs`
@@ -113,13 +119,18 @@ Content alerts:
 
 Templates:
 - `GET /templates`
-- `GET /templates/{template_name}`
+- `GET /templates/{template_name}` (optional `version` query parameter)
+- `GET /templates/{template_name}/versions`
 - `POST /templates` (create or update)
 - `POST /templates/validate` (syntax check only)
 - `POST /templates/preview` (render against run context)
 - `POST /templates/compose/section` (manual inline section generation)
 - `POST /templates/compose/flow-check` (manual final flow-check diff)
 - `DELETE /templates/{template_name}`
+
+In multi-user mode each account has its own names, revisions and composer metadata. Manual outputs and scheduled briefings use the owner's templates. A name private to another account returns 404. Release templates are shared and read-only. Saving or deleting one returns 403. Choose a different name to save a personal copy.
+
+Single-user mode keeps the original template directory. Multi-user deployments leave old ownerless files and Collections imports in place and hide them from users. See [ADR-342](../ADR/342-watchlist-template-ownership.md) for the offline ownership check, migration and rollback procedure.
 
 Scoped list filters:
 - `GET /sources?watchlist_id=<id>`
@@ -375,6 +386,8 @@ Actions: `include`, `exclude`, `flag`
 - Job filters payload (`job_filters.require_include`)
 - Org/admin default (when the job value is unset)
 
+Organization admins can read and change the default with `GET` and `PATCH` on `/api/v1/admin/orgs/{org_id}/watchlists/settings`. Send `{"require_include_default": false}` to turn it off. The update preserves other Watchlists settings and organization metadata. If the stored metadata or its `watchlists` entry cannot be merged as a JSON object, PATCH returns HTTP 409 with `invalid_organization_metadata` and leaves the record unchanged.
+
 Decision summary:
 
 | Effective `require_include` | Any active include rule | Include match found | Result |
@@ -478,7 +491,9 @@ Sharing policy is controlled by `WATCHLIST_SHARING_MODE`:
 
 Watchlist content alerts are user-facing notifications created when newly collected Watchlist items match user-defined descriptors, classifications, entities, keywords, CVEs, IOCs, or source constraints. Alert records preserve matched evidence, item/run/job/source IDs, snippets, and review state.
 
-Existing run-stat alert rules remain pipeline health behavior. Conditions such as no items, high error rate, item thresholds, or run failure should be shown as health issues, not unqualified content alerts. Topic Monitoring remains an internal dependency/reference for matching and notification patterns; product Watchlists do not store user-facing rules in the separate `monitoring_watchlists` model.
+Each run takes a snapshot of all enabled content rules when it first evaluates an ingested item for that Watchlist. Source refreshes resolve memberships once per source. New or edited rules take effect in the next snapshot; until then an edited rule keeps matching as it was. Before recording a match, the server checks that the rule still exists and remains enabled, so a deleted or disabled rule stops producing alerts at once. Concurrent matches for the same Watchlist, rule and item produce one stored alert and only the creator dispatches a notification.
+
+Run health is available through overview counts, run status and source outcomes. The legacy run-stat rule store and router were retired under ADR-141. Product Watchlists use the Watchlists content rules and notifications, independent of Topic Monitoring.
 
 ## Updates triage
 

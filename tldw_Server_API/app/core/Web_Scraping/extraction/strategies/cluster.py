@@ -4,7 +4,7 @@ import hashlib
 import math
 import os
 import re
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from bs4 import BeautifulSoup
 
@@ -46,7 +46,7 @@ _METRIC_NONCRITICAL_EXCEPTIONS = (
 )
 
 
-def _env_int(name: str) -> Optional[int]:  # noqa: UP045
+def _env_int(name: str) -> int | None:
     raw = os.getenv(name, "").strip()
     if not raw:
         return None
@@ -56,7 +56,7 @@ def _env_int(name: str) -> Optional[int]:  # noqa: UP045
         return None
 
 
-def _env_float(name: str) -> Optional[float]:  # noqa: UP045
+def _env_float(name: str) -> float | None:
     raw = os.getenv(name, "").strip()
     if not raw:
         return None
@@ -142,7 +142,7 @@ def _extract_cluster_blocks(
     min_block_chars: int,
     min_word_count: int,
     max_blocks: int,
-    soup: Optional[BeautifulSoup] = None,  # noqa: UP045
+    soup: BeautifulSoup | None = None,
 ) -> list[str]:
     """Extract text blocks from the article DOM.
 
@@ -172,7 +172,7 @@ def _extract_cluster_blocks(
     return filtered
 
 
-def _extract_cluster_title(soup: Optional[BeautifulSoup]) -> Optional[str]:  # noqa: UP045
+def _extract_cluster_title(soup: BeautifulSoup | None) -> str | None:
     """Return the article title from the (shared, already parsed) soup."""
     if soup is None:
         return None
@@ -188,7 +188,7 @@ def _cluster_assignments_hierarchical(
     *,
     similarity_threshold: float,
     linkage: str,
-) -> Optional[list[int]]:  # noqa: UP045
+) -> list[int] | None:
     if not vectors:
         return None
     if len(vectors) == 1:
@@ -317,7 +317,7 @@ def _extract_cluster_entities_with_dependencies(
     url: str,
     *,
     dependencies: ExtractionDependencies,
-    cluster_settings: Optional[dict[str, Any]] = None,  # noqa: UP045
+    cluster_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Extract the dominant content cluster from article HTML."""
     result: dict[str, Any] = {
@@ -467,7 +467,7 @@ def extract_cluster_entities(
     html_text: str,
     url: str,
     *,
-    cluster_settings: Optional[dict[str, Any]] = None,  # noqa: UP045
+    cluster_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Extract the dominant content cluster from article HTML."""
     return _extract_cluster_entities_with_dependencies(

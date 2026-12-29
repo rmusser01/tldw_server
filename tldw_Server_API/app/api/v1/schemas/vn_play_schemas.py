@@ -59,6 +59,8 @@ VNPlayEventType = Literal[
     "choice_presented",
     "choice_selected",
     "scene_state_changed",
+    "audio_directive_applied",
+    "audio_directive_rejected",
     "visual_directive_requested",
     "visual_directive_applied",
     "visual_directive_rejected",
@@ -141,6 +143,7 @@ class VNPlaySceneStateResponse(BaseModel):
     active_sprites: list[dict[str, Any]] = Field(default_factory=list)
     current_background_item_id: int | None = None
     current_depth_item_id: int | None = None
+    current_bgm: dict[str, Any] | None = None
     active_sprite_items: list[dict[str, Any]] = Field(default_factory=list)
     location_key: str | None = None
     mood: str | None = None
