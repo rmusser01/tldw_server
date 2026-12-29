@@ -6,17 +6,45 @@ import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import metrics
 from tldw_Server_API.app.core.Jobs import metrics as jobs_metrics
-from tldw_Server_API.app.core.Metrics.metrics_manager import MetricsRegistry, get_metrics_registry
+from tldw_Server_API.app.core.Metrics import metrics_manager
+from tldw_Server_API.app.core.Metrics.metrics_manager import MetricsRegistry
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import monitoring
 
 pytestmark = pytest.mark.integration
 
 
+@pytest.fixture(autouse=True)
+def isolated_metrics_registry(monkeypatch: pytest.MonkeyPatch) -> MetricsRegistry:
+    """Isolate each test from the process-global MetricsRegistry singleton."""
+    fresh = MetricsRegistry()
+    monkeypatch.setattr(metrics_manager, "_metrics_registry", fresh)
+    monkeypatch.setattr(metrics_manager, "get_metrics_registry", lambda: fresh)
+    monkeypatch.setattr(monitoring, "get_metrics_registry", lambda: fresh)
+    return fresh
+
+
+def _prometheus_sample_map(scrape: str) -> dict[str, float]:
+    samples: dict[str, float] = {}
+    for line in scrape.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        parts = line.rsplit(" ", 1)
+        if len(parts) == 2:
+            try:
+                samples[parts[0]] = float(parts[1])
+            except ValueError:
+                continue
+    return samples
+
+
 @pytest.mark.asyncio
-async def test_decorators_and_mcts_share_the_application_scrape(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_decorators_and_mcts_share_the_application_scrape(
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_metrics_registry: MetricsRegistry,
+) -> None:
     """Calling decorators repeatedly must not recreate any Studio instruments."""
-    registry = get_metrics_registry()
-    assert monitoring.prompt_studio_metrics.metrics_manager is registry  # nosec B101
+    registry = isolated_metrics_registry
+    assert monitoring.prompt_studio_metrics.metrics_manager is registry  # nosec B101 - pytest assertion
     registrations: list[str] = []
     register = MetricsRegistry.register_metric
 
@@ -51,23 +79,21 @@ async def test_decorators_and_mcts_share_the_application_scrape(monkeypatch: pyt
     summary = monitoring.PromptStudioHealthCheck(None).get_metrics_summary()
     assert summary["prompt_studio.mcts.sims_total"]["test-strategy"] == 7  # nosec B101
     response = await metrics.get_prometheus_metrics()
-    scrape = bytes(response.body).decode()
-    assert (
-        'prompt_studio_executions_total{model="offline",provider="fixture",status="success"} 2' in scrape
-    )  # nosec B101
-    assert 'prompt_studio_optimizations_total{status="success",strategy="test-strategy"} 1' in scrape  # nosec B101
-    assert 'prompt_studio_mcts_sims_total{strategy="test-strategy"} 7' in scrape  # nosec B101
+    samples = _prometheus_sample_map(bytes(response.body).decode())
+    assert samples['prompt_studio_executions_total{model="offline",provider="fixture",status="success"}'] == 2.0  # nosec B101 - pytest assertion
+    assert samples['prompt_studio_optimizations_total{status="success",strategy="test-strategy"}'] == 1.0  # nosec B101 - pytest assertion
+    assert samples['prompt_studio_mcts_sims_total{strategy="test-strategy"}'] == 7.0  # nosec B101 - pytest assertion
 
 
-def test_jobs_and_studio_can_publish_at_the_same_time() -> None:
+def test_jobs_and_studio_can_publish_at_the_same_time(isolated_metrics_registry: MetricsRegistry) -> None:
     """The general Jobs service retains its own queue and domain labels."""
     jobs_metrics.ensure_jobs_metrics_registered()
     jobs_metrics.set_queue_gauges("fixture", "default", "generate", queued=9, processing=1)
     studio = monitoring.prompt_studio_metrics
     studio.update_job_queue_size("generate", 3)
-    registry = get_metrics_registry()
-    text = registry.export_prometheus_format()
-    assert 'prompt_studio_jobs_queued{job_type="generate"} 3' in text  # nosec B101
+    registry = isolated_metrics_registry
+    samples = _prometheus_sample_map(registry.export_prometheus_format())
+    assert samples['prompt_studio_jobs_queued{job_type="generate"}'] == 3.0  # nosec B101 - pytest assertion
     assert (
         registry.get_metric_stats("jobs.queued", {"domain": "fixture", "queue": "default"})["latest"] == 9
     )  # nosec B101

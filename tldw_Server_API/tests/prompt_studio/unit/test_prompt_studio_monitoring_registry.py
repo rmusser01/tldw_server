@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from typing import cast
+
+import pytest
 
 from tldw_Server_API.app.core.Metrics.metrics_manager import MetricsRegistry
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import monitoring
@@ -26,23 +29,26 @@ def test_prompt_studio_metrics_reregisters_on_global_registry_replacement(monkey
     assert "prompt_studio_executions_total" in second.metrics
 
 
-def test_prompt_studio_metrics_registers_once_in_init_and_retries_after_failure() -> None:
+def test_prompt_studio_metrics_registers_once_in_init_and_retries_after_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     class _FlakyRegistry:
         def __init__(self) -> None:
             self.metrics: dict[str, object] = {}
             self.calls = 0
             self.fail_first = True
 
-        def register_metric(self, definition) -> None:
+        def register_metric(self, definition, persistent: bool = True) -> bool:
             self.calls += 1
             if self.fail_first:
                 self.fail_first = False
                 raise RuntimeError("transient registration error")
             self.metrics[definition.name] = definition
+            return True
 
     flaky = _FlakyRegistry()
     try:
-        PromptStudioMetrics(registry=flaky)  # type: ignore[arg-type]
+        PromptStudioMetrics(registry=cast(MetricsRegistry, flaky))
     except RuntimeError:
         pass
     else:
@@ -52,12 +58,12 @@ def test_prompt_studio_metrics_registers_once_in_init_and_retries_after_failure(
     register_calls = 0
     orig_register = stable.register_metric
 
-    def counting_register(definition):
+    def counting_register(definition, persistent: bool = True) -> bool:
         nonlocal register_calls
         register_calls += 1
-        return orig_register(definition)
+        return orig_register(definition, persistent=persistent)
 
-    stable.register_metric = counting_register  # type: ignore[method-assign]
+    monkeypatch.setattr(stable, "register_metric", counting_register)
     metrics = PromptStudioMetrics(registry=stable)
     first_count = register_calls
     assert first_count > 0
@@ -74,7 +80,9 @@ def test_prompt_studio_metrics_registers_once_in_init_and_retries_after_failure(
     assert "prompt_studio_mcts_errors_total" in stable.metrics
 
 
-def test_prompt_studio_metrics_in_place_partial_failure_retries_and_blocks_readers() -> None:
+def test_prompt_studio_metrics_in_place_partial_failure_retries_and_blocks_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import threading
 
     registry = MetricsRegistry()
@@ -87,7 +95,7 @@ def test_prompt_studio_metrics_in_place_partial_failure_retries_and_blocks_reade
     calls = 0
     fail_on_second = True
 
-    def gated_register(definition):
+    def gated_register(definition, persistent: bool = True) -> bool:
         nonlocal calls, fail_on_second
         calls += 1
         if calls == 2 and fail_on_second:
@@ -95,9 +103,9 @@ def test_prompt_studio_metrics_in_place_partial_failure_retries_and_blocks_reade
             release_second.wait(timeout=2.0)
             fail_on_second = False
             raise RuntimeError("mid-reregistration error")
-        return orig_register(definition)
+        return orig_register(definition, persistent=persistent)
 
-    registry.register_metric = gated_register  # type: ignore[method-assign]
+    monkeypatch.setattr(registry, "register_metric", gated_register)
 
     reader_saw_all: list[bool] = []
     errors: list[BaseException] = []

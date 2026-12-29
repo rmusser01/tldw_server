@@ -70,7 +70,11 @@ class PromptStudioMetrics:
 
     def _register_metrics(self, registry: MetricsRegistry | None = None):
         """Register Prompt Studio specific metrics."""
-        target = registry if registry is not None else self.metrics_manager
+        target = (
+            registry
+            if registry is not None
+            else (self._explicit_registry if self._explicit_registry is not None else get_metrics_registry())
+        )
         with self._registry_lock:
             self._registered_registry_ref = None
             self._register_metrics_unlocked(target)
@@ -467,17 +471,18 @@ class PromptStudioMetrics:
         """
         start_time = time.time()
         labels = {"provider": provider, "model": model}
+        registry = self.metrics_manager
 
         try:
             yield
             # Success
-            self.metrics_manager.increment(
+            registry.increment(
                 "prompt_studio.executions.total",
                 labels={**labels, "status": "success"}
             )
         except Exception:
             # Failure
-            self.metrics_manager.increment(
+            registry.increment(
                 "prompt_studio.executions.total",
                 labels={**labels, "status": "error"}
             )
@@ -485,7 +490,7 @@ class PromptStudioMetrics:
         finally:
             # Record duration
             duration = time.time() - start_time
-            self.metrics_manager.observe(
+            registry.observe(
                 "prompt_studio.executions.duration_seconds",
                 duration,
                 labels=labels
@@ -500,12 +505,13 @@ class PromptStudioMetrics:
             project_id: Project identifier
         """
         start_time = time.time()
+        registry = self.metrics_manager
 
         try:
             yield
         finally:
             duration = time.time() - start_time
-            self.metrics_manager.observe(
+            registry.observe(
                 "prompt_studio.evaluations.duration_seconds",
                 duration,
                 labels={"project": str(project_id)}
@@ -520,15 +526,16 @@ class PromptStudioMetrics:
             strategy: Optimization strategy
         """
         time.time()
+        registry = self.metrics_manager
 
         try:
             yield
-            self.metrics_manager.increment(
+            registry.increment(
                 "prompt_studio.optimizations.total",
                 labels={"strategy": strategy, "status": "success"}
             )
         except Exception:
-            self.metrics_manager.increment(
+            registry.increment(
                 "prompt_studio.optimizations.total",
                 labels={"strategy": strategy, "status": "failed"}
             )
@@ -543,29 +550,30 @@ class PromptStudioMetrics:
             job_type: Type of job
         """
         start_time = time.time()
+        registry = self.metrics_manager
 
         # Increment processing gauge
-        self.metrics_manager.increment("prompt_studio.jobs.in_flight", labels={"job_type": job_type})
+        registry.increment("prompt_studio.jobs.in_flight", labels={"job_type": job_type})
 
         try:
             yield
             # Success
-            self.metrics_manager.increment(
+            registry.increment(
                 "prompt_studio.jobs.completed", labels={"job_type": job_type, "status": "success"}
             )
         except Exception:
             # Failure
-            self.metrics_manager.increment(
+            registry.increment(
                 "prompt_studio.jobs.completed", labels={"job_type": job_type, "status": "failed"}
             )
             raise
         finally:
             # Decrement processing gauge
-            self.metrics_manager.increment("prompt_studio.jobs.in_flight", value=-1, labels={"job_type": job_type})
+            registry.increment("prompt_studio.jobs.in_flight", value=-1, labels={"job_type": job_type})
 
             # Record duration
             duration = time.time() - start_time
-            self.metrics_manager.observe("prompt_studio.jobs.duration_seconds", duration, labels={"job_type": job_type})
+            registry.observe("prompt_studio.jobs.duration_seconds", duration, labels={"job_type": job_type})
 
     ####################################################################################################################
     # Metric Recording Methods
