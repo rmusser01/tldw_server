@@ -36,7 +36,13 @@ const mocks = vi.hoisted(() => ({
   openRunDetail: vi.fn(),
   openJobForm: vi.fn(),
   modalConfirm: vi.fn(),
-  messageInfo: vi.fn()
+  messageInfo: vi.fn(),
+  accountGeneration: 1
+}))
+
+vi.mock("@/services/watchlists-account-boundary", () => ({
+  getWatchlistsAccountGeneration: () => mocks.accountGeneration,
+  watchWatchlistsAccountChanges: () => () => {}
 }))
 
 vi.mock("react-i18next", () => {
@@ -273,6 +279,7 @@ describe("AlertsTab", () => {
     mocks.alertSeed = null
     mocks.setAlertSeed.mockImplementation(seed => { mocks.alertSeed = seed })
     mocks.selectedWatchlistId = 42
+    mocks.accountGeneration = 1
     mocks.alertsItemFilter = null
     mocks.alertsRuleFilter = null
     mocks.fetchSources.mockResolvedValue({ items: [], total: 0 })
@@ -759,6 +766,34 @@ describe("AlertsTab", () => {
       expect(mocks.messageInfo).toHaveBeenCalledWith("This update was deleted")
     })
     expect(mocks.setActiveTab).not.toHaveBeenCalledWith("items")
+  })
+
+  it("aborts item navigation and deleted-item toast if the active account changes mid-request", async () => {
+    mocks.fetchAlerts.mockResolvedValue({ items: [alert], total: 1 })
+    let resolveItem!: (value: unknown) => void
+    mocks.fetchScrapedItem.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveItem = resolve
+      })
+    )
+
+    render(<AlertsTab />)
+    expect(await screen.findByText(alert.title)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("watchlists-alert-nav-item-99"))
+    await waitFor(() => {
+      expect(mocks.fetchScrapedItem).toHaveBeenCalledWith(501)
+    })
+
+    mocks.accountGeneration += 1
+    resolveItem({ id: 501, title: alert.title })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(mocks.setActiveTab).not.toHaveBeenCalledWith("items")
+    expect(mocks.setItemsSearchQuery).not.toHaveBeenCalled()
+    expect(mocks.messageInfo).not.toHaveBeenCalled()
   })
 
   it("passes alertsItemFilter as server item_id param, preserves server pagination, and provides a clearable chip", async () => {

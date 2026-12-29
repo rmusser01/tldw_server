@@ -1992,6 +1992,13 @@ export const ItemsTab: React.FC = () => {
               { count: checkedCount, ingested: ingestedCount }
             )
           )
+        } else if (checkedCount === 0) {
+          message.info(
+            t(
+              "watchlists:items.checkFeeds.noActiveFeeds",
+              "No active feeds in this watchlist. Enable or add feeds in the Feeds tab."
+            )
+          )
         } else {
           message.success(
             t(
@@ -2026,7 +2033,7 @@ export const ItemsTab: React.FC = () => {
     }
     const activeSources = sources.filter((source) => source.active)
     if (selectedWatchlistId != null) {
-      if (sources.length > 0 && activeSources.length === 0) {
+      if (sourcesQuery.data !== undefined && activeSources.length === 0) {
         message.info(
           t(
             "watchlists:items.checkFeeds.noActiveFeeds",
@@ -2100,6 +2107,7 @@ export const ItemsTab: React.FC = () => {
     selectedSourceId,
     selectedWatchlistId,
     sources,
+    sourcesQuery.data,
     t
   ])
 
@@ -2110,16 +2118,21 @@ export const ItemsTab: React.FC = () => {
         return
       }
       const scopeDraft: BatchScopeDraft = {
-        ...buildBaseFilterParams({}, searchQuery),
         older_than_days: days,
         reviewed: false,
         include_noise: includeNoise
       }
-      delete scopeDraft.watchlist_id
-      delete scopeDraft.include_alert_summary
-      delete scopeDraft.page
-      delete scopeDraft.size
-      delete scopeDraft.sort
+      if (selectedSourceId != null) {
+        scopeDraft.source_id = selectedSourceId
+      } else if (selectedGroupId != null) {
+        scopeDraft.group_id = selectedGroupId
+      }
+      if (searchQuery) {
+        scopeDraft.q = searchQuery
+      }
+      if (statusFilter !== "all") {
+        scopeDraft.status = statusFilter
+      }
 
       setBatchReviewScope("allFiltered")
       try {
@@ -2190,13 +2203,15 @@ export const ItemsTab: React.FC = () => {
       }
     },
     [
-      buildBaseFilterParams,
       includeNoise,
       invalidateWatchlists,
       isCurrentAccount,
       message,
       searchQuery,
+      selectedGroupId,
+      selectedSourceId,
       selectedWatchlistId,
+      statusFilter,
       t
     ]
   )

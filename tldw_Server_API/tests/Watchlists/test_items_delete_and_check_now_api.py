@@ -452,12 +452,17 @@ def test_check_now_all_watchlist_sources_and_excludes_system_refresh_job(client_
     assert body["truncated"] is False
     assert set(captured_overrides[0]) == {int(src_active_1["id"]), int(src_active_2["id"])}
 
-    # Internal "[System] Manual Source Refresh (...)" job must be excluded from user monitor counts.
+    # Internal "[System] Manual Source Refresh (...)" job must be excluded from user monitor counts and listings.
     db = WatchlistsDatabase.for_user(777)
     overview = db.get_overview_summary(watchlist_id=wl_id)
     assert overview["jobs"]["total"] == 1
     summaries = db.get_watchlist_summaries([wl_id])
     assert summaries[wl_id]["monitors"] == 1
+    jobs_resp = client.get("/api/v1/watchlists/jobs", params={"watchlist_id": wl_id})
+    assert jobs_resp.status_code == 200, jobs_resp.text
+    jobs_body = jobs_resp.json()
+    assert jobs_body["total"] == 1
+    assert [job["name"] for job in jobs_body["items"]] == ["user-monitor Monitor"]
 
     # Watchlist with 0 active feeds returns cleanly without triggering a run.
     empty_wl = _create_watchlist(client, name="Empty Check All")

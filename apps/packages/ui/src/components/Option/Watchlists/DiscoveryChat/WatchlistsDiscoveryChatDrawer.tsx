@@ -26,11 +26,18 @@ import Markdown from "@/components/Common/Markdown"
 import { ModelSelect } from "@/components/Common/ModelSelect"
 import { Alert } from "@/components/ui/primitives/Alert"
 import { Badge } from "@/components/ui/primitives/Badge"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useConnectionState } from "@/hooks/useConnectionState"
-import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import {
+  useIsCurrentWatchlistsAccount,
+  useWatchlistsQuery
+} from "@/hooks/useWatchlistsQuery"
 import { setSetting } from "@/services/settings"
 import { DISCUSS_WATCHLIST_PROMPT_SETTING } from "@/services/settings/ui-settings"
-import { fetchWatchlistSources } from "@/services/watchlists"
+import {
+  fetchWatchlistJobs,
+  fetchWatchlistSources
+} from "@/services/watchlists"
 import {
   deriveConnectionUxState,
   type ConnectionState,
@@ -101,6 +108,8 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
   onNavigate
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
+  const isCurrentAccount = useIsCurrentWatchlistsAccount()
   const navigate = useSafeNavigate()
   const { isConstrained } = useWatchlistsViewport()
   const connectionSelection = useConnectionState((state) => ({
@@ -177,6 +186,33 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
   const resolvedExistingSources =
     existingSources ?? fetchedSourcesQuery.data?.items ?? EMPTY_SOURCES
 
+  const targetWatchlistJobsQuery = useWatchlistsQuery(
+    "jobs",
+    { page: 1, size: 200, watchlist_id: targetWatchlist?.id },
+    ({ signal }) =>
+      fetchWatchlistJobs(
+        {
+          page: 1,
+          size: 200,
+          watchlist_id: targetWatchlist!.id
+        },
+        signal
+      ),
+    { enabled: open && targetWatchlist?.id != null }
+  )
+
+  const targetWatchlistHasAllFeedsSchedule = useMemo(
+    () =>
+      Array.isArray(targetWatchlistJobsQuery.data?.items) &&
+      targetWatchlistJobsQuery.data.items.some(
+        (job) =>
+          job.active &&
+          Boolean(job.schedule_expr?.trim()) &&
+          Boolean(job.scope?.all_watchlist_sources)
+      ),
+    [targetWatchlistJobsQuery.data]
+  )
+
   const {
     messages,
     isStreaming,
@@ -198,6 +234,47 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
     targetWatchlist,
     existingSources: resolvedExistingSources
   })
+
+  const notifyUnscheduledIfNeeded = useCallback(() => {
+    if (
+      !isCurrentAccount() ||
+      !targetWatchlistJobsQuery.isSuccess ||
+      targetWatchlistHasAllFeedsSchedule
+    ) {
+      return
+    }
+    message.info(
+      t("watchlists:sources.createdNotScheduled", "Added · Not on a schedule yet")
+    )
+  }, [
+    isCurrentAccount,
+    message,
+    t,
+    targetWatchlistHasAllFeedsSchedule,
+    targetWatchlistJobsQuery.isSuccess
+  ])
+
+  const handleAddVerifiedFeed = useCallback<typeof addVerifiedFeed>(
+    async (candidate, customName) => {
+      const added = await addVerifiedFeed(candidate, customName)
+      if (added) {
+        notifyUnscheduledIfNeeded()
+      }
+      return added
+    },
+    [addVerifiedFeed, notifyUnscheduledIfNeeded]
+  )
+
+  const handleAddAllVerifiedFeeds = useCallback<typeof addAllVerifiedFeeds>(
+    async (candidates, nameOverrides) => {
+      const result = await addAllVerifiedFeeds(candidates, nameOverrides)
+      if (result.created > 0) {
+        notifyUnscheduledIfNeeded()
+      }
+      return result
+    },
+    [addAllVerifiedFeeds, notifyUnscheduledIfNeeded]
+  )
 
   useLayoutEffect(() => {
     if (open) {
@@ -546,8 +623,8 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
         <VerifiedFeedCardList
           verifiedFeeds={msg.verifiedFeeds}
           discoveredFeeds={msg.discoveredFeeds}
-          onAdd={addVerifiedFeed}
-          onAddAll={addAllVerifiedFeeds}
+          onAdd={handleAddVerifiedFeed}
+          onAddAll={handleAddAllVerifiedFeeds}
           onTestDiscoveredFeed={(url) => testUrlInline(url, msg.id)}
         />
 

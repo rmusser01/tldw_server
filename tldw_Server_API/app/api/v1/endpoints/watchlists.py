@@ -2604,7 +2604,12 @@ async def check_sources_now(
     )
 
     def _ensure_manual_refresh_job() -> int:
-        list_kwargs: dict[str, Any] = {"q": manual_job_name, "limit": 50, "offset": 0}
+        list_kwargs: dict[str, Any] = {
+            "q": manual_job_name,
+            "limit": 50,
+            "offset": 0,
+            "include_system": True,
+        }
         if requested_watchlist_id is not None:
             list_kwargs["watchlist_id"] = requested_watchlist_id
         rows, _ = db.list_jobs(**list_kwargs)

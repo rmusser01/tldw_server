@@ -99,6 +99,7 @@ import {
 } from "./sourceStatus"
 import {
   findActiveSourceUsage,
+  findScheduledSourceUsage,
   mapActiveSourceUsage,
   mapScheduledSourceUsage
 } from "./source-usage"
@@ -1496,7 +1497,7 @@ export const SourcesTab: React.FC = () => {
       await updateWatchlistSource(sourceFormEditId, values)
       message.success(t("watchlists:sources.updated", "Source updated"))
     } else {
-      await createWatchlistSource({
+      const created = await createWatchlistSource({
         ...values,
         ...(sourceCloneDraft
           ? {
@@ -1509,13 +1510,28 @@ export const SourcesTab: React.FC = () => {
             })
       })
       if (!isCurrentAccount()) return
+      const createdIsUnscheduled =
+        !sourceCloneDraft &&
+        watchlistJobsQuery.isSuccess &&
+        findScheduledSourceUsage(watchlistJobs, {
+          id: typeof created?.id === "number" ? created.id : -1,
+          group_ids: Array.isArray(created?.group_ids)
+            ? created.group_ids
+            : values.group_ids ?? [],
+          tags: Array.isArray(created?.tags) ? created.tags : values.tags ?? [],
+          watchlist_ids: Array.isArray(created?.watchlist_ids)
+            ? created.watchlist_ids
+            : selectedWatchlistId != null
+              ? [selectedWatchlistId]
+              : undefined
+        }).length === 0
       message.success(
         sourceCloneDraft
           ? t(
               "watchlists:sources.cloneSuccess",
               "Feed cloned as an inactive copy. Review and enable it when ready."
             )
-          : watchlistJobsQuery.isSuccess && !hasActiveScheduledAllFeedsMonitor
+          : createdIsUnscheduled
             ? t("watchlists:sources.createdNotScheduled", "Added · Not on a schedule yet")
             : t("watchlists:sources.created", "Source created")
       )

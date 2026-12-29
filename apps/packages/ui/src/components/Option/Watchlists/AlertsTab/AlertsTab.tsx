@@ -53,7 +53,11 @@ import {
 } from "./AlertLifecycle"
 import { useWatchlistDraft } from "../shared/useWatchlistDraft"
 import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
-import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import {
+  useInvalidateWatchlists,
+  useIsCurrentWatchlistsAccount,
+  useWatchlistsQuery
+} from "@/hooks/useWatchlistsQuery"
 import { useDebounce } from "@/hooks/useDebounce"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 import { useWatchlistsStore } from "@/store/watchlists"
@@ -383,6 +387,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
   const openJobForm = useWatchlistsStore((s) => s.openJobForm)
 
   const invalidateWatchlists = useInvalidateWatchlists()
+  const isCurrentAccount = useIsCurrentWatchlistsAccount()
 
   const [subView, setSubView] = useState<AlertsSubView>("inbox")
   const [retryError, setRetryError] = useState<{ watchlistId: number; title: string } | null>(null)
@@ -1250,7 +1255,9 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
       if (alertItem.item_id != null) {
         try {
           await fetchScrapedItem(alertItem.item_id)
+          if (!isCurrentAccount()) return
         } catch (err) {
+          if (!isCurrentAccount()) return
           if (isMissingItemError(err)) {
             message.info(t("watchlists:alerts.itemDeleted", "This update was deleted"))
             return
@@ -1270,7 +1277,15 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
       setItemsSearchQuery?.(alertItem.title || "")
       setActiveTab?.("items")
     },
-    [jumpToWatchlistItem, message, setActiveTab, setItemsSearchQuery, setItemsSelectedSourceId, t]
+    [
+      isCurrentAccount,
+      jumpToWatchlistItem,
+      message,
+      setActiveTab,
+      setItemsSearchQuery,
+      setItemsSelectedSourceId,
+      t
+    ]
   )
 
   const handleNavigateToRun = useCallback(

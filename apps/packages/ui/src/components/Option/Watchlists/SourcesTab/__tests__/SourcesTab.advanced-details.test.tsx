@@ -1076,4 +1076,55 @@ describe("SourcesTab advanced details disclosure", () => {
       "Check all active feeds in this Watchlist now?"
     )
   })
+
+  it("checks group/tag scheduled coverage on single-feed create before showing unscheduled toast", async () => {
+    mocks.storeStateRef.current = baseState({
+      sources: [buildSource(101)],
+      sourcesTotal: 1,
+      selectedWatchlistId: 42
+    })
+    mocks.fetchWatchlistSourcesMock.mockResolvedValue({
+      items: [buildSource(101)],
+      total: 1,
+      page: 1,
+      size: 20,
+      has_more: false
+    })
+    mocks.fetchWatchlistJobsMock.mockResolvedValue({
+      items: [
+        {
+          id: 55,
+          name: "Security Group Monitor",
+          watchlist_id: 42,
+          active: true,
+          schedule_expr: "0 8 * * *",
+          scope: { groups: [7] },
+          created_at: "2026-02-01T00:00:00Z"
+        }
+      ],
+      total: 1,
+      has_more: false
+    })
+    mocks.createWatchlistSourceMock.mockResolvedValue({
+      ...buildSource(305),
+      group_ids: [7],
+      watchlist_ids: [42]
+    })
+
+    render(<SourcesTab />)
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistJobsMock).toHaveBeenCalled()
+    })
+
+    await mocks.sourceFormModalProps.current.onSubmit({
+      name: "Group Feed",
+      url: "https://example.com/group.xml",
+      source_type: "rss",
+      tags: [],
+      group_ids: [7]
+    })
+
+    expect(mocks.messageSuccessMock).toHaveBeenCalledWith("Feed created")
+    expect(mocks.messageSuccessMock).not.toHaveBeenCalledWith("Added · Not on a schedule yet")
+  })
 })

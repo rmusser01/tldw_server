@@ -3857,9 +3857,13 @@ class WatchlistsDatabase:
         offset: int,
         watchlist_id: int | None = None,
         active: bool | None = None,
+        *,
+        include_system: bool = False,
     ) -> tuple[list[JobRow], int]:
         where = ["user_id = ?"]
         params: list[Any] = [self.user_id]
+        if not include_system:
+            where.append("name NOT LIKE '[System] Manual Source Refresh%'")
         if q:
             where.append("(name LIKE ? OR description LIKE ?)")
             like = f"%{q}%"

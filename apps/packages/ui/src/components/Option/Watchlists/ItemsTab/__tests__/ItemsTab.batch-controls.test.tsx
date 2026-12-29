@@ -2062,4 +2062,69 @@ describe("ItemsTab batch throughput controls", () => {
     const modal = await screen.findByTestId("watchlists-items-cleanup-modal")
     expect(modal).toHaveTextContent('All Feeds · Full text · matching "alpha"')
   })
+
+  it("omits smart-filter since predicate when marking older than 7 days read under Today Unread", async () => {
+    useWatchlistsStore.getState().setItemsSmartFilter("todayUnread")
+    serviceMocks.batchUpdateScrapedItems.mockResolvedValue({
+      matched: 3,
+      changed: 3,
+      unchanged: 0,
+      failed: 0,
+      matched_ids: [201, 202, 203],
+      changed_ids: [201, 202, 203],
+      unchanged_ids: [],
+      failed_ids: [],
+      capped: false,
+      exhausted: true,
+      limit: 1000
+    })
+
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    fireEvent.click(screen.getByTestId("watchlists-items-cleanup-menu"))
+    fireEvent.click(await screen.findByTestId("watchlists-items-mark-older-7"))
+
+    await waitFor(() => {
+      expect(serviceMocks.batchUpdateScrapedItems).toHaveBeenCalledWith({
+        watchlist_id: 42,
+        scope: {
+          older_than_days: 7,
+          reviewed: false,
+          include_noise: false
+        },
+        reviewed: true
+      })
+    })
+    const sentScope = serviceMocks.batchUpdateScrapedItems.mock.calls[0]?.[0]?.scope
+    expect(sentScope).not.toHaveProperty("since")
+    expect(sentScope).not.toHaveProperty("queued_for_briefing")
+    expect(sentScope).not.toHaveProperty("has_alert")
+  })
+
+  it("shows no-active-feeds info toast instead of posting check-now when a watchlist has zero feeds left", async () => {
+    serviceMocks.fetchWatchlistSources.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      size: 200,
+      has_more: false
+    })
+
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    await waitFor(() => {
+      expect(serviceMocks.fetchWatchlistSources).toHaveBeenCalled()
+    })
+
+    fireEvent.click(screen.getByTestId("watchlists-items-check-feeds"))
+
+    await waitFor(() => {
+      expect(uiMocks.messageInfo).toHaveBeenCalledWith(
+        "No active feeds in this watchlist. Enable or add feeds in the Feeds tab."
+      )
+    })
+    expect(serviceMocks.checkWatchlistSourcesNow).not.toHaveBeenCalled()
+  })
 })
