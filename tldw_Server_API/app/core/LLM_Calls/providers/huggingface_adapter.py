@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterable, Mapping
+from contextlib import aclosing
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -283,8 +284,9 @@ class HuggingFaceAdapter(ChatProvider):
         return await asyncio.to_thread(self.chat, request, timeout=timeout)
 
     async def astream(self, request: dict[str, Any], *, timeout: float | None = None) -> AsyncIterator[str]:
-        async for item in wrap_sync_stream(self.stream(request, timeout=timeout)):
-            yield item
+        async with aclosing(wrap_sync_stream(self.stream(request, timeout=timeout))) as stream:
+            async for item in stream:
+                yield item
 
     def chat(self, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
         request = self._bind_request_credentials(request)

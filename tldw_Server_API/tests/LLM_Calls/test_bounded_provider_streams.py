@@ -9,7 +9,9 @@ from contextlib import aclosing
 from typing import Any
 
 import pytest
+import requests
 
+from tldw_Server_API.app.core.exceptions import ChatRateLimitError
 from tldw_Server_API.app.core.LLM_Calls import chat_calls, streaming
 from tldw_Server_API.app.core.LLM_Calls.providers.anthropic_adapter import AnthropicAdapter
 from tldw_Server_API.app.core.LLM_Calls.providers.cohere_adapter import CohereAdapter
@@ -34,6 +36,7 @@ async def test_paused_consumer_bounds_reads_and_pending_callbacks_and_waits_for_
     loop = asyncio.get_running_loop()
     schedule = loop.call_soon_threadsafe
     producer = None
+    counter_lock = threading.Lock()
     pending = peak = generated = 0
     closed = threading.Event()
     full = threading.Event()
@@ -43,12 +46,14 @@ async def test_paused_consumer_bounds_reads_and_pending_callbacks_and_waits_for_
         nonlocal pending, peak
         if threading.get_ident() != producer:
             return schedule(callback, *args, **kwargs)
-        pending += 1
-        peak = max(peak, pending)
+        with counter_lock:
+            pending += 1
+            peak = max(peak, pending)
 
         def run():
             nonlocal pending
-            pending -= 1
+            with counter_lock:
+                pending -= 1
             callback(*args)
 
         return schedule(run, **kwargs)
@@ -84,19 +89,32 @@ async def test_paused_consumer_bounds_reads_and_pending_callbacks_and_waits_for_
 
 
 @pytest.mark.asyncio
-async def test_cancel_consumer_when_full_releases_producer_before_returning():
-    full = threading.Event()
+async def test_cancel_consumer_when_full_releases_producer_before_returning(monkeypatch):
+    loop = asyncio.get_running_loop()
+    schedule = loop.call_soon_threadsafe
+    second_enqueued = asyncio.Event()
     closed = threading.Event()
     paused = asyncio.Event()
+
+    def observe(callback, *args, **kwargs):
+        if args and args[0] == "queued":
+            def run():
+                callback(*args)
+                second_enqueued.set()
+
+            return schedule(run, **kwargs)
+        return schedule(callback, *args, **kwargs)
 
     def source() -> Iterator[str]:
         try:
             yield "head"
-            full.set()
+            yield "queued"
             for index in range(10_000):
                 yield str(index)
         finally:
             closed.set()
+
+    monkeypatch.setattr(loop, "call_soon_threadsafe", observe)
 
     async def consume():
         async with aclosing(streaming.wrap_sync_stream(source(), max_queue_size=1)) as stream:
@@ -106,7 +124,9 @@ async def test_cancel_consumer_when_full_releases_producer_before_returning():
 
     consumer = asyncio.create_task(consume())
     await asyncio.wait_for(paused.wait(), timeout=2)
-    assert await asyncio.to_thread(full.wait, 2)
+    await asyncio.wait_for(second_enqueued.wait(), timeout=2)
+    # Give the producer thread a moment to loop around and park on slots.acquire().
+    await asyncio.sleep(0.02)
     consumer.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(consumer, timeout=2)
@@ -255,3 +275,20 @@ async def test_bridge_closes_distinct_iterator_on_partial_read():
     async with aclosing(streaming.wrap_sync_stream(IterableSource(), max_queue_size=1)) as stream:
         assert await stream.__anext__() == "one"
     assert closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_cohere_astream_propagates_typed_http_status_error(session):
+    response = requests.Response()
+    response.status_code = 429
+    response._content = b'{"message":"too many requests"}'
+
+    def fail_status():
+        raise requests.HTTPError("429 Too Many Requests", response=response)
+
+    session.response.raise_for_status = fail_status
+    async with aclosing(CohereAdapter().astream(_request())) as stream:
+        with pytest.raises(ChatRateLimitError):
+            await stream.__anext__()
+    assert session.response.closes == 1
+    assert session.closed_on == session.acquired_on

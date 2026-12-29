@@ -280,8 +280,13 @@ async def wrap_sync_stream(
             if iterator is not None and iterator is not sync_iter:
                 close = getattr(iterator, "close", None)
                 if callable(close):
-                    with suppress(Exception):
+                    try:
                         close()
+                    except Exception as close_error:
+                        logger.debug(
+                            "Distinct sync stream iterator close failed during cleanup error_type={}",
+                            type(close_error).__name__,
+                        )
             _close_sync_iter()
 
     def _close_unstarted_sync_stream_bounded() -> None:
