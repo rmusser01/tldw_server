@@ -1395,6 +1395,22 @@ async def acp_session_stream(
             await websocket.close(code=4429)
         return
 
+    try:
+        await _serve_acp_session_stream(websocket, session_id, last_sequence, client=client, user_id=user_id)
+    finally:
+        # Observer teardown can itself be cancelled. Returning capacity must not await it again.
+        _acp_ws_release_quota(ws_quota_token)
+
+
+async def _serve_acp_session_stream(
+    websocket: WebSocket,
+    session_id: str,
+    last_sequence: int,
+    *,
+    client: Any,
+    user_id: int,
+) -> None:
+    """Run one admitted observer through setup, delivery and asynchronous teardown."""
     stream = _streams.WebSocketStream(
         websocket,
         heartbeat_interval_s=30.0,
@@ -1572,7 +1588,6 @@ async def acp_session_stream(
             # logs (never silently suppresses) cleanup failures
             await stop_reconnect_replay(reconnect_broadcaster, reconnect_conn_id)
         await stream.stop()
-        _acp_ws_release_quota(ws_quota_token)
 
 
 @router.websocket("/sessions/{session_id}/ssh")
