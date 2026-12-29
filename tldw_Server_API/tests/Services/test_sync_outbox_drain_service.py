@@ -476,14 +476,43 @@ async def test_a_row_pending_past_the_stale_threshold_is_warned_about_once(make_
     assert "owner 1" in stale[0] and "stuck" in stale[0]
 
 
-def test_stale_warning_never_decodes_or_fails_a_deferred_notes_tombstone(make_owner: Callable[[int], _Owner]) -> None:
-    db = make_owner(1).db
+@pytest.mark.asyncio
+async def test_stale_warning_never_decodes_or_fails_a_deferred_notes_tombstone(
+    make_owner: Callable[[int], _Owner], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = make_owner(1)
+    db = owner.db
     with db.transaction() as conn:
         db.sync_outbox.enqueue(
             conn, owner_id="1", domain="notes.note", object_id="deferred-note", tombstone_payload={"deleted_at": "then"}
         )
-        conn.execute("UPDATE sync_outbox SET tombstone_payload_json = ? WHERE owner_id = ?", ("{invalid", "1"))
-    drain_service._warn_if_stale(db, "1", NOW, set())
+        conn.execute(
+            "UPDATE sync_outbox SET tombstone_payload_json = ?, created_at = ? WHERE owner_id = ?",
+            ("{invalid", "2026-12-01T00:00:00.000Z", "1"),
+        )
+    # Defer Notes via a mismatched restore barrier so drain_sync_outbox returns an empty result while pending rows remain.
+    def mismatched(*_args: Any) -> None:
+        raise RuntimeError("restored Notes home does not match")
+
+    monkeypatch.setattr(owner.service, "notes_deletion_home", SimpleNamespace(require_default_selection=mismatched))
+    warned: set[tuple[str, int]] = set()
+    warnings: list[str] = []
+    sink = logger.add(lambda message: warnings.append(str(message)), format="{message}", level="WARNING")
+    try:
+        for _ in range(2):
+            result = await _pass(
+                {1: db},
+                {1: owner.service},
+                now=NOW,
+                stale_warn_sec=86400,
+                stale_warned=warned,
+            )
+            assert result.published == 0
+    finally:
+        logger.remove(sink)
+    stale = [message for message in warnings if "still waits to be published" in message]
+    assert len(stale) == 1
+    assert "deferred-note" in stale[0]
     assert _outbox(db) == [("deferred-note", 0, None)]
 
 

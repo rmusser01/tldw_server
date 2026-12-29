@@ -194,7 +194,7 @@ def _drain_owner(
     """
     with chacha_operation(independent=True):
         result = drain_owner_outbox(db, owner_id=owner_id, sync_service=sync_service, limit=batch_size)
-        if stale_before is not None and result != SyncOutboxDrainResult():
+        if stale_before is not None:
             try:
                 _warn_if_stale(db, owner_id, stale_before, stale_warned)
             except Exception as exc:  # noqa: BLE001 - the rows are already drained; only the warning is lost

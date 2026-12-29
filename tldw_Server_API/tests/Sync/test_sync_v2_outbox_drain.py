@@ -72,6 +72,7 @@ from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
 from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import (
     USER,
+    _active_profile,
     _block_dataset,
     _dataset_id,
     _pull,
@@ -655,6 +656,26 @@ def test_only_the_selected_product_drains_even_when_another_product_heads_the_qu
         assert _drain(chacha_db, sync_service, limit=1) == _result(published=1)
     assert [item.object_id for item in _envelopes(sync_service)] == expected
     assert _outbox_ids(chacha_db) == (["purged-note"] if chat_selected else TURN)
+
+
+def test_pre_selection_notes_only_profile_does_not_drain_unselected_chat(
+    tmp_path: Path, chacha_db: CharactersRAGDB, projection_db: CharactersRAGDB
+) -> None:
+    """A pre-PRODUCT_SELECTIONS Notes-only profile keeps Notes draining without publishing unselected Chat rows."""
+    notes_only_service = _active_profile(
+        SyncDatabase(sqlite_path=tmp_path / "Sync_v2_notes_only.db"),
+        projection_db,
+        requested_domains=["notes.note"],
+    )
+    dataset = notes_only_service.store.list_datasets_for_user(USER)[0]
+    assert PRODUCT_SELECTIONS not in dataset.metadata
+    _save_turn(chacha_db)
+    payload = {"deleted_at": "2026-12-11T10:00:00+00:00", "reason": "user_purged"}
+    _enqueue_tombstone(chacha_db, "notes.note", "purged-note", payload)
+
+    assert _drain(chacha_db, notes_only_service) == _result(published=1)
+    assert [item.object_id for item in _envelopes(notes_only_service)] == ["purged-note"]
+    assert _outbox_ids(chacha_db) == TURN
 
 
 def test_partial_chat_selections_on_separate_devices_do_not_combine(

@@ -304,7 +304,11 @@ class SyncOutboxStore:
         _require_text("owner_id", owner_id)
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise InputError("Sync outbox limit must be a positive integer.")
-        params = (owner_id, include_chat, include_notes, limit)
+        include_chat_flag = bool(include_chat)
+        include_notes_flag = bool(include_notes)
+        if not include_chat_flag and not include_notes_flag:
+            return []
+        params = (owner_id, include_chat_flag, include_notes_flag, limit)
         rows = self._ctx.execute_query(_LIST_PENDING, params, read_only=True).fetchall()
         listed: list[SyncOutboxRow] = []
         for row in rows:

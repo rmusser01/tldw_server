@@ -1524,19 +1524,27 @@ def selected_server_origin_products(
     """Return the selected products, keeping pre-selection homes' existing outbox behavior."""
     from .chat_first_link import CHAT_DOMAINS
 
+    selected: set[str] = set()
     if product != "chat" and PRODUCT_SELECTIONS not in dataset.metadata:
-        return {"notes", "chat"} if product == "outbox" else {"notes"}
+        selected.add("notes")
+        if product == "notes":
+            return selected
     candidates = {"chat": CHAT_DOMAINS, "notes": ("notes.note",)}
     eligible = {
         name: domains
         for name, domains in candidates.items()
-        if product in (name, "outbox") and set(domains).issubset(dataset.domains)
+        if name not in selected
+        and product in (name, "outbox")
+        and (
+            set(domains).issubset(dataset.domains)
+            or (product == "outbox" and PRODUCT_SELECTIONS not in dataset.metadata)
+        )
     }
     if not eligible:
-        return set()
+        return selected
     # The dataset's default schema covers all M1 domains even when a device selected only Notes.
     # An offline or paused enrolled device still needs writes that happen while it is away.
-    return {
+    return selected | {
         name
         for dev in service.store.list_devices_for_user(user_id)
         if dev.client_type == "chatbook" and dev.status in {"active", "paused"}
