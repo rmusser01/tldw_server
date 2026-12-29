@@ -1507,20 +1507,22 @@ async def test_runtime_egress_legacy_and_result_link_tripwires_receive_zero_call
     from tldw_Server_API.app.core.Security import http_hop
     from tldw_Server_API.app.core.Third_Party import PubMed
 
-    monkeypatch.setattr(socket, "create_connection", forbidden)
-    monkeypatch.setattr(socket.socket, "__new__", forbidden)
-    monkeypatch.setattr(http.client, "HTTPConnection", forbidden)
-    monkeypatch.setattr(http.client, "HTTPSConnection", forbidden)
-    monkeypatch.setattr(urllib.request, "urlopen", forbidden)
-    monkeypatch.setattr(http_client, "fetch", forbidden)
-    monkeypatch.setattr(http_client, "fetch_json", forbidden)
-    monkeypatch.setattr(http_hop, "request_http_hop", forbidden)
-    monkeypatch.setattr(PubMed, "search_pubmed", forbidden)
-    monkeypatch.setattr(PubMed, "get_pubmed_by_id", forbidden)
+    # Restore socket construction before pytest starts its cleanup event loop.
+    with monkeypatch.context() as guard:
+        guard.setattr(socket, "create_connection", forbidden)
+        guard.setattr(socket.socket, "__new__", forbidden)
+        guard.setattr(http.client, "HTTPConnection", forbidden)
+        guard.setattr(http.client, "HTTPSConnection", forbidden)
+        guard.setattr(urllib.request, "urlopen", forbidden)
+        guard.setattr(http_client, "fetch", forbidden)
+        guard.setattr(http_client, "fetch_json", forbidden)
+        guard.setattr(http_hop, "request_http_hop", forbidden)
+        guard.setattr(PubMed, "search_pubmed", forbidden)
+        guard.setattr(PubMed, "get_pubmed_by_id", forbidden)
 
-    result, dispatch, _group = await _invoke([_fixture("esearch_success"), _fixture("esummary_success")])
+        result, dispatch, _group = await _invoke([_fixture("esearch_success"), _fixture("esummary_success")])
 
-    assert len(result.candidates) == 2
-    assert result.candidates[0].record["url"] == "https://pubmed.ncbi.nlm.nih.gov/31415926/"
-    assert result.candidates[0].record["pdf_url"] == ("https://pmc.ncbi.nlm.nih.gov/articles/PMC3141592/pdf/")
-    assert len(dispatch.calls) == 2
+        assert len(result.candidates) == 2
+        assert result.candidates[0].record["url"] == "https://pubmed.ncbi.nlm.nih.gov/31415926/"
+        assert result.candidates[0].record["pdf_url"] == ("https://pmc.ncbi.nlm.nih.gov/articles/PMC3141592/pdf/")
+        assert len(dispatch.calls) == 2
