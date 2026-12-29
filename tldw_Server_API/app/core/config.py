@@ -238,6 +238,7 @@ _CONFIG_SOURCE_METADATA: dict[str, Any] = {
 
 # Remember only process defaults we actually installed, never operator values.
 _FILE_ENV_DEFAULTS: dict[str, str] = {}
+_COMPREHENSIVE_ENV_LOADED: bool = False
 
 # The shared provider snapshot is read-only. Lazy settings use mutable deep copies.
 _LOAD_AND_LOG_SNAPSHOT: dict[str, Any] | None = None
@@ -2336,43 +2337,11 @@ def load_comprehensive_config():
         return _load_comprehensive_config()
 
 
-def _load_comprehensive_config() -> configparser.ConfigParser:
-    current_file_path = Path(__file__).resolve()
-    # Correct project_root calculation:
-    # __file__ is .../tldw_Server_API/app/core/config.py
-    # .parent -> .../app/core
-    # .parent.parent -> .../app
-    # .parent.parent.parent -> .../tldw_Server_API (This is the project root)
-    project_root = current_file_path.parent.parent.parent
+_DEFAULT_LOAD_COMPREHENSIVE_CONFIG = load_comprehensive_config
 
-    # Load .env/.ENV files if they exist (API keys should be here).
-    # Prefer TLDW_ENV_FILE when set, then canonical repo paths before fallbacks.
-    repo_root = project_root.parent
-    candidate_env_paths = _candidate_env_paths(project_root, repo_root)
-    loaded_any_env = False
-    for p in candidate_env_paths:
-        try:
-            if p.exists():
-                _log_info(f"Loading environment variables from: {str(p)}")
-                load_dotenv(dotenv_path=str(p), override=False)
-                loaded_any_env = True
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            # Continue trying other candidates
-            pass
-    if not loaded_any_env:
-        _log_info(
-            "No .env/.ENV file found in "
-            f"{project_root}, {project_root / 'Config_Files'}, {repo_root}, or {repo_root / 'Config_Files'}; "
-            "using config.txt and system env"
-        )
 
-    config_path_obj = resolve_config_file()
-    _log_info(f"Attempting to load comprehensive config from: {str(config_path_obj)}")
-
-    config_parser = _load_config_parser()
-
-    _log_info(f"load_comprehensive_config(): Sections found in config: {config_parser.sections()}")
-
+def _apply_file_env_defaults(config_parser: configparser.ConfigParser) -> None:
+    """Propagate file-backed defaults into process env without clobbering external values."""
     # Propagate selected RAG rollout flags from config.txt into process env when unset.
     # This lets modules that consult os.getenv read file-backed defaults.
     try:
@@ -2598,6 +2567,70 @@ def _load_comprehensive_config() -> configparser.ConfigParser:
 
         # Private IP blocking toggle
         _env_default_egress('WORKFLOWS_EGRESS_BLOCK_PRIVATE', 'block_private')
+
+
+def _reconcile_file_env_defaults_on_invalidate() -> None:
+    """Refresh file-owned env defaults in place on invalidation without failing open."""
+    if not (_COMPREHENSIVE_ENV_LOADED or _FILE_ENV_DEFAULTS):
+        return
+    if load_comprehensive_config is not _DEFAULT_LOAD_COMPREHENSIVE_CONFIG:
+        _release_file_env_defaults()
+        return
+    try:
+        config_path_obj = resolve_config_file()
+        if not config_path_obj.exists():
+            _release_file_env_defaults()
+            return
+        parser = configparser.ConfigParser()
+        parser.read(config_path_obj, encoding="utf-8")
+    except (configparser.Error, OSError) as _reapply_err:
+        _log_debug(f"Retaining last valid file env defaults after config reload failure: {_reapply_err}")
+        return
+    _release_file_env_defaults()
+    _apply_file_env_defaults(parser)
+
+
+def _load_comprehensive_config() -> configparser.ConfigParser:
+    global _COMPREHENSIVE_ENV_LOADED
+    current_file_path = Path(__file__).resolve()
+    # Correct project_root calculation:
+    # __file__ is .../tldw_Server_API/app/core/config.py
+    # .parent -> .../app/core
+    # .parent.parent -> .../app
+    # .parent.parent.parent -> .../tldw_Server_API (This is the project root)
+    project_root = current_file_path.parent.parent.parent
+
+    # Load .env/.ENV files if they exist (API keys should be here).
+    # Prefer TLDW_ENV_FILE when set, then canonical repo paths before fallbacks.
+    repo_root = project_root.parent
+    candidate_env_paths = _candidate_env_paths(project_root, repo_root)
+    loaded_any_env = False
+    for p in candidate_env_paths:
+        try:
+            if p.exists():
+                _log_info(f"Loading environment variables from: {str(p)}")
+                load_dotenv(dotenv_path=str(p), override=False)
+                loaded_any_env = True
+        except _CONFIG_NONCRITICAL_EXCEPTIONS:
+            # Continue trying other candidates
+            pass
+    if not loaded_any_env:
+        _log_info(
+            "No .env/.ENV file found in "
+            f"{project_root}, {project_root / 'Config_Files'}, {repo_root}, or {repo_root / 'Config_Files'}; "
+            "using config.txt and system env"
+        )
+
+    config_path_obj = resolve_config_file()
+    _log_info(f"Attempting to load comprehensive config from: {str(config_path_obj)}")
+
+    config_parser = _load_config_parser()
+
+    _log_info(f"load_comprehensive_config(): Sections found in config: {config_parser.sections()}")
+
+    _release_file_env_defaults()
+    _apply_file_env_defaults(config_parser)
+    _COMPREHENSIVE_ENV_LOADED = True
 
     return config_parser
 
@@ -5668,6 +5701,9 @@ class _SnapshotDict(dict[str, Any]):
     __setitem__ = __delitem__ = __ior__ = _reject_snapshot_write
     clear = pop = popitem = setdefault = update = _reject_snapshot_write
 
+    def __copy__(self) -> dict[str, Any]:
+        return dict(self)
+
     def __deepcopy__(self, memo: dict[int, Any]) -> dict[str, Any]:
         return copy.deepcopy(dict(self), memo)
 
@@ -5677,6 +5713,9 @@ class _SnapshotList(list[Any]):
 
     __setitem__ = __delitem__ = __iadd__ = __imul__ = _reject_snapshot_write
     append = clear = extend = insert = pop = remove = reverse = sort = _reject_snapshot_write
+
+    def __copy__(self) -> list[Any]:
+        return list(self)
 
     def __deepcopy__(self, memo: dict[int, Any]) -> list[Any]:
         return copy.deepcopy(list(self), memo)
@@ -5688,6 +5727,8 @@ def _freeze_snapshot(value: Any) -> Any:
         return _SnapshotDict((key, _freeze_snapshot(item)) for key, item in value.items())
     if isinstance(value, list):
         return _SnapshotList(_freeze_snapshot(item) for item in value)
+    if isinstance(value, tuple):
+        return tuple(_freeze_snapshot(item) for item in value)
     return value
 
 
@@ -5729,12 +5770,13 @@ def load_and_log_configs(
     if built is None:
         return None
     post_sig = _current_load_and_log_signature()
+    frozen: dict[str, Any] = _freeze_snapshot(built)
     with _LOAD_AND_LOG_LOCK:
         if start_generation == _LOAD_AND_LOG_GENERATION:
-            _LOAD_AND_LOG_SNAPSHOT = _freeze_snapshot(built)
+            _LOAD_AND_LOG_SNAPSHOT = frozen
             _LOAD_AND_LOG_SIGNATURE = post_sig
             return _LOAD_AND_LOG_SNAPSHOT
-    return built
+    return frozen
 
 
 # --- Lazy Configuration Proxies ---
@@ -5953,7 +5995,7 @@ def _invalidate_config_cache(*, clear_proxies: bool) -> None:
     global default_api_endpoint
     global _CONFIG_PARSER_CACHE, _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE, _LOAD_AND_LOG_GENERATION
     with _LOAD_AND_LOG_LOCK:
-        _release_file_env_defaults()
+        _reconcile_file_env_defaults_on_invalidate()
         _CONFIG_PARSER_CACHE = None
         _LOAD_AND_LOG_SNAPSHOT = None
         _LOAD_AND_LOG_SIGNATURE = None

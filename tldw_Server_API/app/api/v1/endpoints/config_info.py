@@ -775,10 +775,20 @@ async def list_configured_providers(
     items: list[ProviderStatusItem] = []
     any_configured = False
 
-    keys = _provider_key_map()
+    keys: dict[str, Optional[str]] | None = None
     for name in cloud_providers + local_providers + custom_providers:
         requires_key = PROVIDER_REQUIRES_KEY.get(name, True)
-        api_key = _resolve_provider_key(name, keys) if requires_key else None
+        if not requires_key:
+            api_key = None
+        else:
+            env_var = _PROVIDER_ENV_KEY_MAP.get(name)
+            direct_env = os.environ.get(env_var, "").strip() if env_var else ""
+            if direct_env:
+                api_key = direct_env
+            else:
+                if keys is None:
+                    keys = _provider_key_map()
+                api_key = _resolve_provider_key(name, keys)
         override = None
         override_disabled = False
         if name in cloud_providers:

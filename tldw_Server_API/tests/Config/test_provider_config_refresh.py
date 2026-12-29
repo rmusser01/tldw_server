@@ -20,6 +20,7 @@ def settings_file(tmp_path, monkeypatch):
     # Do not import real dotenv values or change the test runner's process defaults.
     monkeypatch.setattr(os, "environ", dict(os.environ))
     monkeypatch.setattr(config, "_FILE_ENV_DEFAULTS", {}, raising=False)
+    monkeypatch.setattr(config, "_COMPREHENSIVE_ENV_LOADED", False, raising=False)
     for name in (
         *config_info._PROVIDER_ENV_KEY_MAP.values(),
         "HTTP_MAX_CONNECTIONS",
@@ -27,6 +28,8 @@ def settings_file(tmp_path, monkeypatch):
         "RAG_STRICT_EXTRACTIVE",
         "IMPLICIT_FEEDBACK_ENABLED",
         "EGRESS_ALLOWLIST",
+        "EGRESS_DENYLIST",
+        "WORKFLOWS_EGRESS_PROFILE",
         "SEARCH_DEFAULT_MODE",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -42,41 +45,50 @@ def settings_file(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("invalidate", [config.refresh_config_cache, config.clear_config_cache])
 def test_reload_reconciles_owned_defaults_and_removals(settings_file, invalidate):
-    def load(text):
+    def apply_edit(text):
         settings_file.write_text(text)
         invalidate()
-        config.load_comprehensive_config()
 
-    load("[API]\n")
+    settings_file.write_text("[API]\n")
+    invalidate()
+    config.load_comprehensive_config()
     assert "HTTP_MAX_CONNECTIONS" not in os.environ
     original = (
         "[HTTP]\nmax_connections=17\nmax_redirects=4\n"
         "[RAG]\nstrict_extractive=true\nimplicit_feedback_enabled=false\n"
-        "[Egress]\negress_allowlist=one.example\n"
+        "[Egress]\negress_allowlist=one.example\negress_denylist=blocked.example\n"
     )
-    load(original)
+    apply_edit(original)
+    # File-owned defaults must update immediately on invalidation, before load_comprehensive_config().
     assert os.getenv("HTTP_MAX_CONNECTIONS") == "17"
+    assert os.getenv("EGRESS_ALLOWLIST") == "one.example"
+    assert os.getenv("EGRESS_DENYLIST") == "blocked.example"
     assert config.rag_strict_extractive()
     assert not config.implicit_feedback_enabled()
-    assert os.getenv("EGRESS_ALLOWLIST") == "one.example"
     changed = (
         "[HTTP]\nmax_connections=23\n"
         "[RAG]\nstrict_extractive=false\nimplicit_feedback_enabled=true\n"
         "[Egress]\negress_allowlist=two.example\n"
     )
     for _ in range(2):
-        load(changed)
+        apply_edit(changed)
         assert os.getenv("HTTP_MAX_CONNECTIONS") == "23"
         assert "HTTP_MAX_REDIRECTS" not in os.environ
+        assert "EGRESS_DENYLIST" not in os.environ
+        assert os.getenv("EGRESS_ALLOWLIST") == "two.example"
         assert not config.rag_strict_extractive()
         assert config.implicit_feedback_enabled()
-        assert os.getenv("EGRESS_ALLOWLIST") == "two.example"
-    load("[API]\n")
+    # A malformed INI edit must retain the last known-good file defaults rather than failing open.
+    apply_edit("[BrokenSection\nnot valid ini")
+    assert os.getenv("HTTP_MAX_CONNECTIONS") == "23"
+    assert os.getenv("EGRESS_ALLOWLIST") == "two.example"
+    apply_edit("[API]\n")
     assert {
         "HTTP_MAX_CONNECTIONS",
         "RAG_STRICT_EXTRACTIVE",
         "IMPLICIT_FEEDBACK_ENABLED",
         "EGRESS_ALLOWLIST",
+        "EGRESS_DENYLIST",
     }.isdisjoint(os.environ)
 
 
@@ -136,12 +148,17 @@ def test_warm_chat_requests_and_key_rotation(settings_file, monkeypatch):
 def test_shared_snapshot_is_read_only_but_caller_copies_are_mutable(settings_file, monkeypatch):
     monkeypatch.setattr(config, "_build_and_log_configs", lambda: {"section": {"items": ["first"]}})
     shared = config.load_and_log_configs()
+    assert shared is not None
     with pytest.raises(TypeError):
         shared["extra"] = 2
     with pytest.raises(TypeError):
         shared["section"].update(items=[])
     with pytest.raises(TypeError):
         shared["section"]["items"].append("extra")
+    shallow_dict = copy.copy(shared)
+    shallow_dict["extra"] = 1
+    shallow_list = copy.copy(shared["section"]["items"])
+    shallow_list.append("local")
     caller = copy.deepcopy(shared)
     caller["section"]["items"].append("extra")
     caller["section"]["new"] = 3
