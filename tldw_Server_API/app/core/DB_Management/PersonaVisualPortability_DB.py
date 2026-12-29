@@ -139,6 +139,10 @@ class PersonaVisualPortabilityRepository:
         self, operation_id: str, *, owner_user_id: str, operation: str, **fields: Any
     ) -> dict[str, Any]:
         """Commit the operation and any new preview before dispatching to Jobs."""
+        self._ensure_schema_initialized()
+        current = self.get_portability_job(operation_id, owner_user_id=owner_user_id)
+        if current is not None:
+            return current
         pending = f"pending:{operation_id}"
         with self.db.transaction():
             current = self.get_portability_job(operation_id, owner_user_id=owner_user_id)
@@ -167,6 +171,7 @@ class PersonaVisualPortabilityRepository:
         """Let either dispatcher or worker attach the Jobs ID without resetting progress."""
         if not job_id or job_id.startswith("pending:"):
             raise ValueError("invalid_persona_visual_portability_job_id")
+        self._ensure_schema_initialized()
         pending = f"pending:{operation_id}"
         with self.db.transaction() as conn:
             current = self.get_portability_job(operation_id, owner_user_id=owner_user_id)
@@ -186,8 +191,11 @@ class PersonaVisualPortabilityRepository:
                     (operation_id, owner_user_id, pending),
                 )
                 return existing
+            next_stage = "queued" if current["stage"] == "publishing" else current["stage"]
             conn.execute(
-                "UPDATE persona_visual_pack_portability_jobs SET job_id = ?, stage = 'queued', updated_at = CURRENT_TIMESTAMP "
+                "UPDATE persona_visual_pack_portability_jobs "
+                "SET job_id = ?, stage = CASE WHEN stage = 'publishing' THEN 'queued' ELSE stage END, "
+                "updated_at = CURRENT_TIMESTAMP "
                 "WHERE id = ? AND owner_user_id = ? AND job_id = ?",
                 (job_id, operation_id, owner_user_id, pending),
             )
@@ -199,10 +207,11 @@ class PersonaVisualPortabilityRepository:
                 )
                 if changed.rowcount != 1:
                     raise ValueError("persona_visual_import_preview_job_mismatch")
-            return {**current, "job_id": job_id, "stage": "queued"}
+            return {**current, "job_id": job_id, "stage": next_stage}
 
     def discard_unpublished_preview(self, operation_id: str, *, owner_user_id: str) -> bool:
         """Release staging only if neither the publisher nor a worker has bound the preview."""
+        self._ensure_schema_initialized()
         pending = f"pending:{operation_id}"
         with self.db.transaction() as conn:
             current = self.get_portability_job(operation_id, owner_user_id=owner_user_id)

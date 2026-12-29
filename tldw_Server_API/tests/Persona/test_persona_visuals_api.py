@@ -3150,7 +3150,7 @@ def test_immediate_portability_worker_can_finish_before_enqueue_returns(
                 worker = PersonaVisualPortabilityWorker(db=worker_db, export_staging_root=tmp_path / "exports")
                 asyncio.run(worker.handle_job_async(job))
             finally:
-                worker_db.close_connection()
+                worker_db.close_all_connections()
             return job
 
     manager = ImmediateManager()

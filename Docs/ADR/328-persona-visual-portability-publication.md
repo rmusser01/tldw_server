@@ -4,6 +4,8 @@
 **Date:** 2026-12-14
 **Decision owner:** Persona maintainers
 **Related tasks:** TASK-15721.3608 and TASK-15721.3609
+**Backfilled from:** not backfilled
+**Related spec/plan:** N/A (tracked in TASK-15721.3608 and TASK-15721.3609)
 
 ## Decision
 

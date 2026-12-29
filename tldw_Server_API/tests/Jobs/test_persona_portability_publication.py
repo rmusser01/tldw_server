@@ -87,7 +87,7 @@ async def test_commit_submission_reuses_the_same_operation_and_job(
         assert left.portability_job_id == right.portability_job_id != first.portability_job_id
         assert left.job_id == right.job_id != first.job_id
     finally:
-        db.close_connection()
+        db.close_all_connections()
 
 
 def test_accepted_preview_survives_lost_response_and_unavailable_lookup(tmp_path: Path) -> None:
@@ -120,4 +120,56 @@ def test_accepted_preview_survives_lost_response_and_unavailable_lookup(tmp_path
         assert bound["preview_id"] == "preview"
         assert repo.get_import_preview("preview", owner_user_id="1")["job_id"] == str(accepted["id"])
     finally:
-        db.close_connection()
+        db.close_all_connections()
+
+
+def test_lazy_repository_rollback_does_not_poison_schema_initialized(tmp_path: Path) -> None:
+    """Rolling back an outer transaction on a fresh lazy repo must leave schema intact."""
+    db = CharactersRAGDB(tmp_path / "lazy.db", client_id="1")
+    try:
+        repo = PersonaVisualPortabilityRepository(db)
+        with pytest.raises(ValueError, match="persona_visual_portability_job_mismatch"):
+            repo.bind_portability_job("missing-op", "42", owner_user_id="1")
+        reserved = repo.reserve_portability_job(
+            "op-after-rollback",
+            owner_user_id="1",
+            operation="import_preview",
+            preview_id="pv-after-rollback",
+            persona_id=None,
+            archive_path=str(tmp_path / "lazy.zip"),
+        )
+        assert reserved["id"] == "op-after-rollback"
+        assert reserved["stage"] == "publishing"
+        repo.update_portability_job(
+            reserved["job_id"],
+            {"status": "processing", "stage": "collecting_metadata"},
+            owner_user_id="1",
+        )
+        bound = repo.bind_portability_job("op-after-rollback", "99", owner_user_id="1")
+        assert bound["job_id"] == "99"
+        assert bound["stage"] == "collecting_metadata"
+    finally:
+        db.close_all_connections()
+
+
+def test_retry_reserve_failure_preserves_admitted_preview_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A transient reservation failure on retry must not unlink an already-reserved archive."""
+    from tldw_Server_API.app.core.Persona.visual_jobs import create_visual_pack_import_preview_job
+
+    archive = tmp_path / "retry-pack.zip"
+    archive.write_bytes(b"still-needed")
+    db = CharactersRAGDB(tmp_path / "retry.db", client_id="1")
+    try:
+        repo = PersonaVisualPortabilityRepository.initialized(db)
+        jobs = JobManager(db_path=tmp_path / "retry-jobs.db", backend="sqlite")
+        create_visual_pack_import_preview_job(
+            jobs, repo=repo, user_id="1", preview_id="preview-1", archive_path=str(archive), request_id="same-req"
+        )
+        monkeypatch.setattr(repo, "reserve_portability_job", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("locked")))
+        with pytest.raises(RuntimeError, match="locked"):
+            create_visual_pack_import_preview_job(
+                jobs, repo=repo, user_id="1", preview_id="preview-1", archive_path=str(archive), request_id="same-req"
+            )
+        assert archive.read_bytes() == b"still-needed"
+    finally:
+        db.close_all_connections()

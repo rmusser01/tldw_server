@@ -2118,7 +2118,8 @@ async def _save_persona_visual_import_preview_archive(archive: UploadFile, archi
     finally:
         if not completed:
             # lgtm[py/path-injection] archive_path is generated under the user's import-preview staging root.
-            archive_path.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                archive_path.unlink(missing_ok=True)
 
 
 def _compose_persona_visual_portability_response(

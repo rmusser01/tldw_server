@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -335,7 +336,11 @@ def _publish_portability_job(
         row = repo.reserve_portability_job(operation_id, owner_user_id=owner, operation=operation, **metadata)
     except BaseException:
         if is_preview:
-            Path(payload["archive_path"]).unlink(missing_ok=True)
+            absent = False
+            with suppress(Exception):
+                absent = repo.get_portability_job(operation_id, owner_user_id=owner) is None
+            if absent:
+                Path(payload["archive_path"]).unlink(missing_ok=True)
         raise
     if not row["job_id"].startswith("pending:"):
         return row
@@ -362,7 +367,7 @@ def _publish_portability_job(
             job_type=submission["job_type"],
             owner_user_id=owner,
         )
-        if job is None:
+        if not job or not job.get("id"):
             if is_preview and repo.discard_unpublished_preview(operation_id, owner_user_id=owner):
                 Path(payload["archive_path"]).unlink(missing_ok=True)
             raise
