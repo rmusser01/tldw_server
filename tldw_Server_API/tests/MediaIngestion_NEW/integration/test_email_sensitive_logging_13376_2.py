@@ -425,7 +425,7 @@ def test_uvicorn_email_request_query_is_redacted_in_actual_loguru_output(uvicorn
     assert_private(captured_logs)
 
 
-def test_unrelated_access_query_is_preserved(uvicorn_capture):
+def test_unrelated_access_query_is_discarded(uvicorn_capture):
     import logging
 
     interceptor, captured_logs = uvicorn_capture
@@ -435,7 +435,8 @@ def test_unrelated_access_query_is_preserved(uvicorn_capture):
         msg='127.0.0.1:54000 - "GET /api/v1/jobs?status=running HTTP/1.1" 200', args=(), exc_info=None,
     )
     interceptor.emit(record)
-    assert any("/api/v1/jobs?status=running" in message.record["message"] for message in captured_logs)
+    assert any("/api/v1/jobs?[REDACTED]" in message.record["message"] for message in captured_logs)
+    assert not any("status=running" in message.record["message"] for message in captured_logs)
 
 
 
@@ -621,12 +622,13 @@ def test_email_collections_database_failure_diagnostics_exclude_caller_data(capt
         raise failure
 
     # Invoke the real bootstrap boundary without another user's runtime database.
-    database = SimpleNamespace(backend=SimpleNamespace(backend_type=BackendType.SQLITE, execute=fail, create_tables=fail))
+    backend = SimpleNamespace(backend_type=BackendType.SQLITE, execute=fail, create_tables=fail)
+    database = CollectionsDatabase(1, backend=backend, _initialize_schema=False)
     if stage == "columns":
-        assert CollectionsDatabase._sqlite_columns(database, "content_items") == set()
+        assert database._sqlite_columns("content_items") == set()
     else:
         with pytest.raises(ValueError) as raised:
-            CollectionsDatabase.ensure_schema(database)
+            database.ensure_schema()
         assert raised.value is failure
     assert any("ValueError" in str(message) for message in captured_logs)
     assert_private(captured_logs)
@@ -654,7 +656,7 @@ def test_email_sqlite_schema_failure_logs_safe_diagnostics_and_preserves_cause(m
         if stage == "backend":
             backend.create_tables("CREATE TABLE synthetic_email (id INTEGER)", connection=connection)
         else:
-            CollectionsDatabase.ensure_schema(SimpleNamespace(backend=backend))
+            CollectionsDatabase(1, backend=backend, _initialize_schema=False).ensure_schema()
     assert raised.value.__cause__ is failure
     assert any("OperationalError" in str(message) for message in captured_logs)
     assert_private(captured_logs)

@@ -1968,16 +1968,13 @@ class MetricsRegistry:
                 )
 
             elif definition.type == MetricType.HISTOGRAM:
-                # If custom buckets were defined, register a view before creating the instrument
-                try:
-                    if definition.buckets:
-                        self.telemetry.register_histogram_view(definition.name, definition.buckets)
-                except Exception as view_error:
-                    logger.debug("Metrics manager failed to register histogram view", exc_info=view_error)
+                # The provider may already belong to the host. Give each instrument
+                # its bounds at creation so explicit host views still take precedence.
                 return self.meter.create_histogram(
                     name=definition.name,
                     description=definition.description,
-                    unit=definition.unit
+                    unit=definition.unit,
+                    explicit_bucket_boundaries_advisory=tuple(definition.buckets) if definition.buckets else None,
                 )
 
             elif definition.type == MetricType.UP_DOWN_COUNTER:
