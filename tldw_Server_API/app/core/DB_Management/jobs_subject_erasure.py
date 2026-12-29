@@ -242,7 +242,7 @@ def erase_subject_jobs(manager: JobManager, user_id: int | str, *, include_unown
                 erase_staged_upload(row["uuid"])
             elif row["domain"] == "audiobooks" and row["uuid"]:
                 _remove_folder(user_folder / DatabasePaths.OUTPUTS_TEMP_SUBDIR / f".audiobook-{row['uuid']}")
-    erased = sum(row["cancellation_reason"] != ERASED_REASON for row in (*live, *archived))
+    erased: int = sum(row["cancellation_reason"] != ERASED_REASON for row in (*live, *archived))
     # These hold only files of the user's reading import and embedding jobs, and a retry finds them again.
     # After the commit no new work starts on them, and the database is not locked meanwhile. A retry after a
     # failure here counts no jobs, so the log keeps the number.
