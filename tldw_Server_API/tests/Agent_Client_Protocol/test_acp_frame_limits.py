@@ -89,7 +89,22 @@ async def test_many_messages_in_one_delivery() -> None:
         await asyncio.gather(*replies, return_exceptions=True)
 
 
-@pytest.mark.parametrize("raw", [b"[]", b"{}", b'{"id":1,"error":"bad"}', b"null", b"1", b"{", b"\xff", b"[" * 2000])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"[]",
+        b"{}",
+        b'{"id":1,"error":"bad"}',
+        b'{"id":1,"error":{}}',
+        b'{"id":{},"result":1}',
+        b'{"id":true,"result":1}',
+        b"null",
+        b"1",
+        b"{",
+        b"\xff",
+        b"[" * 2000,
+    ],
+)
 @pytest.mark.parametrize("transport", ["stdio", "stream"])
 async def test_invalid_frame_ends_pending_calls(transport: str, raw: bytes) -> None:
     """Protocol errors settle even when the caller has no RPC deadline."""
@@ -169,3 +184,15 @@ async def test_go_empty_success_reply() -> None:
     await client.feed_bytes(b'{"jsonrpc":"2.0","id":1}\n')
     assert (await reply).result is None
     await client.close()
+
+
+async def test_non_positive_max_buffer_bytes_rejected() -> None:
+    """Direct callers cannot configure zero or negative frame buffer limits."""
+
+    async def send(_: bytes) -> None:
+        pass
+
+    with pytest.raises(ValueError, match="max_buffer_bytes"):
+        ACPStreamClient(send, max_buffer_bytes=0)
+    with pytest.raises(ValueError, match="max_buffer_bytes"):
+        ACPStdioClient(sys.executable, ["-c", "pass"], max_buffer_bytes=-2)

@@ -151,7 +151,15 @@ class ACPStdioClient(ACPProtocolClient):
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     proc.terminate()
-            while await reader.read(64 * 1024):
+            try:
+                async with asyncio.timeout(5):
+                    while await reader.read(64 * 1024):
+                        pass
+            except TimeoutError:
+                if proc.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+            except OSError:
                 pass
         finally:
             if not self._closed:

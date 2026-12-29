@@ -56,6 +56,8 @@ class ACPProtocolClient:
     max_buffer_bytes: int = ACP_STREAM_BUFFER_MAX_BYTES
 
     def _init_protocol(self) -> None:
+        if self.max_buffer_bytes < 1:
+            raise ValueError("max_buffer_bytes must be positive")
         self._buffer = bytearray()
         self._closed = False
         self._next_id = 1
@@ -128,7 +130,7 @@ class ACPProtocolClient:
             if not write.done():
                 write.cancel()
             await asyncio.gather(write, return_exceptions=True)
-        if response.error:
+        if response.error is not None:
             raise ACPResponseError(response.error.get("message", "ACP error"),
                                    code=response.error.get("code"), error=response.error)
         return response
@@ -191,13 +193,18 @@ class ACPProtocolClient:
             raise ACPTransportError("Invalid ACP frame") from exc
         if not isinstance(payload, dict):
             raise ACPTransportError("Invalid ACP frame")
+        raw_id = payload.get("id")
+        if raw_id is not None and (isinstance(raw_id, bool) or not isinstance(raw_id, (str, int, float))):
+            raise ACPTransportError("Invalid ACP frame")
         if "method" in payload:
             if not isinstance(payload["method"], str) or not payload["method"]:
                 raise ACPTransportError("Invalid ACP method frame")
         # Go omits nil results, so a successful session/close can carry just an ID.
-        elif payload.get("id") is None:
+        elif raw_id is None:
             raise ACPTransportError("Invalid ACP response frame")
-        if payload.get("error") is not None and not isinstance(payload["error"], dict):
+        if payload.get("error") is not None and (
+            not isinstance(payload["error"], dict) or not payload["error"]
+        ):
             raise ACPTransportError("Invalid ACP error frame")
         self._receive(payload)
         if payload.get("method"):
