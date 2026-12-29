@@ -264,6 +264,7 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     TagsListResponse,
     WatchlistDomain,
     WatchlistContentAlert,
+    WatchlistAlertEvaluation,
     WatchlistContentAlertList,
     WatchlistContentAlertPreview,
     WatchlistContentAlertRule,
@@ -9072,7 +9073,7 @@ async def list_content_alerts(
         logger.warning("Watchlists alert history unavailable: {}", type(exc).__name__)
         evaluations = []
     return WatchlistContentAlertList(
-        evaluations=evaluations,
+        evaluations=[WatchlistAlertEvaluation.model_validate(entry) for entry in evaluations],
         items=[_content_alert_response_from_row(row) for row in rows],
         total=total,
         pagination=build_offset_pagination_meta(

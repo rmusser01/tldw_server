@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import importlib
 import inspect
 import json
 import os
@@ -71,10 +72,11 @@ from tldw_Server_API.app.core.Watchlists.fetchers import (
 )
 from tldw_Server_API.app.core.Watchlists.filters import evaluate_filters, normalize_filters
 
+_bleach: Any
 try:
-    import bleach as _bleach  # type: ignore[import-untyped]
+    _bleach = importlib.import_module("bleach")
 except ImportError:  # pragma: no cover
-    _bleach = None  # type: ignore[assignment]
+    _bleach = None
 
 _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
