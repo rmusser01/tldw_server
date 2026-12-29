@@ -5,6 +5,11 @@ import Head from "next/head"
 import initHeadManager from "next/dist/client/head-manager"
 import { HeadManagerContext } from "next/dist/shared/lib/head-manager-context.shared-runtime"
 
+vi.mock("next/router", () => ({
+  useRouter: () => ({ asPath: "/media-multi", replace: vi.fn().mockResolvedValue(true) })
+}))
+vi.mock("@/utils/route-alias-telemetry", () => ({ trackRouteAliasRedirect: vi.fn() }))
+
 vi.mock("next/dynamic", () => ({
   default: (_load: unknown, options: { ssr?: boolean }) => {
     if (options.ssr !== false) throw new Error("Shared routes require browser-only loading")

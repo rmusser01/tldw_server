@@ -27,7 +27,19 @@ from dotenv import load_dotenv
 # 3rd-party Libraries
 from loguru import logger
 
-from tldw_Server_API.app.core.config_paths import resolve_config_file, resolve_module_yaml
+from tldw_Server_API.app.core.config_paths import (
+    candidate_env_paths as _candidate_env_paths,
+)
+from tldw_Server_API.app.core.config_paths import (
+    get_tldw_env_file_path as get_tldw_env_file_path,
+)
+from tldw_Server_API.app.core.config_paths import (
+    is_tldw_env_file_exclusive as is_tldw_env_file_exclusive,
+)
+from tldw_Server_API.app.core.config_paths import (
+    resolve_config_file,
+    resolve_module_yaml,
+)
 from tldw_Server_API.app.core.config_sections.auth import (
     api_key_env,
     load_auth_config,
@@ -56,6 +68,7 @@ from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_section_name,
     iter_custom_openai_provider_numbers,
 )
+from tldw_Server_API.app.core.startup_logging import configured_log_level
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
     is_explicit_pytest_runtime,
@@ -239,8 +252,6 @@ _THREAD_CONFIG_INVALIDATIONS = threading.local()
 # True are buffered and flushed once initialization completes.
 _LOGGER_READY = False
 _STARTUP_LOG_BUFFER: list[tuple[str, str, dict[str, Any]]] = []
-_ENV_FILE_ENV_VAR = "TLDW_ENV_FILE"
-_ENV_FILE_EXCLUSIVE_ENV_VAR = "TLDW_ENV_FILE_EXCLUSIVE"
 
 
 def _buffered_log(level: str, message: str, **kwargs: Any) -> None:
@@ -275,79 +286,6 @@ def _flush_startup_logs() -> None:
     for level, message, kwargs in _STARTUP_LOG_BUFFER:
         logger.log(level, message, **kwargs)
     _STARTUP_LOG_BUFFER = []
-
-
-def _resolve_path(path: Path) -> Path:
-    try:
-        return path.expanduser().resolve()
-    except _CONFIG_NONCRITICAL_EXCEPTIONS:
-        return path.expanduser()
-
-
-def get_tldw_env_file_path() -> Path | None:
-    """Return the explicit runtime .env path selected by TLDW_ENV_FILE."""
-    raw_path = os.getenv(_ENV_FILE_ENV_VAR)
-    if not raw_path or not raw_path.strip():
-        return None
-    return _resolve_path(Path(raw_path.strip()))
-
-
-def is_tldw_env_file_exclusive() -> bool:
-    """Return whether only the explicit ``TLDW_ENV_FILE`` may be loaded."""
-    return os.getenv(_ENV_FILE_EXCLUSIVE_ENV_VAR, "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-
-
-def _candidate_env_paths(project_root: Path, repo_root: Path | None = None) -> list[Path]:
-    """Return .env candidates in load precedence order.
-
-    `TLDW_ENV_FILE` is an explicit user/runtime selection. It must be loaded
-    before canonical repo paths because python-dotenv uses override=False.
-    """
-    candidates: list[Path] = []
-    explicit_env_file = get_tldw_env_file_path()
-    if explicit_env_file:
-        candidates.append(explicit_env_file)
-        if is_tldw_env_file_exclusive():
-            if not explicit_env_file.is_file():
-                raise FileNotFoundError(
-                    "TLDW_ENV_FILE_EXCLUSIVE requires TLDW_ENV_FILE to reference "
-                    f"an existing file: {explicit_env_file}"
-                )
-            return candidates
-
-    candidates.extend(
-        [
-            project_root / 'Config_Files' / '.env',
-            project_root / 'Config_Files' / '.ENV',
-            project_root / '.env',
-            project_root / '.ENV',
-        ]
-    )
-    if repo_root is not None:
-        candidates.extend(
-            [
-                repo_root / 'Config_Files' / '.env',
-                repo_root / 'Config_Files' / '.ENV',
-                repo_root / '.env',
-                repo_root / '.ENV',
-            ]
-        )
-
-    resolved_candidates: list[Path] = []
-    seen: set[str] = set()
-    for path in candidates:
-        resolved = _resolve_path(path)
-        key = str(resolved)
-        if key in seen:
-            continue
-        resolved_candidates.append(resolved)
-        seen.add(key)
-    return resolved_candidates
 
 
 def _load_env_files_early() -> None:
@@ -1039,7 +977,8 @@ def load_settings():
     _load_env_files_early()
 
     # --- Application Mode ---
-    single_user_mode = load_auth_config(load_comprehensive_config()).mode == "single_user"
+    settings_parser = load_comprehensive_config()
+    single_user_mode = load_auth_config(settings_parser).mode == "single_user"
     single_user_mode_str = "single" if single_user_mode else "multi"
 
     # --- Single-User Settings ---
@@ -1192,7 +1131,7 @@ def load_settings():
     database_url = default_database_url if (env_url := database_url_env()) is None else env_url
 
     users_db_configured = os.getenv("USERS_DB_ENABLED", "false").lower() == "true"
-    log_level = os.getenv("LOG_LEVEL", "INFO").upper()
+    log_level = configured_log_level(_RawConfigView(settings_parser))
 
     # Audit settings (env overrides config.txt [Audit])
     audit_stream_env_raw = os.getenv("AUDIT_EXPORT_STREAM_AUTO_MAX_ROWS")
@@ -4269,7 +4208,6 @@ def _build_and_log_configs(
         save_video_transcripts = config_parser_object.get('Paths', 'save_video_transcripts', fallback='True')
 
         # Retrieve logging settings from the configuration file
-        config_parser_object.get('Logging', 'log_level', fallback='INFO')
         config_parser_object.get('Logging', 'log_file', fallback='./Logs/tldw_logs.json')
         config_parser_object.get('Logging', 'log_metrics_file', fallback='./Logs/tldw_metrics_logs.json')
 

@@ -1647,6 +1647,14 @@ class ReferenceImportError(RuntimeError):
     """Raised when a reference-manager item cannot be persisted correctly."""
 
 
+class DailyJobQuotaExceeded(ValueError):
+    """The owner's daily admission limit for this Jobs domain has been reached."""
+
+
+class DailyJobQuotaCheckError(RuntimeError):
+    """Daily admission usage could not be read in the Jobs transaction."""
+
+
 class ConnectorServiceError(RuntimeError):
     """Raised when External_Sources connector service operations fail."""
 
