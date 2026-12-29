@@ -9,6 +9,8 @@ rule for privacy, persistence and running jobs.
 
 - `core/DB_Management/jobs_subject_erasure.py`: count and one-transaction erase.
 - `staged_upload.py`: remove one erased job's upload folder.
+- Embeddings Redis stages and the archive upload reconciler stop the work of a cancelled job.
+- Files that only a job knows about are removed.
 - Tests on both databases: every table for two owners, running job, rerun, failure and retry, counters, row security.
 
 **Status:** Complete
@@ -30,4 +32,4 @@ rule for privacy, persistence and running jobs.
 
 - Jobs, admin and erasure suites, linters, frontend checks, trial merge with TASK-18590, Opus review.
 
-**Status:** In Progress
+**Status:** Complete
