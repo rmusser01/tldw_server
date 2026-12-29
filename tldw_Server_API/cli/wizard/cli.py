@@ -503,9 +503,7 @@ def _locked_env_writer(
         if repo_root is not None:
             configured = repo_root / "tldw_Server_API" / "Config_Files" / ".env"
             configured_write = stack.enter_context(env_utils.env_writer(configured, dry_run=False))
-            env_path = profile_utils.resolve_env_path(
-                profile=profile, start_dir=start_dir, explicit_env_file=None
-            )
+            env_path = profile_utils.resolve_env_path(profile=profile, start_dir=start_dir, explicit_env_file=None)
             if env_path == configured:
                 yield env_path, configured_write
                 return
@@ -611,9 +609,10 @@ def init(
         _emit(result, json_out)
         raise typer.Exit(2) from exc
 
-    with _locked_env_writer(
-        profile=setup_profile, start_dir=base, explicit_env_file=env_file, dry_run=dry_run
-    ) as (env_path, write_env):
+    with _locked_env_writer(profile=setup_profile, start_dir=base, explicit_env_file=env_file, dry_run=dry_run) as (
+        env_path,
+        write_env,
+    ):
         actions = []
         if not env_path.exists():
             actions.append({"create": str(env_path)})

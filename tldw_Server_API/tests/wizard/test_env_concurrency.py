@@ -252,9 +252,7 @@ def test_checkout_overlapping_first_runs_share_config_files_env(
         assert loaded["OPENAI_API_KEY"] == "sk-checkout-test"
 
 
-def test_windows_file_lock_seeks_and_retries_transient_errors(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_windows_file_lock_seeks_and_retries_transient_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Windows msvcrt locking seeks to offset 0 and retries EDEADLK/EACCES before succeeding."""
     import errno
     import types
@@ -291,9 +289,7 @@ def test_windows_file_lock_seeks_and_retries_transient_errors(
     assert seeks == [(0, os.SEEK_SET), (0, os.SEEK_SET), (0, os.SEEK_SET)]
 
 
-def test_authnz_confirm_prompt_does_not_hold_env_lock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_authnz_confirm_prompt_does_not_hold_env_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Interactive confirmation must not block other .env writers."""
     env_path = tmp_path / ".env"
     env_path.write_text(
