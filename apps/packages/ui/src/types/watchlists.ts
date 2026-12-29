@@ -1260,6 +1260,10 @@ export interface WatchlistSourcesListResponse extends PaginatedResponse<Watchlis
   paused_count?: number
 }
 
+export interface WatchlistContentAlertsListResponse extends PaginatedResponse<WatchlistContentAlert> {
+  evaluations?: WatchlistAlertEvaluation[]
+}
+
 export interface WatchlistContentAlertMarkAllReadRequest {
   severity?: WatchlistContentAlertSeverity
   rule_id?: number

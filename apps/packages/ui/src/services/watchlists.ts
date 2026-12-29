@@ -41,8 +41,8 @@ import type {
   WatchlistsIaExperimentTelemetryPayload,
   WatchlistsIaExperimentTelemetryResponse,
   WatchlistContainer,
-  WatchlistAlertEvaluation,
   WatchlistContentAlert,
+  WatchlistContentAlertsListResponse,
   WatchlistContentAlertMarkAllReadRequest,
   WatchlistContentAlertMarkAllReadResponse,
   WatchlistContentAlertRule,
@@ -336,17 +336,13 @@ export const deleteWatchlistContentAlertRule = async (
   })
 }
 
-type AlertInbox = PaginatedResponse<WatchlistContentAlert> & {
-  evaluations?: WatchlistAlertEvaluation[]
-}
-
 export const fetchWatchlistContentAlerts = async (
   watchlistId: number,
   params?: FetchContentAlertsParams,
   signal?: AbortSignal
-): Promise<AlertInbox> => {
+): Promise<WatchlistContentAlertsListResponse> => {
   const qs = buildQuery(params || {})
-  return bgRequest<AlertInbox>({
+  return bgRequest<WatchlistContentAlertsListResponse>({
     path: `/api/v1/watchlists/${watchlistId}/alerts${qs}` as any,
     ...(signal && { abortSignal: signal }),
     method: "GET"
@@ -356,9 +352,9 @@ export const fetchWatchlistContentAlerts = async (
 export const fetchAllWatchlistContentAlerts = async (
   params?: FetchContentAlertsParams & { watchlist_id?: number },
   signal?: AbortSignal
-): Promise<PaginatedResponse<WatchlistContentAlert>> => {
+): Promise<WatchlistContentAlertsListResponse> => {
   const qs = buildQuery(params || {})
-  return bgRequest<PaginatedResponse<WatchlistContentAlert>>({
+  return bgRequest<WatchlistContentAlertsListResponse>({
     path: `/api/v1/watchlists/alerts${qs}` as ClientPathRuntimeWithQuery,
     ...(signal && { abortSignal: signal }),
     method: "GET"

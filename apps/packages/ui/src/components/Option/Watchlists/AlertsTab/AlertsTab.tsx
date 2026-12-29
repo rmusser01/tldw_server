@@ -61,6 +61,7 @@ import type {
   ClaimCluster,
   WatchlistClusterSubscription,
   WatchlistContentAlert,
+  WatchlistContentAlertsListResponse,
   WatchlistContentAlertMatchMode,
   WatchlistContentAlertRule,
   WatchlistContentAlertRuleCreate,
@@ -622,7 +623,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
     selectedWatchlistId != null
   )
   const rulesQuery = catalog.query
-  const alertsQuery = useWatchlistsQuery(
+  const alertsQuery = useWatchlistsQuery<WatchlistContentAlertsListResponse>(
     "alerts",
     { watchlist_id: selectedWatchlistId ?? "all", ...alertParams },
     ({ signal }) =>
