@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -20,6 +21,18 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.services import admin_data_subject_requests_service as service
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+def _make_mock_dsr_repo() -> MagicMock:
+    repo = MagicMock()
+
+    @asynccontextmanager
+    async def _guard(_request_id: int):
+        yield None
+
+    repo.erasure_guard.side_effect = _guard
+    repo.update_request_status = AsyncMock(return_value={})
+    return repo
 
 
 def _count_study_sync_log(db: CharactersRAGDB) -> int:
@@ -246,7 +259,7 @@ async def test_sqlite_dsr_export_and_erasure_cover_every_study_table(
         assert _count_study_sync_log(bob_db) > 0
 
         # Export via execute_dsr_export covers every study table as JSON-serializable data.
-        export_repo = AsyncMock()
+        export_repo = _make_mock_dsr_repo()
         export_result = await service.execute_dsr_export(
             request_id=10,
             user_id=701,
@@ -269,7 +282,7 @@ async def test_sqlite_dsr_export_and_erasure_cover_every_study_table(
         assert "Bob private deck" not in serialized
 
         # Erasure via execute_dsr_erasure removes every study table row and sync_log entry for Alice only.
-        erasure_repo = AsyncMock()
+        erasure_repo = _make_mock_dsr_repo()
         erasure_result = await service.execute_dsr_erasure(
             request_id=11,
             user_id=701,
@@ -324,7 +337,7 @@ async def test_postgres_dsr_export_and_erasure_cover_every_study_table_and_prese
             request_id=19,
             user_id=940001,
             selected_categories=["notes", "chat_messages", "media_records"],
-            dsr_repo=AsyncMock(),
+            dsr_repo=_make_mock_dsr_repo(),
         )
         assert pg_unsupported["status"] == "failed"
         assert set(pg_unsupported["errors"].keys()) == {"notes", "chat_messages", "media_records"}
@@ -334,7 +347,7 @@ async def test_postgres_dsr_export_and_erasure_cover_every_study_table_and_prese
             request_id=20,
             user_id=940001,
             selected_categories=["study_data"],
-            dsr_repo=AsyncMock(),
+            dsr_repo=_make_mock_dsr_repo(),
         )
         assert export_result["status"] == "completed"
         exported_study = export_result["categories"]["study_data"]
@@ -353,7 +366,7 @@ async def test_postgres_dsr_export_and_erasure_cover_every_study_table_and_prese
             request_id=21,
             user_id=940001,
             selected_categories=["study_data"],
-            dsr_repo=AsyncMock(),
+            dsr_repo=_make_mock_dsr_repo(),
         )
         assert erasure_result["status"] == "completed"
         assert erasure_result["categories"]["study_data"]["deleted_count"] == alice_count

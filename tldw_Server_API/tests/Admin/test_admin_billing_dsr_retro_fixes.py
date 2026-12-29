@@ -223,8 +223,29 @@ async def test_dsr_intake_scope_distinguishes_impersonation_and_replay_survives_
         assert "_intake_notes_v1" not in created["coverage_metadata"]
         assert "_intake_scope_v1" not in created["coverage_metadata"]
 
-        # Simulate execute_dsr_erasure overwriting mutable notes on failure.
-        await repo.update_request_status(int(created["id"]), "failed", notes="Erasure errors: ['boom']")
+        # Simulate execute_dsr_erasure checkpointing failure and legacy notes mutation.
+        async with repo.erasure_guard(int(created["id"])) as conn:
+            await repo.update_request_status(
+                int(created["id"]),
+                "executing",
+                connection=conn,
+                user_id=target_uid,
+                categories=["notes"],
+            )
+            await repo.update_request_status(
+                int(created["id"]),
+                "failed",
+                connection=conn,
+                user_id=target_uid,
+                categories=["notes"],
+                completed={},
+                errors={"notes": "boom"},
+            )
+        async with pool.transaction() as conn:
+            await conn.execute(
+                "UPDATE data_subject_requests SET notes = ? WHERE id = ?",
+                ("Erasure errors: ['boom']", int(created["id"])),
+            )
 
         # Same actor replaying with original notes must succeed (not 409).
         replayed = await admin_data_subject_requests_service.record_data_subject_request(

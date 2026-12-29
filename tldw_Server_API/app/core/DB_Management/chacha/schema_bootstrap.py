@@ -1315,9 +1315,8 @@ def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
         from .private_owner_rls import ensure_private_scope
 
         postgres_review_session_scope_ready(ctx, conn, repair=True)
-    postgres_schema.postgres_flashcard_template_name_index_ready(ctx, conn, repair=True)
-
         ensure_private_scope(ctx, conn, migrate=True)
+    postgres_schema.postgres_flashcard_template_name_index_ready(ctx, conn, repair=True)
 
 
 def _reconcile_legacy_history_version(ctx, conn: Any, backend: DatabaseBackend, current_version: int) -> int:

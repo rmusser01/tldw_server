@@ -935,36 +935,62 @@ async def execute_dsr_export(
     dsr_repo: AuthnzDataSubjectRequestsRepo,
     principal: AuthPrincipal | None = None,
 ) -> dict[str, Any]:
-    """Orchestrate DSR data export across all selected categories."""
-    await dsr_repo.update_request_status(request_id, "executing")
+    """Orchestrate DSR data export across all selected categories under the execution guard."""
+    categories = list(selected_categories)
+    try:
+        async with dsr_repo.erasure_guard(request_id) as connection:
+            async def checkpoint(
+                status: str, completed: dict[str, int] | None = None, errors: dict[str, str] | None = None,
+            ) -> dict[str, int]:
+                return await dsr_repo.update_request_status(
+                    request_id,
+                    status,
+                    connection=connection,
+                    user_id=user_id,
+                    categories=categories,
+                    completed=completed,
+                    errors=errors,
+                    expected_request_type="export",
+                )
 
-    executed_by = (
-        getattr(principal, "principal_id", None) or getattr(principal, "user_id", None)
-        if principal is not None
-        else None
-    )
-    logger.info(
-        "DSR export started: request_id={} user_id={} executed_by={} categories={}",
-        request_id, user_id, executed_by, selected_categories,
-    )
+            await checkpoint("executing")
+            executed_by = (
+                getattr(principal, "principal_id", None) or getattr(principal, "user_id", None)
+                if principal is not None
+                else None
+            )
+            logger.info(
+                "DSR export started: request_id={} user_id={} executed_by={} categories={}",
+                request_id, user_id, executed_by, categories,
+            )
 
-    data: dict[str, Any] = {}
-    errors: dict[str, str] = {}
+            data: dict[str, Any] = {}
+            completed: dict[str, int] = {}
+            errors: dict[str, str] = {}
 
-    for category in selected_categories:
-        handler = _EXPORT_HANDLERS.get(category)
-        if handler is None:
-            errors[category] = f"No export handler for category '{category}'"
-            continue
-        try:
-            data[category] = await handler(user_id)
-        except Exception:
-            logger.error("DSR export failed for category '{}' user {}", category, user_id)
-            errors[category] = "Export handler failed"
+            for category in categories:
+                handler = _EXPORT_HANDLERS.get(category)
+                if handler is None:
+                    errors[category] = f"No export handler for category '{category}'"
+                    continue
+                try:
+                    exported = await handler(user_id)
+                except Exception:
+                    logger.error("DSR export failed for category '{}' user {}", category, user_id)
+                    errors[category] = "Export handler failed"
+                else:
+                    data[category] = exported
+                    if isinstance(exported, dict):
+                        completed[category] = sum(len(v) if isinstance(v, list) else 1 for v in exported.values())
+                    elif isinstance(exported, list):
+                        completed[category] = len(exported)
+                    else:
+                        completed[category] = 0
 
-    final_status = "completed" if not errors else "failed"
-    notes_text = f"Export errors: {errors}" if errors else None
-    await dsr_repo.update_request_status(request_id, final_status, notes=notes_text)
+            final_status = "completed" if not errors else "failed"
+            await checkpoint(final_status, completed, errors)
+    except ErasureConflict as exc:
+        raise HTTPException(status_code=409, detail="export_request_conflict") from exc
 
     return {
         "request_id": request_id,
