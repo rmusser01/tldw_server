@@ -568,21 +568,21 @@ class _InMemoryRedisCore:
             self._zadd_calls_since_purge = 0
             self._purge_expired()
 
-    def zrem(self, key: str, member: str) -> int:
+    def zrem(self, key: str, member: str, *others: str) -> int:
         self._check_expiry(key)
         zset = self._sorted_sets.get(key)
         if not zset:
             return 0
-        member = str(member)
-        if member in zset:
-            try:
-                del zset[member]
-            except KeyError:
-                return 0
-            if not zset:
-                self._sorted_sets.pop(key, None)
-            return 1
-        return 0
+        removed = 0
+        for item in (member, *others):
+            token = str(item)
+            if token in zset:
+                with contextlib.suppress(KeyError):
+                    del zset[token]
+                    removed += 1
+        if not zset:
+            self._sorted_sets.pop(key, None)
+        return removed
 
     def zremrangebyscore(self, key: str, minimum: float, maximum: float) -> int:
         self._check_expiry(key)
@@ -893,8 +893,7 @@ class InMemoryAsyncRedis:
     async def zrem(self, key: str, member: str, *others: str) -> int:
         """Mirror Redis variadic ZREM and count only members actually removed."""
         with self._lock:
-            removed = self._core.zrem(key, member)
-            return removed + sum(self._core.zrem(key, item) for item in others)
+            return self._core.zrem(key, member, *others)
 
     async def zremrangebyscore(self, key: str, minimum: float, maximum: float) -> int:
         with self._lock:
@@ -1207,13 +1206,13 @@ class InMemorySyncRedis:
         with self._lock:
             return self._core.zscore(key, member)
 
-    def zrem(self, key: str, member: str) -> int:
-        """Remove a member from a sorted set; returns number of removed members (0 or 1).
+    def zrem(self, key: str, member: str, *others: str) -> int:
+        """Remove one or more members from a sorted set; returns number actually removed.
 
         Matches the signature/behavior of the in-memory core and async wrapper.
         """
         with self._lock:
-            return self._core.zrem(key, member)
+            return self._core.zrem(key, member, *others)
 
     def set(self, key: str, value: Any, ex: int | None = None):
         with self._lock:

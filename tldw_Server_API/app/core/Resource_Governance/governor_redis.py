@@ -2535,12 +2535,21 @@ class RedisResourceGovernor(ResourceGovernor):
                 members = json.loads(members_raw or "{}") if isinstance(members_raw, str) else (members_raw or {})
             except _RG_NONCRITICAL_EXCEPTIONS:
                 members = {}
+            cats_raw = data.get("categories")
+            try:
+                cats = json.loads(cats_raw or "{}") if isinstance(cats_raw, str) else dict(cats_raw or {})
+            except _RG_NONCRITICAL_EXCEPTIONS:
+                cats = {}
             deltas = deltas or {}
             for category, delta in deltas.items():
                 if category not in ("requests", "tokens"):
                     continue
+                refund_units = max(0, int(delta))
+                if category in cats:
+                    with contextlib.suppress(TypeError, ValueError):
+                        refund_units = min(refund_units, max(0, int(cats[category])))
                 # Members to remove; tokens round down so a partial quantum is never refunded.
-                units = max(0, int(delta)) // _window_members(category, int((pol.get(category) or {}).get("per_min") or 0))[0]
+                units = refund_units // _window_members(category, int((pol.get(category) or {}).get("per_min") or 0))[0]
                 await self._refund_window_members(policy_id, category, handle_id, members.get(category) or {}, units)
             # Emit metrics for explicit refund requests (low-cardinality)
             reg = self._reg()

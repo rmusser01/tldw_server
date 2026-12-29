@@ -64,14 +64,15 @@ async def test_tokens_refund_parity_and_steady_no_denials(per_min, first_units, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("settlement", ["commit", "refund"])
 @pytest.mark.parametrize(
     ("limit", "charged"),
     [(0, 0), (1, 1), (1999, 1999), (2000, 1000), (4096, 1024), (1_000_000, 1000)],
 )
 async def test_oversized_first_grant_bounds_member_count_and_batches_refunds(
-    monkeypatch, limit: int, charged: int
+    monkeypatch, settlement: str, limit: int, charged: int
 ) -> None:
-    """Even the largest token window should take at most one removal per scope."""
+    """Even the largest token window should take at most one removal per scope without ZRANGE scans."""
     from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
 
     class Loader:
@@ -83,20 +84,32 @@ async def test_oversized_first_grant_bounds_member_count_and_batches_refunds(
     client = InMemoryAsyncRedis()
     gov._client = client
     removals = []
+    zrange_calls = []
     original = client.zrem
+    original_zrange = client.zrange
 
     async def record(key, *members):
         removals.append((key, len(members)))
         return await original(key, *members)
 
+    async def record_zrange(key, start, stop):
+        zrange_calls.append((key, start, stop))
+        return await original_zrange(key, start, stop)
+
     monkeypatch.setattr(client, "zrem", record)
+    monkeypatch.setattr(client, "zrange", record_zrange)
     req = RGRequest(entity="user:tenant", categories={"tokens": {"units": 100_000_000}}, tags={"policy_id": "p"})
     decision, handle = await gov.reserve(req)
     assert decision.allowed and handle
     keys = [gov._keys.win("p", "tokens", sc, ev) for sc, ev in (("global", "*"), ("user", "tenant"))]
     assert [await client.zcard(key) for key in keys] == [charged, charged]
-    await gov.commit(handle, actuals={"tokens": 0})
-    await gov.commit(handle, actuals={"tokens": 0})
+    if settlement == "commit":
+        await gov.commit(handle, actuals={"tokens": 0})
+        await gov.commit(handle, actuals={"tokens": 0})
+    else:
+        await gov.refund(handle, deltas={"tokens": 100_000_000}, op_id="cancel")
+        await gov.refund(handle, deltas={"tokens": 100_000_000}, op_id="cancel")
+    assert zrange_calls == []
     assert removals == ([(key, charged) for key in keys] if charged else [])
     assert [await client.zcard(key) for key in keys] == [0, 0]
 
