@@ -130,6 +130,10 @@ from tldw_Server_API.app.core.Slides.slides_templates import (
 from tldw_Server_API.app.core.Slides.standalone_html_contracts import (
     StandaloneHtmlValidationError,
 )
+from tldw_Server_API.app.core.Slides.standalone_html_sources import (
+    StandaloneHtmlSourceError,
+    read_chat_source,
+)
 from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
     VALIDATION_POOL_ATTR,
     VALIDATION_POOL_LOCK_ATTR,
@@ -137,14 +141,12 @@ from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
     StandaloneHtmlValidationPool,
     get_app_standalone_html_validation_pool,
 )
+from tldw_Server_API.app.core.Slides.visual_style_catalog import BUILTIN_VISUAL_STYLE_IDS
 from tldw_Server_API.app.core.Slides.visual_style_generation import slide_body_with_visuals, visual_blocks
 from tldw_Server_API.app.core.Slides.visual_style_resolver import (
     ResolvedBuiltinVisualStyle,
 )
-from tldw_Server_API.app.core.Slides.visual_styles import (
-    get_builtin_visual_style,
-    list_builtin_visual_styles,
-)
+from tldw_Server_API.app.core.Slides.visual_styles import get_builtin_visual_style
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
 
 _VALIDATION_POOL_ATTR = VALIDATION_POOL_ATTR
@@ -1185,7 +1187,7 @@ def _resolve_media_source_text(
 
     try:
         latest_document = _api.get_document_version(
-            db_instance=media_db,
+            media_db,
             media_id=media_id,
             version_number=None,
             include_content=True,
@@ -1204,16 +1206,6 @@ def _resolve_media_source_text(
         return media_content.strip()
 
     return None
-
-
-def _format_chat_messages(messages: list[dict[str, Any]]) -> str:
-    lines: list[str] = []
-    for msg in messages:
-        sender = msg.get("sender") or msg.get("role") or "unknown"
-        content = msg.get("content") or ""
-        if content:
-            lines.append(f"{sender}: {content}")
-    return "\n".join(lines).strip()
 
 
 def _format_notes(notes: list[dict[str, Any]]) -> str:
@@ -1251,6 +1243,19 @@ def _format_rag_documents(documents: list[Any]) -> str:
         if content:
             parts.append(str(content))
     return "\n\n".join(parts).strip()
+
+
+def _source_too_large_error(max_tokens: int | None, max_chars: int | None) -> HTTPException:
+    """Use the same HTTP error for an oversized source at read or generation time."""
+    detail: dict[str, Any] = {
+        "detail": "Input exceeds size limits and chunking is disabled.",
+        "code": "input_too_large",
+    }
+    if max_tokens is not None:
+        detail["max_source_tokens"] = max_tokens
+    if max_chars is not None:
+        detail["max_source_chars"] = max_chars
+    return HTTPException(status_code=413, detail=detail)
 
 
 async def _generate_presentation(
@@ -1322,15 +1327,7 @@ async def _generate_presentation(
         )
     except SlidesSourceTooLargeError as exc:
         _record_generation_error("input_too_large")
-        detail = {
-            "detail": "Input exceeds size limits and chunking is disabled.",
-            "code": "input_too_large",
-        }
-        if exc.max_source_tokens is not None:
-            detail["max_source_tokens"] = exc.max_source_tokens
-        if exc.max_source_chars is not None:
-            detail["max_source_chars"] = exc.max_source_chars
-        raise HTTPException(status_code=413, detail=detail) from exc
+        raise _source_too_large_error(exc.max_source_tokens, exc.max_source_chars) from exc
     except SlidesGenerationInputError as exc:
         _record_generation_error("input_error")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -2097,20 +2094,22 @@ async def list_visual_styles(
     offset: int = Query(0, ge=0),
     db: SlidesDatabase = Depends(get_slides_db_for_user),
 ) -> VisualStyleListResponse:
-    builtin_presets = list_builtin_visual_styles()
-    builtin_total = len(builtin_presets)
-    builtin_slice = builtin_presets[offset : offset + limit]
+    builtin_total = len(BUILTIN_VISUAL_STYLE_IDS)
+    builtin_slice = BUILTIN_VISUAL_STYLE_IDS[offset : offset + limit]
     remaining = limit - len(builtin_slice)
     user_offset = max(offset - builtin_total, 0)
     user_rows: list[VisualStyleRow] = []
     if remaining > 0:
-        user_rows, _ = db.list_visual_styles(limit=remaining, offset=user_offset)
-    total_count = builtin_total + db.count_visual_styles()
+        user_rows, user_total = db.list_visual_styles(limit=remaining, offset=user_offset)
+    else:
+        user_total = db.count_visual_styles()
+    total_count = builtin_total + user_total
     styles = [
         *(
             _visual_style_response_from_builtin(resolved)
             for resolved in (
-                _visual_style_resolver.resolve_builtin_visual_style(style.style_id, include_custom_css=False) for style in builtin_slice
+                _visual_style_resolver.resolve_builtin_visual_style(style_id, include_custom_css=False)
+                for style_id in builtin_slice
             )
             if resolved is not None
         ),
@@ -2626,13 +2625,27 @@ async def generate_from_chat(
     if not conversation_id:
         raise HTTPException(status_code=422, detail="conversation_id_required")
     notes_db = await _resolve_notes_db_for_request(http_request, current_user)
-    conversation = notes_db.get_conversation_by_id(conversation_id)
-    if not conversation:
-        raise HTTPException(status_code=404, detail="conversation_not_found")
-    messages = notes_db.get_messages_for_conversation(conversation_id, limit=500, offset=0, order_by_timestamp="ASC")
-    source_text = _format_chat_messages(messages)
-    if not source_text:
-        raise HTTPException(status_code=404, detail="conversation_empty")
+    max_tokens, max_chars = _slides_generator.source_limits(request.max_source_tokens, request.max_source_chars)
+    read_limit = _slides_generator.chat_read_limit(max_chars, enable_chunking=request.enable_chunking)
+    try:
+        source_text = await await_owned_worker(
+            asyncio.to_thread(
+                read_chat_source,
+                conversation_id,
+                owner_user_id=str(current_user.id),
+                max_chars=read_limit,
+                chacha_db=notes_db,
+            )
+        )
+    except StandaloneHtmlSourceError as exc:
+        if exc.code != "input_too_large":
+            raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
+        if request.enable_chunking:
+            raise HTTPException(
+                status_code=413,
+                detail={"code": exc.code, "detail": "Input exceeds the chunked chat read limit."},
+            ) from exc
+        raise _source_too_large_error(max_tokens, max_chars) from exc
     return await _generate_presentation(
         response=response,
         db=db,

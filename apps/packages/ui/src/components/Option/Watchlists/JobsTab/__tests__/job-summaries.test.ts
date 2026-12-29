@@ -108,4 +108,24 @@ describe("job summary helpers", () => {
       )
     ).toBe("Save a briefing in Reports after each run • Template: default • Deliver by email • Save to Chatbook • Text report only")
   })
+
+  it("handles partial briefing_pipeline objects without a text section without throwing", () => {
+    const interpolatingT = ((
+      _key: string,
+      fallback: string,
+      opts?: Record<string, unknown>
+    ) =>
+      fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(opts?.[k] ?? ""))) as typeof t
+    expect(
+      summarizeOutputLinkage(
+        {
+          template_name: "briefing_markdown",
+          briefing_pipeline: {
+            audio: { enabled: true, target_minutes: 6 }
+          } as unknown as NonNullable<Parameters<typeof summarizeOutputLinkage>[0]>["briefing_pipeline"]
+        },
+        interpolatingT
+      )
+    ).toContain("Template: briefing_markdown")
+  })
 })
