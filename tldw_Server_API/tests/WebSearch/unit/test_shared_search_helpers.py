@@ -7,6 +7,8 @@ from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as live
 from tldw_Server_API.app.core.Web_Scraping.search import workflow
 from tldw_Server_API.app.core.WebSearch import Web_Search as legacy
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.mark.parametrize("search", [legacy, live])
 @pytest.mark.parametrize(
@@ -39,17 +41,17 @@ def test_summary_resolves_local_analyzer_at_call_time(monkeypatch, search, owner
         is stream
     )
     assert calls == [
-        dict(
-            input_data="text",
-            custom_prompt_arg="ask",
-            api_name="provider",
-            api_key=None,
-            temp=0,
-            system_message="rules",
-            streaming=True,
-            model_override="chosen",
-            llm_surface="web.search",
-        )
+        {
+            "input_data": "text",
+            "custom_prompt_arg": "ask",
+            "api_name": "provider",
+            "api_key": None,
+            "temp": 0,
+            "system_message": "rules",
+            "streaming": True,
+            "model_override": "chosen",
+            "llm_surface": "web.search",
+        }
     ]
     monkeypatch.setattr(owner, "analyze", lambda **kwargs: kwargs["input_data"])
     assert search.summarize(input_data="") == ""

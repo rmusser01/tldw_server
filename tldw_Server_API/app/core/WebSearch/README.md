@@ -13,7 +13,8 @@ switches production callers to this package.
 
 Both entry points share prompt construction, summarization and the Searx HTML
 parser. The parser accepts both `div.result` and `article.result` and skips
-entries without a link. Each module resolves its own analyzer at call time.
+entries without a link. `Web_Search.summarize` resolves `Web_Search.analyze`
+at call time, while the live facade delegates to `Web_Scraping.search.workflow.analyze`.
 Bing remains a legacy adapter. Only the live workflow accepts a result selector.
 
 ## 2. Descriptive of Current Feature Set
