@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import inspect
-import os
 from uuid import uuid4
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend, DatabaseError
-from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
 from tldw_Server_API.app.core.DB_Management.chacha.note_link_store import (
     NotesLink,
@@ -18,8 +16,6 @@ from tldw_Server_API.app.core.DB_Management.chacha.note_link_store import (
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Sync.v2.materializers.notes_link import NotesLinkMaterializer
 from tldw_Server_API.tests.helpers import chacha_postgres_ladder as ladder
-
-_LIVE_POSTGRES_DSN = os.getenv("TEST_DATABASE_URL") or os.getenv("POSTGRES_TEST_DSN")
 
 
 def test_postgres_initializer_serializes_v58_before_policy_install() -> None:
@@ -80,10 +76,8 @@ def test_notes_link_store_queries_require_owner_on_edge_and_both_endpoints() -> 
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(
-    not str(_LIVE_POSTGRES_DSN or "").lower().startswith("postgres"),
-    reason="A PostgreSQL TEST_DATABASE_URL or POSTGRES_TEST_DSN is required",
-)
+@pytest.mark.postgres
+@pytest.mark.owner_isolation
 def test_postgres_notes_link_same_edge_scope_is_tenant_isolated_by_rls(
     pg_restricted_backend: DatabaseBackend,
 ) -> None:
@@ -92,11 +86,11 @@ def test_postgres_notes_link_same_edge_scope_is_tenant_isolated_by_rls(
     source_a, target_a = str(uuid4()), str(uuid4())
     source_b, target_b = str(uuid4()), str(uuid4())
     edge_a = str(uuid4())
-    backend_a = DatabaseBackendFactory.create_backend(pg_restricted_backend.config)
-    backend_b = DatabaseBackendFactory.create_backend(pg_restricted_backend.config)
-    db_a = CharactersRAGDB(db_path=":memory:", client_id=owner_a, backend=backend_a)
-    db_b = CharactersRAGDB(db_path=":memory:", client_id=owner_b, backend=backend_b)
+    db_a: CharactersRAGDB | None = None
+    db_b: CharactersRAGDB | None = None
     try:
+        db_a = CharactersRAGDB(db_path=":memory:", client_id=owner_a, backend=pg_restricted_backend)
+        db_b = CharactersRAGDB(db_path=":memory:", client_id=owner_b, backend=pg_restricted_backend)
         for db, note_ids in ((db_a, (source_a, target_a)), (db_b, (source_b, target_b))):
             for note_id in note_ids:
                 db.add_note(title=note_id, content="Body", note_id=note_id)
@@ -128,5 +122,7 @@ def test_postgres_notes_link_same_edge_scope_is_tenant_isolated_by_rls(
                     (str(uuid4()), owner_b, min(source_a, target_a), max(source_a, target_a)),
                 )
     finally:
-        db_a.close_connection()
-        db_b.close_connection()
+        if db_a is not None:
+            db_a.close_connection()
+        if db_b is not None:
+            db_b.close_connection()

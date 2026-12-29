@@ -24,6 +24,7 @@ Three Notes migration tests mistake the predecessor read for the locked version 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 The original three tests failed with an empty keyword map in place of lock=True. Test-only repair for dev, including the Sync failure in #5884. ADR assessment found no new decision. PostgreSQL behavior and schema are unchanged.
 Three original assertions failed because the v99 check inspects the predecessor before taking the version row lock. The new regression test rejects premature inspection, late locking, an unlocked read and a second unlocked read after locking. The live v58 test saw the other tenant’s edge with the setup superuser. It now connects both clients through the repository fixture that verifies the role lacks SUPERUSER and BYPASSRLS. Four focused tests and 11 checks with PostgreSQL passed, including a real lock timeout check and tenant isolation. Ruff passed with no new formatting differences. Bandit reported only test assertions.
+ADR required: no — test-only migration lock assertion and RLS fixture repair with no architectural or schema change. Review follow-up: reused pg_restricted_backend directly inside try/finally in test_postgres_notes_link_same_edge_scope_is_tenant_isolated_by_rls (preventing leaked psycopg_pool worker threads during teardown); removed import-time _LIVE_POSTGRES_DSN skipif in favor of @pytest.mark.postgres + @pytest.mark.owner_isolation so the shared fixture controls availability and TLDW_TEST_POSTGRES_REQUIRED=1.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
