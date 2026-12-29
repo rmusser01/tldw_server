@@ -368,7 +368,7 @@ class VNPackImporter:
         expected_fingerprint: str,
     ) -> dict[str, Any]:
         """Recheck the current container before using its canonicalized item records."""
-        result, archive_data = VNPackImportPreviewer(repo=self.repo).validate_archive(
+        result, archive_data = VNPackImportPreviewer().validate_archive(
             archive_path=archive_path,
             expected_archive_sha256=expected_archive_sha256,
             owner_user_id=self.owner_user_id,

@@ -1,6 +1,8 @@
 """Round trips for VN pack member identity, validation I/O and staged uploads."""
 
+import io
 import json
+import os
 from collections import Counter
 from io import BytesIO
 from pathlib import Path
@@ -17,6 +19,7 @@ from tldw_Server_API.app.core.VN_Assets.portability.exporter import VNPackExport
 from tldw_Server_API.app.core.VN_Assets.portability.fingerprints import sha256_bytes
 from tldw_Server_API.app.core.VN_Assets.portability.importer import VNPackImporter
 from tldw_Server_API.app.core.VN_Assets.portability.models import VNPackExportOptions
+from tldw_Server_API.app.core.VN_Assets.portability import preview as preview_module
 from tldw_Server_API.app.core.VN_Assets.portability.preview import VNPackImportPreviewer
 from tldw_Server_API.tests.VN_Assets.test_portability_export import (
     FakeGeneratedFilesRepo,
@@ -61,22 +64,32 @@ async def test_export_preview_and_commit_read_each_verified_stream_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Count actual file opens and inflated bytes, including the final storage read."""
-    opens = []
+    """Count actual file opens, stream hashes, and inflated bytes, including the final storage read."""
+    opens: list[Path] = []
+    stream_hashes = 0
     inflated: Counter[str] = Counter()
-    open_path, read_member = Path.open, ZipExtFile.read
+    open_io, read_member, original_sha256_stream = io.open, ZipExtFile.read, preview_module.sha256_stream
 
-    def observe_open(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        if path.suffix == ".tldw-vnpack" and mode == "rb":
-            opens.append(path)
-        return open_path(path, mode, *args, **kwargs)
+    def observe_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if isinstance(file, (str, os.PathLike)):
+            candidate = Path(file)
+            if candidate.suffix == ".tldw-vnpack" and "r" in mode and "b" in mode:
+                opens.append(candidate)
+        return open_io(file, mode, *args, **kwargs)
+
+    def observe_sha256_stream(stream: Any, *args: Any, **kwargs: Any) -> str:
+        nonlocal stream_hashes
+        if not isinstance(stream, ZipExtFile):
+            stream_hashes += 1
+        return original_sha256_stream(stream, *args, **kwargs)
 
     def observe_read(stream: ZipExtFile, *args: Any, **kwargs: Any) -> bytes:
         data = read_member(stream, *args, **kwargs)
         inflated[stream.name] += len(data)
         return data
 
-    monkeypatch.setattr(Path, "open", observe_open)
+    monkeypatch.setattr(io, "open", observe_open)
+    monkeypatch.setattr(preview_module, "sha256_stream", observe_sha256_stream)
     monkeypatch.setattr(ZipExtFile, "read", observe_read)
     record = {
         "id": 700,
@@ -94,7 +107,8 @@ async def test_export_preview_and_commit_read_each_verified_stream_once(
         staging_root=tmp_path,
     ).export_pack(pack_id=pack_with_export_items["pack"]["id"], options=VNPackExportOptions())
     path = exported.archive_path
-    assert opens == [path]  # nosec B101
+    # Export validates members once via ZipFile and hashes the archive once via sha256_file.
+    assert opens == [path, path]  # nosec B101
     with ZipFile(path) as archive:
         expected = Counter(
             {
@@ -105,16 +119,20 @@ async def test_export_preview_and_commit_read_each_verified_stream_once(
         )
     assert any(name.startswith("assets/") for name in expected)  # nosec B101
     opens.clear()
+    stream_hashes = 0
     preview = await _create_completed_preview(repo, path)
     assert opens == [path]  # nosec B101
+    assert stream_hashes == 1  # nosec B101
     assert inflated == expected  # nosec B101
     opens.clear()
+    stream_hashes = 0
     inflated.clear()
     saver = FakeGeneratedFileSaver()
     await _commit(repo, preview, character_id, saver)
-    # The second asset read supplies storage, independently of the validation pass.
+    # One open for validation recheck and one ZipFile open to stream assets into storage.
     expected.update({name: size for name, size in expected.items() if name.startswith("assets/")})
-    assert opens == [path]  # nosec B101
+    assert opens == [path, path]  # nosec B101
+    assert stream_hashes == 1  # nosec B101
     assert inflated == expected  # nosec B101
     assert saver.calls[0]["image_bytes"] == PNG_BYTES  # nosec B101
 
@@ -137,6 +155,7 @@ async def test_equivalent_member_names_preserve_imported_bytes_and_metadata(
     """Both archive and metadata spellings resolve to the same member."""
     items = _item_payload()
     items["items"][0]["asset_path"] = item_path
+    items["items"][0]["asset_bytes_status"] = " present "
     path = _write_import_archive_from_payloads(
         tmp_path / "alias.tldw-vnpack",
         pack=_pack_payload(),

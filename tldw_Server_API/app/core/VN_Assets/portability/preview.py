@@ -294,6 +294,7 @@ def _validate_items_and_assets(
             normalized_path = normalize_member_name(str(asset_path))
             if normalized_path not in reader.members:
                 raise ValueError(f"missing_asset_file: {normalized_path}")
+            item["asset_bytes_status"] = ASSET_BYTES_STATUS_PRESENT
             item["asset_path"] = normalized_path
             asset_sha256 = item.get("asset_sha256")
             asset_info = reader.members[normalized_path]
