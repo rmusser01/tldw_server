@@ -64,7 +64,7 @@ async def discard_import_checkpoint(
             elif previous.get("status") == "completed":
                 result = {**previous, "status": "discarded"} if abandoned else previous
             else:
-                result = {"status": "discarding", "abandoned": abandoned}
+                result = {**previous, "status": "discarding", "abandoned": abandoned}
                 _validate_rows(repo, journal, records)
             repo.update_import_journal(import_id, {"cleanup_status": result}, owner_user_id=owner_user_id)
         return journal, records, result
@@ -73,7 +73,19 @@ async def discard_import_checkpoint(
     if result["status"] != "discarding":
         return result
 
-    unregistered = []
+    unregistered: list[int] = list(result.get("unregistered_generated_file_ids", []))
+
+    def checkpoint_removal(removed_id: int) -> None:
+        """Preserve the confirmed file removal before moving to another target."""
+        with repo.db.transaction():
+            current = repo.get_import_journal(import_id, owner_user_id=owner_user_id)
+            active = json.loads(current["cleanup_status_json"]) if current else {}
+            if active != result:
+                raise ImportCleanupConflict("import_cleanup_state_changed")
+            unregistered.append(removed_id)
+            result["unregistered_generated_file_ids"] = unregistered
+            repo.update_import_journal(import_id, {"cleanup_status": result}, owner_user_id=owner_user_id)
+
     if storage is not None:
         for raw_item_id, image_format in records["asset_formats"].items():
             item_id = int(raw_item_id)
@@ -91,12 +103,17 @@ async def discard_import_checkpoint(
         if unregister is None:
             raise ImportCleanupConflict("import_cleanup_storage_unavailable")
         for file_id in records["generated_file_ids"]:
+            if file_id in unregistered:
+                continue
             if require_delivery is not None:
                 require_delivery()
             result_value = unregister(file_id, hard_delete=True)
             removed = await result_value if isawaitable(result_value) else result_value
-            if removed:
-                unregistered.append(file_id)
+            if not removed:
+                raise ImportCleanupConflict("import_cleanup_file_not_removed")
+            # A callback cannot distinguish an already removed registration
+            # from a refusal. Remember each confirmed removal before continuing.
+            await repo.run_pack_operation(checkpoint_removal, file_id)
 
     def finalize_cleanup() -> dict[str, Any]:
         """Revalidate and remove only rows still owned by this checkpoint."""
@@ -110,20 +127,45 @@ async def discard_import_checkpoint(
             if current is None or active.get("status") != "discarding" or current["completed_at"]:
                 raise ImportCleanupConflict("import_cleanup_state_changed")
             _validate_rows(repo, current, records)
+            deleted_items: list[int] = []
+            deleted_slots: list[int] = []
             for item_id in reversed(records["item_ids"]):
-                repo.delete_item(item_id)
+                if repo.get_item(item_id) is not None:
+                    if not repo.delete_item(item_id):
+                        raise ImportCleanupConflict("import_cleanup_item_not_removed")
+                    deleted_items.append(item_id)
             for slot_id in sorted(records["slot_ids"], reverse=True):
-                repo.delete_slot(slot_id)
+                if repo.get_slot(slot_id) is not None:
+                    repo.delete_slot(slot_id)
+                    if repo.get_slot(slot_id) is not None:
+                        raise ImportCleanupConflict("import_cleanup_slot_not_removed")
+                    deleted_slots.append(slot_id)
             new_pack_id = records["pack_id"] if journal["target_mode"] == "create_new" else None
-            if new_pack_id is not None:
-                repo.soft_delete_pack(new_pack_id)
             result = {
                 "status": "discarded" if abandoned else "completed",
                 "generated_file_ids": records["generated_file_ids"],
                 "unregistered_generated_file_ids": unregistered,
+                "deleted_item_ids": deleted_items,
+                "deleted_slot_ids": deleted_slots,
                 "soft_deleted_pack_id": new_pack_id,
             }
-            repo.update_import_journal(import_id, {"cleanup_status": result}, owner_user_id=owner_user_id)
+            if new_pack_id is not None:
+                repo.soft_delete_pack(new_pack_id)
+                if not (repo.get_pack(new_pack_id) or {}).get("deleted"):
+                    raise ImportCleanupConflict("import_cleanup_pack_not_removed")
+                character_id = records.get("new_character_id")
+                if character_id is not None:
+                    retired = repo.retire_import_character(character_id=character_id, pack_id=new_pack_id)
+                    if retired:
+                        result["soft_deleted_character_id"] = character_id
+                    # A retry can only relink a card that still exists.
+                    if retired or repo.get_character(character_id) is None:
+                        del records["new_character_id"]
+                    else:
+                        result["retained_character_id"] = character_id
+            repo.update_import_journal(
+                import_id, {"cleanup_status": result, "created_records": records}, owner_user_id=owner_user_id
+            )
         return result
 
     return await repo.run_pack_operation(finalize_cleanup)
@@ -134,6 +176,10 @@ def _validate_rows(repo: VNAssetPacksRepository, journal: Mapping[str, Any], rec
     pack = repo.get_pack(pack_id)
     if pack is None or pack["owner_user_id"] != journal["owner_user_id"]:
         raise ImportCleanupConflict("import_cleanup_pack_mismatch")
+    if records.get("new_character_id") is not None and (
+        journal["target_mode"] != "create_new" or records["new_character_id"] != pack["primary_character_id"]
+    ):
+        raise ImportCleanupConflict("import_cleanup_character_mismatch")
     owned_slots = set(records["slot_ids"])
     owned_items = set(records["item_ids"])
     if any(int(item_id) not in owned_items for item_id in records["asset_formats"]):

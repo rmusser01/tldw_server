@@ -8,7 +8,7 @@ export const FIRST_CATALOG_PAGE = { page: 1, size: 100 }
 
 export function useWatchlistsCatalog<T>(
   resource: string,
-  watchlistId: number | null,
+  watchlistId: number | string | null,
   read: (params: typeof FIRST_CATALOG_PAGE, signal: AbortSignal) => Promise<PaginatedResponse<T>>,
   enabled = true,
   firstPageParams = FIRST_CATALOG_PAGE

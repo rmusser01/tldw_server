@@ -167,3 +167,41 @@ def test_profile_store_rejects_concrete_host_when_wildcard_port_already_exists(t
 
     with pytest.raises(LlamaCppProfileConflictError, match="host/port"):
         store.upsert(profile("two", host="0.0.0.0", port=8181, enabled=True))
+
+
+def test_failed_replace_preserves_legacy_document_and_releases_writer(tmp_path: Path, monkeypatch):
+    path = tmp_path / "profiles.json"
+    original = json.dumps([profile("one").model_dump(mode="json")])
+    path.write_text(original, encoding="utf-8")
+    store = JsonLlamaCppProfileStore(path)
+
+    def fail_replace(*args):
+        raise OSError("Cannot publish profile store")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_replace)
+        with pytest.raises(LlamaCppProfileStoreError, match="Cannot publish"):
+            store.upsert(profile("two", port=8081))
+    assert path.read_text(encoding="utf-8") == original
+    assert not list(tmp_path.glob("*.tmp"))
+    store.upsert(profile("two", port=8081))
+    assert store.list_profiles() == [profile("one"), profile("two", port=8081)]
+
+
+def test_compare_and_replace_cannot_recreate_deleted_profile(tmp_path: Path):
+    store = JsonLlamaCppProfileStore(tmp_path / "profiles.json")
+    first = store.upsert(profile("one"))
+    other = JsonLlamaCppProfileStore(store.path)
+    assert other.delete("one")
+    assert not store.replace_if_unchanged(first.model_copy(update={"name": "Updated"}), first)
+    assert not store.list_profiles()
+
+
+def test_compare_and_replace_checks_ports_against_latest_document(tmp_path: Path):
+    store = JsonLlamaCppProfileStore(tmp_path / "profiles.json")
+    first = store.upsert(profile("one"))
+    other = JsonLlamaCppProfileStore(store.path)
+    other.upsert(profile("two", port=8182))
+    with pytest.raises(LlamaCppProfileConflictError, match="host/port"):
+        store.replace_if_unchanged(first.model_copy(update={"port": 8182}), first)
+    assert store.get("one") == first

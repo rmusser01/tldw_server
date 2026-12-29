@@ -940,7 +940,10 @@ async def list_llamacpp_instances_endpoint(
     llm_manager: LLMInferenceManager = Depends(_resolve_llm_manager),
 ) -> LlamaCppRuntimeListResponse:
     supervisor = _resolve_llamacpp_supervisor(llm_manager)
-    return LlamaCppRuntimeListResponse(runtimes=[_runtime_response(runtime) for runtime in supervisor.list_runtimes()])
+    # Read the JSON file off-loop, then observe live runners on their owning loop.
+    profiles = await run_in_threadpool(supervisor.list_profiles)
+    runtimes = supervisor.list_runtimes(profiles)
+    return LlamaCppRuntimeListResponse(runtimes=[_runtime_response(runtime) for runtime in runtimes])
 
 
 @router.get(

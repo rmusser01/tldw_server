@@ -244,6 +244,61 @@ def test_pg18_compose_guide_mounts_the_cluster_on_declared_storage(guide: str) -
     _require("postgres_data:/var/lib/postgresql" in service["volumes"], "PG18 must persist its data parent")
 
 
+def _render_services(docker_compose_cli: str, tmp_path: Path, files: list[str]) -> dict:
+    """Ask Compose to resolve the selected files, including merge directives."""
+    env_file = tmp_path / "compose.env"
+    env_file.write_text("PGDATA=/var/lib/postgresql/data\n", encoding="utf-8")
+    env = {
+        **os.environ,
+        "TLDW_ENV_FILE": str(env_file),
+        "TLDW_BACKUP_DIR": str(tmp_path),
+        "TLDW_PUBLIC_DOMAIN": "test.invalid",
+        "TLDW_ACME_EMAIL": "admin@test.invalid",
+        "TLDW_EDGE_SUBNET": "192.0.2.0/25",
+        "TLDW_BACKEND_SUBNET": "192.0.2.128/25",
+        "TLDW_APP_IMAGE": "test/app:1",
+        "CADDY_IMAGE": "caddy:2",
+        "REDIS_IMAGE": "redis:7",
+        "POSTGRES_IMAGE": "postgres:18-bookworm",
+    }
+    command = [docker_compose_cli, "compose", "-p", "profile-test", "--env-file", str(env_file)]
+    for filename in files:
+        command.extend(["-f", str(Path("Dockerfiles") / filename)])
+    rendered = subprocess.run(  # nosec B603
+        [*command, "config", "--format", "json"], check=True, capture_output=True, text=True, env=env
+    )
+    return json.loads(rendered.stdout)["services"]
+
+
+@pytest.mark.parametrize(
+    ("overlays", "proxy"),
+    [
+        ([], None),
+        (["docker-compose.proxy.yml"], "caddy"),
+        (["docker-compose.proxy-nginx.yml"], "nginx"),
+        (["docker-compose.webui.yml", "docker-compose.proxy.yml"], "caddy"),
+    ],
+)
+def test_rendered_api_port_publication(
+    docker_compose_cli: str, tmp_path: Path, overlays: list[str], proxy: str | None
+) -> None:
+    """An empty YAML list alone does not remove the base publication during a merge."""
+    services = _render_services(docker_compose_cli, tmp_path, ["docker-compose.yml", *overlays])
+    app = services["app"]
+    if proxy is None:
+        (port,) = app["ports"]
+        assert (port["published"], port["target"]) == ("8000", 8000)
+        return
+
+    _require(not app.get("ports"), "The API must not publish a host port behind the proxy")
+    assert "8000" in app["expose"]
+    assert set(app["networks"]).intersection(services[proxy]["networks"])
+    assert {(p["published"], p["target"]) for p in services[proxy]["ports"]} == {
+        ("80", 80),
+        ("443", 443),
+    }
+
+
 @pytest.mark.parametrize(
     ("files", "service_name", "source"),
     [
@@ -262,28 +317,7 @@ def test_rendered_postgres_storage_uses_the_image_volume(
     docker_compose_cli: str, tmp_path: Path, files: list[str], service_name: str, source: str
 ) -> None:
     """A child mount leaves the image's version-specific cluster on an anonymous volume."""
-    env_file = tmp_path / "compose.env"
-    env_file.write_text("PGDATA=/var/lib/postgresql/data\n", encoding="utf-8")
-    env = {
-        **os.environ,
-        "TLDW_ENV_FILE": str(env_file),
-        "TLDW_BACKUP_DIR": str(tmp_path),
-        "TLDW_PUBLIC_DOMAIN": "test.invalid",
-        "TLDW_ACME_EMAIL": "admin@test.invalid",
-        "TLDW_EDGE_SUBNET": "192.0.2.0/25",
-        "TLDW_BACKEND_SUBNET": "192.0.2.128/25",
-        "TLDW_APP_IMAGE": "test/app:1",
-        "CADDY_IMAGE": "caddy:2",
-        "REDIS_IMAGE": "redis:7",
-        "POSTGRES_IMAGE": "postgres:18-bookworm",
-    }
-    command = [docker_compose_cli, "compose", "-p", "pg-storage-test", "--env-file", str(env_file)]
-    for filename in files:
-        command.extend(["-f", str(Path("Dockerfiles") / filename)])
-    rendered = subprocess.run(  # nosec B603
-        [*command, "config", "--format", "json"], check=True, capture_output=True, text=True, env=env
-    )
-    postgres = json.loads(rendered.stdout)["services"][service_name]
+    postgres = _render_services(docker_compose_cli, tmp_path, files)[service_name]
     (mount,) = postgres["volumes"]
     _require_equal(mount["target"], "/var/lib/postgresql", "PostgreSQL 18 should mount its data parent")
     pgdata = postgres["environment"].get("PGDATA", "/var/lib/postgresql/18/docker")

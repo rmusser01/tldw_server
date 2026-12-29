@@ -35,7 +35,7 @@ setup(
         "uvicorn[standard]>=0.23.0",
         "pydantic>=2.0.0",
         "pyyaml>=6.0",
-        "python-multipart>=0.0.27",
+        "python-multipart>=0.0.31",
     ],
     extras_require={
         "dev": [
