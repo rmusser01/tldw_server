@@ -146,14 +146,12 @@ class ResponseManager:
         response_file: Optional[str] = None
     ) -> ChatCompletionResponse:
         """Generate a chat completion response."""
-        if response_file:
-            response_data = self.load_response_file(response_file)
-        else:
-            response_data = self.get_default_chat_response()
-
-        # Update model from request if not specified in response
-        if "model" not in response_data or not response_data["model"]:
-            response_data["model"] = request_data.get("model", "gpt-4")
+        response_data = (
+            self.load_response_file(response_file) if response_file else self.get_default_chat_response()
+        )
+        # Explicit fixture models win. Never write request defaults into the shared cache.
+        fixture_model = response_data.get("model") if response_file else None
+        model = fixture_model or request_data.get("model") or "gpt-4"
 
         # Create response object
         choices = []
@@ -181,7 +179,7 @@ class ResponseManager:
         return ChatCompletionResponse(
             id=response_data.get("id", f"chatcmpl-{uuid.uuid4().hex[:12]}"),
             created=response_data.get("created", int(time.time())),
-            model=response_data["model"],
+            model=model,
             choices=choices,
             usage=usage,
             system_fingerprint=response_data.get("system_fingerprint")

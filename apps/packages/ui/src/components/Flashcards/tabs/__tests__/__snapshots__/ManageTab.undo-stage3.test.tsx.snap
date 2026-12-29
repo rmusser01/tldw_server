@@ -9,30 +9,28 @@ exports[`ManageTab stage3 undo controls > matches baseline snapshot for cards vi
     class="inline-flex items-center justify-center min-w-11 min-h-11"
   >
     <label
-      class="ant-checkbox-wrapper ant-checkbox-wrapper-checked css-var-root ant-checkbox-css-var css-dev-only-do-not-override-3uaqrl"
+      class="ant-checkbox-wrapper ant-checkbox-wrapper-checked css-var-root ant-checkbox-css-var css-dev-only-do-not-override-13xtzji"
     >
       <span
-        class="ant-checkbox ant-wave-target css-dev-only-do-not-override-3uaqrl ant-checkbox-checked"
+        class="ant-checkbox ant-wave-target css-dev-only-do-not-override-13xtzji ant-checkbox-checked"
       >
         <input
           aria-label="Select all cards on this page"
           class="ant-checkbox-input"
           type="checkbox"
-        />
-        <span
-          class="ant-checkbox-inner"
+          value=""
         />
       </span>
     </label>
   </span>
   <span
-    class="ant-typography css-dev-only-do-not-override-3uaqrl css-var-root"
+    class="ant-typography css-dev-only-do-not-override-13xtzji css-var-root"
   >
     <span
       class="flex items-center gap-2"
     >
       <span
-        class="ant-badge ant-badge-not-a-wrapper mr-1 css-dev-only-do-not-override-3uaqrl css-var-root"
+        class="ant-badge ant-badge-not-a-wrapper mr-1 css-dev-only-do-not-override-13xtzji css-var-root"
       >
         <span
           class="ant-scroll-number-custom-component flex items-center gap-1"
