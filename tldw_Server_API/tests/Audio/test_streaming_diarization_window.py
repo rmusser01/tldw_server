@@ -261,3 +261,103 @@ async def test_websocket_partial_is_not_counted_again_when_flushed(monkeypatch):
     assert summary["speakers"][0]["total_time"] == 1
     assert summary["speakers"][0]["segment_count"] == 1
     assert not any("_audio_chunk" in m for m in socket.sent)
+
+
+async def test_unaligned_turn_sentinel_negative_one_does_not_spawn_phantom_speakers(monkeypatch):
+    """Real DiarizationService._align_with_transcription + _calculate_speaker_stats emit speaker_id=-1 for unaligned turns."""
+    helper = object.__new__(DiarizationService)
+
+    def diarize(audio_path, transcription_segments, num_speakers):
+        diar_segments = []
+        for seg in transcription_segments:
+            sid = seg["segment_id"]
+            if sid == 1:
+                continue  # Unaligned turn: no VAD overlap -> speaker_id omitted in aligned segments, -1 in speaker stats
+            spk = 0 if sid == 0 else 1
+            diar_segments.append(
+                {"start": seg["start"], "end": seg["end"], "speaker_id": spk, "speaker_label": f"SPEAKER_{spk}"}
+            )
+        aligned = helper._align_with_transcription(diar_segments, transcription_segments)
+        stats = helper._calculate_speaker_stats(aligned)
+        return {"segments": aligned, "speakers": stats}
+
+    monkeypatch.setattr(unified, "DiarizationService", lambda: SimpleNamespace(diarize=diarize))
+    stream = unified.StreamingDiarizer(sample_rate=RATE)
+    samples = np.zeros(RATE, dtype=np.float32)
+
+    first = await stream.label_segment(samples, metadata(0))
+    unaligned = await stream.label_segment(samples, metadata(1))
+    second = await stream.label_segment(samples, metadata(2))
+    third = await stream.label_segment(samples, metadata(3))
+
+    assert first == {"speaker_id": 0, "speaker_label": "SPEAKER_0"}
+    assert unaligned == {"speaker_id": None, "speaker_label": None}
+    assert second == {"speaker_id": 1, "speaker_label": "SPEAKER_1"}
+    assert third == {"speaker_id": 1, "speaker_label": "SPEAKER_1"}
+
+    mapping, _, speakers = await stream.finalize()
+    assert [s["speaker_id"] for s in speakers] == [1, 0]
+    assert sum(s["total_time"] for s in speakers) == 3.0
+    assert sum(s["segment_count"] for s in speakers) == 3
+    assert all(
+        {"speaker_id", "speaker_label", "first_appearance", "last_appearance", "segment_count", "total_time"} <= s.keys()
+        for s in speakers
+    )
+    assert mapping[1]["speaker_id"] is None
+    await stream.close()
+
+
+async def test_duplicate_segment_id_reconciles_speaker_totals(monkeypatch):
+    """Reusing a segment_id (e.g. commit without reset) must not double-count segment_count or total_time."""
+    service = RotatingClusters()
+    monkeypatch.setattr(unified, "DiarizationService", lambda: service)
+    stream = unified.StreamingDiarizer(sample_rate=RATE)
+    samples = np.zeros(RATE, dtype=np.float32)
+
+    await stream.label_segment(samples, {"segment_id": 1, "segment_start": 0.0, "segment_end": 2.0, "text": "a"})
+    await stream.label_segment(samples, {"segment_id": 2, "segment_start": 2.0, "segment_end": 5.0, "text": "b"})
+    # Overwrite segment_id=1 with a shorter interval
+    await stream.label_segment(samples, {"segment_id": 1, "segment_start": 0.5, "segment_end": 1.5, "text": "a2"})
+
+    mapping, _, speakers = await stream.finalize()
+    assert len(mapping) == 2
+    assert sum(s["segment_count"] for s in speakers) == 2
+    assert sum(s["total_time"] for s in speakers) == pytest.approx(4.0)
+    await stream.close()
+
+
+async def test_wave_fallback_write_and_close_errors_stay_isolated_from_finalize(monkeypatch, tmp_path):
+    """If wave.writeframes and wave.close both raise OSError during finalize, live labels still return cleanly."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import streaming_diarization as sd
+
+    monkeypatch.setattr(unified, "DiarizationService", RotatingClusters)
+    monkeypatch.setattr(unified, "_safe_temp_subdir", lambda _: tmp_path)
+    monkeypatch.setitem(sys.modules, "soundfile", None)
+
+    class FailingWaveWriter:
+        def setparams(self, params):
+            return None
+
+        def writeframes(self, data):
+            raise OSError("disk full")
+
+        def close(self):
+            raise OSError("header flush failed")
+
+    real_wave_open = sd.wave.open
+
+    def open_wave(target, *args, **kwargs):
+        if isinstance(target, (str, Path)):
+            return real_wave_open(target, *args, **kwargs)
+        return FailingWaveWriter()
+
+    monkeypatch.setattr(sd.wave, "open", open_wave)
+    stream = unified.StreamingDiarizer(sample_rate=RATE, store_audio=True)
+    await stream.label_segment(np.zeros(RATE, dtype=np.float32), metadata(0))
+    mapping, path, speakers = await stream.finalize()
+    assert mapping[0]["speaker_id"] == 0
+    assert path is None
+    assert speakers and speakers[0]["total_time"] == 1.0
+    assert stream.persistence_method is None
+    assert not list(tmp_path.iterdir())
+    await stream.close()

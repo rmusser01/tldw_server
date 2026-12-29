@@ -850,7 +850,7 @@ class StreamingDiarizer:
         storage_dir: Optional[str] = None,
         num_speakers: Optional[int] = None,
     ) -> None:
-        self.sample_rate = int(sample_rate or 16000)
+        self.sample_rate = max(1, int(sample_rate or 16000))
         self.store_audio = bool(store_audio)
         self.storage_dir = _safe_temp_subdir(storage_dir)
         self.num_speakers = num_speakers
@@ -887,13 +887,6 @@ class StreamingDiarizer:
         durations: Counter[int] = Counter()
         for offset in range(0, samples.size, block):
             part = np.asarray(samples[offset:offset + block], dtype=np.float32)
-            if self.store_audio:
-                try:
-                    if self._replay is None:
-                        self._replay = ReplayAudio(self.sample_rate, self.storage_dir)
-                    self._replay.append(part)
-                except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as exc:
-                    self._disable_persistence(exc)
             transcripts = self._window.append(part, segment_id, meta.get("text", ""))
             try:
                 with tempfile.TemporaryDirectory() as directory:
@@ -912,16 +905,29 @@ class StreamingDiarizer:
             except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as exc:
                 logger.exception("Streaming diarizer unexpected error: {}", exc)
                 return None
+        if self.store_audio:
+            try:
+                if self._replay is None:
+                    self._replay = ReplayAudio(self.sample_rate, self.storage_dir)
+                for offset in range(0, samples.size, block):
+                    self._replay.append(np.asarray(samples[offset:offset + block], dtype=np.float32))
+            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as exc:
+                self._disable_persistence(exc)
         speaker = durations.most_common(1)[0][0] if durations else None
         return self._window.record(segment_id, speaker, start, end)
 
+    def _detach_persistence(self, error: Exception) -> Optional[ReplayAudio]:
+        """Disable optional replay persistence and return any handle for teardown."""
+        logger.warning("Audio persistence unavailable: {}", error)
+        replay, self._replay = self._replay, None
+        self.store_audio = False
+        return replay
+
     def _disable_persistence(self, error: Exception) -> None:
         """Keep live labeling available if the optional replay store fails."""
-        logger.warning("Audio persistence unavailable: {}", error)
-        if self._replay is not None:
-            self._replay.close()
-            self._replay = None
-        self.store_audio = False
+        replay = self._detach_persistence(error)
+        if replay is not None:
+            replay.close()
 
     async def finalize(self) -> tuple[dict[int, dict[str, Any]], Optional[str], Optional[list[dict[str, Any]]]]:
         """Return all finalized labels without reprocessing the audio prefix."""
@@ -933,7 +939,9 @@ class StreamingDiarizer:
                 try:
                     audio_path = await await_owned_worker(asyncio.to_thread(self._replay.publish))
                 except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as exc:
-                    self._disable_persistence(exc)
+                    replay = self._detach_persistence(exc)
+                    if replay is not None:
+                        await await_owned_worker(asyncio.to_thread(replay.close))
             return self._window.mapping.copy(), audio_path, self._window.speakers()
 
     async def reset(self) -> None:

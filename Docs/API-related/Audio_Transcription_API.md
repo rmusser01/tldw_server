@@ -563,7 +563,7 @@ Add a `diarization` object inside the config message to enable per-segment speak
   - `false`: Treat VAD failure as fatal for diarization and return an error.
 - Torch Hub cache directory is configured via `TORCH_HOME` (preferred) or `TORCH_HUB`, and the server sets `torch.hub.set_dir(...)` to ensure the directory is respected.
 - To run in a locked-down/no-network environment, set `diarization.enable_torch_hub_fetch=false` to disable hub fetching entirely. With `diarization.allow_vad_fallback=true` (default), the server will fall back to a single full-span speech region when VAD is not available.
-- Audio persistence prefers `soundfile`. If not available, the server falls back to `scipy.io.wavfile` or the standard `wave` module (16-bit PCM). A warning is logged when falling back.
+- Audio persistence prefers `soundfile`. If not available, the server falls back to the standard `wave` module (16-bit PCM). A warning is logged when falling back.
 
 ##### Embedding Model Local-Only Mode
 
