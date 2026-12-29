@@ -84,4 +84,11 @@ describe("WatchlistSwitcher", () => {
     fireEvent.click(all)
     expect(onSelect).toHaveBeenLastCalledWith("all")
   })
+
+  it("displays an explicit Showing X of Y notice when more watchlists exist than are loaded", () => {
+    open({ watchlists: lists, hasOtherPages: true, totalWatchlists: 120 })
+    expect(screen.getByTestId("watchlists-switcher-truncation-notice")).toHaveTextContent(
+      "Showing 3 of 120 watchlists"
+    )
+  })
 })
