@@ -20,6 +20,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     begin_immediate_if_needed,
     configure_sqlite_connection,
@@ -688,41 +689,19 @@ class ScheduledTasksTransaction:
         offset: int = 0,
     ) -> tuple[list[RunRow], int]:
         _validate_limit_offset(limit, offset)
-        filter_params: list[Any] = [
-            owner_id,
-            definition_id,
-            definition_id,
-            status,
-            status,
-            job_id,
-            job_id,
-        ]
+        predicates = ["owner_id = ?"]
+        params: list[Any] = [owner_id]
+        if definition_id is not None:
+            predicates.append("definition_id = ?")
+            params.append(definition_id)
+        if status is not None:
+            predicates.append("status = ?")
+            params.append(status)
+        if job_id is not None:
+            predicates.append("job_id = ?")
+            params.append(job_id)
         with self._connect() as conn:
-            total_row = conn.execute(
-                """
-                SELECT COUNT(*) AS total
-                FROM scheduled_task_runs
-                WHERE owner_id = ?
-                    AND (? IS NULL OR definition_id = ?)
-                    AND (? IS NULL OR status = ?)
-                    AND (? IS NULL OR job_id = ?)
-                """,
-                filter_params,
-            ).fetchone()
-            rows = conn.execute(
-                """
-                SELECT *
-                FROM scheduled_task_runs
-                WHERE owner_id = ?
-                    AND (? IS NULL OR definition_id = ?)
-                    AND (? IS NULL OR status = ?)
-                    AND (? IS NULL OR job_id = ?)
-                ORDER BY created_at DESC, id DESC
-                LIMIT ? OFFSET ?
-                """,
-                [*filter_params, limit, offset],
-            ).fetchall()
-        total = int(total_row["total"] if total_row is not None else 0)
+            rows, total = _select_page(conn, "scheduled_task_runs", predicates, params, "created_at", limit, offset)
         return [row for row in (_run_from_row(row) for row in rows) if row is not None], total
 
     def create_result(
@@ -831,52 +810,25 @@ class ScheduledTasksTransaction:
         offset: int = 0,
     ) -> tuple[list[ResultRow], int]:
         _validate_limit_offset(limit, offset)
-        destination_path = f"$.{destination}" if destination is not None else None
-        filter_params: list[Any] = [
-            owner_id,
-            definition_id,
-            definition_id,
-            run_id,
-            run_id,
-            review_state,
-            review_state,
-            kind,
-            kind,
-            destination_path,
-            destination_path,
-        ]
+        predicates = ["owner_id = ?"]
+        params: list[Any] = [owner_id]
+        if definition_id is not None:
+            predicates.append("definition_id = ?")
+            params.append(definition_id)
+        if run_id is not None:
+            predicates.append("run_id = ?")
+            params.append(run_id)
+        if review_state is not None:
+            predicates.append("review_state = ?")
+            params.append(review_state)
+        if kind is not None:
+            predicates.append("kind = ?")
+            params.append(kind)
+        if destination is not None:
+            predicates.append("json_type(visibility_destination_json, ?) IS NOT 'false'")
+            params.append(f"$.{destination}")
         with self._connect() as conn:
-            total_row = conn.execute(
-                """
-                SELECT COUNT(*) AS total
-                FROM scheduled_task_results
-                WHERE owner_id = ?
-                    AND (? IS NULL OR definition_id = ?)
-                    AND (? IS NULL OR run_id = ?)
-                    AND (? IS NULL OR review_state = ?)
-                    AND (? IS NULL OR kind = ?)
-                    AND CASE WHEN ? IS NULL THEN 1
-                             ELSE json_type(visibility_destination_json, ?) IS NOT 'false' END
-                """,
-                filter_params,
-            ).fetchone()
-            rows = conn.execute(
-                """
-                SELECT *
-                FROM scheduled_task_results
-                WHERE owner_id = ?
-                    AND (? IS NULL OR definition_id = ?)
-                    AND (? IS NULL OR run_id = ?)
-                    AND (? IS NULL OR review_state = ?)
-                    AND (? IS NULL OR kind = ?)
-                    AND CASE WHEN ? IS NULL THEN 1
-                             ELSE json_type(visibility_destination_json, ?) IS NOT 'false' END
-                ORDER BY created_at DESC, id DESC
-                LIMIT ? OFFSET ?
-                """,
-                [*filter_params, limit, offset],
-            ).fetchall()
-        total = int(total_row["total"] if total_row is not None else 0)
+            rows, total = _select_page(conn, "scheduled_task_results", predicates, params, "created_at", limit, offset)
         return [row for row in (_result_from_row(row) for row in rows) if row is not None], total
 
     def update_result_review_state(
@@ -1237,6 +1189,20 @@ class ScheduledTasksTransaction:
             route=route,
             key=key,
         )
+        # Reclaim never-reused keys across this file on each new snapshot.
+        # Strict comparison avoids early expiry at SQLite millisecond precision.
+        # The exact-key check above still honors full datetime precision.
+        self._conn.execute(
+            """
+            DELETE FROM scheduled_task_idempotency WHERE rowid IN (
+                SELECT rowid FROM scheduled_task_idempotency
+                WHERE julianday(expires_at) < julianday(?)
+                ORDER BY julianday(expires_at)
+                LIMIT 64
+            )
+            """,
+            [created_at],
+        )
         self._conn.execute(
             """
             INSERT INTO scheduled_task_idempotency (
@@ -1290,6 +1256,26 @@ def _optional_json_dumps(value: Any | None) -> str | None:
 
 def _optional_json_loads(raw_value: str | None) -> Any | None:
     return None if raw_value is None else _json_loads(raw_value)
+
+
+def _select_page(
+    conn: sqlite3.Connection,
+    table: str,
+    predicates: list[str],
+    params: list[Any],
+    order_column: str,
+    limit: int,
+    offset: int,
+) -> tuple[list[sqlite3.Row], int]:
+    """Use identical active predicates for count and page, with all user values bound."""
+    # Table, column and predicate SQL are fixed literals at the call sites.
+    source = f"FROM {table} WHERE " + " AND ".join(predicates)
+    total = conn.execute("SELECT COUNT(*) " + source, params).fetchone()[0]  # nosec B608
+    rows = conn.execute(
+        f"SELECT * {source} ORDER BY {order_column} DESC, id DESC LIMIT ? OFFSET ?",  # nosec B608
+        [*params, limit, offset],
+    ).fetchall()
+    return rows, int(total)
 
 
 def _validate_limit_offset(limit: int, offset: int) -> None:
@@ -1565,9 +1551,9 @@ def _prune_expired_idempotency_record(
         conn.execute(
             """
             DELETE FROM scheduled_task_idempotency
-            WHERE owner_id = ? AND route = ? AND key = ?
+            WHERE owner_id = ? AND route = ? AND key = ? AND expires_at = ?
             """,
-            [owner_id, route, key],
+            [owner_id, route, key, row["expires_at"]],
         )
 
 
@@ -1739,6 +1725,16 @@ class ScheduledTasksDatabase:
         user_dir = DatabasePaths.get_user_base_directory(user_id)
         return cls(user_dir / _SCHEDULED_TASKS_DB_NAME)
 
+    def ensure_schema_once(self) -> None:
+        """Share setup across services, including concurrent requests for a new file."""
+        # ensure_once keys its lock by device and inode. Make the file visible
+        # before lookup so the first request participates in the same lock.
+        if not self.db_path.exists():
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(FileExistsError):
+                self.db_path.touch(exist_ok=False)
+        ensure_once("scheduled_tasks", self.db_path, self.ensure_schema, verify=self.schema_present)
+
     def schema_present(self) -> bool:
         """Report whether this database still has the Scheduled Tasks tables.
 
@@ -1749,11 +1745,12 @@ class ScheduledTasksDatabase:
         """
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-                "(?, ?, ?, ?, ?, ?)",
+                "SELECT name FROM sqlite_master WHERE (type='table' AND name IN (?, ?, ?, ?, ?, ?)) "
+                "OR (type='index' AND name='idx_scheduled_task_idempotency_expiry')",
                 _SCHEDULED_TASKS_REQUIRED_TABLES,
             ).fetchall()
-        return {row[0] for row in rows}.issuperset(_SCHEDULED_TASKS_REQUIRED_TABLES)
+        # A restored pre-migration file may have all six tables.
+        return len(rows) == len(_SCHEDULED_TASKS_REQUIRED_TABLES) + 1
 
     def ensure_schema(self) -> None:
         """Create Scheduled Tasks automation tables and indexes if needed."""
@@ -1888,18 +1885,27 @@ class ScheduledTasksDatabase:
                     ON scheduled_task_previews(owner_id, definition_id);
                 CREATE INDEX IF NOT EXISTS idx_scheduled_task_previews_owner_status
                     ON scheduled_task_previews(owner_id, status);
-                CREATE INDEX IF NOT EXISTS idx_scheduled_task_definitions_owner_family
-                    ON scheduled_task_definitions(owner_id, family);
-                CREATE INDEX IF NOT EXISTS idx_scheduled_task_definitions_owner_lifecycle
-                    ON scheduled_task_definitions(owner_id, lifecycle);
-                CREATE INDEX IF NOT EXISTS idx_scheduled_task_definitions_owner_health
-                    ON scheduled_task_definitions(owner_id, health);
+                -- Carry the page order after each equality filter. Otherwise SQLite
+                -- can prefer scanning all of the owner's rows in timestamp order.
+                CREATE INDEX IF NOT EXISTS idx_scheduled_task_definitions_owner_family_page
+                    ON scheduled_task_definitions(owner_id, family, updated_at, id);
+                DROP INDEX IF EXISTS idx_scheduled_task_definitions_owner_family;
+                CREATE INDEX IF NOT EXISTS idx_scheduled_task_definitions_owner_lifecycle_page
+                    ON scheduled_task_definitions(owner_id, lifecycle, updated_at, id);
+                DROP INDEX IF EXISTS idx_scheduled_task_definitions_owner_lifecycle;
+                CREATE INDEX IF NOT EXISTS idx_scheduled_task_definitions_owner_health_page
+                    ON scheduled_task_definitions(owner_id, health, updated_at, id);
+                DROP INDEX IF EXISTS idx_scheduled_task_definitions_owner_health;
                 CREATE INDEX IF NOT EXISTS idx_scheduled_task_definitions_owner_updated
                     ON scheduled_task_definitions(owner_id, updated_at);
                 CREATE INDEX IF NOT EXISTS idx_scheduled_task_audit_definition_created
                     ON scheduled_task_audit_events(definition_id, created_at);
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduled_task_idempotency_owner_route_key
-                    ON scheduled_task_idempotency(owner_id, route, key);
+                CREATE INDEX IF NOT EXISTS idx_scheduled_task_previews_owner_family
+                    ON scheduled_task_previews(owner_id, family, created_at, id);
+                CREATE INDEX IF NOT EXISTS idx_scheduled_task_audit_owner_definition_event
+                    ON scheduled_task_audit_events(owner_id, definition_id, event_type, created_at, id);
+                CREATE INDEX IF NOT EXISTS idx_scheduled_task_idempotency_expiry
+                    ON scheduled_task_idempotency(julianday(expires_at));
                 CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_owner_definition_created
                     ON scheduled_task_runs(owner_id, definition_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_owner_status
@@ -1942,11 +1948,17 @@ class ScheduledTasksDatabase:
             "definition_columns": {str(row["name"]) for row in definition_columns},
         }
 
-    def write_transaction(self, operation: Callable[[ScheduledTasksTransaction], Any]) -> Any:
-        """Run ``operation`` inside one immediate write transaction."""
+    @contextlib.contextmanager
+    def _write(self) -> Iterator[ScheduledTasksTransaction]:
+        """Acquire the write lock before reading any state a command will patch."""
         with self._connect() as conn:
             begin_immediate_if_needed(conn)
-            return operation(ScheduledTasksTransaction(conn))
+            yield ScheduledTasksTransaction(conn)
+
+    def write_transaction(self, operation: Callable[[ScheduledTasksTransaction], Any]) -> Any:
+        """Run ``operation`` inside one immediate write transaction."""
+        with self._write() as tx:
+            return operation(tx)
 
     def create_preview(
         self,
@@ -1968,58 +1980,29 @@ class ScheduledTasksDatabase:
         expires_at: str,
         created_by: str,
     ) -> PreviewRow:
-        preview_id = _new_id()
-        created_at = _utcnow_iso()
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO scheduled_task_previews (
-                    id, owner_id, mode, family, definition_id, definition_version,
-                    status, payload_hash, normalized_config_json,
-                    validation_errors_json, warnings_json, risk_class,
-                    visibility_policy, schedule_preview_json, redaction_policy_json,
-                    expires_at, created_by, created_at, consumed_at,
-                    created_definition_id
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
-                """,
-                [
-                    preview_id,
-                    owner_id,
-                    mode,
-                    family,
-                    definition_id,
-                    definition_version,
-                    status,
-                    payload_hash,
-                    _json_dumps(normalized_config),
-                    _json_dumps(validation_errors),
-                    _json_dumps(warnings),
-                    risk_class,
-                    visibility_policy,
-                    _json_dumps(schedule_preview),
-                    _json_dumps(redaction_policy),
-                    expires_at,
-                    created_by,
-                    created_at,
-                ],
+        with self._write() as tx:
+            return tx.create_preview(
+                owner_id=owner_id,
+                mode=mode,
+                family=family,
+                definition_id=definition_id,
+                definition_version=definition_version,
+                status=status,
+                payload_hash=payload_hash,
+                normalized_config=normalized_config,
+                validation_errors=validation_errors,
+                warnings=warnings,
+                risk_class=risk_class,
+                visibility_policy=visibility_policy,
+                schedule_preview=schedule_preview,
+                redaction_policy=redaction_policy,
+                expires_at=expires_at,
+                created_by=created_by,
             )
-            row = conn.execute(
-                "SELECT * FROM scheduled_task_previews WHERE owner_id = ? AND id = ?",
-                [owner_id, preview_id],
-            ).fetchone()
-        created = _preview_from_row(row)
-        if created is None:
-            raise RuntimeError("created preview could not be loaded")
-        return created
 
     def get_preview(self, owner_id: int, preview_id: str) -> PreviewRow | None:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM scheduled_task_previews WHERE owner_id = ? AND id = ?",
-                [owner_id, preview_id],
-            ).fetchone()
-        return _preview_from_row(row)
+            return ScheduledTasksTransaction(conn).get_preview(owner_id, preview_id)
 
     def get_previews_by_ids(self, owner_id: int, preview_ids: Iterable[str]) -> dict[str, PreviewRow]:
         unique_ids = list(dict.fromkeys(preview_id for preview_id in preview_ids if preview_id))
@@ -2050,74 +2033,34 @@ class ScheduledTasksDatabase:
         offset: int = 0,
     ) -> tuple[list[PreviewRow], int]:
         _validate_limit_offset(limit, offset)
+        predicates = ["owner_id = ?"]
+        params: list[Any] = [owner_id]
+        if family is not None:
+            predicates.append("family = ?")
+            params.append(family)
+        if mode is not None:
+            predicates.append("mode = ?")
+            params.append(mode)
+        if definition_id is not None:
+            predicates.append("definition_id = ?")
+            params.append(definition_id)
+        # Only valid previews change status as time passes. Both queries
+        # must evaluate that transition against the same instant.
         now = _utcnow_iso()
-        filter_params: list[Any] = [
-            owner_id,
-            family,
-            family,
-            mode,
-            mode,
-            status,
-            now,
-            status,
-            definition_id,
-            definition_id,
-            expired,
-            expired,
-            now,
-            expired,
-            now,
-        ]
+        if status == "expired" or expired:
+            predicates.append("(status = 'expired' OR (status = 'valid' AND expires_at <= ?))")
+            params.append(now)
+        if status is not None and status != "expired":
+            predicates.append("status = ?")
+            params.append(status)
+            if status == "valid":
+                predicates.append("expires_at > ?")
+                params.append(now)
+        if expired is False:
+            predicates.append("status != 'expired' AND (status != 'valid' OR expires_at > ?)")
+            params.append(now)
         with self._connect() as conn:
-            total_row = conn.execute(
-                """
-                SELECT COUNT(*) AS total
-                FROM scheduled_task_previews
-                WHERE owner_id = ?
-                    AND (? IS NULL OR family = ?)
-                    AND (? IS NULL OR mode = ?)
-                    AND (? IS NULL OR (
-                        CASE WHEN status = 'valid' AND expires_at <= ? THEN 'expired' ELSE status END
-                    ) = ?)
-                    AND (? IS NULL OR definition_id = ?)
-                    AND (
-                        ? IS NULL
-                        OR (? = 1 AND (
-                            CASE WHEN status = 'valid' AND expires_at <= ? THEN 'expired' ELSE status END
-                        ) = 'expired')
-                        OR (? = 0 AND (
-                            CASE WHEN status = 'valid' AND expires_at <= ? THEN 'expired' ELSE status END
-                        ) != 'expired')
-                    )
-                """,
-                filter_params,
-            ).fetchone()
-            rows = conn.execute(
-                """
-                SELECT *
-                FROM scheduled_task_previews
-                WHERE owner_id = ?
-                    AND (? IS NULL OR family = ?)
-                    AND (? IS NULL OR mode = ?)
-                    AND (? IS NULL OR (
-                        CASE WHEN status = 'valid' AND expires_at <= ? THEN 'expired' ELSE status END
-                    ) = ?)
-                    AND (? IS NULL OR definition_id = ?)
-                    AND (
-                        ? IS NULL
-                        OR (? = 1 AND (
-                            CASE WHEN status = 'valid' AND expires_at <= ? THEN 'expired' ELSE status END
-                        ) = 'expired')
-                        OR (? = 0 AND (
-                            CASE WHEN status = 'valid' AND expires_at <= ? THEN 'expired' ELSE status END
-                        ) != 'expired')
-                    )
-                ORDER BY created_at DESC, id DESC
-                LIMIT ? OFFSET ?
-                """,
-                [*filter_params, limit, offset],
-            ).fetchall()
-        total = int(total_row["total"] if total_row is not None else 0)
+            rows, total = _select_page(conn, "scheduled_task_previews", predicates, params, "created_at", limit, offset)
         return [row for row in (_preview_from_row(row) for row in rows) if row is not None], total
 
     def mark_preview_consumed(
@@ -2126,32 +2069,8 @@ class ScheduledTasksDatabase:
         preview_id: str,
         created_definition_id: str | None,
     ) -> PreviewRow:
-        consumed_at = _utcnow_iso()
-        with self._connect() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE scheduled_task_previews
-                SET status = 'consumed',
-                    consumed_at = ?,
-                    created_definition_id = ?
-                WHERE owner_id = ?
-                    AND id = ?
-                    AND consumed_at IS NULL
-                    AND status != 'consumed'
-                """,
-                [consumed_at, created_definition_id, owner_id, preview_id],
-            )
-            updated_count = cursor.rowcount
-            row = conn.execute(
-                "SELECT * FROM scheduled_task_previews WHERE owner_id = ? AND id = ?",
-                [owner_id, preview_id],
-            ).fetchone()
-        consumed = _preview_from_row(row)
-        if consumed is None:
-            raise KeyError(f"preview not found: {preview_id}")
-        if updated_count == 0:
-            raise ValueError("preview already consumed")
-        return consumed
+        with self._write() as tx:
+            return tx.mark_preview_consumed(owner_id, preview_id, created_definition_id)
 
     def create_definition(
         self,
@@ -2176,92 +2095,32 @@ class ScheduledTasksDatabase:
         finding_policy: dict[str, Any] | None = None,
         retention_policy: dict[str, Any] | None = None,
     ) -> DefinitionRow:
-        _validate_disabled_lock_kind(disabled_lock_kind)
-        definition_id = _new_id()
-        created_at = _utcnow_iso()
-        effective_finding_policy = finding_policy or {"preset": "balanced_findings"}
-        effective_retention_policy = retention_policy or {"mode": "default"}
-        with self._connect() as conn:
-            begin_immediate_if_needed(conn)
-            preview_exists = conn.execute(
-                """
-                SELECT 1
-                FROM scheduled_task_previews
-                WHERE owner_id = ? AND id = ?
-                """,
-                [owner_id, preview_id],
-            ).fetchone()
-            if preview_exists is None:
-                raise KeyError(f"preview not found: {preview_id}")
-            preview_cursor = conn.execute(
-                """
-                UPDATE scheduled_task_previews
-                SET status = 'consumed',
-                    consumed_at = ?,
-                    created_definition_id = ?
-                WHERE owner_id = ?
-                    AND id = ?
-                    AND consumed_at IS NULL
-                    AND status != 'consumed'
-                """,
-                [created_at, definition_id, owner_id, preview_id],
+        with self._write() as tx:
+            return tx.create_definition(
+                owner_id=owner_id,
+                family=family,
+                name=name,
+                description=description,
+                lifecycle=lifecycle,
+                health=health,
+                schedule=schedule,
+                input=input,
+                visibility_policy=visibility_policy,
+                notification_policy=notification_policy,
+                approval_policy=approval_policy,
+                preview_id=preview_id,
+                created_by=created_by,
+                updated_by=updated_by,
+                disabled_lock_kind=disabled_lock_kind,
+                disabled_reason=disabled_reason,
+                version=version,
+                finding_policy=finding_policy,
+                retention_policy=retention_policy,
             )
-            if preview_cursor.rowcount == 0:
-                raise ValueError("preview already consumed")
-            conn.execute(
-                """
-                INSERT INTO scheduled_task_definitions (
-                    id, owner_id, version, family, name, description, lifecycle,
-                    health, disabled_lock_kind, disabled_reason, schedule_json,
-                    input_json, visibility_policy, notification_policy_json,
-                    approval_policy_json, preview_id, created_by, updated_by,
-                    created_at, updated_at, resolution_state, resolved_at,
-                    resolved_by, resolved_result_id, finding_policy_json,
-                    retention_policy_json
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, NULL, NULL, ?, ?)
-                """,
-                [
-                    definition_id,
-                    owner_id,
-                    version,
-                    family,
-                    name,
-                    description,
-                    lifecycle,
-                    health,
-                    disabled_lock_kind,
-                    disabled_reason,
-                    _json_dumps(schedule),
-                    _json_dumps(input),
-                    visibility_policy,
-                    _json_dumps(notification_policy),
-                    _json_dumps(approval_policy),
-                    preview_id,
-                    created_by,
-                    updated_by,
-                    created_at,
-                    created_at,
-                    _json_dumps(effective_finding_policy),
-                    _json_dumps(effective_retention_policy),
-                ],
-            )
-            row = conn.execute(
-                "SELECT * FROM scheduled_task_definitions WHERE owner_id = ? AND id = ?",
-                [owner_id, definition_id],
-            ).fetchone()
-        created = _definition_from_row(row)
-        if created is None:
-            raise RuntimeError("created definition could not be loaded")
-        return created
 
     def get_definition(self, owner_id: int, definition_id: str) -> DefinitionRow | None:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM scheduled_task_definitions WHERE owner_id = ? AND id = ?",
-                [owner_id, definition_id],
-            ).fetchone()
-        return _definition_from_row(row)
+            return ScheduledTasksTransaction(conn).get_definition(owner_id, definition_id)
 
     def list_definitions(
         self,
@@ -2278,59 +2137,34 @@ class ScheduledTasksDatabase:
         offset: int = 0,
     ) -> tuple[list[DefinitionRow], int]:
         _validate_limit_offset(limit, offset)
-        pattern = f"%{query}%" if query else None
-        filter_params: list[Any] = [
-            owner_id,
-            family,
-            family,
-            lifecycle,
-            lifecycle,
-            health,
-            health,
-            visibility_policy,
-            visibility_policy,
-            pattern,
-            pattern,
-            pattern,
-            created_from,
-            created_from,
-            created_to,
-            created_to,
-        ]
+        predicates = ["owner_id = ?"]
+        params: list[Any] = [owner_id]
+        if family is not None:
+            predicates.append("family = ?")
+            params.append(family)
+        if lifecycle is not None:
+            predicates.append("lifecycle = ?")
+            params.append(lifecycle)
+        if health is not None:
+            predicates.append("health = ?")
+            params.append(health)
+        if visibility_policy is not None:
+            predicates.append("visibility_policy = ?")
+            params.append(visibility_policy)
+        if created_from is not None:
+            predicates.append("created_at >= ?")
+            params.append(created_from)
+        if created_to is not None:
+            predicates.append("created_at <= ?")
+            params.append(created_to)
+        if query:
+            predicates.append("(name LIKE ? OR description LIKE ?)")
+            pattern = f"%{query}%"
+            params.extend((pattern, pattern))
         with self._connect() as conn:
-            total_row = conn.execute(
-                """
-                SELECT COUNT(*) AS total
-                FROM scheduled_task_definitions
-                WHERE owner_id = ?
-                    AND (? IS NULL OR family = ?)
-                    AND (? IS NULL OR lifecycle = ?)
-                    AND (? IS NULL OR health = ?)
-                    AND (? IS NULL OR visibility_policy = ?)
-                    AND (? IS NULL OR name LIKE ? OR description LIKE ?)
-                    AND (? IS NULL OR created_at >= ?)
-                    AND (? IS NULL OR created_at <= ?)
-                """,
-                filter_params,
-            ).fetchone()
-            rows = conn.execute(
-                """
-                SELECT *
-                FROM scheduled_task_definitions
-                WHERE owner_id = ?
-                    AND (? IS NULL OR family = ?)
-                    AND (? IS NULL OR lifecycle = ?)
-                    AND (? IS NULL OR health = ?)
-                    AND (? IS NULL OR visibility_policy = ?)
-                    AND (? IS NULL OR name LIKE ? OR description LIKE ?)
-                    AND (? IS NULL OR created_at >= ?)
-                    AND (? IS NULL OR created_at <= ?)
-                ORDER BY updated_at DESC, id DESC
-                LIMIT ? OFFSET ?
-                """,
-                [*filter_params, limit, offset],
-            ).fetchall()
-        total = int(total_row["total"] if total_row is not None else 0)
+            rows, total = _select_page(
+                conn, "scheduled_task_definitions", predicates, params, "updated_at", limit, offset
+            )
         return [row for row in (_definition_from_row(row) for row in rows) if row is not None], total
 
     def update_definition(
@@ -2340,119 +2174,8 @@ class ScheduledTasksDatabase:
         patch: dict[str, Any],
         expected_version: int | None = None,
     ) -> DefinitionRow:
-        current = self.get_definition(owner_id=owner_id, definition_id=definition_id)
-        if current is None:
-            raise KeyError(f"definition not found: {definition_id}")
-        if "disabled_lock_kind" in patch:
-            _validate_disabled_lock_kind(str(patch["disabled_lock_kind"]))
-
-        next_values = {
-            "version": current.version + 1,
-            "family": patch.get("family", current.family),
-            "name": patch.get("name", current.name),
-            "description": patch.get("description", current.description),
-            "lifecycle": patch.get("lifecycle", current.lifecycle),
-            "health": patch.get("health", current.health),
-            "disabled_lock_kind": patch.get("disabled_lock_kind", current.disabled_lock_kind),
-            "disabled_reason": patch.get("disabled_reason", current.disabled_reason),
-            "schedule": patch.get("schedule", current.schedule),
-            "input": patch.get("input", current.input),
-            "visibility_policy": patch.get("visibility_policy", current.visibility_policy),
-            "notification_policy": patch.get("notification_policy", current.notification_policy),
-            "approval_policy": patch.get("approval_policy", current.approval_policy),
-            "preview_id": patch.get("preview_id", current.preview_id),
-            "updated_by": patch.get("updated_by", current.updated_by),
-            "updated_at": _utcnow_iso(),
-            "resolution_state": patch.get("resolution_state", current.resolution_state),
-            "resolved_at": patch.get("resolved_at", current.resolved_at),
-            "resolved_by": patch.get("resolved_by", current.resolved_by),
-            "resolved_result_id": patch.get("resolved_result_id", current.resolved_result_id),
-            "finding_policy": patch.get("finding_policy", current.finding_policy),
-            "retention_policy": patch.get("retention_policy", current.retention_policy),
-        }
-        with self._connect() as conn:
-            begin_immediate_if_needed(conn)
-            if "preview_id" in patch:
-                preview_exists = conn.execute(
-                    """
-                    SELECT 1
-                    FROM scheduled_task_previews
-                    WHERE owner_id = ? AND id = ?
-                    """,
-                    [owner_id, patch["preview_id"]],
-                ).fetchone()
-                if preview_exists is None:
-                    raise KeyError(f"preview not found: {patch['preview_id']}")
-            cursor = conn.execute(
-                """
-                UPDATE scheduled_task_definitions
-                SET version = ?,
-                    family = ?,
-                    name = ?,
-                    description = ?,
-                    lifecycle = ?,
-                    health = ?,
-                    disabled_lock_kind = ?,
-                    disabled_reason = ?,
-                    schedule_json = ?,
-                    input_json = ?,
-                    visibility_policy = ?,
-                    notification_policy_json = ?,
-                    approval_policy_json = ?,
-                    preview_id = ?,
-                    updated_by = ?,
-                    updated_at = ?,
-                    resolution_state = ?,
-                    resolved_at = ?,
-                    resolved_by = ?,
-                    resolved_result_id = ?,
-                    finding_policy_json = ?,
-                    retention_policy_json = ?
-                WHERE owner_id = ? AND id = ?
-                    AND (? IS NULL OR version = ?)
-                """,
-                [
-                    next_values["version"],
-                    next_values["family"],
-                    next_values["name"],
-                    next_values["description"],
-                    next_values["lifecycle"],
-                    next_values["health"],
-                    next_values["disabled_lock_kind"],
-                    next_values["disabled_reason"],
-                    _json_dumps(next_values["schedule"]),
-                    _json_dumps(next_values["input"]),
-                    next_values["visibility_policy"],
-                    _json_dumps(next_values["notification_policy"]),
-                    _json_dumps(next_values["approval_policy"]),
-                    next_values["preview_id"],
-                    next_values["updated_by"],
-                    next_values["updated_at"],
-                    next_values["resolution_state"],
-                    next_values["resolved_at"],
-                    next_values["resolved_by"],
-                    next_values["resolved_result_id"],
-                    _json_dumps(next_values["finding_policy"]),
-                    _json_dumps(next_values["retention_policy"]),
-                    owner_id,
-                    definition_id,
-                    expected_version,
-                    expected_version,
-                ],
-            )
-            updated_count = cursor.rowcount
-            row = conn.execute(
-                "SELECT * FROM scheduled_task_definitions WHERE owner_id = ? AND id = ?",
-                [owner_id, definition_id],
-            ).fetchone()
-        updated = _definition_from_row(row)
-        if updated is None:
-            raise KeyError(f"definition not found after update: {definition_id}")
-        if updated_count == 0:
-            if expected_version is not None:
-                raise ValueError("definition version conflict")
-            raise KeyError(f"definition not found after update: {definition_id}")
-        return updated
+        with self._write() as tx:
+            return tx.update_definition(owner_id, definition_id, patch, expected_version)
 
     def create_scheduled_task_run(
         self,
@@ -2721,51 +2444,18 @@ class ScheduledTasksDatabase:
         request_id: str | None = None,
         idempotency_key: str | None = None,
     ) -> AuditEventRow:
-        event_id = _new_id()
-        created_at = _utcnow_iso()
-        with self._connect() as conn:
-            begin_immediate_if_needed(conn)
-            definition_exists = conn.execute(
-                """
-                SELECT 1
-                FROM scheduled_task_definitions
-                WHERE owner_id = ? AND id = ?
-                """,
-                [owner_id, definition_id],
-            ).fetchone()
-            if definition_exists is None:
-                raise KeyError(f"definition not found: {definition_id}")
-            conn.execute(
-                """
-                INSERT INTO scheduled_task_audit_events (
-                    id, owner_id, definition_id, event_type, actor, summary,
-                    before_json, after_json, created_at, request_id,
-                    idempotency_key
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    event_id,
-                    owner_id,
-                    definition_id,
-                    event_type,
-                    actor,
-                    summary,
-                    _optional_json_dumps(before),
-                    _optional_json_dumps(after),
-                    created_at,
-                    request_id,
-                    idempotency_key,
-                ],
+        with self._write() as tx:
+            return tx.create_audit_event(
+                owner_id=owner_id,
+                definition_id=definition_id,
+                event_type=event_type,
+                actor=actor,
+                summary=summary,
+                before=before,
+                after=after,
+                request_id=request_id,
+                idempotency_key=idempotency_key,
             )
-            row = conn.execute(
-                "SELECT * FROM scheduled_task_audit_events WHERE owner_id = ? AND id = ?",
-                [owner_id, event_id],
-            ).fetchone()
-        created = _audit_event_from_row(row)
-        if created is None:
-            raise RuntimeError("created audit event could not be loaded")
-        return created
 
     def list_audit_events(
         self,
@@ -2782,56 +2472,32 @@ class ScheduledTasksDatabase:
         offset: int = 0,
     ) -> tuple[list[AuditEventRow], int]:
         _validate_limit_offset(limit, offset)
-        filter_params: list[Any] = [
-            owner_id,
-            definition_id,
-            event_type,
-            event_type,
-            actor,
-            actor,
-            created_from,
-            created_from,
-            created_to,
-            created_to,
-            idempotency_key,
-            idempotency_key,
-            request_id,
-            request_id,
-        ]
+        predicates = ["owner_id = ?"]
+        params: list[Any] = [owner_id]
+        predicates.append("definition_id = ?")
+        params.append(definition_id)
+        if event_type is not None:
+            predicates.append("event_type = ?")
+            params.append(event_type)
+        if actor is not None:
+            predicates.append("actor = ?")
+            params.append(actor)
+        if idempotency_key is not None:
+            predicates.append("idempotency_key = ?")
+            params.append(idempotency_key)
+        if request_id is not None:
+            predicates.append("request_id = ?")
+            params.append(request_id)
+        if created_from is not None:
+            predicates.append("created_at >= ?")
+            params.append(created_from)
+        if created_to is not None:
+            predicates.append("created_at <= ?")
+            params.append(created_to)
         with self._connect() as conn:
-            total_row = conn.execute(
-                """
-                SELECT COUNT(*) AS total
-                FROM scheduled_task_audit_events
-                WHERE owner_id = ?
-                    AND definition_id = ?
-                    AND (? IS NULL OR event_type = ?)
-                    AND (? IS NULL OR actor = ?)
-                    AND (? IS NULL OR created_at >= ?)
-                    AND (? IS NULL OR created_at <= ?)
-                    AND (? IS NULL OR idempotency_key = ?)
-                    AND (? IS NULL OR request_id = ?)
-                """,
-                filter_params,
-            ).fetchone()
-            rows = conn.execute(
-                """
-                SELECT *
-                FROM scheduled_task_audit_events
-                WHERE owner_id = ?
-                    AND definition_id = ?
-                    AND (? IS NULL OR event_type = ?)
-                    AND (? IS NULL OR actor = ?)
-                    AND (? IS NULL OR created_at >= ?)
-                    AND (? IS NULL OR created_at <= ?)
-                    AND (? IS NULL OR idempotency_key = ?)
-                    AND (? IS NULL OR request_id = ?)
-                ORDER BY created_at DESC, id DESC
-                LIMIT ? OFFSET ?
-                """,
-                [*filter_params, limit, offset],
-            ).fetchall()
-        total = int(total_row["total"] if total_row is not None else 0)
+            rows, total = _select_page(
+                conn, "scheduled_task_audit_events", predicates, params, "created_at", limit, offset
+            )
         return [row for row in (_audit_event_from_row(row) for row in rows) if row is not None], total
 
     def get_idempotency_record(
@@ -2841,20 +2507,7 @@ class ScheduledTasksDatabase:
         key: str,
     ) -> IdempotencyRecordRow | None:
         with self._connect() as conn:
-            _prune_expired_idempotency_record(
-                conn,
-                owner_id=owner_id,
-                route=route,
-                key=key,
-            )
-            row = conn.execute(
-                """
-                SELECT * FROM scheduled_task_idempotency
-                WHERE owner_id = ? AND route = ? AND key = ?
-                """,
-                [owner_id, route, key],
-            ).fetchone()
-        return _idempotency_record_from_row(row)
+            return ScheduledTasksTransaction(conn).get_idempotency_record(owner_id, route, key)
 
     def create_idempotency_record(
         self,
@@ -2866,43 +2519,15 @@ class ScheduledTasksDatabase:
         response_ref: dict[str, Any],
         expires_at: str,
     ) -> IdempotencyRecordRow:
-        created_at = _utcnow_iso()
-        with self._connect() as conn:
-            _prune_expired_idempotency_record(
-                conn,
+        with self._write() as tx:
+            return tx.create_idempotency_record(
                 owner_id=owner_id,
                 route=route,
                 key=key,
+                payload_hash=payload_hash,
+                response_ref=response_ref,
+                expires_at=expires_at,
             )
-            conn.execute(
-                """
-                INSERT INTO scheduled_task_idempotency (
-                    owner_id, route, key, payload_hash, response_ref_json,
-                    created_at, expires_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    owner_id,
-                    route,
-                    key,
-                    payload_hash,
-                    _json_dumps(response_ref),
-                    created_at,
-                    expires_at,
-                ],
-            )
-            row = conn.execute(
-                """
-                SELECT * FROM scheduled_task_idempotency
-                WHERE owner_id = ? AND route = ? AND key = ?
-                """,
-                [owner_id, route, key],
-            ).fetchone()
-        created = _idempotency_record_from_row(row)
-        if created is None:
-            raise RuntimeError("created idempotency record could not be loaded")
-        return created
 
     @contextlib.contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
