@@ -82,7 +82,7 @@ core.DB_Management -> core.Sync_Contracts: 37  # bump: +3 import statements, all
 core.DB_Management -> core.Visual_Identities: 1
 core.DB_Management -> core.Watchlists: 2
 core.DB_Management -> core.Web_Scraping: 1
-core.DB_Management -> core.Workspaces: 6
+core.DB_Management -> core.Workspaces: 5
 core.DB_Management -> core.Writing: 1
 core.DB_Management -> core.claims_analytics_export_contract: 1
 core.DB_Management -> services: 3

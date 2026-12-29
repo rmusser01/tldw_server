@@ -5,6 +5,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import PurePath, PureWindowsPath
 from typing import Any
 
@@ -164,6 +165,13 @@ def runtime_binding_response_payload(row: Mapping[str, Any]) -> dict[str, Any]:
         item["path_hint"] = redacted_path_hint(item["path_hint"])
     item["deleted"] = bool(item.get("deleted", False))
     item["version"] = int(item.get("version") or 1)
+    # PostgreSQL returns UTC timestamps as naive datetimes; SQLite returns ISO strings.
+    for field in ("created_at", "updated_at"):
+        value = item.get(field)
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            item[field] = value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     return item
 
 

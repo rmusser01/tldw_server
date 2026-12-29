@@ -412,15 +412,7 @@ def _operation_to_response(operation: dict[str, Any]) -> WorkspaceOperationRespo
 
 
 def _runtime_binding_to_response(binding: dict[str, Any]) -> WorkspaceRuntimeBindingDescriptorResponse:
-    payload = runtime_binding_response_payload(binding)
-    # PostgreSQL returns the UTC timestamps as naive datetimes. SQLite returns ISO strings.
-    for field in ("created_at", "updated_at"):
-        value = payload.get(field)
-        if isinstance(value, datetime):
-            if value.tzinfo is None:
-                value = value.replace(tzinfo=timezone.utc)
-            payload[field] = value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    return WorkspaceRuntimeBindingDescriptorResponse(**payload)
+    return WorkspaceRuntimeBindingDescriptorResponse(**runtime_binding_response_payload(binding))
 
 
 def _root_path_hint(root: dict[str, Any]) -> str | None:

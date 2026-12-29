@@ -229,7 +229,6 @@ def test_unchanged_post_normalizes_once_and_reads_one_prior_row(
             "normalize_runtime_binding_json_object",
             wraps=runtime_bindings.normalize_runtime_binding_json_object,
         ) as normalize_json,
-        patch.object(store, "get_workspace_runtime_binding", wraps=store.get_workspace_runtime_binding) as outside,
         patch.object(
             store, "_get_workspace_runtime_binding_with_conn", wraps=store._get_workspace_runtime_binding_with_conn
         ) as inside,
@@ -240,7 +239,7 @@ def test_unchanged_post_normalizes_once_and_reads_one_prior_row(
     assert len(store.list_workspace_activity_events("ws-runtime")) == 1
     fields = [call.kwargs["field_name"] for call in normalize_json.call_args_list]
     assert normalize.call_count == 1
-    assert outside.call_count + inside.call_count == 1
+    assert inside.call_count == 1
     assert fields.count("redaction_report") == 1
     assert fields.count("metadata") <= 2
 
@@ -325,12 +324,35 @@ def test_mutating_request_fields_cannot_replace_validated_redactions(db: Charact
         "metadata.absolute_root",
         "path_hint",
     ]
-    saved = workspaces_endpoint._upsert_workspace_runtime_binding_sync(db, "ws-runtime", request, "1")
+    saved, changed = store.upsert_validated_workspace_runtime_binding(
+        "ws-runtime",
+        request.validated_descriptor,
+        user_id="1",
+    )
+    assert changed is True
     assert saved["metadata"]["absolute_root"] == "agent-workspace"
     assert saved["path_hint"] == "agent-workspace"
     assert saved["redaction_report"]["redacted_fields"] == ["metadata.absolute_root", "path_hint"]
     with pytest.raises(InputError):
         store.upsert_validated_workspace_runtime_binding("ws-runtime", exposed)
+
+
+def test_runtime_binding_response_payload_normalizes_naive_datetimes() -> None:
+    """PostgreSQL naive UTC datetimes normalize consistently across all response consumers."""
+    from datetime import datetime
+
+    payload = runtime_bindings.runtime_binding_response_payload(
+        {
+            "binding_id": "acp-session-1",
+            "workspace_id": "ws-runtime",
+            "metadata_json": "{}",
+            "redaction_report_json": "{}",
+            "created_at": datetime(2026, 12, 28, 12, 34, 56, 789000),
+            "updated_at": datetime(2026, 12, 28, 12, 35, 0, 123000),
+        }
+    )
+    assert payload["created_at"] == "2026-12-28T12:34:56.789Z"
+    assert payload["updated_at"] == "2026-12-28T12:35:00.123Z"
 
 
 def test_workspace_runtime_binding_api_rejects_archived_status_on_upsert(
