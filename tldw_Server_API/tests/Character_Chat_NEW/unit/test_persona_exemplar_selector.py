@@ -2,6 +2,7 @@
 
 import pytest
 
+from tldw_Server_API.app.core.Character_Chat.modules import persona_exemplar_selector as selector
 from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector import (
     PersonaExemplarSelectorConfig,
     classify_user_turn,
@@ -436,3 +437,65 @@ def test_selector_does_not_over_block_prompt_discussion_without_jailbreak_intent
     )
 
     assert [item["id"] for item in result.selected] == ["candidate"]
+
+
+def _exhaustive_mmr(scored: list[selector.ScoredExemplar], weight: float) -> list[tuple[int, float]]:
+    """Compute the original full-history penalty independently for a small ranking."""
+    terms = {selector._exemplar_key(item.exemplar): selector._tokenize(item.exemplar["text"]) for item in scored}
+    order = [0]
+    expected = [(0, scored[0].base_score)]
+    remaining = list(range(1, len(scored)))
+    while remaining:
+        scores = {}
+        for index in remaining:
+            penalty = max(
+                selector._text_similarity(scored[index].exemplar, scored[j].exemplar, terms_cache=terms) for j in order
+            )
+            scores[index] = weight * scored[index].base_score - (1 - weight) * penalty
+        winner = max(remaining, key=scores.__getitem__)
+        expected.append((winner, round(scores[winner], 6)))
+        remaining.remove(winner)
+        order.append(winner)
+    return expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("weight", [0.0, 0.7, 1.0])
+def test_mmr_matches_full_history_for_ties_duplicates_and_dissimilar_rows(weight: float) -> None:
+    rows = [
+        ("a", "shared words", 0.9),
+        ("b", "shared words", 0.9),
+        ("b", "shared words", 0.9),
+        ("c", "different terms", 0.8),
+        ("d", "shared different", 0.71),
+        ("e", "independent phrase", 0.71),
+        ("", "third disjoint topic", 0.7),
+        ("", "shared terms", 0.7),
+    ]
+    scored = [
+        selector.ScoredExemplar({"id": key, "text": text, "position": pos}, 0, 0, 0, 0, score)
+        for pos, (key, text, score) in enumerate(rows)
+    ]
+    expected = _exhaustive_mmr(scored, weight)
+    ranked = selector._apply_mmr(scored, weight)
+    actual = [(item.exemplar["position"], item.mmr_score) for item in ranked]
+    assert actual == expected  # nosec B101
+
+
+@pytest.mark.unit
+def test_default_mmr_pool_visits_each_pair_at_most_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    similarity = selector._text_similarity
+
+    def count_pairs(left: dict, right: dict, *, terms_cache: dict) -> float:
+        nonlocal calls
+        calls += 1
+        return similarity(left, right, terms_cache=terms_cache)
+
+    monkeypatch.setattr(selector, "_text_similarity", count_pairs)
+    scored = [
+        selector.ScoredExemplar({"id": str(index), "text": f"group {index}"}, 0, 0, 0, 0, 1.0) for index in range(80)
+    ]
+    ranked = selector._apply_mmr(scored, 0.7)
+    assert len(ranked) == 80  # nosec B101
+    assert calls <= 3160  # nosec B101

@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from mcp_unified.gateway.credential_grants import (
 )
 from mcp_unified.gateway.external_runtime import GatewayExternalRuntimeError
 from mcp_unified.storage.models import ExternalServerDefinition
+from pydantic import BaseModel
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 GATEWAY_PACKAGE_ROOT = REPO_ROOT / "apps" / "mcp-unified" / "src"
@@ -6224,14 +6226,21 @@ def test_gateway_stdio_maps_invalid_json_to_parse_error() -> None:
     assert "Parse error" in body["error"]["message"]
 
 
+@pytest.mark.filterwarnings("error::DeprecationWarning")
 def test_gateway_response_to_json_fallback_is_json_serializable() -> None:
+    class _Nested(BaseModel):
+        amount: Decimal
+
     class _PydanticV1LikeResponse:
         def dict(self) -> dict[str, Any]:
-            return {"created_at": datetime(2026, 5, 30, 16, 0, tzinfo=timezone.utc)}
+            return {
+                "created_at": datetime(2026, 5, 30, 16, 0, tzinfo=timezone.utc),
+                "nested": _Nested(amount=Decimal("2.5")),
+            }
 
     body = gateway_fastapi._response_to_json(_PydanticV1LikeResponse())  # noqa: SLF001
 
-    assert body == {"created_at": "2026-05-30T16:00:00+00:00"}
+    assert body == {"created_at": "2026-05-30T16:00:00+00:00", "nested": {"amount": 2.5}}
 
 
 def test_gateway_request_rejects_missing_jsonrpc_member() -> None:

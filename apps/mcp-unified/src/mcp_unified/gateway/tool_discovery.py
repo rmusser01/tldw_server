@@ -178,10 +178,8 @@ def describe_profile_tool(
     normalized_tool_id = _clean_text(tool_id)
     if normalized_tool_id is None:
         return None
-    for entry in _visible_entries(profile, backend_tools):
-        if entry.tool_id == normalized_tool_id:
-            return _entry_payload(entry, score=0.0)
-    return None
+    entry = _find_visible_entry(profile, backend_tools, normalized_tool_id)
+    return _entry_payload(entry, score=0.0) if entry is not None else None
 
 
 def resolve_profile_tool_call(
@@ -199,9 +197,8 @@ def resolve_profile_tool_call(
             "tool_id": tool_id,
         }
 
-    for entry in _visible_entries(profile, backend_tools):
-        if entry.tool_id != normalized_tool_id:
-            continue
+    entry = _find_visible_entry(profile, backend_tools, normalized_tool_id)
+    if entry is not None:
         if entry.installation_status == _INSTALLED and entry.backend_tool is not None:
             return {
                 "status": "resolved",
@@ -281,23 +278,41 @@ def find_direct_profile_backend_tool(
     if normalized_tool_name is None:
         return None
 
-    for entry in _visible_entries(profile, backend_tools):
-        if (
-            entry.tool_id == normalized_tool_name
-            and entry.installation_status == _INSTALLED
-            and entry.exposure == _EXPOSURE_DIRECT
-            and entry.backend_tool is not None
-        ):
-            return deepcopy(entry.backend_tool)
+    entry = _find_visible_entry(profile, backend_tools, normalized_tool_name, installed_only=True)
+    if entry is not None and entry.exposure == _EXPOSURE_DIRECT:
+        return deepcopy(entry.backend_tool)
+    return None
+
+
+def _profile_visible(profile: MCPProfile) -> bool:
+    """Apply the same profile gate for catalog and exact lookups."""
+    return bool(getattr(profile, "enabled", False)) and build_effective_policy_result(profile).status == "resolved"
+
+
+def _find_visible_entry(
+    profile: MCPProfile, backend_tools: Any, tool_id: str, *, installed_only: bool = False
+) -> _ToolEntry | None:
+    """Check matching identities in catalog order, including later visible duplicates."""
+    if not _profile_visible(profile):
+        return None
+
+    for tool in _backend_tool_sequence(backend_tools):
+        if isinstance(tool, dict) and _tool_name(tool) == tool_id:
+            entry = _installed_entry(profile, tool)
+            if entry is not None:
+                return entry
+
+    if not installed_only:
+        for recommendation in _recommended_tool_sequence(profile):
+            if _recommendation_id(recommendation) == tool_id:
+                return _recommended_entry(profile, recommendation)
     return None
 
 
 def _visible_entries(profile: MCPProfile, backend_tools: Any) -> list[_ToolEntry]:
     """Return installed and recommendation-only tools visible for a profile."""
 
-    if not getattr(profile, "enabled", False):
-        return []
-    if build_effective_policy_result(profile).status != "resolved":
+    if not _profile_visible(profile):
         return []
 
     installed: list[_ToolEntry] = []
@@ -402,6 +417,13 @@ def _installed_backend_entry(profile: MCPProfile, tool: dict[str, Any]) -> _Tool
     )
 
 
+def _recommendation_id(recommendation: Any) -> str | None:
+    """Use the catalog's preferred ID before falling back to alternate names."""
+    if not isinstance(recommendation, dict):
+        return None
+    return _first_text(recommendation, "id", "tool_id", "name")
+
+
 def _recommended_entry(
     profile: MCPProfile,
     recommendation: Any,
@@ -411,7 +433,7 @@ def _recommended_entry(
     if not isinstance(recommendation, dict):
         return None
 
-    tool_id = _first_text(recommendation, "id", "tool_id", "name")
+    tool_id = _recommendation_id(recommendation)
     if tool_id is None:
         return None
 
