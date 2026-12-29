@@ -25,6 +25,7 @@ Both capture transport tests currently reject the canonical POST used by addWork
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR assessment: no new decision. This test-only change keeps existing route ownership and does not change the explicit capture behavior of ADR-066 or the Web Clipper identity mapping of ADR-036. Reproduce on dev, move POST into allowed cases, add invalid method and principal regressions, then run the suites.
 Reproduced the two stale POST expectations on dev. The real addWorkspaceSource method sends POST with a JSON body. All 613 direct proxy, extension worker and route contract tests passed. Both test files passed scoped TypeScript and project ESLint (ten existing warnings in untouched lines). No production, documentation or Python changes for Bandit.
+ADR required: no — test-only change preserving existing route ownership, ADR-066 explicit capture behavior, and ADR-036 Web Clipper identity mapping. Review follow-up (post-dev merge): preserved refreshToken='capture-refresh' when testing owner change so 412 isolates principal mismatch rather than missing refreshToken; added extension worker handoff assertion (runtimeId='extension-fixture') and ran owner-change rejection across both direct and worker transports; asserted Content-Type and AbortSignal on direct addWorkspaceSource dispatch.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -423,18 +423,50 @@ describe("public article capture through actual scoped direct transport", () => 
     expect(init.method).toBe("POST")
     expect(JSON.parse(init.body)).toEqual(source)
     const headers = new Headers(init.headers)
+    expect(headers.get("Content-Type")).toBe("application/json")
     expect(headers.get("X-TLDW-Expected-User-ID")).toBe("7")
     expect(headers.get("Authorization")).toBe(`Bearer ${config().accessToken}`)
+    expect(init.signal).toBeInstanceOf(AbortSignal)
     expect(boundary.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it("forwards a workspace source write to the shared extension worker with captured authority", async () => {
+    boundary.runtimeId = "extension-fixture"
+    const captured = options()
+    await new TldwApiClient().addWorkspaceSource("ws", source, captured)
+    expect(boundary.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "tldw:request",
+        payload: expect.objectContaining({
+          path: "/api/v1/workspaces/ws/sources",
+          method: "POST",
+          body: source,
+          servicePromptConfig: {
+            ...captured.requestScope.config,
+            expectedUserId: 7
+          },
+          headers: {
+            "Content-Type": "application/json",
+            "X-TLDW-Expected-User-ID": "7"
+          }
+        })
+      })
+    )
+    expect(boundary.fetch).not.toHaveBeenCalled()
   })
 
   it("rejects a workspace source write after an owner change", async () => {
     boundary.get.mockImplementation(async (key: string) =>
-      key === "tldwConfig" ? config(8) : null
+      key === "tldwConfig"
+        ? { ...config(8), refreshToken: "capture-refresh" }
+        : null
     )
-    await expect(
-      new TldwApiClient().addWorkspaceSource("ws", source, options())
-    ).rejects.toMatchObject({ status: 412 })
+    for (const runtimeId of [null, "extension-fixture"] as const) {
+      boundary.runtimeId = runtimeId
+      await expect(
+        new TldwApiClient().addWorkspaceSource("ws", source, options())
+      ).rejects.toMatchObject({ status: 412 })
+    }
     expect(boundary.fetch).not.toHaveBeenCalled()
     expect(boundary.sendMessage).not.toHaveBeenCalled()
   })
