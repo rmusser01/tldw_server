@@ -553,10 +553,10 @@ class EchoTTSAdapter(TTSAdapter):
                 return None, None
             timestamp, latent, mask = entry
             self._speaker_cache.move_to_end(cache_key)
-            if not self.cache_on_device:
-                latent = latent.to(self.device)
-                mask = mask.to(self.device)
-            return latent, mask
+        if not self.cache_on_device:
+            latent = await self._run_inference(latent.to, self.device)
+            mask = await self._run_inference(mask.to, self.device)
+        return latent, mask
 
     async def _store_speaker_latent(self, cache_key: str, latent: Any, mask: Any) -> None:
         if self.cache_size <= 0:
@@ -570,12 +570,12 @@ class EchoTTSAdapter(TTSAdapter):
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
             pass
 
-        if not self.cache_on_device:
-            latent = latent.detach().cpu()
-            mask = mask.detach().cpu()
-        else:
-            latent = latent.detach()
-            mask = mask.detach()
+        def _detach_for_cache(latent_tensor: Any, mask_tensor: Any) -> tuple[Any, Any]:
+            if not self.cache_on_device:
+                return latent_tensor.detach().cpu(), mask_tensor.detach().cpu()
+            return latent_tensor.detach(), mask_tensor.detach()
+
+        latent, mask = await self._run_inference(_detach_for_cache, latent, mask)
 
         async with self._cache_lock:
             self._speaker_cache[cache_key] = (time.time(), latent, mask)
@@ -949,14 +949,15 @@ class EchoTTSAdapter(TTSAdapter):
         silence_i16 = np.zeros(silence_samples, dtype=np.int16) if silence_samples > 0 else None
 
         audio_normalizer = AudioNormalizer()
-        writer = StreamingAudioWriter(
-            format=request.format.value,
-            sample_rate=self.sample_rate,
-            channels=1,
-        )
 
         async def stream():
-            try:
+            with closing(
+                StreamingAudioWriter(
+                    format=request.format.value,
+                    sample_rate=self.sample_rate,
+                    channels=1,
+                )
+            ) as writer:
                 for idx, chunk_text in enumerate(text_chunks):
                     chunk_request = replace(request, text=chunk_text)
                     text_input_ids, text_mask, _ = await self._run_inference(
@@ -988,8 +989,6 @@ class EchoTTSAdapter(TTSAdapter):
 
                 async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
-            finally:
-                writer.close()
 
         return stream()
 

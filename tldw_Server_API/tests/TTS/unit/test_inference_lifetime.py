@@ -165,10 +165,13 @@ async def test_cancelled_native_stream_keeps_engine_until_async_close(cancel_dur
             first.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(first, 3)
+        assert lock.locked()
+        assert not second.done()
     finally:
         finish_open.set()
         finish_close.set()
         await asyncio.wait_for(second, 3)
+    assert not lock.locked()
     assert events == [("closing", loop), ("closed", loop), ("next", loop)]  # nosec B101 - pytest assertion.
 
 
@@ -185,6 +188,7 @@ async def test_worker_closer_can_return_native_cleanup() -> None:
 
     async with hold_tts_engine(lock, close=lambda: cleanup()):
         pass
+    assert not lock.locked()
     assert completed == [(loop, True)]  # nosec B101 - pytest assertion.
 
 
@@ -240,16 +244,15 @@ async def test_vibevoice_cancel_during_processing_retains_voice_file(monkeypatch
     release = threading.Event()
     observed = []
 
-    class Processor:
-        tokenizer = object()
+    def process(**kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(5):
+            raise TimeoutError("vibevoice processor gate never released")
+        observed.append(reference.is_file())
+        return {}
 
-        def __call__(self, **kwargs):
-            loop.call_soon_threadsafe(entered.set)
-            assert release.wait(5)
-            observed.append(reference.is_file())
-            return {}
-
-    adapter.processor = Processor()
+    process.tokenizer = object()
+    adapter.processor = process
     request = TTSRequest(text="Speaker 1: hello", format=AudioFormat.PCM, stream=True)
     stream = adapter._stream_audio_vibevoice(request, "speaker_1", 1, str(reference))
     task = asyncio.create_task(stream.__anext__())
@@ -266,3 +269,128 @@ async def test_vibevoice_cancel_during_processing_retains_voice_file(monkeypatch
     assert observed == [True]
     assert not reference.exists()
     assert not gate.started
+
+
+async def test_chatterbox_cancel_retains_reference_and_excludes_next_request(monkeypatch, tmp_path) -> None:
+    """Cancelling Chatterbox mid-generate keeps its voice reference alive and blocks overlapping calls."""
+    from tldw_Server_API.app.core.TTS.chatterbox_catalog import ChatterboxModelFamily
+
+    reference = tmp_path / "ref.wav"
+    reference.write_bytes(b"RIFFfake")
+    adapter = ChatterboxAdapter({"chatterbox_device": "cpu", "chatterbox_use_multilingual": False})
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    active = 0
+    overlapped = False
+    observed_file = []
+    calls = []
+
+    class FakeModel:
+        sr = 24000
+
+        def prepare_conditionals(self, path: str, **kwargs) -> None:
+            observed_file.append(("prepare", path, reference.is_file()))
+            self.conds = {"ready": True}
+
+        def generate(self, text: str, **kwargs):
+            nonlocal active, overlapped
+            active += 1
+            if active > 1:
+                overlapped = True
+            try:
+                calls.append(text)
+                if len(calls) == 1:
+                    loop.call_soon_threadsafe(entered.set)
+                    if not release.wait(5):
+                        raise TimeoutError("chatterbox generate gate never released")
+                observed_file.append(("generate", text, reference.is_file()))
+                return np.full((1, 480), 0.1, dtype=np.float32)
+            finally:
+                active -= 1
+
+    model = FakeModel()
+
+    async def get_model(*args, **kwargs):
+        return model
+
+    monkeypatch.setattr(adapter, "_get_model", get_model)
+
+    async def synthesize_with_temp_file(text: str, *, cleanup: bool) -> list[bytes]:
+        req = TTSRequest(text=text, format=AudioFormat.PCM, stream=True)
+        try:
+            chunks = []
+            async for chunk in adapter._stream_audio_chatterbox(
+                req, "en", str(reference), 0.5, ChatterboxModelFamily.STANDARD
+            ):
+                chunks.append(chunk)
+            return chunks
+        finally:
+            if cleanup:
+                reference.unlink(missing_ok=True)
+
+    first = asyncio.create_task(synthesize_with_temp_file("first", cleanup=True))
+    await asyncio.wait_for(entered.wait(), 3)
+    second = asyncio.create_task(synthesize_with_temp_file("second", cleanup=False))
+    try:
+        first.cancel()
+        await asyncio.sleep(0.05)
+        assert not first.done()
+        assert not second.done()
+        assert reference.is_file()
+        assert calls == ["first"]
+    finally:
+        release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(first, 3)
+    second_chunks = await asyncio.wait_for(second, 3)
+    assert second_chunks
+    assert not overlapped
+    assert not reference.exists()
+    assert ("generate", "first", True) in observed_file
+
+
+async def test_cancelled_cold_load_keeps_shared_model_lock_until_worker_exits(monkeypatch) -> None:
+    """Cancelling a cold load on one adapter still holds tts_model_load_lock for another instance."""
+    first_adapter = ChatterboxAdapter({"chatterbox_device": "cpu", "chatterbox_use_multilingual": False})
+    second_adapter = ChatterboxAdapter({"chatterbox_device": "cpu", "chatterbox_use_multilingual": False})
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    events = []
+    model_a = object()
+    model_b = object()
+
+    def load_first(*args, **kwargs):
+        events.append("enter-1")
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(5):
+            raise TimeoutError("first load gate never released")
+        events.append("exit-1")
+        return model_a
+
+    def load_second(*args, **kwargs):
+        events.append("enter-2")
+        return model_b
+
+    monkeypatch.setitem(sys.modules, "chatterbox.tts", SimpleNamespace(ChatterboxTTS=object))
+    monkeypatch.setattr(first_adapter, "_load_chatterbox_runtime", load_first)
+    monkeypatch.setattr(second_adapter, "_load_chatterbox_runtime", load_second)
+
+    first = asyncio.create_task(first_adapter._get_model("en", "standard"))
+    await asyncio.wait_for(entered.wait(), 3)
+    second = asyncio.create_task(second_adapter._get_model("en", "standard"))
+    try:
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(first, 2)
+        await asyncio.sleep(0.05)
+        assert not second.done()
+        assert events == ["enter-1"]
+    finally:
+        release.set()
+
+    loaded = await asyncio.wait_for(second, 3)
+    assert loaded is model_b
+    assert events == ["enter-1", "exit-1", "enter-2"]

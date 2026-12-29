@@ -808,7 +808,9 @@ class ChatterboxAdapter(TTSAdapter):
     ) -> Optional[tuple[str, str, float]]:
         """Build a stable in-process cache key for one reference audio file."""
         try:
-            digest = await asyncio.to_thread(self._hash_voice_reference_file, voice_reference_path)
+            digest = await self._finish_native_call(
+                run_tts_blocking_call(self._hash_voice_reference_file, voice_reference_path)
+            )
             normalized_exaggeration = round(float(exaggeration), 4)
         except _CHATTERBOX_RUNTIME_EXCEPTIONS:
             return None
@@ -904,7 +906,9 @@ class ChatterboxAdapter(TTSAdapter):
         if cache_key is not None and cache_key in self._conditionals_cache:
             conditionals = self._conditionals_cache[cache_key]
             self._conditionals_cache.move_to_end(cache_key)
-            self._assign_conditionals(model, conditionals)
+            await self._finish_native_call(
+                run_tts_blocking_call(self._assign_conditionals, model, conditionals)
+            )
             return True
 
         kwargs: dict[str, Any] = {}
@@ -1051,6 +1055,15 @@ class ChatterboxAdapter(TTSAdapter):
             return contextlib.nullcontext()
 
     @staticmethod
+    def _materialize_cpu_waveform(audio_tensor: Any) -> Any:
+        """Move native tensor waveforms to CPU numpy on the worker thread."""
+        if hasattr(audio_tensor, "detach") and hasattr(audio_tensor, "cpu"):
+            squeeze = getattr(audio_tensor, "squeeze", None)
+            tensor = squeeze(0) if callable(squeeze) else audio_tensor
+            return tensor.detach().cpu().numpy()
+        return audio_tensor
+
+    @staticmethod
     async def _finish_native_call(call: Any) -> Any:
         """Keep model state and temporary inputs alive through a cancelled native call."""
         generation = asyncio.create_task(call)
@@ -1088,22 +1101,24 @@ class ChatterboxAdapter(TTSAdapter):
             )
             filtered_kwargs = self._filter_generation_kwargs(model, gen_kwargs)
 
-            # Generate full waveform tensor (1, N)
+            # Generate full waveform tensor (1, N) and materialize to CPU on the worker thread
             def _generate_audio_tensor():
-                """Generate a Chatterbox waveform tensor for the selected model family."""
+                """Generate a Chatterbox waveform for the selected model family."""
                 self._apply_generation_seed(self._resolve_seed(request))
                 self._prepare_bf16_runtime(model)
                 with self._bf16_autocast_context():
                     if family is ChatterboxModelFamily.MULTILINGUAL:
-                        return model.generate(
+                        raw = model.generate(
                             self.preprocess_text(request.text),
                             language_id=language_id,
                             **filtered_kwargs,
                         )
-                    return model.generate(
-                        self.preprocess_text(request.text),
-                        **filtered_kwargs,
-                    )
+                    else:
+                        raw = model.generate(
+                            self.preprocess_text(request.text),
+                            **filtered_kwargs,
+                        )
+                return self._materialize_cpu_waveform(raw)
 
             audio_tensor = await self._finish_native_call(run_tts_blocking_call(_generate_audio_tensor))
 
@@ -1199,10 +1214,12 @@ class ChatterboxAdapter(TTSAdapter):
         self.sample_rate = int(getattr(model, "sr", 24000))
         # The native model can open either upload at any point on its worker thread.
         # Keep the caller's file ownership until that thread exits on disconnect.
+        def _generate_vc_audio():
+            raw = model.generate(audio=source_audio_path, target_voice_path=target_voice_path)
+            return self._materialize_cpu_waveform(raw)
+
         async with self._inference_lock:
-            audio_tensor = await self._finish_native_call(
-                run_tts_blocking_call(model.generate, audio=source_audio_path, target_voice_path=target_voice_path)
-            )
+            audio_tensor = await self._finish_native_call(run_tts_blocking_call(_generate_vc_audio))
 
         from tldw_Server_API.app.core.TTS.waveform_streamer import stream_encoded_waveform
 
