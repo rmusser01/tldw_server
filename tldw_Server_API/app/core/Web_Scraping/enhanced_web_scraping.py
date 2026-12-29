@@ -1393,21 +1393,29 @@ class EnhancedWebScraper:
             )
             return _failed_scrape_result(url, exc)
 
-        data = await run_extraction_in_thread(
-            self._extract_from_html_with_pipeline,
-            html,
-            url,
-            strategy_order=strategy_order,
-            handler=handler,
-            postprocess_markdown=postprocess_markdown,
-            method_label="trafilatura",
-            fallback_extractor=self._extract_trafilatura_json,
-            schema_rules=schema_rules,
-            llm_settings=llm_settings,
-            regex_settings=regex_settings,
-            cluster_settings=cluster_settings,
-            allow_llm_extraction=allow_llm_extraction,
-        )
+        try:
+            data = await run_extraction_in_thread(
+                self._extract_from_html_with_pipeline,
+                html,
+                url,
+                strategy_order=strategy_order,
+                handler=handler,
+                postprocess_markdown=postprocess_markdown,
+                method_label="trafilatura",
+                fallback_extractor=self._extract_trafilatura_json,
+                schema_rules=schema_rules,
+                llm_settings=llm_settings,
+                regex_settings=regex_settings,
+                cluster_settings=cluster_settings,
+                allow_llm_extraction=allow_llm_extraction,
+            )
+        except ArticleFailure as failure:
+            self._emit_scrape_metrics(
+                backend=backend_used,
+                outcome="error",
+                elapsed_s=elapsed,
+            )
+            return {"url": url, **article_failure_result(failure)}
         outcome = "success" if data.get("extraction_successful") else "no_extract"
         self._emit_scrape_metrics(
             backend=backend_used,
@@ -1543,21 +1551,29 @@ class EnhancedWebScraper:
             await page.wait_for_load_state("domcontentloaded")
 
             html = await page.content()
-            data = await run_extraction_in_thread(
-                self._extract_from_html_with_pipeline,
-                html,
-                url,
-                strategy_order=strategy_order,
-                handler=handler,
-                postprocess_markdown=postprocess_markdown,
-                method_label="playwright",
-                fallback_extractor=self._extract_trafilatura_json,
-                schema_rules=schema_rules,
-                llm_settings=llm_settings,
-                regex_settings=regex_settings,
-                cluster_settings=cluster_settings,
-                allow_llm_extraction=allow_llm_extraction,
-            )
+            try:
+                data = await run_extraction_in_thread(
+                    self._extract_from_html_with_pipeline,
+                    html,
+                    url,
+                    strategy_order=strategy_order,
+                    handler=handler,
+                    postprocess_markdown=postprocess_markdown,
+                    method_label="playwright",
+                    fallback_extractor=self._extract_trafilatura_json,
+                    schema_rules=schema_rules,
+                    llm_settings=llm_settings,
+                    regex_settings=regex_settings,
+                    cluster_settings=cluster_settings,
+                    allow_llm_extraction=allow_llm_extraction,
+                )
+            except ArticleFailure as failure:
+                self._emit_scrape_metrics(
+                    backend="playwright",
+                    outcome="error",
+                    elapsed_s=max(0.0, time.time() - t0),
+                )
+                return {"url": url, **article_failure_result(failure)}
             if data.get("extraction_successful") or handler is not None:
                 outcome = "success" if data.get("extraction_successful") else "no_extract"
                 elapsed = max(0.0, time.time() - t0)
@@ -1701,7 +1717,15 @@ class EnhancedWebScraper:
                 return extracted, False
             return self._extract_beautifulsoup_html(html, url, extracted.get("extraction_trace")), True
 
-        data, used_bs_fallback = await run_extraction_in_thread(_extract_with_bs_fallback)
+        try:
+            data, used_bs_fallback = await run_extraction_in_thread(_extract_with_bs_fallback)
+        except ArticleFailure as failure:
+            self._emit_scrape_metrics(
+                backend=backend_used,
+                outcome="error",
+                elapsed_s=elapsed,
+            )
+            return {"url": url, **article_failure_result(failure)}
         if not used_bs_fallback:
             outcome = "success" if data.get("extraction_successful") else "no_extract"
             self._emit_scrape_metrics(

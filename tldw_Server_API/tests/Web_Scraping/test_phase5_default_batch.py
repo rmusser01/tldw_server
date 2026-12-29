@@ -140,17 +140,29 @@ async def test_multiline_service_defers_input_until_admission(batch):
     from tldw_Server_API.app.services.enhanced_web_scraping_service import WebScrapingService
 
     class Lines(str):
+        def __new__(cls, value: str):
+            obj = super().__new__(cls, value)
+            obj.finds = 0
+            return obj
+
         def split(self, *args, **kwargs):
             pytest.fail("the service expanded the entire request")
+
+        def splitlines(self, *args, **kwargs):
+            pytest.fail("the service expanded the entire request")
+
+        def find(self, *args, **kwargs):
+            self.finds += 1
+            return super().find(*args, **kwargs)
 
     service = WebScrapingService()
     service.scraper = batch.scraper
     batch.limits(page_attempts=2)
-    urls = Lines(f"  {BASE}one  \n \n{BASE}two\n" + f"{BASE}extra\n" * 10000)
+    urls = Lines(f"  {BASE}one  \r\n \r\n{BASE}two\r\n" + f"{BASE}extra\n" * 10000)
     try:
         response = await service._scrape_individual_urls(
             url_input=urls,
-            custom_titles=Lines("\nSecond\nUnused"),
+            custom_titles=Lines("\r\nSecond\r\nUnused"),
             summarize=False,
             custom_prompt=None,
             api_name=None,
@@ -702,8 +714,20 @@ async def test_public_web_scraping_service_does_not_eagerly_split_urls(monkeypat
     from tldw_Server_API.app.services import web_scraping_service
 
     class Lines(str):
+        def __new__(cls, value: str):
+            obj = super().__new__(cls, value)
+            obj.finds = 0
+            return obj
+
         def split(self, *args, **kwargs):
             pytest.fail("web_scraping_service eagerly expanded url_input")
+
+        def splitlines(self, *args, **kwargs):
+            pytest.fail("web_scraping_service eagerly expanded url_input")
+
+        def find(self, *args, **kwargs):
+            self.finds += 1
+            return super().find(*args, **kwargs)
 
     captured: dict[str, object] = {}
 
@@ -713,7 +737,7 @@ async def test_public_web_scraping_service_does_not_eagerly_split_urls(monkeypat
             return {"status": "ok"}
 
     monkeypatch.setattr(web_scraping_service, "get_web_scraping_service", lambda: _StubService())
-    urls = Lines("".join(f"{BASE}p{i}\n" for i in range(15)))
+    urls = Lines("".join(f"{BASE}p{i}\n" for i in range(1000)))
     await web_scraping_service.process_web_scraping_task(
         scrape_method="Individual URLs",
         url_input=urls,
@@ -732,10 +756,12 @@ async def test_public_web_scraping_service_does_not_eagerly_split_urls(monkeypat
         mode="ephemeral",
     )
     assert captured["priority"] == "high"
+    assert urls.finds <= 12
 
 
 @pytest.mark.asyncio
-async def test_beautifulsoup_fallback_runs_off_event_loop_thread(batch, monkeypatch):
+@pytest.mark.parametrize("entrypoint", ["direct", "batch"])
+async def test_beautifulsoup_fallback_runs_off_event_loop_thread(batch, monkeypatch, entrypoint):
     """When pipeline extraction returns extraction_successful=False, BS4 fallback runs off-loop."""
     import threading
 
@@ -753,8 +779,16 @@ async def test_beautifulsoup_fallback_runs_off_event_loop_thread(batch, monkeypa
     monkeypatch.setattr(batch.scraper, "_extract_from_html_with_pipeline", fail_pipeline)
     monkeypatch.setattr(batch.scraper, "_extract_beautifulsoup_html", record_bs)
     try:
-        report = await batch.scraper._batch_report([BASE + "one"], method="beautifulsoup")
-        assert report.articles[0]["extraction_successful"]
+        if entrypoint == "direct":
+            async def fake_fetch_html(url, **kwargs):
+                return ("<html><head><title>One</title></head><body><p>Body</p></body></html>", "httpx", 0.01)
+
+            monkeypatch.setattr(batch.scraper, "_fetch_html", fake_fetch_html)
+            article = await batch.scraper.scrape_article(BASE + "one", method="beautifulsoup")
+            assert article["extraction_successful"]
+        else:
+            report = await batch.scraper._batch_report([BASE + "one"], method="beautifulsoup")
+            assert report.articles[0]["extraction_successful"]
         assert bs_threads and all(tid != loop_thread for tid in bs_threads)
     finally:
         await batch.scraper.stop()

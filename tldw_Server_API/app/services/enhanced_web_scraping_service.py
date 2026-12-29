@@ -311,9 +311,9 @@ def _input_lines(value: str) -> Iterator[str]:
     """Yield newline-delimited fields lazily, preserving empty title slots."""
     start = 0
     while (end := value.find("\n", start)) != -1:
-        yield value[start:end]
+        yield value[start:end].removesuffix("\r")
         start = end + 1
-    yield value[start:]
+    yield value[start:].removesuffix("\r")
 
 
 class WebScrapingService:

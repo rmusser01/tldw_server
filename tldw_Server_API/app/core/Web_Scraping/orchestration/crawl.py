@@ -49,6 +49,7 @@ from ..scoring import (
 from . import article
 from .batch import _wait_owned, queued_page
 from .crawl_context import CrawlContext
+from .executor import DEFAULT_EXTRACTION_EXECUTOR
 
 _EXCLUDES = [
     "/tag/",
@@ -562,7 +563,8 @@ async def execute_crawl(
                         raise RuntimeError("discovery transport failed")
                     return PageData(
                         {},
-                        discover(
+                        await DEFAULT_EXTRACTION_EXECUTOR.run(
+                            discover,
                             response["text"],
                             request_url=entry.url,
                             final_url=response["url"],
