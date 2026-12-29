@@ -84,14 +84,6 @@ if TYPE_CHECKING:
         """The runtime delegate replaces the store receiver and forwards the remaining arguments."""
         raise NotImplementedError
 
-
-try:  # Prefer psycopg v3 sql helper, fall back to psycopg2 if available
-    from psycopg import sql as psycopg_sql
-except ImportError:  # pragma: no cover - compatibility fallback
-    try:
-        from psycopg2 import sql as psycopg_sql  # type: ignore
-    except ImportError:  # pragma: no cover - driver not installed
-        psycopg_sql = None  # type: ignore
 #
 # Third-Party Libraries
 #
@@ -2089,82 +2081,18 @@ class CharactersRAGDB:
         conn: RawBackendConnection,
         pool,
     ) -> RawBackendConnection:
-        """Best-effort helper to set session-scoped client_id in PostgreSQL.
-
-        Ensures failed SET/COMMIT attempts do not leave pooled connections in a
-        broken transaction state by rolling back (or replacing) the connection.
-        """
-        user_value = str(self.client_id)
-
-        def _set_session(target) -> None:
-            cur = target.cursor()
-            if psycopg_sql is not None:
-                statement = psycopg_sql.SQL(
-                    "SELECT set_config('app.current_user_id', {}, false)"
-                ).format(psycopg_sql.Literal(user_value))
-                cur.execute(statement)
-            else:
-                cur.execute(
-                    "SELECT set_config('app.current_user_id', %s, false)",
-                    (user_value,),
-                )
-
-        def _replace_connection(bad_conn: RawBackendConnection) -> RawBackendConnection:
-            with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                bad_conn.close()
-            with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                pool.return_connection(bad_conn)
-            replacement: RawBackendConnection = pool.get_connection()
-            return replacement
-
-        def _safe_rollback(target, context: str) -> bool:
-            try:
-                target.rollback()
-                return True
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as rollback_exc:
-                logger.warning(
-                    'Rollback failed after {} while setting PostgreSQL session scope: {}',
-                    context,
-                    rollback_exc,
-                )
-                return False
-
+        """Bind a checkout to this owner or discard it before any application query."""
         try:
-            _set_session(conn)
-            try:
-                conn.commit()
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as commit_exc:
-                logger.warning(
-                    'Commit failed after setting PostgreSQL session scope; attempting rollback: {}',
-                    commit_exc,
+            with contextlib.closing(conn.cursor()) as cursor:
+                cursor.execute(
+                    "SELECT set_config('app.current_user_id', %s, false)",
+                    (str(self.client_id),),
                 )
-                if not _safe_rollback(conn, "commit failure"):
-                    conn = _replace_connection(conn)
-                    try:
-                        _set_session(conn)
-                        conn.commit()
-                    except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:
-                        logger.warning(
-                            'Retrying PostgreSQL session scope setup failed: {}',
-                            retry_exc,
-                        )
-                        _safe_rollback(conn, "retry failure")
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(
-                'Failed to set PostgreSQL session scope; attempting rollback: {}',
-                exc,
-            )
-            if not _safe_rollback(conn, "SET failure"):
-                conn = _replace_connection(conn)
-                try:
-                    _set_session(conn)
-                    conn.commit()
-                except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:
-                    logger.warning(
-                        'Retrying PostgreSQL session scope setup failed: {}',
-                        retry_exc,
-                    )
-                    _safe_rollback(conn, "retry failure")
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001 - a failed driver operation leaves scope uncertain
+            pool.discard_connection(conn)
+            logger.error("PostgreSQL owner binding failed ({})", type(exc).__name__)
+            raise CharactersRAGDBError("PostgreSQL owner binding failed") from None
         return conn
 
     def _release_connection(

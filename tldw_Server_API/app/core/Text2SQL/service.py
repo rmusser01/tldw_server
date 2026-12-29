@@ -64,7 +64,9 @@ class Text2SQLCoreService:
             raise ValueError("SQL generator must return a non-empty 'sql' string")
 
         applied_max_rows = _resolve_max_rows(max_rows, self.guard)
-        guarded = self.guard.validate_and_rewrite(sql, row_budget=applied_max_rows)
+        guarded = self.guard.validate_and_rewrite(
+            sql, row_budget=applied_max_rows, dialect=getattr(self.executor, "dialect", None)
+        )
         out = await self.executor.execute(guarded.sql, timeout_ms=timeout_ms, max_rows=applied_max_rows)
 
         raw_rows = out.get("rows", [])
