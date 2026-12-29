@@ -154,6 +154,25 @@ identifies the planner, for example `image_store`.
 `network_policy` defaults to `deny_all`; helper-side VM creation rejects any
 other value and returns `strict_allowlist_not_supported` for `allowlist`.
 
+The helper reserves a VM ID before boot. Repeating the same request for a
+healthy running VM returns its original record, including its creation time.
+The timeout may change. The owner, runtime, run, session, template, workspace,
+network policy and provenance must still match. A different request or an ID
+already booting or stopping returns `vm_id_conflict`.
+
+For both bundle root filesystems and raw disks, the helper stages a private
+writable copy before building the machine. Templates and Python image-store
+manifests retain their original paths. Reconnecting to a session reuses its
+disk. Allow space for one writable disk per live VM in the helper's temporary
+directory. A helper process crash can leave temporary files behind.
+
+`terminate_vm` requests guest shutdown and checks for the stopped state for up
+to three seconds. On timeout or cleanup failure, the VM remains registered as
+`stop_failed` and unhealthy. Retry `terminate_vm` for the same ID after
+`vm_stop_unconfirmed`. A late guest shutdown can be confirmed on retry.
+The helper releases the session and removes the private disk after confirmed
+shutdown, including when readiness fails. A missing ID returns `terminated: false`.
+
 The helper enforces the `create_vm` request contract before VM boot:
 
 - `runtime`, when present, must be `vz_linux`.

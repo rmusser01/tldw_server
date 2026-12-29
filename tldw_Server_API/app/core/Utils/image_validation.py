@@ -11,7 +11,13 @@ from typing import Optional
 from urllib.parse import urlparse
 
 from loguru import logger
-from PIL import BmpImagePlugin, IcoImagePlugin, Image
+
+try:
+    from PIL import BmpImagePlugin, IcoImagePlugin, Image
+except ImportError:
+    PIL_AVAILABLE = False
+else:
+    PIL_AVAILABLE = True
 
 _IMAGE_VALIDATION_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -21,7 +27,9 @@ _IMAGE_VALIDATION_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     ValueError,
 )
-_IMAGE_INTEGRITY_EXCEPTIONS = _IMAGE_VALIDATION_NONCRITICAL_EXCEPTIONS + (SyntaxError, Image.DecompressionBombError)
+_IMAGE_INTEGRITY_EXCEPTIONS = _IMAGE_VALIDATION_NONCRITICAL_EXCEPTIONS + (SyntaxError,) + (
+    (Image.DecompressionBombError,) if PIL_AVAILABLE else ()
+)
 
 #######################################################################################################################
 #
@@ -43,6 +51,9 @@ def validate_image_pixel_limit(image_bytes: bytes) -> None:
         Image.DecompressionBombError: A raster exceeds the shared pixel ceiling.
         ValueError or OSError: Container metadata is truncated or invalid.
     """
+    if not PIL_AVAILABLE:
+        raise ValueError("Image verification requires Pillow")
+
     def check_size(width: int, height: int) -> None:
         pixels = width * height
         if pixels > MAX_IMAGE_PIXELS:
