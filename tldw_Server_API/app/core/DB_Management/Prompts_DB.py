@@ -1424,6 +1424,11 @@ class PromptsDatabase:
         Return the new ID (None for a skipped duplicate) and the suffix used.
         Native Trash labels still occupy names, just as in fetch_all_prompt_names.
         """
+        if not isinstance(name, str) or not name.strip():
+            raise InputError("Prompt name cannot be empty.")
+        if isinstance(last_suffix, bool) or not isinstance(last_suffix, int) or last_suffix < 0:
+            raise InputError("last_suffix must be a non-negative integer.")
+        name = name.strip()
         try:
             with self.transaction() as conn:
                 # BEGIN IMMEDIATE serializes the indexed checks with competing writers.

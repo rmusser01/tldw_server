@@ -4,6 +4,7 @@
 #
 #
 # Imports
+import asyncio
 import base64
 import contextlib
 import json
@@ -11,12 +12,15 @@ import os
 import re
 import traceback
 import typing
+import weakref
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from typing import Any, Literal, Optional, Union, cast
 
 #
 # 3rd-party imports
+import anyio
+import anyio.to_thread
 from cachetools import LRUCache
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
@@ -1265,6 +1269,21 @@ async def _reject_structured_legacy_input(request: Request) -> None:
                 raise HTTPException(status_code=400, detail="invalid_prompt_text") from None
 
 
+_PROMPT_BATCH_MAX_WORKERS = 8
+_PROMPT_BATCH_LIMITERS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, anyio.CapacityLimiter
+] = weakref.WeakKeyDictionary()
+
+
+def _get_prompt_batch_limiter() -> anyio.CapacityLimiter:
+    loop = asyncio.get_running_loop()
+    limiter = _PROMPT_BATCH_LIMITERS.get(loop)
+    if limiter is None:
+        limiter = anyio.CapacityLimiter(_PROMPT_BATCH_MAX_WORKERS)
+        _PROMPT_BATCH_LIMITERS[loop] = limiter
+    return limiter
+
+
 def _run_prompt_batch(
     operation: Callable[[_Batch, PromptsDatabase], _Result], payload: _Batch, db: PromptsDatabase
 ) -> _Result:
@@ -1273,6 +1292,33 @@ def _run_prompt_batch(
         return operation(payload, db)
     finally:
         db.close_connection()
+
+
+async def _dispatch_prompt_batch(
+    operation: Callable[[_Batch, PromptsDatabase], _Result], payload: _Batch, db: PromptsDatabase
+) -> _Result:
+    """Run a bulk prompt operation off the event loop under a dedicated concurrency cap."""
+    return await anyio.to_thread.run_sync(
+        _run_prompt_batch,
+        operation,
+        payload,
+        db,
+        limiter=_get_prompt_batch_limiter(),
+    )
+
+
+def _validate_import_prompts_payload(payload: schemas.PromptImportRequest) -> None:
+    for prompt in payload.prompts:
+        if not prompt.name.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Each imported prompt must include a nonblank name.",
+            )
+        if prompt.details is None and prompt.content is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Each imported prompt must include content or details.",
+            )
 
 
 # === Import Endpoints ===
@@ -1291,22 +1337,13 @@ def _run_prompt_batch(
 async def import_prompts_api(
     payload: schemas.PromptImportRequest = Body(...), db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
-    return await run_in_threadpool(_run_prompt_batch, _import_prompts, payload, db)
+    _validate_import_prompts_payload(payload)
+    return await _dispatch_prompt_batch(_import_prompts, payload, db)
 
 
 def _import_prompts(payload: schemas.PromptImportRequest, db: PromptsDatabase) -> schemas.PromptImportResponse:
     """Validate the entire input before writing, then commit each successful row independently."""
-    for prompt in payload.prompts:
-        if not prompt.name.strip():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Each imported prompt must include a nonblank name.",
-            )
-        if prompt.details is None and prompt.content is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Each imported prompt must include content or details.",
-            )
+    _validate_import_prompts_payload(payload)
 
     # Only keep recent suffix hints. The database remains authoritative for
     # every candidate, including names added by earlier rows and concurrent imports.
@@ -1467,7 +1504,7 @@ async def convert_prompt_api(
 async def bulk_delete_prompts(
     payload: schemas.PromptBulkDeleteRequest = Body(...), db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
-    return await run_in_threadpool(_run_prompt_batch, _delete_prompts, payload, db)
+    return await _dispatch_prompt_batch(_delete_prompts, payload, db)
 
 
 def _delete_prompts(payload: schemas.PromptBulkDeleteRequest, db: PromptsDatabase) -> schemas.PromptBulkDeleteResponse:
@@ -1480,8 +1517,8 @@ def _delete_prompts(payload: schemas.PromptBulkDeleteRequest, db: PromptsDatabas
                 deleted += 1
             else:
                 failed_ids.append(int(prompt_id))
-        except (ConflictError, DatabaseError) as e:
-            logger.warning(f"Bulk delete failed for prompt {prompt_id}: {e}")
+        except (ConflictError, DatabaseError) as exc:
+            logger.warning("Bulk delete failed for prompt {} ({})", prompt_id, type(exc).__name__)
             failed_ids.append(int(prompt_id))
     return schemas.PromptBulkDeleteResponse(deleted=deleted, failed=len(failed_ids), failed_ids=failed_ids)
 
@@ -1495,7 +1532,12 @@ def _delete_prompts(payload: schemas.PromptBulkDeleteRequest, db: PromptsDatabas
 async def bulk_update_prompt_keywords(
     payload: schemas.PromptBulkKeywordsRequest = Body(...), db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
-    return await run_in_threadpool(_run_prompt_batch, _update_prompt_keywords, payload, db)
+    if not payload.add_keywords and not payload.remove_keywords:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="At least one of add_keywords or remove_keywords must be provided.",
+        )
+    return await _dispatch_prompt_batch(_update_prompt_keywords, payload, db)
 
 
 def _update_prompt_keywords(

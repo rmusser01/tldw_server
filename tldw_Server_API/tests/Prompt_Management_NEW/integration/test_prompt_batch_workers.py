@@ -205,3 +205,75 @@ async def test_large_keyword_batch_bounds_lookup_pages_and_preserves_failure_ord
     assert max(pages) <= 900
     assert len(handles) == 1
     assert library.fetch_keywords_for_prompt(1) == ["hello"]
+
+
+async def test_prompt_batch_limiter_caps_concurrency_without_starving_default_threadpool(library, monkeypatch):
+    """Saturating prompt batches must stay within _PROMPT_BATCH_MAX_WORKERS and leave the shared pool responsive."""
+    from fastapi.concurrency import run_in_threadpool
+
+    limit = prompts._PROMPT_BATCH_MAX_WORKERS
+    entered = threading.Event()
+    release = threading.Event()
+    active = 0
+    peak = 0
+    guard = threading.Lock()
+    original = library.import_prompt
+
+    def slow_import(*args, **kwargs):
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+            if active >= limit:
+                entered.set()
+        assert release.wait(timeout=10)
+        try:
+            return original(*args, **kwargs)
+        finally:
+            with guard:
+                active -= 1
+
+    monkeypatch.setattr(library, "import_prompt", slow_import)
+    tasks = [
+        asyncio.create_task(prompts.import_prompts_api(batch(f"p-{idx}"), db=library))
+        for idx in range(limit + 2)
+    ]
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        # Unrelated work on FastAPI's default threadpool must complete while prompt batches are saturated.
+        assert await asyncio.wait_for(run_in_threadpool(lambda: "responsive"), timeout=2) == "responsive"
+        assert peak == limit
+    finally:
+        release.set()
+    results = await asyncio.gather(*tasks)
+    assert sum(r.imported for r in results) == limit + 2
+    assert peak == limit
+
+
+def test_import_prompt_validates_name_and_last_suffix_at_db_boundary(library):
+    """Direct DB calls must reject blank names and negative or boolean last_suffix values."""
+    from tldw_Server_API.app.core.DB_Management.Prompts_DB import InputError
+
+    for bad_name in ("", "   "):
+        with pytest.raises(InputError):
+            library.import_prompt(
+                name=bad_name,
+                author=None,
+                details="x",
+                system_prompt=None,
+                user_prompt=None,
+                keywords=[],
+                skip_duplicates=False,
+            )
+    for bad_suffix in (-1, -5, True):
+        with pytest.raises(InputError):
+            library.import_prompt(
+                name="valid",
+                author=None,
+                details="x",
+                system_prompt=None,
+                user_prompt=None,
+                keywords=[],
+                skip_duplicates=False,
+                last_suffix=bad_suffix,
+            )
