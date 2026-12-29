@@ -154,7 +154,8 @@ def test_slides_db_visual_style_delete_removes_row(tmp_path):
     assert deleted is True
 
 
-def test_slides_db_visual_style_update_uses_optimistic_locking(tmp_path):
+@pytest.mark.parametrize("stale_token", ["1970-01-01T00:00:00+00:00", "stale"])
+def test_slides_db_visual_style_update_uses_optimistic_locking(tmp_path, stale_token):
     db_path = tmp_path / "Slides.db"
     db = SlidesDatabase(db_path=db_path, client_id="tester")
     try:
@@ -175,9 +176,36 @@ def test_slides_db_visual_style_update_uses_optimistic_locking(tmp_path):
                 style_id=created.id,
                 name="Exam Sprint Stale Update",
                 style_payload=json.dumps({"generation_rules": {"exam_focus": False}}),
-                expected_updated_at="1970-01-01T00:00:00+00:00",
+                expected_updated_at=stale_token,
             )
     finally:
         db.close_connection()
 
     assert updated.name == "Exam Sprint Updated"
+
+
+def test_style_revision_advances_with_a_frozen_clock(tmp_path, monkeypatch):
+    stamp = "2026-01-01T00:00:00+00:00"
+    monkeypatch.setattr(SlidesDatabase, "_utcnow_iso", staticmethod(lambda: stamp))
+    path = tmp_path / "Slides.db"
+    db = SlidesDatabase(db_path=path, client_id="tester")
+    reader = SlidesDatabase(db_path=path, client_id="tester")
+    try:
+        original = db.create_visual_style(name="Original", scope="user", style_payload="{}")
+        stale = reader.get_visual_style_by_id(original.id)
+        assert original.updated_at == stale.updated_at == stamp
+        first = db.update_visual_style(
+            style_id=original.id, name="Saved", style_payload="{}", expected_updated_at=original.updated_at
+        )
+        with pytest.raises(ConflictError):
+            reader.update_visual_style(
+                style_id=original.id, name="Stale", style_payload="{}", expected_updated_at=stale.updated_at
+            )
+        assert reader.get_visual_style_by_id(original.id).name == "Saved"
+        second = reader.update_visual_style(
+            style_id=original.id, name="Next", style_payload="{}", expected_updated_at=first.updated_at
+        )
+        assert stamp < first.updated_at < second.updated_at
+    finally:
+        reader.close_connection()
+        db.close_connection()
