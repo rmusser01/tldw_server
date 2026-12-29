@@ -42,6 +42,13 @@ type NotesGraphCanvasProps = {
   onSelectProvisional?: () => void
 }
 
+// Let Cytoscape measure the entire layout before clamping the zoom floor.
+const FIT_MIN_ZOOM = 0.0001
+
+const applyZoomFloor = (cy: Core) => {
+  cy.minZoom(Math.min(0.2, cy.zoom()))
+}
+
 const layoutOptions = (layout: NotesGraphLayout) =>
   layout === "dagre"
     ? {
@@ -132,9 +139,15 @@ const NotesGraphCanvas = React.forwardRef<
         },
         zoomOut: () => {
           const cy = cyRef.current
-          if (cy) cy.zoom(Math.max(0.2, cy.zoom() / 1.2))
+          if (cy) cy.zoom(cy.zoom() / 1.2)
         },
-        fit: () => cyRef.current?.fit(undefined, 40),
+        fit: () => {
+          const cy = cyRef.current
+          if (!cy) return
+          cy.minZoom(FIT_MIN_ZOOM)
+          cy.fit(undefined, 40)
+          applyZoomFloor(cy)
+        },
         focusNode: (nodeId) => {
           const cy = cyRef.current
           if (!cy) return
@@ -386,6 +399,7 @@ const NotesGraphCanvas = React.forwardRef<
         event.target.removeClass("graph-label-hovered")
       )
       syncNodeState(cy)
+      cy.minZoom(FIT_MIN_ZOOM)
       cy.fit(undefined, 40)
       if (!compactNodeLabels) {
         let labelsShown = false
@@ -399,6 +413,7 @@ const NotesGraphCanvas = React.forwardRef<
         cy.on("zoom", syncZoomLabels)
       }
       cyRef.current = cy
+      applyZoomFloor(cy)
 
       return () => {
         cy.destroy()
