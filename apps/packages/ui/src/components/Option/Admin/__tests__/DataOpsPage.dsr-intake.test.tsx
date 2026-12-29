@@ -133,6 +133,15 @@ describe("DSR intake contract", () => {
     expect(second.body?.request_type).toBe("access")
   }, 30000)
 
+  it("offers background jobs and explains that erasing content cancels running ones", async () => {
+    await mountDsr()
+    expect(screen.getByText(/cancels their running jobs/)).toBeVisible()
+    await select("Categories (optional)", "Background jobs")
+    await preview("Erasure (Right to be Forgotten)")
+    const [request] = requests(`${BASE}/preview`)
+    expect(request.body?.categories).toEqual(["background_jobs"])
+  }, 30000)
+
   it("offers only the three supported request types", async () => {
     await mountDsr()
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "Request Type" }))

@@ -773,7 +773,14 @@ const DsrTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGuardError }
                 ]}
               />
             </Form.Item>
-            <Form.Item name="categories" label={t("settings:adminDataOps.categoriesLabel", "Categories (optional)")}>
+            <Form.Item
+              name="categories"
+              label={t("settings:adminDataOps.categoriesLabel", "Categories (optional)")}
+              extra={t(
+                "settings:adminDataOps.jobErasureNote",
+                "Erasing media, chats, notes or embeddings also deletes the user's background job records and cancels their running jobs."
+              )}
+            >
               <Select
                 mode="multiple"
                 placeholder={t("settings:adminDataOps.categoriesPlaceholder", "Select categories to include")}
@@ -783,7 +790,8 @@ const DsrTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGuardError }
                   { value: "chat_messages", label: t("settings:adminDataOps.categoryChats", "Chats") },
                   { value: "notes", label: t("settings:adminDataOps.categoryNotes", "Notes") },
                   { value: "audit_events", label: t("settings:adminDataOps.datasetAudit", "Audit log") },
-                  { value: "embeddings", label: t("settings:adminDataOps.categoryEmbeddings", "Embeddings") }
+                  { value: "embeddings", label: t("settings:adminDataOps.categoryEmbeddings", "Embeddings") },
+                  { value: "background_jobs", label: t("settings:adminDataOps.categoryBackgroundJobs", "Background jobs") }
                 ]}
               />
             </Form.Item>
