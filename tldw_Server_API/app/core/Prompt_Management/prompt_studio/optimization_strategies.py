@@ -11,6 +11,9 @@ from typing import Any, Optional, TypedDict
 import numpy as np
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.prompt_versions import (
+    reject_structured_text_optimization,
+)
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Logging.log_context import log_context
@@ -268,6 +271,7 @@ class IterativeRefinementOptimizer:
             self.optimization_id = optimization_id
         with log_context(ps_component="opt_strategies", strategy="iterative", prompt_id=prompt_id, optimization_id=getattr(self, "optimization_id", None)):
             logger.info("Starting iterative refinement for prompt {}", prompt_id)
+            reject_structured_text_optimization(self.db, prompt_id)
 
             current_prompt_id = prompt_id
             iteration_history: list[_Refinement] = []
@@ -460,7 +464,7 @@ Suggest specific refinements to fix these errors:"""
         new_system = (base_system + ("\n\n" if base_system and refinement else "") + (refinement or "")).strip()
 
         candidate = self.db.create_optimizer_variant(base_prompt_id, "Refined", system_prompt=new_system)
-        return candidate["id"]
+        return int(candidate["id"])
 
     async def _evaluate_prompt(self, prompt_id: int, test_case_ids: list[int],
                               model_config: dict[str, Any],
@@ -492,15 +496,7 @@ Suggest specific refinements to fix these errors:"""
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         """Get prompt from database."""
-        conn = self.db.get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("SELECT * FROM prompt_studio_prompts WHERE id = ?", (prompt_id,))
-        row = cursor.fetchone()
-
-        if row:
-            return self.db._row_to_dict(cursor, row)
-        return {}
+        return self.db.get_prompt(prompt_id) or {}
 
 ########################################################################################################################
 # Genetic Algorithm Optimizer
@@ -537,6 +533,7 @@ class GeneticOptimizer:
             Optimization results
         """
         logger.info(f"Starting genetic optimization for prompt {prompt_id}")
+        reject_structured_text_optimization(self.db, prompt_id)
 
         # Initialize population
         population = await self._initialize_population(prompt_id, population_size)
@@ -776,8 +773,7 @@ Mutated user prompt:"""
                 system_prompt=individual.get("system_prompt"),
                 user_prompt=individual.get("user_prompt"),
             )
-            variant_id: int = candidate["id"]
-            return variant_id
+            return int(candidate["id"])
 
         # Preserve the legacy standalone path for individuals with no source.
         project_id = 1
@@ -798,12 +794,4 @@ Mutated user prompt:"""
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         """Get prompt from database."""
-        conn = self.db.get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("SELECT * FROM prompt_studio_prompts WHERE id = ?", (prompt_id,))
-        row = cursor.fetchone()
-
-        if row:
-            return self.db._row_to_dict(cursor, row)
-        return {}
+        return self.db.get_prompt(prompt_id) or {}

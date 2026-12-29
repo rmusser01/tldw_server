@@ -11,6 +11,9 @@ from typing import Any, Optional
 import numpy as np
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.prompt_versions import (
+    reject_structured_text_optimization,
+)
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
 from tldw_Server_API.app.core.Logging.log_context import log_context
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
@@ -102,6 +105,8 @@ class MIPROOptimizer:
         """
         with log_context(ps_component="opt_engine", strategy="mipro", prompt_id=initial_prompt_id, optimization_id=getattr(self, "optimization_id", None)):
             logger.info("Starting MIPRO optimization for prompt {}", initial_prompt_id)
+
+        reject_structured_text_optimization(self.db, initial_prompt_id)
 
         # Initialize
         current_prompt_id = initial_prompt_id
@@ -447,7 +452,7 @@ Follow these examples for consistency."""
                                     new_instruction: str) -> int:
         """Create a new prompt variant with updated instruction."""
         candidate = self.db.create_optimizer_variant(base_prompt_id, "Optimized", system_prompt=new_instruction)
-        return candidate["id"]
+        return int(candidate["id"])
 
     async def _check_convergence(self, history: list[dict[str, Any]]) -> bool:
         """Check if optimization has converged."""
@@ -462,15 +467,7 @@ Follow these examples for consistency."""
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         """Get prompt from database."""
-        with self.db.transaction() as conn:
-            cursor = conn.cursor()
-
-            cursor.execute("SELECT * FROM prompt_studio_prompts WHERE id = ?", (prompt_id,))
-            row = cursor.fetchone()
-
-            if row:
-                return self.db._row_to_dict(cursor, row)
-        return {}
+        return self.db.get_prompt(prompt_id) or {}
 
 ########################################################################################################################
 # Bootstrap Optimizer
@@ -512,6 +509,8 @@ class BootstrapOptimizer:
         """
         with log_context(ps_component="opt_engine", strategy="bootstrap", prompt_id=prompt_id, optimization_id=getattr(self, "optimization_id", None)):
             logger.info("Starting Bootstrap optimization for prompt {}", prompt_id)
+
+        reject_structured_text_optimization(self.db, prompt_id)
 
         # Run initial evaluation to get examples
         test_runs = []
@@ -682,7 +681,7 @@ class BootstrapOptimizer:
                                           examples: list[dict[str, Any]]) -> int:
         """Create new prompt with few-shot examples."""
         prompt = self.db.get_prompt_version_snapshot(base_prompt_id)
-        new_user_prompt = prompt.get("user_prompt") or ""
+        new_user_prompt = prompt.get("user_prompt")
         if examples:
             # Build examples text
             examples_text = "Here are some examples:\n\n"
@@ -692,10 +691,10 @@ class BootstrapOptimizer:
                 examples_text += f"Output: {json.dumps(example.get('actual_output', {}), indent=2)}\n\n"
 
             # Add examples to user prompt (preserve system_prompt)
-            new_user_prompt = f"{examples_text}{new_user_prompt}"
+            new_user_prompt = f"{examples_text}{new_user_prompt or ''}"
 
         candidate = self.db.create_optimizer_variant(base_prompt_id, "Bootstrap", user_prompt=new_user_prompt)
-        return candidate["id"]
+        return int(candidate["id"])
 
 ########################################################################################################################
 # Main Optimization Engine

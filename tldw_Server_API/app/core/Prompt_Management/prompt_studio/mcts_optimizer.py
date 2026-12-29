@@ -15,6 +15,9 @@ from typing import Any, Optional, TypedDict
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.prompt_versions import (
+    reject_structured_text_optimization,
+)
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError, PromptStudioDatabase
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.Prompt_Management.optimization_model_config import (
@@ -1035,6 +1038,7 @@ class MCTSOptimizer:
         return scores.mean
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
+        reject_structured_text_optimization(self.db, prompt_id)
         p = self.db.get_prompt(prompt_id)
         if not p:
             raise ValueError(f"Prompt {prompt_id} not found")
