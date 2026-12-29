@@ -3924,7 +3924,8 @@ class ChatHistoryRetriever(BaseRetriever):
         self.chacha_db = chacha_db
         self._excluded_source_cache: dict[str, bool] = {}
 
-    async def retrieve_slides_source_candidates_v1(
+    @offload_read
+    def retrieve_slides_source_candidates_v1(
         self,
         *,
         query: str,
@@ -4052,7 +4053,8 @@ class ChatHistoryRetriever(BaseRetriever):
             )
         return documents
 
-    async def project_slides_source_documents_v1(
+    @offload_read
+    def project_slides_source_documents_v1(
         self,
         *,
         projections: list[tuple[Document, int]],

@@ -66,6 +66,7 @@ def make_read(kind, delay, monkeypatch):
     return retriever.retrieve("elm")
 
 
+@pytest.mark.unit
 @pytest.mark.parametrize("kind", ["media", "chunk", "kanban", "kanban-details", "notes", "notes-owner", "notes-sql"])
 async def test_slow_read_allows_a_heartbeat_with_caller_scope(kind, monkeypatch):
     delay = DelayedRead()
@@ -82,6 +83,7 @@ async def test_slow_read_allows_a_heartbeat_with_caller_scope(kind, monkeypatch)
         assert [doc.id for doc in result] == ["7"]
 
 
+@pytest.mark.unit
 async def test_cancelled_request_cannot_release_an_in_use_handle(monkeypatch):
     delay = DelayedRead()
     closed_after_read = []
@@ -108,6 +110,7 @@ async def test_cancelled_request_cannot_release_an_in_use_handle(monkeypatch):
     assert closed_after_read == [True]
 
 
+@pytest.mark.unit
 async def test_waiting_read_is_cancellable_before_admission(monkeypatch):
     limiter = anyio.to_thread.current_default_thread_limiter()
     old = limiter.total_tokens
@@ -163,6 +166,7 @@ async def test_worker_releases_its_own_media_connection_and_preserves_transactio
         db.close_connection()
 
 
+@pytest.mark.unit
 async def test_hybrid_sibling_failure_does_not_detach_an_active_media_read(monkeypatch):
     delay = DelayedRead()
     failed = asyncio.Event()
@@ -191,3 +195,73 @@ async def test_hybrid_sibling_failure_does_not_detach_an_active_media_read(monke
             with pytest.raises(ValueError, match="vector unavailable"):
                 await task
     assert delay.finished.is_set()
+
+
+@pytest.mark.integration
+async def test_worker_isolates_chacha_operation_uses_no_checkpoint_close_and_keeps_tx_on_caller_thread(
+    tmp_path, monkeypatch
+):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
+        chacha_operation,
+        current_connection_state,
+    )
+
+    db_path = str(tmp_path / "chacha.sqlite")
+    db = CharactersRAGDB(db_path=db_path, client_id="19")
+    mem_db = CharactersRAGDB(db_path=":memory:", client_id="19")
+    loop_thread = threading.get_ident()
+    close_calls: list[tuple[int, bool]] = []
+    observed_states: list[tuple[int, object]] = []
+    orig_close = db.close_connection
+    orig_search = db.search_notes
+
+    def tracked_close(*, checkpoint: bool = True):
+        close_calls.append((threading.get_ident(), checkpoint))
+        return orig_close(checkpoint=checkpoint)
+
+    def tracked_search(*args, **kwargs):
+        observed_states.append((threading.get_ident(), current_connection_state(db)))
+        return orig_search(*args, **kwargs)
+
+    monkeypatch.setattr(db, "close_connection", tracked_close)
+    monkeypatch.setattr(db, "search_notes", tracked_search)
+    retriever = dr.NotesDBRetriever(None, dr.RetrievalConfig(use_vector=False), chacha_db=db)
+    mem_threads: list[int] = []
+    orig_mem_search = mem_db.search_notes
+
+    def tracked_mem_search(*args, **kwargs):
+        mem_threads.append(threading.get_ident())
+        return orig_mem_search(*args, **kwargs)
+
+    monkeypatch.setattr(mem_db, "search_notes", tracked_mem_search)
+    mem_retriever = dr.NotesDBRetriever(None, dr.RetrievalConfig(use_vector=False), chacha_db=mem_db)
+
+    try:
+        with scoped_context(user_id=19, is_admin=False):
+            with chacha_operation(independent=True):
+                parent_state = current_connection_state(db)
+                await asyncio.gather(retriever.retrieve("elm"), retriever.retrieve("oak"))
+                assert len(observed_states) == 2
+                assert all(tid != loop_thread for tid, _ in observed_states)
+                assert all(state is not None and state is not parent_state for _, state in observed_states)
+                assert observed_states[0][1] is not observed_states[1][1]
+                assert close_calls and all(
+                    tid != loop_thread and checkpoint is False for tid, checkpoint in close_calls
+                )
+
+            # :memory: stays on caller thread.
+            await mem_retriever.retrieve("elm")
+            assert mem_threads == [loop_thread]
+
+            # Active caller transaction stays on caller thread without closing connection.
+            observed_states.clear()
+            close_calls.clear()
+            with db.transaction():
+                await retriever.retrieve("elm")
+                assert len(observed_states) == 1
+                assert observed_states[0][0] == loop_thread
+                assert close_calls == []
+    finally:
+        orig_close(checkpoint=False)
+        mem_db.close_connection(checkpoint=False)

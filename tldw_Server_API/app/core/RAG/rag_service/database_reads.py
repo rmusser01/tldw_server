@@ -36,21 +36,28 @@ async def run_database_read(db: Any, call: Callable[_P, _T], /, *args: _P.args, 
             conn = getattr(state, "conn", None)
             if db.is_memory_db or (conn is not None and conn.in_transaction):
                 return call(*args, **kwargs)
-        elif getattr(state, "tx_depth", 0):
-            return call(*args, **kwargs)
+        else:
+            conn = getattr(state, "conn", None)
+            tx_depth = getattr(state, "tx_depth", 0)
+            backend = getattr(db, "backend", None)
+            tx_depth_fn = getattr(backend, "_tx_depth", None)
+            backend_tx_depth = tx_depth_fn(conn) if conn is not None and callable(tx_depth_fn) else 0
+            tx_status = getattr(getattr(getattr(conn, "info", None), "transaction_status", None), "name", "IDLE")
+            if tx_depth or backend_tx_depth or tx_status != "IDLE":
+                return call(*args, **kwargs)
 
     def read() -> _T:
         if session is not None:
             with session.worker_connection_scope():
                 return call(*args, **kwargs)
         if notes:
-            with chacha_operation():
+            with chacha_operation(independent=True):
                 local = db.backend_type == BackendType.SQLITE and getattr(db._connection_state(), "conn", None) is None
                 try:
                     return call(*args, **kwargs)
                 finally:
                     if local:
-                        db.close_connection()
+                        db.close_connection(checkpoint=False)
         return call(*args, **kwargs)
 
     # Allow cancellation while queued. Once admitted, drain even on repeated
