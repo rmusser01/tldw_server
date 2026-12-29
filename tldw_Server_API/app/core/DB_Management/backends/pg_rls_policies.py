@@ -1531,3 +1531,47 @@ def ensure_chacha_rls(backend: DatabaseBackend) -> bool:
         name="chacha",
         statements=build_chacha_rls_sql(),
     )
+
+
+SYNC_NOTES_PURGE_RLS_TABLES: tuple[str, ...] = (
+    "sync_notes_deletion_barriers",
+    "sync_notes_deletion_home",
+    "sync_notes_purge_ack",
+    "sync_notes_purge_attachment_ids",
+    "sync_notes_purge_blob_receipts",
+    "sync_notes_purge_plans",
+    "sync_notes_purge_product_proofs",
+    "sync_notes_purge_progress",
+    "sync_notes_purge_replicas",
+)
+SYNC_NOTES_PURGE_OWNER = "owner_id = NULLIF(current_setting('app.current_user_id'::text, true), ''::text)"
+
+
+def build_sync_notes_purge_rls_sql() -> list[str]:
+    """Bind all 9 Sync_DB Notes deletion/purge tables to their owner on PostgreSQL (ADR-351)."""
+    statements: list[str] = []
+    for table in SYNC_NOTES_PURGE_RLS_TABLES:
+        statements.extend((
+            f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;",
+            f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;",
+            f"DROP POLICY IF EXISTS sync_notes_purge_owner ON {table};",
+            f"CREATE POLICY sync_notes_purge_owner ON {table} "
+            f"USING ({SYNC_NOTES_PURGE_OWNER}) WITH CHECK ({SYNC_NOTES_PURGE_OWNER});",
+        ))
+    return statements
+
+
+def ensure_sync_notes_purge_rls(backend: DatabaseBackend, *, connection: object | None = None) -> bool:
+    """Install forced owner RLS policies for Sync Notes deletion/purge tables on PostgreSQL."""
+    if not hasattr(backend, "backend_type") or backend.backend_type.name != "POSTGRESQL":
+        return False
+    statements = build_sync_notes_purge_rls_sql()
+    if connection is not None:
+        for statement in statements:
+            backend.execute(statement, connection=connection)
+        return True
+    return _ensure_rls_policy_set(
+        backend,
+        name="sync_notes_purge",
+        statements=statements,
+    )
