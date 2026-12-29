@@ -530,6 +530,11 @@ class VNPlayService:
                 ),
             )
         except Exception as exc:
+            logger.warning(
+                "VN turn context read failed for session {} ({})",
+                session.id,
+                type(exc).__name__,
+            )
             # The turn failure message is stored and returned to the caller.
             raise RuntimeError("Turn context unavailable") from exc
         return coerce_turn_result(await self.adapter.generate_turn(context))

@@ -309,7 +309,7 @@ def _build_messages(context: Any) -> list[dict[str, str]]:
         "scene_state": _public_attrs(getattr(context, "scene_state", None)),
         "recent_events": _summarize_events(getattr(context, "recent_events", []) or []),
         "session": _session_summary(getattr(context, "session", None)),
-        "sources": getattr(context, "sources", {}),
+        "sources": getattr(context, "sources", None) or {},
         "instructions": {
             "freeform": "Continue the scene with concise narration and dialogue.",
             "story": "Return two to five choices when the session mode is story.",

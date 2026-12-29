@@ -2289,6 +2289,7 @@ async def test_selected_sources_reach_chat_without_modifying_linked_context(link
             linked_chat_id=chat,
         )
         before = db.get_conversation_by_id(chat)
+        before_messages = db.get_messages_for_conversation(chat)
         conn = db.get_connection()
         statements: list[str] = []
         conn.set_trace_callback(statements.append)
@@ -2300,8 +2301,18 @@ async def test_selected_sources_reach_chat_without_modifying_linked_context(link
             conn.set_trace_callback(None)
         assert response.status == "completed"
         assert before == db.get_conversation_by_id(chat)
+        assert before_messages == db.get_messages_for_conversation(chat)
         assert not any(
-            sql.lower().lstrip().startswith(("insert into messages", "update messages", "delete from messages"))
+            sql.lower().lstrip().startswith(
+                (
+                    "insert into messages",
+                    "update messages",
+                    "delete from messages",
+                    "insert into conversations",
+                    "update conversations",
+                    "delete from conversations",
+                )
+            )
             for sql in statements
         )
         sources = captured[-1]["sources"]
@@ -2339,7 +2350,7 @@ async def test_retry_refreshes_linked_context_and_omits_deleted_sources(linked_c
     await service.retry_last_turn(session.id, client_scene_version=0, idempotency_key="retry")
     sources = captured[-1]["sources"]
     assert [card["id"] for card in sources["characters"]] == [1]
-    assert {message["content"] for message in sources["linked_chat"]} == {"Original text", "New text"}
+    assert [message["content"] for message in sources["linked_chat"]] == ["Original text", "New text"]
 
 
 @pytest.mark.asyncio
@@ -2382,22 +2393,62 @@ async def test_linked_context_limits_cast_and_skips_non_dialogue(linked_context)
     db, service, captured = linked_context
     cards = [db.add_character_card({"name": f"Actor {index}"}) for index in range(7)]
     chat = db.add_conversation({"title": "Draft", "character_id": 1})
-    for role in ("system", "developer", "tool", "assistant", "user"):
+    for role in ("system", " system ", "developer", "tool", "assistant", "user"):
         msg = db.add_message({"conversation_id": chat, "sender": role, "content": "Excluded"})
         if role == "assistant":
             db.soft_delete_message(msg, expected_version=1)
         elif role == "user":
             with db.transaction() as conn:
                 conn.execute("UPDATE messages SET history_admission_json=? WHERE id=?", ('{"settled":false}', msg))
+    null_settled = db.add_message({"conversation_id": chat, "sender": "user", "content": "NullSettled"})
+    with db.transaction() as conn:
+        conn.execute("UPDATE messages SET history_admission_json=? WHERE id=?", ('{"settled":null}', null_settled))
+    db.add_message({"conversation_id": chat, "sender": "user", "content": "   "})
     session = service.create_session(
         mode="freeform",
         title="Cast",
         primary_character_id=1,
         vn_asset_pack_id=1,
-        additional_character_ids=cards,
+        additional_character_ids=[1, cards[0], cards[0], 0, cards[1], cards[2], cards[3], cards[4]],
         linked_chat_id=chat,
     )
     await service.submit_turn(session.id, input_text="Hello", client_scene_version=0, idempotency_key="limited")
     sources = captured[-1]["sources"]
     assert [card["id"] for card in sources["characters"]] == [1, *cards[:4]]
     assert sources["linked_chat"] == []
+
+
+@pytest.mark.asyncio
+async def test_read_turn_sources_avoids_write_transaction_and_respects_linked_chat_mode(linked_context):
+    db, service, captured = linked_context
+    chat = db.add_conversation({"title": "Personal", "character_id": 1})
+    db.add_message({"conversation_id": chat, "sender": "user", "content": "Should stay excluded"})
+    conn = db.get_connection()
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        result = service.repo.read_turn_sources(
+            owner_user_id=42,
+            primary_character_id=1,
+            additional_character_ids=[],
+            linked_chat_id=chat,
+        )
+    finally:
+        conn.set_trace_callback(None)
+    assert [m["content"] for m in result["linked_chat"]] == ["Should stay excluded"]
+    assert not any(sql.upper().lstrip().startswith("BEGIN IMMEDIATE") for sql in statements)
+
+    session = service.create_session(
+        mode="freeform",
+        title="DisabledLinked",
+        primary_character_id=1,
+        vn_asset_pack_id=1,
+        linked_chat_id=chat,
+    )
+    with db.transaction() as tx_conn:
+        tx_conn.execute(
+            "UPDATE vn_play_sessions SET linked_chat_mode = 'disabled' WHERE id = ?",
+            (session.id,),
+        )
+    await service.submit_turn(session.id, input_text="Hello", client_scene_version=0, idempotency_key="disabled-mode")
+    assert captured[-1]["sources"]["linked_chat"] == []
