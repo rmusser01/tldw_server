@@ -505,15 +505,19 @@ describe("CompanionHomePage (WebUI Control Center + Sidepanel divergence)", () =
     await screen.findByTestId("home-control-center-grid")
     await waitFor(() => expect(Boolean(screen.queryByTestId("home-workspace-hub"))).toBe(visible))
 
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(10, 10, 120, 40)
-    )
-    const { steps } = gettingStartedTutorials[0]
-    const tour = steps.map((step) => resolveTargetElement(step.target))
-    expect(tour[0]).toBe(screen.getByTestId("home-primary-new-chat"))
-    expect(tour.map((link) => link?.getAttribute("href") ?? null)).toEqual(paths)
-    steps.forEach((step, index) => expect(resolveGuideTarget(step)).toBe(tour[index]))
-    expect(steps.slice(1).every((step) => step.optional)).toBe(true)
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(10, 10, 120, 40))
+    try {
+      const { steps } = gettingStartedTutorials[0]
+      const tour = steps.map((step) => resolveTargetElement(step.target))
+      expect(tour[0]).toBe(screen.getByTestId("home-primary-new-chat"))
+      expect(tour.map((link) => link?.getAttribute("href") ?? null)).toEqual(paths)
+      steps.forEach((step, index) => expect(resolveGuideTarget(step)).toBe(tour[index]))
+      expect(steps.slice(1).every((step) => step.optional)).toBe(true)
+    } finally {
+      rectSpy.mockRestore()
+    }
   })
 
   it("never gates Notifications, Automations, Reading, or Notes on Personalization opt-in (Decision #5)", async () => {
