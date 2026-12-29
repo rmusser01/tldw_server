@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from loguru import logger
@@ -39,6 +39,7 @@ from .backends.query_utils import (
     prepare_backend_statement,
 )
 from .sqlite_policy import configure_sqlite_connection
+from .workflow_audio_lookup import POSTGRES_JSON_HELPER, audio_indexes, audio_lookup
 
 _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -853,6 +854,8 @@ class WorkflowsDatabase:
                 "ux_workflow_submission_scope": "workflow_submission_reservations",
                 "idx_workflows_owner": "workflows",
                 "idx_runs_status": "workflow_runs",
+                "idx_runs_audio_history_scoped": "workflow_runs",
+                "idx_runs_audio_request_scoped": "workflow_runs",
                 "idx_runs_idempotency_lookup": "workflow_runs",
                 "idx_step_attempts_run_attempts": "workflow_step_attempts",
                 "idx_step_attempts_run_step_attempts": "workflow_step_attempts",
@@ -1382,6 +1385,27 @@ class WorkflowsDatabase:
             connection=conn,
         )
 
+    def _ensure_audio_indexes(self, conn: Any) -> None:
+        """Install derived indexes on existing PostgreSQL stores under the owner role."""
+        backend = self.backend
+        if backend is None:
+            raise RuntimeError("PostgreSQL backend required")
+        ready = backend.execute(
+            "SELECT to_regclass('public.idx_runs_audio_request_scoped') IS NOT NULL "
+            "AND to_regclass('public.idx_runs_audio_history_scoped') IS NOT NULL",
+            connection=conn,
+        ).scalar
+        if ready:
+            return
+        # Multiple workers can enter bootstrap together after an upgrade.
+        backend.execute("SELECT pg_advisory_xact_lock(hashtext('workflow_audio_indexes'))", connection=conn)
+        if not backend.execute(
+            "SELECT to_regprocedure('public.workflow_audio_json(text)') IS NOT NULL", connection=conn
+        ).scalar:
+            backend.execute(POSTGRES_JSON_HELPER, connection=conn)
+        for statement in audio_indexes(postgres=True):
+            backend.execute(statement, connection=conn)
+
     def _backend_migrate_to_v9(self, conn) -> None:
         if not self.backend:
             return
@@ -1459,6 +1483,7 @@ class WorkflowsDatabase:
 
                 if applied_version != target_version:
                     self._set_backend_schema_version(conn, target_version)
+                self._ensure_audio_indexes(conn)
         except WorkflowsSchemaError:
             raise
         except BackendDatabaseError as exc:
@@ -1929,6 +1954,11 @@ class WorkflowsDatabase:
         )
         if applied_version < self._CURRENT_SCHEMA_VERSION:
             self._set_sqlite_schema_version(self._CURRENT_SCHEMA_VERSION)
+
+        # Only SQLite enters _create_schema. PostgreSQL bootstraps separately.
+        with cast(sqlite3.Connection, self._conn) as conn:
+            for statement in audio_indexes(postgres=False):
+                conn.execute(statement)
 
     # ---------- Definitions ----------
 
@@ -3380,6 +3410,33 @@ class WorkflowsDatabase:
             with self._sqlite_conn_guard(self._sqlite_connection):
                 row = self._sqlite_connection.execute(self._live_submission_query(), params).fetchone()
         return WorkflowRun(**dict(row)) if row else None
+
+    def get_watchlist_audio_run(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        run_id: int,
+        job_id: int | str | None,
+        audio_request_id: str | None,
+    ) -> WorkflowRun | None:
+        """Find one correlated run, including rows older than the idempotency TTL."""
+        backend = self.backend if self._using_backend() else None
+        query, params = audio_lookup(
+            postgres=backend is not None,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            run_id=run_id,
+            job_id=job_id,
+            audio_request_id=audio_request_id,
+        )
+        if backend is not None:
+            with backend.transaction() as conn:
+                row = self._row_from_result(self._execute_backend(query, params, connection=conn))
+            return WorkflowRun(**row.to_dict()) if row else None
+        with self._sqlite_conn_guard(self._sqlite_connection):
+            result = self._sqlite_connection.execute(query, params).fetchone()
+        return WorkflowRun(**dict(result)) if result else None
 
     def update_step_lock_and_heartbeat(
         self,
