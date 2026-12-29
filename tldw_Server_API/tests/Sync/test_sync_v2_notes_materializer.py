@@ -1244,6 +1244,7 @@ def test_note_worker_repair_recovers_one_projection_and_ignores_late_snapshot(
 def test_note_worker_repair_does_not_revert_intervening_native_edit(
     sync_service: SyncV2Service, chacha_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """When a Sync write already committed to the product DB before a lost checkpoint, repair completes the checkpoint without reverting a newer native edit."""
     _push_one(sync_service, _note_envelope())
     store = sync_service.store
     base = store.get_object_state("dataset-1", "notes.note", "note-1")
@@ -1258,10 +1259,187 @@ def test_note_worker_repair_does_not_revert_intervening_native_edit(
     chacha_db.update_note(note_id="note-1", update_data={"content": "newer"}, expected_version=2)
     result = sync_service.repair(user_id="user-1", dataset_id="dataset-1", failed_only=True)
     latest = chacha_db.get_note_by_id("note-1")
-    assert latest is not None and latest["content"] == "newer"
-    assert result.conflict_count == 1
-    assert store.get_object_state("dataset-1", "notes.note", "note-1") == base
+    assert latest is not None and latest["content"] == "newer" and latest["version"] == 3
+    assert result.applied_count == 1
+    assert result.conflict_count == 0
+    state = store.get_object_state("dataset-1", "notes.note", "note-1")
+    assert state is not None and state.object_revision == 2 and state.object_hash == "sha256:winner"
+    assert store.list_conflicts("dataset-1") == []
+
+
+def test_pre_projection_native_edit_conflict_resolves_via_overwrite(
+    sync_service: SyncV2Service, chacha_db: CharactersRAGDB
+) -> None:
+    """Divergent product writes record whole_object_conflict and resolve cleanly via action='overwrite'."""
+    _push_one(sync_service, _note_envelope())
+    store = sync_service.store
+    base = store.get_object_state("dataset-1", "notes.note", "note-1")
+    assert base is not None
+
+    chacha_db.update_note(note_id="note-1", update_data={"content": "local-diverge"}, expected_version=1)
+    _push_one(sync_service, _successor(base, "peer-competing"))
+    conflicts = store.list_conflicts("dataset-1")
+    assert [item.conflict_type for item in conflicts] == ["whole_object_conflict"]
+    local = chacha_db.get_note_by_id("note-1")
+    assert local is not None and local["content"] == "local-diverge" and local["version"] == 2
+
+    resolution_env = _note_envelope(
+        client_envelope_id="env-resolve-overwrite",
+        client_sequence=99,
+        base_server_cursor=base.latest_server_cursor,
+        base_object_revision=base.object_revision,
+        base_object_hash=base.object_hash,
+        object_revision=2,
+        payload={"title": "Base", "content": "resolved-winner"},
+        payload_hash="sha256:resolved-winner",
+    )
+    resolved = sync_service.resolve_conflict(
+        user_id="user-1",
+        dataset_id="dataset-1",
+        conflict_id=conflicts[0].conflict_id,
+        action="overwrite",
+        resolution_envelope=resolution_env,
+        resolved_by_device_id="device-1",
+        notes="owner chose resolved-winner",
+    )
+    assert resolved.status == "resolved"
+    after_resolve = chacha_db.get_note_by_id("note-1")
+    assert after_resolve is not None and after_resolve["content"] == "resolved-winner" and after_resolve["version"] == 2
+    state = store.get_object_state("dataset-1", "notes.note", "note-1")
+    assert state is not None and state.object_revision == 2 and state.object_hash == "sha256:resolved-winner"
+
+    # Subsequent peer edits succeed once the dataset is unblocked and versions are aligned.
+    _push_one(sync_service, _successor(state, "after-resolve"))
+    final_note = chacha_db.get_note_by_id("note-1")
+    assert final_note is not None and final_note["content"] == "after-resolve" and final_note["version"] == 3
+
+
+def test_peer_restore_after_satisfied_unheld_tombstone_and_offline_purge(
+    sync_service: SyncV2Service, chacha_db: CharactersRAGDB
+) -> None:
+    """Peer restore_intent succeeds after §5.4 satisfied unheld tombstones unless the identity was purged."""
+    store = sync_service.store
+
+    # 1) Absent server row -> satisfied unheld tombstone -> peer restore succeeds
+    tombstone_absent = _note_envelope(
+        client_envelope_id="env-tomb-absent",
+        client_sequence=10,
+        object_id="note-absent",
+        operation="tombstone",
+        object_revision=1,
+        payload={"deleted_at": "2026-05-23T18:01:00+00:00", "reason": "user_deleted"},
+        payload_hash="sha256:tomb-absent",
+        deleted=True,
+    )
+    _push_one(sync_service, tombstone_absent)
+    tomb_state = store.get_object_state("dataset-1", "notes.note", "note-absent")
+    assert tomb_state is not None and tomb_state.deleted is True
+    assert chacha_db.get_note_by_id("note-absent", include_deleted=True) is None
+
+    restore_absent = _note_envelope(
+        client_envelope_id="env-restore-absent",
+        client_sequence=11,
+        object_id="note-absent",
+        operation="upsert",
+        base_server_cursor=tomb_state.latest_server_cursor,
+        base_object_revision=tomb_state.object_revision,
+        base_object_hash=tomb_state.object_hash,
+        object_revision=2,
+        payload={"title": "Restored", "content": "back from trash"},
+        payload_hash="sha256:restored-absent",
+        routing_metadata={"restore_intent": True},
+    )
+    _push_one(sync_service, restore_absent)
+    restored = chacha_db.get_note_by_id("note-absent")
+    assert restored is not None and restored["content"] == "back from trash" and restored["version"] == 2
+    assert store.list_conflicts("dataset-1") == []
+
+    # 2) Pre-Sync locally trashed row (version=2) -> satisfied tombstone (rev=1) -> peer restore succeeds
+    chacha_db.add_note(title="Local", content="pre-sync", note_id="note-trashed")
+    chacha_db.soft_delete_note(note_id="note-trashed", expected_version=1)
+    tombstone_trashed = _note_envelope(
+        client_envelope_id="env-tomb-trashed",
+        client_sequence=12,
+        object_id="note-trashed",
+        operation="tombstone",
+        object_revision=1,
+        payload={"deleted_at": "2026-05-23T18:03:00+00:00", "reason": "user_deleted"},
+        payload_hash="sha256:tomb-trashed",
+        deleted=True,
+    )
+    _push_one(sync_service, tombstone_trashed)
+    trashed_state = store.get_object_state("dataset-1", "notes.note", "note-trashed")
+    assert trashed_state is not None and trashed_state.deleted is True
+    restore_trashed = _note_envelope(
+        client_envelope_id="env-restore-trashed",
+        client_sequence=13,
+        object_id="note-trashed",
+        operation="upsert",
+        base_server_cursor=trashed_state.latest_server_cursor,
+        base_object_revision=trashed_state.object_revision,
+        base_object_hash=trashed_state.object_hash,
+        object_revision=2,
+        payload={"title": "Restored Trashed", "content": "alive again"},
+        payload_hash="sha256:restored-trashed",
+        routing_metadata={"restore_intent": True},
+    )
+    _push_one(sync_service, restore_trashed)
+    restored_trashed = chacha_db.get_note_by_id("note-trashed")
+    assert restored_trashed is not None and restored_trashed["content"] == "alive again"
+
+    # 3) Offline purged identity blocks peer restore after satisfied tombstone
+    tombstone_purged = _note_envelope(
+        client_envelope_id="env-tomb-purged",
+        client_sequence=14,
+        object_id="note-purged",
+        operation="tombstone",
+        object_revision=1,
+        payload={"deleted_at": "2026-05-23T18:05:00+00:00", "reason": "user_deleted"},
+        payload_hash="sha256:tomb-purged",
+        deleted=True,
+    )
+    _push_one(sync_service, tombstone_purged)
+    purged_state = store.get_object_state("dataset-1", "notes.note", "note-purged")
+    assert purged_state is not None
+    with chacha_db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO notes_purged_identities(owner_user_id, note_id, dataset_id, incarnation, purge_id) VALUES (?, ?, ?, ?, ?)",
+            (chacha_db.client_id, "note-purged", "dataset-1", "inc-1", "purge-1"),
+        )
+    restore_purged = _note_envelope(
+        client_envelope_id="env-restore-purged",
+        client_sequence=15,
+        object_id="note-purged",
+        operation="upsert",
+        base_server_cursor=purged_state.latest_server_cursor,
+        base_object_revision=purged_state.object_revision,
+        base_object_hash=purged_state.object_hash,
+        object_revision=2,
+        payload={"title": "Cannot Resurrect", "content": "blocked"},
+        payload_hash="sha256:restore-purged",
+        routing_metadata={"restore_intent": True},
+    )
+    _push_one(sync_service, restore_purged)
+    assert chacha_db.get_note_by_id("note-purged", include_deleted=True) is None
     assert [item.conflict_type for item in store.list_conflicts("dataset-1")] == ["whole_object_conflict"]
+
+
+def test_same_version_replacement_note_blocks_peer_edit(
+    sync_service: SyncV2Service, chacha_db: CharactersRAGDB
+) -> None:
+    """A same-version replacement note after hard_delete must not be silently overwritten by a peer edit."""
+    _push_one(sync_service, _note_envelope())
+    base = sync_service.store.get_object_state("dataset-1", "notes.note", "note-1")
+    assert base is not None
+    chacha_db.note_store.delete_note("note-1", hard_delete=True)
+    chacha_db.add_note(title="Replacement", content="brand-new-local", note_id="note-1")
+
+    _push_one(sync_service, _successor(base, "peer-overwrite"))
+
+    row = chacha_db.get_note_by_id("note-1")
+    assert row is not None and row["title"] == "Replacement" and row["content"] == "brand-new-local"
+    assert sync_service.store.get_object_state("dataset-1", "notes.note", "note-1") == base
+    assert [item.conflict_type for item in sync_service.store.list_conflicts("dataset-1")] == ["whole_object_conflict"]
 
 
 def test_same_version_trash_with_changed_content_cannot_accept_a_peer_edit(

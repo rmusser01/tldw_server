@@ -125,6 +125,7 @@ class NotesMaterializer:
         *,
         store: SyncV2Store,
         guarded_mutation: GuardedProductMutation | None = None,
+        conflict_resolution_overwrite: bool = False,
     ) -> MaterializationResult:
         """Project one accepted note envelope and record apply status."""
 
@@ -217,12 +218,26 @@ class NotesMaterializer:
         try:
             first_create_receipt = self.first_create_receipt(envelope, store, object_revision) if current_state is None else None
             if guarded_mutation is None:
-                self.project_product(envelope, object_revision=object_revision, conn=None, store=store, first_create_receipt=first_create_receipt)
+                self.project_product(
+                    envelope,
+                    object_revision=object_revision,
+                    conn=None,
+                    store=store,
+                    first_create_receipt=first_create_receipt,
+                    conflict_resolution_overwrite=conflict_resolution_overwrite,
+                )
             else:
                 with self.note_db.savepoint_transaction() as conn:
                     guarded_mutation.before(conn)
                     if not self.verify_research_receipt(conn, envelope, object_revision, guarded_mutation):
-                        self.project_product(envelope, object_revision=object_revision, conn=conn, store=store, first_create_receipt=first_create_receipt)
+                        self.project_product(
+                            envelope,
+                            object_revision=object_revision,
+                            conn=conn,
+                            store=store,
+                            first_create_receipt=first_create_receipt,
+                            conflict_resolution_overwrite=conflict_resolution_overwrite,
+                        )
                         if guarded_mutation.after is not None:
                             guarded_mutation.after(conn, object_id)
             deleted = envelope.operation == "tombstone"
@@ -432,6 +447,7 @@ class NotesMaterializer:
         conn: Any | None,
         store: SyncV2Store | None = None,
         first_create_receipt: str | None = None,
+        conflict_resolution_overwrite: bool = False,
     ) -> None:
         """Check the product parent and commit successor receipts with the Note write."""
         from ..notes_provenance import is_notes_provenance_bootstrap
@@ -498,15 +514,37 @@ class NotesMaterializer:
             ):
                 self._project_product_bytes(envelope, object_revision, conn, first_create_receipt)
                 return
+            parent_deleted = parent is not None and parent.operation == "tombstone"
+            allow_satisfied_tombstone_restore = (
+                envelope.operation == "upsert"
+                and envelope.routing_metadata.get("restore_intent") is True
+                and parent_deleted
+                and parent is not None
+                and parent.base_server_cursor is None
+            )
+            tombstone_parent_payload: NotesNoteUpsertPayload | None = None
+            if (
+                parent_deleted
+                and parent is not None
+                and parent.base_server_cursor is not None
+                and store is not None
+            ):
+                grandparent = store.get_envelope_by_server_cursor(parent.base_server_cursor)
+                if grandparent is not None and grandparent.operation == "upsert":
+                    tombstone_parent_payload = _note_payload(grandparent.payload)
             with self.note_db.transaction() as transaction:
                 with self.note_db.note_store.guard_sync_note_successor(
                     transaction,
                     dataset_id=envelope.dataset_id,
                     note_id=envelope.object_id,
                     parent_version=envelope.base_object_revision,
+                    parent_deleted=parent_deleted,
                     active_parent_payload=(
                         _note_payload(parent.payload) if parent is not None and parent.operation == "upsert" else None
                     ),
+                    tombstone_parent_payload=tombstone_parent_payload,
+                    allow_product_overwrite=conflict_resolution_overwrite,
+                    allow_satisfied_tombstone_restore=allow_satisfied_tombstone_restore,
                     successor_identity=identity,
                 ) as needs_write:
                     if needs_write:

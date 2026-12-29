@@ -7642,6 +7642,7 @@ class SyncV2Service:
                     materialization = self._materialize_envelope(
                         inserted,
                         store=guarded_store,
+                        conflict_resolution_overwrite=(action == "overwrite"),
                     )
                     inserted = self._envelope_snapshot(inserted, store=guarded_store)
                     if materialization.status != "applied" or inserted.apply_status != "applied":
@@ -10379,6 +10380,7 @@ class SyncV2Service:
         store: SyncV2Store | None = None,
         guarded_mutation: GuardedProductMutation | None = None,
         exchange: PersonalContextExchangeProof | None = None,
+        conflict_resolution_overwrite: bool = False,
     ) -> MaterializationResult:
         materializer = self.materializers.get(envelope.domain)
         if materializer is None:
@@ -10398,6 +10400,7 @@ class SyncV2Service:
                         store=guarded_store,
                         guarded_mutation=guarded_mutation,
                         exchange=exchange,
+                        conflict_resolution_overwrite=conflict_resolution_overwrite,
                     )
             except SyncMaterializationBusyError:
                 return MaterializationResult(
@@ -10438,6 +10441,13 @@ class SyncV2Service:
                 or is_notes_provenance_bootstrap(envelope, str(materializer.note_db.owner_user_id))
             ):
                 result = project_notes_provenance(envelope, store=store, note_db=materializer.note_db, guarded_mutation=guarded_mutation)
+            elif isinstance(materializer, NotesMaterializer):
+                result = materializer.apply(
+                    clear_envelope,
+                    store=store,
+                    guarded_mutation=guarded_mutation,
+                    conflict_resolution_overwrite=conflict_resolution_overwrite,
+                )
             elif guarded_mutation is None:
                 result = materializer.apply(clear_envelope, store=store)
             else:
