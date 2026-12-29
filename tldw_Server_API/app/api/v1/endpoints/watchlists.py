@@ -1728,23 +1728,25 @@ async def _row_to_output(row, *, user_id: int | None = None, content_override: s
     )
 
 
-def _items_to_markdown_lines(items: list[ScrapedItem], summaries: dict[int, str]) -> list[str]:
+def _items_to_markdown_lines(items: list[ScrapedItem], summaries: dict[int, str] | None = None) -> list[str]:
+    summary_map = summaries or {}
     lines: list[str] = []
     for idx, itm in enumerate(items, 1):
         entry_title = itm.title or f"Item {idx}"
         line = f"{idx}. [{entry_title}]({itm.url})" if itm.url else f"{idx}. {entry_title}"
-        summary = summaries.get(itm.id) or itm.summary
+        summary = summary_map.get(itm.id) or itm.summary
         if summary:
             line += f" - {summary}"
         lines.append(line)
     return lines
 
 
-def _items_to_html_entries(items: list[ScrapedItem], summaries: dict[int, str]) -> list[str]:
+def _items_to_html_entries(items: list[ScrapedItem], summaries: dict[int, str] | None = None) -> list[str]:
+    summary_map = summaries or {}
     entries: list[str] = []
     for idx, itm in enumerate(items, 1):
         title_text = escape(itm.title or f"Item {idx}")
-        summary_text = escape(summaries.get(itm.id) or itm.summary or "")
+        summary_text = escape(summary_map.get(itm.id) or itm.summary or "")
         url = itm.url
         entry = f'<li><a href="{escape(url)}">{title_text}</a>' if url else f"<li>{title_text}"
         if summary_text:
@@ -1752,6 +1754,19 @@ def _items_to_html_entries(items: list[ScrapedItem], summaries: dict[int, str]) 
         entry += "</li>"
         entries.append(entry)
     return entries
+
+
+def _render_default_markdown(title: str, items: list[ScrapedItem], summaries: dict[int, str] | None = None) -> str:
+    lines = [f"# {title}", ""]
+    lines.extend(_items_to_markdown_lines(items, summaries))
+    return "\n".join(lines)
+
+
+def _render_default_html(title: str, items: list[ScrapedItem], summaries: dict[int, str] | None = None) -> str:
+    body_parts = [f"<h1>{escape(title)}</h1>", "<ol>"]
+    body_parts.extend(_items_to_html_entries(items, summaries))
+    body_parts.append("</ol>")
+    return "\n".join(body_parts)
 
 
 def _job_payload(job_row: Any) -> dict[str, Any]:
@@ -2407,11 +2422,18 @@ async def export_sources_opml(
         current_db=db,
         target_user_id=target_user_id,
     )
+    watchlist_id_val = watchlist_id if isinstance(watchlist_id, int) else None
+
     def build_document() -> _OPMLResponse:
         # Finish the database read before sending headers or waiting on a slow client.
         document = tempfile.SpooledTemporaryFile(max_size=256 * 1024, mode="w+b")
         try:
-            with contextlib.closing(target_db.iter_opml_sources(tag, group, watchlist_id=watchlist_id)) as feeds:
+            feed_iter = (
+                target_db.iter_opml_sources(tag, group, watchlist_id=watchlist_id_val)
+                if watchlist_id_val is not None
+                else target_db.iter_opml_sources(tag, group)
+            )
+            with contextlib.closing(feed_iter) as feeds:
                 selected = feeds if not type or type.lower() == "rss" else ()
                 for part in iter_opml(selected):
                     document.write(part.encode("utf-8"))
@@ -7434,9 +7456,9 @@ async def create_output(
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
             raise HTTPException(status_code=400, detail="template_render_failed") from exc
     elif output_format == "html":
-        content = "\n".join([f"<h1>{escape(title)}</h1>", "<ol>", *context["items_html"], "</ol>"])
+        content = _render_default_html(title, item_models, llm_summaries)
     else:
-        content = "\n".join([f"# {title}", "", *context["items_markdown"]])
+        content = _render_default_markdown(title, item_models, llm_summaries)
 
     metadata: dict[str, Any] = {}
     if payload.metadata:

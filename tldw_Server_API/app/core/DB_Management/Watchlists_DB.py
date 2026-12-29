@@ -1758,9 +1758,22 @@ class WatchlistsDatabase:
         }
         for table, columns in upgrades.items():
             existing = {row["name"] for row in self.backend.get_table_info(table)}
-            for column, definition in columns.items():
-                if column not in existing:
-                    self.backend.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}", ())  # nosec B608
+            missing = [(col, defn) for col, defn in columns.items() if col not in existing]
+            if not missing:
+                continue
+            if postgres:
+                for column, definition in missing:
+                    self.backend.execute(
+                        f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}", ()  # nosec B608
+                    )
+            else:
+                with self.backend.transaction() as conn:
+                    live = {row["name"] for row in self.backend.get_table_info(table, connection=conn)}
+                    for column, definition in missing:
+                        if column not in live:
+                            self.backend.execute(
+                                f"ALTER TABLE {table} ADD COLUMN {column} {definition}", (), connection=conn  # nosec B608
+                            )
         self.backend.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_user_watchlist ON scrape_jobs(user_id, watchlist_id)", ()
         )
@@ -3073,11 +3086,11 @@ class WatchlistsDatabase:
         expected_source: SourceRow | None = None,
     ) -> tuple[SourceRow, JobRow]:
         """Commit a feed's source, tags and version-checked job edit together."""
-        effective_patch = dict(source_patch)
-        if tags is not None:
-            effective_patch["tags"] = tags
         with self.transaction() as conn:
-            source = self.update_source(source_id, effective_patch, expected_source=expected_source, connection=conn)
+            source = self.update_source(source_id, source_patch, expected_source=expected_source, connection=conn)
+            if tags is not None:
+                self.set_source_tags(source_id, tags, connection=conn)
+                source = self.get_source(source_id, connection=conn)
             if not expected_job.belongs_to_collections_feed(source):
                 raise WatchlistJobChangedError("Collections feed job does not match the source")
             job = self.update_job(expected_job.id, job_patch, expected_job=expected_job, connection=conn)
