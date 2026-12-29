@@ -650,6 +650,29 @@ describe("ExternalServersTab", () => {
       expect(await screen.findByText("Auth template updated")).toBeTruthy()
       expect(targetNames()).toEqual(["SECOND_TOKEN", ""])
     })
+
+    it("waits for a server's pending save before loading its template again", async () => {
+      let stored = template("OLD_TOKEN")
+      mocks.getExternalServerAuthTemplate.mockImplementation(async (serverId: string) =>
+        serverId === "docs-managed" ? stored : template("SECOND_TOKEN")
+      )
+      let finishSave!: (value: Template) => void
+      mocks.updateExternalServerAuthTemplate.mockReturnValueOnce(
+        new Promise<Template>((resolve) => { finishSave = resolve })
+      )
+      await renderWithTwoServers()
+      await waitFor(() => expect(targetNames()).toEqual(["OLD_TOKEN"]))
+      fireEvent.click(saveButton())
+      selectServer("docs-second")
+      await waitFor(() => expect(targetNames()).toEqual(["SECOND_TOKEN"]))
+      await act(async () => selectServer("docs-managed"))
+      expect(targetNames()).toEqual([])
+      expect(addButton()).toBeDisabled()
+
+      stored = template("NEW_TOKEN")
+      await act(async () => finishSave(stored))
+      await waitFor(() => expect(targetNames()).toEqual(["NEW_TOKEN"]))
+    })
   })
 
   it("creates, edits, and deletes managed servers and credential slots", async () => {

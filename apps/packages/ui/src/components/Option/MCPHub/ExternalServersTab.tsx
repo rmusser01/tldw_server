@@ -331,6 +331,7 @@ export const ExternalServersTab = ({
   const [authTemplateMappings, setAuthTemplateMappings] = useState<McpHubExternalServerAuthTemplateMapping[]>([])
   const [authTemplateLoading, setAuthTemplateLoading] = useState(false)
   const [authTemplateSaving, setAuthTemplateSaving] = useState(false)
+  const authTemplateSaveRef = useRef<{ serverId: string; done: Promise<unknown> } | null>(null)
   const environmentDiagnostics = useMemo(() => getMcpHubEnvironmentDiagnostics(), [])
   const managedServers = useMemo(() => getManagedExternalServers(servers), [servers])
   const activeManagedServer = useMemo(
@@ -555,6 +556,10 @@ export const ExternalServersTab = ({
 
       setAuthTemplateLoading(true)
       try {
+        // Returning to a server during its save: load after the save, not the template from before it.
+        const save = authTemplateSaveRef.current
+        if (save?.serverId === activeManagedServer.id) await save.done
+        if (cancelled) return
         const template = await getExternalServerAuthTemplate(activeManagedServer.id)
         if (cancelled) return
         const nextMappings = Array.isArray(template.mappings)
@@ -1195,12 +1200,14 @@ export const ExternalServersTab = ({
     try {
       // Ignore the reply: it repeats what was sent, and the mappings on screen may be newer
       // or belong to another server by now.
-      await updateExternalServerAuthTemplate(serverId, {
+      const save = updateExternalServerAuthTemplate(serverId, {
         mode: "template",
         mappings: authTemplateMappings.map((mapping) =>
           normalizeAuthTemplateMapping(mapping, activeAuthTemplateTarget)
         )
       })
+      authTemplateSaveRef.current = { serverId, done: save.catch(() => undefined) }
+      await save
       await loadServers()
       setSuccessMessage("Auth template updated")
     } catch {
