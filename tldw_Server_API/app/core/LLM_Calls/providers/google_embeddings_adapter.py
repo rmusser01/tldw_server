@@ -234,6 +234,6 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
             )
             chunk = self._rows(data, method=method, expected=expected, offset=len(rows))
             if chunk is None:
-                raise EmbeddingsUpstreamError(502, "Invalid Google embeddings response format")
+                raise EmbeddingsUpstreamError(502, "Invalid Google embeddings response format", malformed=True)
             rows.extend(chunk)
         return {"data": rows, "object": "list", "model": request.get("model")}

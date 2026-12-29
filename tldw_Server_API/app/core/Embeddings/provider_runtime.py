@@ -852,6 +852,15 @@ def _chat_api_error_to_http_failure(provider: str, exc: ChatAPIError) -> tuple[i
     return status.HTTP_502_BAD_GATEWAY, f"{label} embeddings provider error"
 
 
+class _MalformedAdapterReply:
+    """Marker returned from inside the circuit breaker when an adapter rejects a 200 payload shape."""
+
+    __slots__ = ("detail",)
+
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+
+
 async def _embed_with_adapter(provider: str, request: dict[str, Any]) -> Any:
     """Run one batch through the registered adapter and return its unvalidated rows."""
     adapter = _embeddings_adapter_registry.get_embeddings_registry().get_adapter(provider)
@@ -865,6 +874,8 @@ async def _embed_with_adapter(provider: str, request: dict[str, Any]) -> Any:
     try:
         rows = (await adapter.aembed(request)).get("data")
     except EmbeddingsUpstreamError as exc:
+        if exc.malformed:
+            return _MalformedAdapterReply(exc.message)
         failure = (exc.status_code, exc.message)
     except ChatAPIError as exc:
         logger.warning(
@@ -907,6 +918,8 @@ async def create_embeddings_with_circuit_breaker(
 
         rows = await _create() if breaker is None else await breaker.call_async(_create)
         # Validation stays outside the breaker: a malformed reply is a breaker success.
+        if isinstance(rows, _MalformedAdapterReply):
+            raise MalformedEmbeddingResponse(detail=rows.detail)
         validated = validated_indexed_embedding_data(rows, expected=len(texts))
         if validated is None:
             raise MalformedEmbeddingResponse()

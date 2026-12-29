@@ -38,12 +38,12 @@ def embedding_job(request, monkeypatch, tmp_path):
         payload["media_generation"] = 5
         jobs_worker._write_json(tmp_path / "chunks.json", chunks)
 
-    async def run():
+    async def run(embedding_provider: str = PRIMARY[0], embedding_model: str = PRIMARY[1]):
         common = {
             "media_id": 7,
             "user_id": "1",
-            "embedding_provider": PRIMARY[0],
-            "embedding_model": PRIMARY[1],
+            "embedding_provider": embedding_provider,
+            "embedding_model": embedding_model,
             "root_uuid": None,
         }
         if kind != "staged":
@@ -141,3 +141,71 @@ async def test_storage_failure_does_not_reembed(embedding_job, fallback):
     with pytest.raises(RuntimeError, match="store offline"):
         await run()
     assert provider.await_count == (2 if fallback else 1)
+
+
+@pytest.mark.asyncio
+async def test_default_model_http_503_does_not_leak_and_keeps_retry_policy(embedding_job):
+    kind, provider, manager, run = embedding_job
+    provider.side_effect = [HTTPException(503, "provider unavailable")]
+    with pytest.raises(jobs_worker.EmbeddingsJobError) as error:
+        await run(embedding_provider=FALLBACK[0], embedding_model=FALLBACK[1])
+    assert error.value.retryable is (kind != "plain")
+    assert provider.await_count == 1
+    manager.store_in_chroma.assert_not_called()
+    manager.publish_media_vectors.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_non_huggingface_default_model_falls_back_to_huggingface(embedding_job):
+    kind, provider, manager, run = embedding_job
+    texts = ["one two"] if kind == "custom" else ["one", "two"]
+    vectors = [[float(i), 0.5] for i in range(len(texts))]
+    provider.side_effect = [HTTPException(503, "onnx offline"), vectors]
+    result = await run(embedding_provider="onnx", embedding_model=FALLBACK[1])
+    assert (result["embedding_provider"], result["embedding_model"]) == FALLBACK
+    assert provider.await_args_list == [
+        call(texts=texts, provider="onnx", model_id=FALLBACK[1], metadata={"user_id": "1"}),
+        call(texts=texts, provider=FALLBACK[0], model_id=FALLBACK[1], metadata={"user_id": "1"}),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_vectors", [[[float("nan"), 0.1]], [[0.1, 0.2], [0.3]]])
+async def test_nonfinite_or_ragged_vectors_are_rejected_before_storage(embedding_job, bad_vectors):
+    kind, provider, manager, run = embedding_job
+    if kind == "custom" and len(bad_vectors) != 1:
+        bad_vectors = [[float("inf"), 0.1]]
+    elif kind != "custom" and len(bad_vectors) == 1:
+        bad_vectors = [bad_vectors[0], [0.1, 0.2]]
+    provider.side_effect = [bad_vectors]
+    with pytest.raises(jobs_worker.EmbeddingsJobError) as error:
+        await run()
+    assert error.value.retryable is False
+    assert provider.await_count == 1
+    manager.store_in_chroma.assert_not_called()
+    manager.publish_media_vectors.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_adapter_malformed_upstream_error_is_terminal_without_tripping_breaker(monkeypatch):
+    from tldw_Server_API.app.core.LLM_Calls.providers.base import EmbeddingsUpstreamError
+
+    class _BadAdapter:
+        async def aembed(self, request):
+            raise EmbeddingsUpstreamError(502, "Invalid Google embeddings response format", malformed=True)
+
+    registry = MagicMock()
+    registry.get_adapter.return_value = _BadAdapter()
+    monkeypatch.setattr(provider_runtime._embeddings_adapter_registry, "get_embeddings_registry", lambda: registry)
+    breaker = provider_runtime.get_or_create_circuit_breaker("google")
+    before_failures = getattr(breaker, "failure_count", 0)
+    with pytest.raises(provider_runtime.MalformedEmbeddingResponse) as exc_info:
+        await provider_runtime.create_embeddings_with_circuit_breaker(
+            texts=["hello"],
+            provider="google",
+            model_id="text-embedding-004",
+            config={},
+        )
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.detail == "Invalid Google embeddings response format"
+    assert getattr(breaker, "failure_count", 0) == before_failures
