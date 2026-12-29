@@ -5,7 +5,9 @@ import zipfile
 from pathlib import Path
 from time import monotonic
 
+import psycopg
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ExportJob,
@@ -319,3 +321,30 @@ async def test_a_failed_operation_cleanup_does_not_stop_the_worker(first_job_cle
     await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event), timeout=5)
 
     assert (failed, first_job_cleanup_fails) == ([1, 2], ["failed", "ok"])
+
+
+@pytest.mark.asyncio
+async def test_worker_keeps_polling_after_the_database_drops_a_claim(monkeypatch):
+    """A PostgreSQL restart during a claim must not end the worker: nothing restarts it."""
+    stop, claims, logs = asyncio.Event(), [], []
+
+    async def claim(*_args, **_kwargs):
+        claims.append(1)
+        if len(claims) == 1:
+            dsn = "postgresql://user:hunter2-in-dsn@db/jobs"
+            raise psycopg.OperationalError(f"{len(dsn)}: the database system is shutting down")
+        stop.set()
+
+    monkeypatch.setattr(core_jobs_worker, "JobManager", object)
+    monkeypatch.setattr(core_jobs_worker, "_acquire_chatbooks_job", claim)
+    monkeypatch.setattr(core_jobs_worker, "_poll_backoff_bounds", lambda: (0.01, 0.01))
+
+    sink = logger.add(logs.append)  # the default sink prints variable values, as in the standalone worker
+    try:
+        await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop), timeout=5)
+    finally:
+        logger.remove(sink)
+
+    assert len(claims) == 2
+    assert "OperationalError" in "".join(logs)
+    assert "hunter2-in-dsn" not in "".join(logs)

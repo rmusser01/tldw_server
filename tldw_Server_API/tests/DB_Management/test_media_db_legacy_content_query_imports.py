@@ -30,28 +30,20 @@ def test_legacy_content_query_callers_no_longer_depend_on_media_db_v2_exports(
 
     monkeypatch.setattr(
         media_db_api,
-        "fetch_keywords_for_media",
-        lambda db, media_id: ["alpha", "beta"],
+        "fetch_keywords_for_media_batch",
+        lambda db, media_ids: {mid: ["alpha", "beta"] for mid in media_ids},
     )
-    monkeypatch.setattr(
-        media_db_api,
-        "get_document_version",
-        lambda *args, **kwargs: {
-            "analysis_content": "summary",
-            "safe_metadata": {"published_at": "2024-01-01"},
-        },
-    )
-
-    item = items_endpoint._media_row_to_item(
-        {
-            "id": 7,
-            "title": "Tagged item",
-            "url": "https://example.com/story",
-            "content": "body",
-            "type": "article",
-        },
+    [item] = items_endpoint._media_rows_to_items(
+        [
+            {
+                "id": 7,
+                "title": "Tagged item",
+                "url": "https://example.com/story",
+                "content": "body",
+                "type": "article",
+            }
+        ],
         db=object(),
-        domain_filter=None,
     )
     assert item is not None
     assert item.tags == ["alpha", "beta"]
@@ -59,6 +51,7 @@ def test_legacy_content_query_callers_no_longer_depend_on_media_db_v2_exports(
     class StubMediaDb:
         def search_media_db(self, **kwargs):
             assert kwargs["media_ids_filter"] == [7]
+            assert kwargs["include_analysis"]  # nosec B101
             return (
                 [
                     {

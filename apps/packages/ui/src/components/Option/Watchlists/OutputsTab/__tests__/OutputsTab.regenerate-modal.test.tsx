@@ -235,7 +235,7 @@ describe("OutputsTab regenerate modal", () => {
   it("hydrates template defaults in regenerate modal for text outputs", async () => {
     render(<OutputsTab />)
 
-    fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate Daily Brief" }))
 
     await waitFor(() => {
       expect(mocks.fetchWatchlistTemplatesMock).toHaveBeenCalledTimes(1)
@@ -256,7 +256,7 @@ describe("OutputsTab regenerate modal", () => {
       snapshot: { run_id: 91, job_id: 4, preset: "news_briefing", included_count: 3, included_items: [{ id: 1 }, { id: 2 }, { id: 5 }] }
     })
     render(<OutputsTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate Daily Brief" }))
     const modal = screen.getByTestId("antd-modal")
     expect(await within(modal).findByText(/3 original updates/)).toBeVisible()
     fireEvent.click(within(modal).getByRole("button", { name: "Regenerate" }))
@@ -278,7 +278,7 @@ describe("OutputsTab regenerate modal", () => {
       }
     })
     render(<OutputsTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate Daily Brief" }))
     const modal = screen.getByTestId("antd-modal")
     expect(await within(modal).findByText(/2 original updates/)).toBeVisible()
     fireEvent.click(within(modal).getByRole("button", { name: "Regenerate" }))
@@ -290,7 +290,7 @@ describe("OutputsTab regenerate modal", () => {
   it("requires re-selection when the snapshot is incomplete", async () => {
     mocks.getEvidence.mockResolvedValue({ output_id: 18, immutable_snapshot: false, snapshot: null })
     render(<OutputsTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate Daily Brief" }))
     const modal = screen.getByTestId("antd-modal")
     expect(await within(modal).findByText(/original inputs unavailable/i)).toBeVisible()
     fireEvent.click(within(modal).getByRole("button", { name: "Regenerate" }))
@@ -306,7 +306,7 @@ describe("OutputsTab regenerate modal", () => {
       items: [buildOutput({ format: "mp3", type: "tts_audio" })], total: 1
     })
     render(<OutputsTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate Daily Brief" }))
     const modal = screen.getByTestId("antd-modal")
     expect(within(modal).queryByTestId("outputs-regenerate-template")).toBeNull()
     fireEvent.click(within(modal).getByRole("button", { name: "Open Activity" }))
@@ -317,7 +317,7 @@ describe("OutputsTab regenerate modal", () => {
   it("restores focus to regenerate trigger when modal closes", async () => {
     render(<OutputsTab />)
 
-    const trigger = await screen.findByRole("button", { name: "Regenerate" })
+    const trigger = await screen.findByRole("button", { name: "Regenerate Daily Brief" })
     trigger.focus()
     fireEvent.click(trigger)
 

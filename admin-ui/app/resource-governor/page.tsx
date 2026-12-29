@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { usePrivilegedActionDialog } from '@/components/ui/privileged-action-dialog';
 import { useToast } from '@/components/ui/toast';
 import { api } from '@/lib/api-client';
 import { UserPicker } from '@/components/users/UserPicker';
@@ -109,7 +109,7 @@ const policyResourceMatches = (policy: ResourcePolicy, resourceType: string) =>
   (policy.resource_type || 'all') === 'all' || policy.resource_type === resourceType;
 
 export default function ResourceGovernorPage() {
-  const confirm = useConfirm();
+  const promptPrivilegedAction = usePrivilegedActionDialog();
   const { success, error: showError } = useToast();
 
   // Policies state
@@ -363,11 +363,11 @@ export default function ResourceGovernorPage() {
     const policyId = String(policy.id);
     if (deletingPolicyId === policyId) return;
 
-    const approval = await confirm({
+    const approval = await promptPrivilegedAction({
       title: `Delete policy "${policy.name}"?`,
       message: 'This will remove the resource governance policy. This action cannot be undone.',
       confirmText: 'Delete',
-      variant: 'danger',
+      requirePassword: true,
     });
 
     if (!approval) return;

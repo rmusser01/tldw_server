@@ -448,6 +448,14 @@ def _ensure_config_template_unique_index(conn: sqlite3.Connection) -> None:
     )
 
 
+class SessionQuotaExceeded(Exception):
+    """The final session slot was taken before this registration acquired its write lock."""
+
+    def __init__(self, detail: dict[str, Any]) -> None:
+        super().__init__(detail["message"])
+        self.detail = detail
+
+
 class ACPSessionsDB:
     """SQLite-backed ACP session store."""
 
@@ -955,46 +963,54 @@ class ACPSessionsDB:
         model: str | None = None,
         token_budget: int | None = None,
         auto_terminate_at_budget: bool = False,
+        *,
+        enforce_quota: bool = False,
     ) -> dict[str, Any]:
         """Insert a new session record and return it as a dict."""
         conn = self._get_conn()
         now = _utcnow_iso()
-        conn.execute(
-            """
-            INSERT INTO sessions (
-                session_id, user_id, agent_type, name, status, cwd,
-                created_at, last_activity_at,
-                tags, mcp_servers,
-                persona_id, workspace_id, workspace_group_id, scope_snapshot_id,
-                sandbox_session_id, sandbox_run_id,
-                policy_snapshot_version, policy_snapshot_fingerprint, policy_snapshot_refreshed_at,
-                policy_summary, policy_provenance_summary, policy_refresh_error,
-                forked_from, needs_bootstrap, model,
-                token_budget, auto_terminate_at_budget
-            ) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                session_id, user_id, agent_type, name, cwd,
-                now, now,
-                json.dumps(tags or []),
-                json.dumps(mcp_servers or []),
-                persona_id, workspace_id, workspace_group_id, scope_snapshot_id,
-                sandbox_session_id, sandbox_run_id,
-                policy_snapshot_version,
-                policy_snapshot_fingerprint,
-                policy_snapshot_refreshed_at,
-                json.dumps(policy_summary) if policy_summary is not None else None,
-                json.dumps(policy_provenance_summary)
-                if policy_provenance_summary is not None
-                else None,
-                policy_refresh_error,
-                forked_from, int(needs_bootstrap),
-                model,
-                token_budget,
-                int(auto_terminate_at_budget),
-            ),
-        )
-        conn.commit()
+        with conn:
+            if enforce_quota:
+                # The preflight count can change while a runner opens its session.
+                conn.execute("BEGIN IMMEDIATE")
+                quota_error = self.check_session_quota(user_id)
+                if quota_error is not None:
+                    raise SessionQuotaExceeded(quota_error)
+            conn.execute(
+                """
+                INSERT INTO sessions (
+                    session_id, user_id, agent_type, name, status, cwd,
+                    created_at, last_activity_at,
+                    tags, mcp_servers,
+                    persona_id, workspace_id, workspace_group_id, scope_snapshot_id,
+                    sandbox_session_id, sandbox_run_id,
+                    policy_snapshot_version, policy_snapshot_fingerprint, policy_snapshot_refreshed_at,
+                    policy_summary, policy_provenance_summary, policy_refresh_error,
+                    forked_from, needs_bootstrap, model,
+                    token_budget, auto_terminate_at_budget
+                ) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id, user_id, agent_type, name, cwd,
+                    now, now,
+                    json.dumps(tags or []),
+                    json.dumps(mcp_servers or []),
+                    persona_id, workspace_id, workspace_group_id, scope_snapshot_id,
+                    sandbox_session_id, sandbox_run_id,
+                    policy_snapshot_version,
+                    policy_snapshot_fingerprint,
+                    policy_snapshot_refreshed_at,
+                    json.dumps(policy_summary) if policy_summary is not None else None,
+                    json.dumps(policy_provenance_summary)
+                    if policy_provenance_summary is not None
+                    else None,
+                    policy_refresh_error,
+                    forked_from, int(needs_bootstrap),
+                    model,
+                    token_budget,
+                    int(auto_terminate_at_budget),
+                ),
+            )
         return self.get_session(session_id)  # type: ignore[return-value]
 
     def update_policy_snapshot_state(
@@ -2393,11 +2409,11 @@ class ACPSessionsDB:
                 return d["decision"]
         return None
 
-    def delete_permission_decision(self, decision_id: str) -> bool:
-        """Delete a permission decision by ID. Returns True if a row was removed."""
+    def delete_permission_decision(self, decision_id: str, *, user_id: int) -> bool:
+        """Revoke a decision only while the requesting user still owns it."""
         conn = self._get_conn()
         cursor = conn.execute(
-            "DELETE FROM permission_decisions WHERE id = ?", (decision_id,)
+            "DELETE FROM permission_decisions WHERE id = ? AND user_id = ?", (decision_id, user_id)
         )
         conn.commit()
         return cursor.rowcount > 0

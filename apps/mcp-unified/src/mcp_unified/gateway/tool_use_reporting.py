@@ -9,6 +9,7 @@ from typing import Any
 
 from loguru import logger
 
+from mcp_unified.tool_results import TOOL_RESULT_ERROR, is_tool_result_error
 from mcp_unified.tool_use_reporting import (
     NoopToolUseRecorder,
     ToolUseEvent,
@@ -190,6 +191,9 @@ class ToolUseReportingGatewayRuntime:
         result: Mapping[str, Any] | None = None,
     ) -> None:
         try:
+            if status == "success" and is_tool_result_error(result):
+                status = "error"
+                reason_code = TOOL_RESULT_ERROR
             metadata = _metadata(context)
             result_metadata = _result_tool_use_metadata(result)
             event = ToolUseEvent(
