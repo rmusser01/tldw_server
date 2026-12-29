@@ -141,3 +141,56 @@ async def test_zero_capacity_closes_each_attempt_even_when_one_handle_fails(monk
     monkeypatch.setattr(worker, "_handle_openwebui_attachment_hydration", hydrate)
     await worker.main()
     assert len(created) == 2
+
+
+async def test_owner_mismatch_fails_before_opening_service(monkeypatch):
+    called = Mock()
+    monkeypatch.setattr(worker, "_get_service", called)
+    with pytest.raises(worker.ChatbooksJobError, match="owner mismatch"):
+        await worker._handle_job({
+            "owner_user_id": "101",
+            "job_type": worker.OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
+            "payload": {"user_id": "202", "openwebui_data_root": "sample"},
+        })
+    called.assert_not_called()
+
+
+async def test_real_chatbook_service_evicts_sqlite_media_backends_and_sets_scope(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
+    from tldw_Server_API.app.core.DB_Management.backends import factory as backend_factory
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
+    media_backends = []
+    seen_scopes = []
+
+    def real_get_service(owner: str) -> ChatbookService:
+        uid = int(owner)
+        db = CharactersRAGDB(db_path=str(DatabasePaths.get_chacha_db_path(uid)), client_id=owner)
+        return ChatbookService(owner, db, user_id_int=uid)
+
+    async def touch_stores(service: ChatbookService, *_args):
+        seen_scopes.append((get_scope().user_id, get_scope().is_admin))
+        media_db = service._get_media_db()
+        media_backends.append(media_db.backend)
+        return {}
+
+    monkeypatch.setattr(worker, "_get_service", real_get_service)
+    monkeypatch.setattr(worker, "_handle_openwebui_attachment_hydration", touch_stores)
+    services = worker._WorkerServices(1)
+    try:
+        for owner in (301, 302, 303):
+            await worker._handle_job(job(owner), services=services)
+        assert seen_scopes == [(301, False), (302, False), (303, False)]
+        with backend_factory._sqlite_registry_lock:
+            registered = set(backend_factory._sqlite_backend_registry.values())
+        assert media_backends[0] not in registered
+        assert media_backends[1] not in registered
+        assert media_backends[2] in registered
+    finally:
+        await services.aclose()
+    with backend_factory._sqlite_registry_lock:
+        registered_after = set(backend_factory._sqlite_backend_registry.values())
+    assert media_backends[2] not in registered_after

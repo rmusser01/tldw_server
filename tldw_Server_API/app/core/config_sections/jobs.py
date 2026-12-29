@@ -106,6 +106,11 @@ def data_tables_jobs_queue() -> str:
     return (resolve(("DATA_TABLES_JOBS_QUEUE",)).value or "default").strip()
 
 
+def chatbooks_jobs_max_idle_services() -> int:
+    """Maximum idle per-user ChatbookService handles retained by the standalone worker."""
+    return max(0, _parse_int(resolve(("CHATBOOKS_JOBS_MAX_IDLE_SERVICES",)).value, 8))
+
+
 def load_jobs_config(
     config_parser: ConfigParserLike,
     env: Mapping[str, str] | None = None,

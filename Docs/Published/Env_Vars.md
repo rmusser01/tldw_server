@@ -22,7 +22,7 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 - `TLDW_CONFIG_DIR`: Explicit directory containing `config.txt` and related config assets. Checked after `TLDW_CONFIG_PATH`.
 - `ENABLE_SECURITY_HEADERS`: Enable security headers middleware (defaults to true in production).
 - `UVICORN_WORKERS`: Uvicorn worker count (default 4 in Docker).
-- `LOG_LEVEL`: Application log level (`DEBUG|INFO|WARNING|ERROR`).
+- `LOG_LEVEL` sets the minimum level for server logs including the optional JSON sink. The process environment takes precedence over the selected dotenv file, then `[Logging] log_level` in `config.txt`. Supported levels are `TRACE`, `DEBUG`, `INFO`, `SUCCESS`, `WARNING`, `ERROR` and `CRITICAL`. Unrecognized or missing levels default to `INFO`. Restart the server after changes. Individual logger settings can further limit output.
 - `MAGIC_FILE_PATH`: Path to `magic.mgc` for `python-magic` if needed.
 
 ## ACP webhook delivery
@@ -314,6 +314,7 @@ The worker reads these positive integers locally for queued indexing and sync. A
 
 ## Chatbooks
 - `CHATBOOKS_JOBS_BACKEND`: Backend is fixed to "core"; this environment variable exists for compatibility and is ignored.
+- `CHATBOOKS_JOBS_MAX_IDLE_SERVICES`: Maximum number of idle per-user `ChatbookService` handles retained by the standalone Chatbooks Jobs worker (default `8`; `0` closes handles immediately after each attempt).
 - `CHATBOOKS_CORE_WORKER_ENABLED`: Enable the in-process Chatbooks worker outside sidecar mode (default `true`).
 - `CHATBOOKS_SIGNED_URLS`: Require HMAC-signed download URLs (`true|false`, default `false`).
 - `CHATBOOKS_SIGNING_SECRET`: Secret key used for download URL signing (required when signed URLs are enabled).
@@ -353,7 +354,7 @@ A chat a completion saves without a Sync selection is published to the owner's S
 - `AUDIO_JOBS_WORKER_ENABLED`: Enable the in-process Audio Jobs worker (`true|false`, default `false`; it also needs the `audio-jobs` route enabled). When true, the worker starts at app startup and polls the Jobs backend for the `audio` domain pipeline stages.
 - `AUDIO_JOBS_OWNER_STRICT`: Enable owner-aware acquisition for fairness across users (`true|false`, default `false`). When enabled, the worker preferentially acquires jobs for owners under their concurrent-job caps.
 - `AUDIO_JOBS_GPU_TRANSCRIBE`: Send the `audio_transcribe` stage to the GPU transcription worker's `transcribe` queue instead of transcribing in the audio jobs worker (`true|false`, default `false`). Set it where the audio jobs worker runs, and only when a GPU worker (`Dockerfiles/Dockerfile.audio_gpu_worker`) reads the same Jobs database.
-- `TTS_JOBS_WORKER_ENABLED`: Run the long-form TTS jobs worker in-process, for `POST /api/v1/audio/speech/jobs` (`true|false`, default follows route policy for `audio`, so it runs wherever the audio routes do). It does not start in sidecar mode (`TLDW_WORKERS_SIDECAR_MODE`), where the `tts` sidecar worker runs instead. An explicit `true` runs it even where the `audio` route is disabled. Set `false` when a standalone worker (`python -m tldw_Server_API.app.core.TTS.tts_jobs_worker`) handles these jobs. A server restart during a synthesis fails that job (`tts_replay_blocked`), so run the `tts` sidecar or a standalone worker where restarts are frequent. For planned restarts, `JOBS_SHUTDOWN_WAIT_FOR_LEASES_SEC` (default `0`) makes shutdown stop new pickups and wait up to that many seconds for running jobs of every kind before it stops the workers; give the container or service a stop timeout at least that long. With large local TTS models on a GPU and several server processes (`UVICORN_WORKERS`), set it to `false` and run one dedicated worker, since each process loads its own model. In-process, a running long-form job takes one of the server process's TTS generation slots (`performance.max_concurrent_generations` in `tts_providers_config.yaml`, default `4`), the same slots `POST /api/v1/audio/speech` uses.
+- `TTS_JOBS_WORKER_ENABLED`: Run the long-form TTS jobs worker in-process, for `POST /api/v1/audio/speech/jobs` (`true|false`, default follows route policy for `audio`, so it runs wherever the audio routes do). It does not start in sidecar mode (`TLDW_WORKERS_SIDECAR_MODE`), where the `tts` sidecar worker runs instead. An explicit `true` runs it even where the `audio` route is disabled. Set `false` when a standalone worker (`python -m tldw_Server_API.app.core.TTS.tts_jobs_worker`) handles these jobs. A server restart during a synthesis fails that job (`tts_replay_blocked`), so run the `tts` sidecar or a standalone worker where restarts are frequent. For planned restarts, `JOBS_SHUTDOWN_WAIT_FOR_LEASES_SEC` (default `0`) makes shutdown stop new pickups and wait up to that many seconds for in-flight claims and live leases owned by this process’s managed pollers before it signals workers to stop. Expired leases and other processes’ work do not extend the wait. Allow additional time for cooperative worker shutdown in the container or service stop timeout. With large local TTS models on a GPU and several server processes (`UVICORN_WORKERS`), set it to `false` and run one dedicated worker, since each process loads its own model. In-process, a running long-form job takes one of the server process's TTS generation slots (`performance.max_concurrent_generations` in `tts_providers_config.yaml`, default `4`), the same slots `POST /api/v1/audio/speech` uses.
 - `TTS_JOBS_QUEUE`: Jobs queue for long-form TTS jobs (default `tts`). Set the same value for the API server and any standalone TTS worker, and register a custom name in `JOBS_ALLOWED_QUEUES_AUDIO`; `default` and `transcribe` are refused.
 - `REDIS_URL`: Optional Redis URL used by Resource Governor when `RG_BACKEND=redis`.
 
@@ -673,6 +674,7 @@ Quick start (local dev):
 - `DEEPSEEK_SEARCH_NEED_CONTENT`: Default `need_content` boolean for DeepSeek search requests (`true|false`, default `false`). Overrides `[Search-Engines] search_engine_deepseek_need_content`; per-request `deepseek_need_content` takes precedence when provided.
 
 ## MCP Unified
+- `MCP_HUB_PACK_GIT_TIMEOUT_SECONDS` sets one deadline for cloning, detached checkout, revision lookup and required signature verification of a governance pack. Use a positive finite number of seconds. The default is 120. Timeout or cancellation stops Git before the temporary checkout is removed. Revision and signature output is limited to 64 KiB per stream.
 - `MCP_JWT_SECRET`: Secret used by the MCP server for issuing/verifying tokens.
 - `MCP_API_KEY_SALT`: Salt used for API key hashing/derivation.
 - `MCP_LOG_LEVEL`: MCP module log level (`DEBUG|INFO|WARNING|ERROR`).
@@ -884,7 +886,9 @@ Dashboards/Alerts/Annotations
   - `MONITORING_NOTIFY_MIN_SEVERITY`: Minimum severity to notify (`info|warning|critical`, default `critical`).
   - `MONITORING_NOTIFY_FILE`: JSONL file sink for notifications (default `Databases/monitoring_notifications.log`).
   - `MONITORING_NOTIFY_WEBHOOK_URL`: Optional HTTP webhook URL (best-effort, async, retries).
-  - `MONITORING_NOTIFY_EMAIL_TO`: Optional email recipient (comma not supported; one address).
+  - `MONITORING_NOTIFY_MAX_WORKERS`: Concurrent webhook and SMTP sends per process (default `1`, clamped to `1`–`32`).
+  - `MONITORING_NOTIFY_MAX_QUEUE`: Pending channel deliveries per process (default `1000`, minimum `1`). A full queue drops the newest channel delivery and logs the first and every hundredth drop. Local records are unaffected.
+  - `MONITORING_NOTIFY_EMAIL_TO`: Optional comma-separated email recipients for topic alerts.
   - `MONITORING_NOTIFY_EMAIL_FROM`: Sender email address (defaults to SMTP user if unset).
   - `MONITORING_NOTIFY_SMTP_HOST`: SMTP server host (required for email).
   - `MONITORING_NOTIFY_SMTP_PORT`: SMTP port (default `587`).
