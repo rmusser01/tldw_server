@@ -6476,6 +6476,12 @@
   "notesSearch_graphFilterAnyTag": {
     "message": "All tags"
   },
+  "notesSearch_graphMinimumConnections": {
+    "message": "Minimum connections"
+  },
+  "notesSearch_graphMinimumConnectionsHint": {
+    "message": "Counts distinct notes connected by visible link types in the loaded graph. Focused and selected notes stay visible."
+  },
   "notesSearch_graphFilterLinkedOnly": {
     "message": "Linked notes only"
   },
@@ -7610,8 +7616,11 @@
   "notesSearch_viewModeListDescription": {
     "message": "All your notes in a list you can sort and filter."
   },
+  "notesSearch_timelineJumpToMonth": {
+    "message": "Jump to month"
+  },
   "notesSearch_viewModeTimelineDescription": {
-    "message": "Notes grouped by the day they last changed."
+    "message": "Notes grouped by the month they last changed."
   },
   "notesSearch_viewModeMoodboardDescription": {
     "message": "Groups of notes you pick by hand."

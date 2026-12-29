@@ -306,7 +306,12 @@ async def test_log_llm_usage_estimate_source_distinguishes_missing_usage_from_pr
         latency_ms=10,
         prompt_tokens=8,
         completion_tokens=2,
-        usage_metadata={"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10},
+        usage_metadata={
+            "prompt_tokens": 8,
+            "completion_tokens": 2,
+            "total_tokens": 10,
+            "input": {"tokens": 8, "unit": "tokens", "parts": ["private sample", ["private nested", "2"]]},
+        },
         estimated=None,
         estimate_source=None,
         request_id="req-provider-usage-source",
@@ -315,7 +320,7 @@ async def test_log_llm_usage_estimate_source_distinguishes_missing_usage_from_pr
     if pool.pool:
         rows = await pool.fetchall(
             """
-            SELECT request_id, estimate_source, estimated
+            SELECT request_id, estimate_source, estimated, raw_usage_metadata_json
             FROM llm_usage_log
             WHERE request_id IN ($1, $2)
             ORDER BY request_id
@@ -326,7 +331,7 @@ async def test_log_llm_usage_estimate_source_distinguishes_missing_usage_from_pr
     else:
         rows = await pool.fetchall(
             """
-            SELECT request_id, estimate_source, estimated
+            SELECT request_id, estimate_source, estimated, raw_usage_metadata_json
             FROM llm_usage_log
             WHERE request_id IN (?, ?)
             ORDER BY request_id
@@ -339,6 +344,12 @@ async def test_log_llm_usage_estimate_source_distinguishes_missing_usage_from_pr
     assert sources == {
         "req-missing-usage-source": "missing_usage",
         "req-provider-usage-source": "provider_usage",
+    }
+    provider_row = next(row for row in rows if row["request_id"] == "req-provider-usage-source")
+    assert json.loads(provider_row["raw_usage_metadata_json"])["input"] == {
+        "tokens": 8,
+        "unit": "tokens",
+        "parts": ["[redacted]", ["[redacted]", "2"]],
     }
     estimated_flags = {row["request_id"]: bool(row["estimated"]) for row in rows}
     assert estimated_flags == {
