@@ -411,6 +411,9 @@ describe("WatchlistsDiscoveryChatDrawer", () => {
 
     fireEvent.click(screen.getByTestId("discovery-open-in-chat"))
 
+    await waitFor(() => {
+      expect(onNavigate).toHaveBeenCalledWith("/chat")
+    })
     expect(mocks.setSetting).toHaveBeenCalledWith(
       DISCUSS_WATCHLIST_PROMPT_SETTING,
       handoffPayload
@@ -424,7 +427,6 @@ describe("WatchlistsDiscoveryChatDrawer", () => {
       )
     ).toBe(true)
     expect(onClose).toHaveBeenCalledTimes(1)
-    expect(onNavigate).toHaveBeenCalledWith("/")
 
     // Router-free hash fallback when neither onNavigate nor Router is present
     mocks.throwMissingRouter = true
@@ -438,7 +440,9 @@ describe("WatchlistsDiscoveryChatDrawer", () => {
       />
     )
     fireEvent.click(screen.getByTestId("discovery-open-in-chat"))
-    expect(window.location.hash).toBe("#/")
+    await waitFor(() => {
+      expect(window.location.hash).toBe("#/chat")
+    })
 
     // Clear chat
     fireEvent.click(screen.getByTestId("discovery-clear-chat"))

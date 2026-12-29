@@ -8,15 +8,10 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.sql_utils import STRIP_CHARS as STRIP_CHARS
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-
-
-# Matches str.strip(), including Unicode separator characters, for both SQL dialects.
-STRIP_CHARS = "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680" + "".join(
-    chr(code) for code in range(0x2000, 0x200B)
-) + "\u2028\u2029\u202f\u205f\u3000"
 
 
 @contextmanager
