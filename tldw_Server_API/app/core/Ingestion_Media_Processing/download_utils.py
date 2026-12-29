@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import zlib
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -284,6 +285,74 @@ async def _open_download_destination(target_dir: Path, filename: str) -> AsyncIt
         raise
 
 
+async def _iter_bounded_decoded_chunks(resp: Any, chunk_size: int) -> AsyncIterator[bytes]:
+    """Yield decoded response bytes while bounding per-step decompression allocation."""
+    if not hasattr(resp, "aiter_raw"):
+        async for chunk in resp.aiter_bytes(chunk_size=chunk_size):
+            yield chunk
+        return
+
+    encoding_header = (resp.headers.get("content-encoding") or "").strip().lower()
+    encodings = [enc.strip() for enc in encoding_header.split(",") if enc.strip() and enc.strip() != "identity"]
+    wire_chunk_size = min(65536, max(1, chunk_size))
+    if not encodings:
+        async for raw in resp.aiter_raw(chunk_size=wire_chunk_size):
+            yield raw
+        return
+    if len(encodings) > 1:
+        raise ValueError(f"Unsupported stacked Content-Encoding: {encoding_header}")
+
+    encoding = encodings[0]
+    if encoding in {"gzip", "x-gzip", "deflate"}:
+        wbits = 16 + zlib.MAX_WBITS if encoding in {"gzip", "x-gzip"} else zlib.MAX_WBITS
+        decompressor = zlib.decompressobj(wbits)
+        tried_raw_deflate = False
+        async for raw in resp.aiter_raw(chunk_size=wire_chunk_size):
+            if not raw:
+                continue
+            data = raw
+            while data:
+                try:
+                    out = decompressor.decompress(data, chunk_size)
+                except zlib.error:
+                    if encoding == "deflate" and not tried_raw_deflate:
+                        tried_raw_deflate = True
+                        decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+                        out = decompressor.decompress(data, chunk_size)
+                    else:
+                        raise
+                if out:
+                    yield out
+                if not decompressor.unconsumed_tail:
+                    break
+                data = decompressor.unconsumed_tail
+        while True:
+            tail = decompressor.flush(chunk_size)
+            if not tail:
+                break
+            yield tail
+        return
+
+    if encoding == "br":
+        try:
+            import brotli
+        except ImportError as exc:
+            raise ValueError("Unsupported Content-Encoding: br") from exc
+        br_decompressor = brotli.Decompressor()
+        async for raw in resp.aiter_raw(chunk_size=wire_chunk_size):
+            if not raw:
+                continue
+            out = br_decompressor.process(raw, output_buffer_limit=chunk_size)
+            while out:
+                yield out
+                if br_decompressor.is_finished():
+                    break
+                out = br_decompressor.process(b"", output_buffer_limit=chunk_size)
+        return
+
+    raise ValueError(f"Unsupported Content-Encoding: {encoding}")
+
+
 async def _write_response_to_path(
     url: str,
     resp: Any,
@@ -295,7 +364,7 @@ async def _write_response_to_path(
     total = 0
     async with _open_download_destination(target_dir, filename) as (target_path, output):
         chunk_size = min(65536, max_bytes + 1) if max_bytes else 65536
-        async for chunk in resp.aiter_bytes(chunk_size=chunk_size):
+        async for chunk in _iter_bounded_decoded_chunks(resp, chunk_size):
             if not chunk:
                 continue
             total += len(chunk)
@@ -378,6 +447,10 @@ async def download_url_async(
     async def consume_response(response: Any) -> None:
         """Validate each response before reading and reserve a fresh file per attempt."""
         nonlocal target_path
+        if target_path is not None:
+            with contextlib.suppress(OSError):
+                target_path.unlink(missing_ok=True)
+            target_path = None
         # Normalize content-type early and enforce disallow list regardless of extension.
         content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
         _enforce_allowed_content_type(url, content_type, allowed_content_types)
@@ -504,6 +577,10 @@ async def download_url_async(
         logger.info("Downloaded {} to {}", safe_url, target_path)
         return target_path
     except _DOWNLOAD_UTILS_DOWNLOAD_EXCEPTIONS as exc:
+        if target_path is not None:
+            with contextlib.suppress(OSError):
+                target_path.unlink(missing_ok=True)
+            target_path = None
         # In test mode, allow a graceful fallback to a tiny stub file so that
         # offline URL acceptance tests can proceed without external network.
         if test_mode_active and target_dir:

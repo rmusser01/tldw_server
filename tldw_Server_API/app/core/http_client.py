@@ -926,6 +926,10 @@ class _AiohttpResponse:
         except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
             pass
 
+    async def aiter_raw(self, chunk_size: int = 65536) -> AsyncGenerator[bytes, None]:
+        async for chunk in self.aiter_bytes(chunk_size=chunk_size):
+            yield chunk
+
     async def aiter_bytes(self, chunk_size: int = 65536) -> AsyncGenerator[bytes, None]:
         if self._streaming:
             if self._closed:
@@ -3710,7 +3714,7 @@ async def _aiohttp_request_io(
             "timeout": req_timeout if final else _aiohttp_fallback_timeout(req_timeout),
             "allow_redirects": False,
         }
-        if max_response_bytes is not None:
+        if max_response_bytes is not None or consume_response is not None:
             req_kwargs["auto_decompress"] = False
         if proxy:
             req_kwargs["proxy"] = proxy
@@ -4143,7 +4147,7 @@ async def _afetch_httpx(
             )
             return r, "ok", None  # noqa: TRY300
         except _ResponseConsumerFailure as exc:
-            raise exc.error from None
+            raise exc.error from exc.error.__cause__
         except (EgressPolicyError, ResponseTooLargeError):
             raise
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
@@ -4549,7 +4553,7 @@ async def _afetch_aiohttp(
             )
             return resp, "ok", None  # noqa: TRY300
         except _ResponseConsumerFailure as exc:
-            raise exc.error from None
+            raise exc.error from exc.error.__cause__
         except (EgressPolicyError, ResponseTooLargeError):
             raise
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:

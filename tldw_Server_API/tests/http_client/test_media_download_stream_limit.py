@@ -235,7 +235,7 @@ async def test_retry_restarts_from_a_clean_file_after_interrupted_stream(
 
 
 async def test_response_consumer_rejects_incompatible_controls() -> None:
-    async def consume(response: httpx.Response) -> None:
+    async def consume(response: http_client.AsyncResponseLike) -> None:
         pytest.fail("No HTTP I/O expected")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: pytest.fail("No network expected"))) as client:
@@ -394,3 +394,80 @@ async def test_aiohttp_redirect_with_allow_redirects_false_does_not_read_release
         await downloads.download_url_async(client, _URL, tmp_path, allow_redirects=False)
     assert not iter_called
     assert not list(tmp_path.iterdir())
+
+
+async def test_gzip_compression_bomb_stops_with_bounded_decompression(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 2 MiB gzip bomb in a single <64 KiB wire read must stop after <= max_bytes+1 decoded bytes."""
+    import tracemalloc
+
+    bomb = gzip.compress(b"\x00" * (2 * 1024 * 1024))
+    assert len(bomb) < 65536
+    body = Body(bomb)
+    headers = {"Content-Encoding": "gzip", "Content-Length": str(len(bomb))}
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, headers=headers, stream=body))
+    tracemalloc.start()
+    try:
+        async with http_client.create_async_client(transport=transport) as client:
+            with pytest.raises(ValueError, match="exceeds maximum allowed size"):
+                await downloads.download_url_async(client, _URL, tmp_path, max_bytes=128)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # Peak allocation stays far below the 2 MiB uncompressed payload.
+    assert peak < 512 * 1024
+    assert body.closes == 1
+    assert not list(tmp_path.iterdir())
+
+
+async def test_response_consumer_preserves_explicit_exception_cause() -> None:
+    """Non-retryable consume_response errors must retain their explicit __cause__ chain."""
+    root = OSError("disk full")
+
+    async def consume(_response: http_client.AsyncResponseLike) -> None:
+        raise ValueError("consumer failed") from root
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, content=b"ok"))
+    async with http_client.create_async_client(transport=transport) as client:
+        with pytest.raises(ValueError, match="consumer failed") as exc_info:
+            await http_client.afetch(method="GET", url=_URL, client=client, consume_response=consume)
+    assert exc_info.value.__cause__ is root
+
+
+async def test_aiohttp_teardown_error_after_consume_does_not_orphan_partial_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transport teardown failure after consume_response commits must unlink the file before retry/exit."""
+    pytest.importorskip("aiohttp")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(http_client, "_decorrelated_jitter_sleep", lambda *_args: 0.0)
+    attempts = 0
+
+    async def one_chunk(size: int) -> AsyncIterator[bytes]:
+        yield b"payload"
+
+    @asynccontextmanager
+    async def request(method, url, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        assert kwargs.get("auto_decompress") is False
+        yield SimpleNamespace(
+            url=url,
+            status=200,
+            headers={"content-type": "text/plain"},
+            content=SimpleNamespace(iter_chunked=one_chunk),
+            release=lambda: None,
+        )
+        if attempts == 1:
+            raise TimeoutError("teardown failed on attempt 1")
+
+    client = SimpleNamespace(request=request)
+    monkeypatch.setattr(http_client, "_is_aiohttp_client", lambda candidate: candidate is client)
+    path = await downloads.download_url_async(client, _URL, tmp_path, {".txt"})
+    assert attempts == 2
+    assert path.name == "resource.txt"
+    assert [p.name for p in tmp_path.iterdir()] == ["resource.txt"]
+    assert path.read_bytes() == b"payload"
