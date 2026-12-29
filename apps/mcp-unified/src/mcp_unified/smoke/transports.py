@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import websockets
 
+from mcp_unified._stdio_frames import DEFAULT_FRAME_BYTES, draining_rejected_frame, read_frame
 from mcp_unified.gateway.jsonrpc import (
     GATEWAY_RESPONSE_TYPES,
     GatewayNoResponse,
@@ -828,7 +829,7 @@ class StdioSubprocessTransport:
         startup_timeout: float | None = _DEFAULT_STDIO_TIMEOUT_SECONDS,
         request_timeout: float | None = _DEFAULT_STDIO_TIMEOUT_SECONDS,
         stderr_max_bytes: int = _DEFAULT_STDERR_MAX_BYTES,
-        response_max_bytes: int = _DEFAULT_RESPONSE_MAX_BYTES,
+        response_max_bytes: int = DEFAULT_FRAME_BYTES,
     ) -> None:
         self.command = command
         self.args = tuple(args or ())
@@ -862,6 +863,7 @@ class StdioSubprocessTransport:
                         env=self._subprocess_env(),
                         stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE,
+                        limit=self.response_max_bytes,
                         stderr=asyncio.subprocess.PIPE,
                     ),
                     timeout=self.startup_timeout,
@@ -1010,6 +1012,14 @@ class StdioSubprocessTransport:
                 self._read_matching_response(process, request_ids, payload),
                 timeout=self.request_timeout,
             )
+        except asyncio.LimitOverrunError as exc:
+            async with draining_rejected_frame(process.stdout):
+                await self.close()
+            raise self._stdio_error(
+                "response_too_large",
+                f"Stdio subprocess response exceeded {self.response_max_bytes} bytes",
+                payload,
+            ) from exc
         except TimeoutError as exc:
             raise self._stdio_error(
                 "transport_stdio_response_timeout",
@@ -1032,18 +1042,11 @@ class StdioSubprocessTransport:
             )
         expected_ids = set(request_ids)
         while True:
-            line = await process.stdout.readline()
+            line = await read_frame(process.stdout, self.response_max_bytes)
             if not line:
                 raise self._stdio_error(
                     "transport_stdio_closed",
                     "Stdio subprocess closed stdout before a JSON-RPC response",
-                    payload,
-                )
-            if len(line) > self.response_max_bytes:
-                raise self._stdio_error(
-                    "response_too_large",
-                    "Stdio subprocess response exceeded max byte size "
-                    f"({len(line)}>{self.response_max_bytes})",
                     payload,
                 )
             response = self._decode_response_line(line, payload)

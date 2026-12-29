@@ -465,7 +465,6 @@ class _OpenAICompatibleClient:
         self,
         captured: list[float],
         *,
-        request_error: BaseException | None = None,
         status_error: BaseException | None = None,
         stream_error: BaseException | None = None,
         exit_error: BaseException | None = None,
@@ -473,19 +472,12 @@ class _OpenAICompatibleClient:
         close_error: BaseException | None = None,
     ) -> None:
         self._captured = captured
-        self._request_error = request_error
         self._status_error = status_error
         self._stream_error = stream_error
         self._exit_error = exit_error
         self._stream_lines = stream_lines
         self._close_error = close_error
         self.close_count = 0
-
-    def post(self, *_args: Any, timeout: float, **_kwargs: Any) -> _OpenAICompatibleResponse:
-        self._captured.append(timeout)
-        if self._request_error is not None:
-            raise self._request_error
-        return _OpenAICompatibleResponse()
 
     def stream(
         self,
@@ -536,9 +528,9 @@ def test_openai_compatible_local_http_boundary_preserves_explicit_timeout(
     if streaming:
         list(result)
 
-    assert factory_timeouts == [1.25]
+    assert factory_timeouts == ([1.25] if streaming else [])
     assert request_timeouts == [1.25]
-    assert client.close_count == 1
+    assert client.close_count == int(streaming)
 
 
 @pytest.mark.unit
@@ -548,16 +540,16 @@ def test_openai_compatible_local_nonstream_error_is_detached_and_sanitized(
     sentinel = "LOCAL-NONSTREAM-PRIVATE-URL-AND-KEY"
     caplog.set_level("DEBUG")
 
+    def failed_fetch(**_kwargs: Any) -> _OpenAICompatibleResponse:
+        raise RuntimeError(sentinel)
+
     with pytest.raises(ChatProviderError) as exc_info:
         local_adapters._chat_with_openai_compatible_local_server(
             api_base_url="https://example.com/selected-local/v1",
             model_name="snapshot-model",
             input_data=[{"role": "user", "content": "hello"}],
             timeout=1.25,
-            http_client_factory=lambda _timeout: _OpenAICompatibleClient(
-                [],
-                request_error=RuntimeError(sentinel),
-            ),
+            http_fetcher=failed_fetch,
         )
 
     assert sentinel not in str(exc_info.value)
@@ -703,7 +695,7 @@ def test_openai_compatible_local_http_error_is_sanitized_at_adapter_boundary(
     response = httpx.Response(
         502,
         request=request,
-        content=f'{{"error":{{"message":"{sentinel}"}}}}'.encode(),
+        stream=httpx.ByteStream(f'{{"error":{{"message":"{sentinel}"}}}}'.encode()),
     )
     upstream_error = httpx.HTTPStatusError(
         sentinel,
@@ -713,7 +705,6 @@ def test_openai_compatible_local_http_error_is_sanitized_at_adapter_boundary(
     caplog.set_level("DEBUG")
     client = _OpenAICompatibleClient(
         [],
-        request_error=None if streaming else upstream_error,
         status_error=upstream_error if streaming else None,
     )
 
@@ -725,6 +716,7 @@ def test_openai_compatible_local_http_error_is_sanitized_at_adapter_boundary(
             streaming=streaming,
             timeout=1.25,
             http_client_factory=lambda _timeout: client,
+            http_fetcher=lambda **_kwargs: response,
         )
 
     if streaming:
@@ -740,7 +732,9 @@ def test_openai_compatible_local_http_error_is_sanitized_at_adapter_boundary(
         assert exc_info.value.__context__ is None
 
     assert sentinel not in caplog.text
-    assert client.close_count == 1
+    assert client.close_count == int(streaming)
+    if not streaming:
+        assert response.is_closed
 
 
 @pytest.mark.unit
@@ -1244,3 +1238,75 @@ def test_kobold_explicit_repetition_penalty_survives_current_config_at_http_boun
     assert sent[0]["rep_pen"] == (2.2 if saved_penalty is None else saved_penalty)
     assert response.status_checked is True
     assert response.close_count == 1
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("under_pytest", [True, False])
+def test_nonstream_fetch_owns_pool_and_adapter_closes_responses(
+    monkeypatch: pytest.MonkeyPatch, under_pytest: bool
+) -> None:
+    """Every POST uses the central fetch path without allocating a private client."""
+    if under_pytest:
+        monkeypatch.setenv("PYTEST_CURRENT_TEST", "local-chat")
+    else:
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    requests: list[dict[str, Any]] = []
+    closed = []
+
+    class Response(_OpenAICompatibleResponse):
+        def close(self) -> None:
+            closed.append(self)
+
+    def fetch(**kwargs: Any) -> Response:
+        requests.append(kwargs)
+        return Response()
+
+    for _ in range(100):
+        local_adapters._chat_with_openai_compatible_local_server(
+            api_base_url="https://example.com/v1",
+            model_name="snapshot-model",
+            input_data=[{"role": "user", "content": "hello"}],
+            http_client_factory=lambda *_args, **_kwargs: pytest.fail("unexpected client allocation"),
+            http_fetcher=fetch,
+        )
+    assert len(requests) == len(set(closed)) == 100
+    assert all(r["method"] == "POST" and "client" not in r and not r["retry"].retry_on_unsafe for r in requests)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter_type,provider,section,endpoint_field", _LOCAL_PROVIDER_CASES)
+@pytest.mark.parametrize("method", ["chat", "achat", "stream", "astream"])
+@pytest.mark.parametrize("timeout", [None, 7.0])
+async def test_local_transport_timeout(
+    adapter_type: type[Any], provider: str, section: str, endpoint_field: str, method: str, timeout: float | None
+) -> None:
+    """Exercise the complete adapter mapping down to each transport, including async wrappers."""
+    adapter = adapter_type()
+    request = _request(
+        {
+            section: {
+                endpoint_field: "https://example.com/selected-local/v1",
+                "model": "snapshot-model",
+                "api_timeout": 321,
+            }
+        }
+    )
+    observed: list[float] = []
+
+    def transport(**kwargs: Any) -> _KoboldResponse | _OpenAICompatibleResponse:
+        observed.append(kwargs["timeout"])
+        return _KoboldResponse() if provider == "kobold" else _OpenAICompatibleResponse()
+
+    adapter.http_fetcher = transport
+    adapter.http_streamer = transport
+    adapter.http_client_factory = lambda **_kwargs: _OpenAICompatibleClient([])
+    result = getattr(adapter, method)(request, timeout=timeout)
+    if method == "achat":
+        await result
+    elif method == "stream":
+        list(result)
+    elif method == "astream":
+        async for _ in result:
+            pass
+    assert observed == [321 if timeout is None else timeout]

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.row_security_scope import hidden_rows_visible
 
 
 def rebuild_claim_clusters_from_assignments(
@@ -39,18 +40,20 @@ def rebuild_claim_clusters_from_assignments(
                 params,
             )
 
-        self._execute_with_connection(
-            conn,
-            (
-                "UPDATE Claims SET claim_cluster_id = NULL "
-                "WHERE id IN ("
-                "SELECT c.id FROM Claims c "
-                "JOIN Media m ON c.media_id = m.id "
-                "WHERE COALESCE(CAST(m.owner_user_id AS TEXT), m.client_id) = ?"
-                ")"
-            ),
-            (str(user_id),),
-        )
+        # Claims of deleted Media are hidden but must not keep a removed cluster.
+        with hidden_rows_visible(self, conn):
+            self._execute_with_connection(
+                conn,
+                (
+                    "UPDATE Claims SET claim_cluster_id = NULL "
+                    "WHERE id IN ("
+                    "SELECT c.id FROM Claims c "
+                    "JOIN Media m ON c.media_id = m.id "
+                    "WHERE COALESCE(CAST(m.owner_user_id AS TEXT), m.client_id) = ?"
+                    ")"
+                ),
+                (str(user_id),),
+            )
 
         membership_sql = (
             "INSERT INTO claim_cluster_membership "

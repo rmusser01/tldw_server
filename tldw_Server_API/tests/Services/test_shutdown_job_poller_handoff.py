@@ -66,7 +66,7 @@ class _FakeLifecycleWorkerEngine:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_shutdown_job_poller_handoff_uses_session_engine_env_and_job_manager(
+async def test_shutdown_job_poller_handoff_uses_session_engine_env_and_local_claims(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tldw_Server_API.app.services import shutdown_job_poller_handoff as handoff_module
@@ -78,9 +78,13 @@ async def test_shutdown_job_poller_handoff_uses_session_engine_env_and_job_manag
     engine = _FakeLifecycleWorkerEngine()
     recorded: dict[str, Any] = {}
 
-    class _FakeJobManager:
-        def count_active_processing(self) -> int:
-            return 7
+    from tldw_Server_API.app.core.Jobs.poller_claims import PollerClaims
+
+    poller.poller_claims = PollerClaims()
+
+    def _local_count(pollers: list[PollerClaims]) -> int:
+        assert pollers == [poller.poller_claims]
+        return 7
 
     async def _fake_quiesce(
         current_app: FastAPI,
@@ -97,7 +101,7 @@ async def test_shutdown_job_poller_handoff_uses_session_engine_env_and_job_manag
         await stop_registered_job_pollers(current_app, poller_handles)
 
     monkeypatch.setenv("JOBS_SHUTDOWN_WAIT_FOR_LEASES_SEC", "12")
-    monkeypatch.setattr(handoff_module, "_load_shutdown_job_manager", lambda: _FakeJobManager)
+    monkeypatch.setattr(handoff_module, "count_live_poller_claims", _local_count)
 
     handles = await handoff_module.shutdown_job_poller_handoff(
         app=app,
@@ -202,11 +206,7 @@ async def test_shutdown_job_poller_handoff_preserves_already_quiesced_names(
         recorded["active_processing"] = count_active_processing()
         await stop_registered_job_pollers(current_app, poller_handles)
 
-    def _raise_import_error() -> type[object]:
-        raise ImportError("jobs manager unavailable")
-
     monkeypatch.setenv("JOBS_SHUTDOWN_WAIT_FOR_LEASES_SEC", "not-an-int")
-    monkeypatch.setattr(handoff_module, "_load_shutdown_job_manager", _raise_import_error)
 
     handles = await handoff_module.shutdown_job_poller_handoff(
         app=app,

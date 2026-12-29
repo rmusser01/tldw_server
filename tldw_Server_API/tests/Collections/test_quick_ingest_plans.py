@@ -350,3 +350,32 @@ def test_before_submission_stop_only_wins_against_unconsumed_reservation(backend
             stopped = db.apply_quick_ingest_item_patch(row.id, cancel)
             assert (stopped.status, stopped.error_summary) == ("cancelled", "Stopped before submission.")
             assert not db.begin_quick_ingest_dispatch("draft", name, transport="jobs", **token)[0]
+
+
+def test_resumed_plan_references_do_not_grant_access_to_another_account(backend):
+    """External receipts are metadata. They must not confer read or write access."""
+    alice = CollectionsDatabase.from_backend("alice", backend)
+    bob = CollectionsDatabase.from_backend("bob", backend)
+    _, alice_rows = setup(alice)
+    _, bob_rows = setup(bob)
+    article = bob.upsert_content_item(
+        origin="reading",
+        url="https://example.test/private",
+        canonical_url=None,
+        domain=None,
+        title="Private article",
+        summary=None,
+        content_hash=None,
+        word_count=None,
+        published_at=None,
+    )
+    bob_item = bob_rows["talk"]
+    alice.update_media_collection_item(alice_rows["talk"].id, content_item_id=article.id)
+    resumed = setup(alice)[1]["talk"]
+    assert resumed.content_item_id == article.id
+    with pytest.raises(KeyError):
+        alice.get_content_item(resumed.content_item_id)
+    with pytest.raises(KeyError):
+        alice.resolve_media_collection_item(bob_item.id, media_id=25, status="completed", latest_job_id="33")
+    assert bob.get_media_collection_item(bob_item.id).media_id is None
+    assert bob.get_content_item(article.id).title == "Private article"
