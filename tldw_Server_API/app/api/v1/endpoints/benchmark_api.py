@@ -22,7 +22,12 @@ from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth import (
     require_eval_permissions,
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import EVALS_MANAGE, EVALS_READ
+from tldw_Server_API.app.core.exceptions import ChatConfigurationError
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+from tldw_Server_API.app.core.LLM_Calls.provider_results import (
+    ADMIN_REFUSAL_STATUS,
+    PROVIDER_STREAM_ERROR_MESSAGES,
+)
 
 # Create router
 router = APIRouter(prefix="/benchmarks", tags=["benchmarks"])
@@ -380,6 +385,7 @@ class SimpleQAResponse(BaseModel):
 
 @router.post(
     "/simpleqa/evaluate",
+    response_model=SimpleQAResponse,
     dependencies=[Depends(require_eval_permissions(EVALS_MANAGE))],
 )
 async def evaluate_simpleqa(
@@ -397,7 +403,7 @@ async def evaluate_simpleqa(
         raise HTTPException(status_code=503, detail="SimpleQA grader unavailable") from exc
 
     provider = canonical_provider_name(api_name)
-    own_key = await enforce_llm_quota_on_own_key(current_user.id, provider)
+    own_key = await enforce_llm_quota_on_own_key(getattr(current_user, "id", None), provider)
     try:
         result = await grade_simpleqa_response(
             SimpleQAEvaluation(grading_model=provider, strict_grading=strict_grading),
@@ -410,6 +416,13 @@ async def evaluate_simpleqa(
             raise HTTPException(status_code=502, detail="SimpleQA grader returned no grade")
         return SimpleQAResponse(question=question, grade=result["grade"], explanation=result["explanation"])
     except QAProviderFailure as exc:
+        cause = exc.__cause__
+        if isinstance(cause, ChatConfigurationError) and cause.error_code in ADMIN_REFUSAL_STATUS:
+            code = cause.error_code
+            raise HTTPException(
+                status_code=ADMIN_REFUSAL_STATUS[code],
+                detail={"error_code": code, "message": PROVIDER_STREAM_ERROR_MESSAGES[code]},
+            ) from exc
         raise HTTPException(status_code=502, detail="SimpleQA grading failed") from exc
     except HTTPException:
         raise

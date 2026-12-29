@@ -26,7 +26,8 @@ The required JSON body contains both the reference and the candidate.
 The optional query parameters `api_name` (default `openai`) and `strict_grading` (default `true`) select
 the grading provider and rubric. One judge call returns the question, a grade of `correct`, `incorrect` or
 `not_attempted`, and an explanation. A question alone now returns 422. A missing grader dependency returns
-503. Provider failures, truncated replies and missing grades return 502. Evaluation rate limits and LLM
+503, admin provider/model policy refusals return 403 (or 503 when the credential store is unavailable),
+content-filter refusals return 400, and provider failures, truncated replies and missing grades return 502. Evaluation rate limits and LLM
 quotas apply, including the existing exemption for calls on the user's stored personal key.
 
 ## Architecture

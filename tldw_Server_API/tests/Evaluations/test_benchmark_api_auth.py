@@ -300,7 +300,7 @@ def test_unusable_judge_response_does_not_invent_a_grade(monkeypatch, failure):
     _override_user(app, [EVALS_MANAGE])
     with TestClient(app) as client:
         response = client.post(_SIMPLEQA, params={"question": "2+2?"}, json=_ANSWER)
-    assert response.status_code in (502, 503)
+    assert response.status_code == 502
     assert "private marker" not in response.text
     assert "grade" not in response.json()
     grader.assert_awaited_once()
@@ -331,6 +331,38 @@ def test_simpleqa_preserves_quota_refusal_at_dispatch(monkeypatch):
         response = client.post(_SIMPLEQA, params={"question": "2+2?"}, json=_ANSWER)
     assert response.status_code == 402
     assert response.json()["detail"]["error"] == "limit_exceeded"
+    grader.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("error_code", "expected_status"),
+    [("provider_disabled", 403), ("credential_store_unavailable", 503)],
+)
+def test_simpleqa_preserves_admin_provider_policy_refusals(monkeypatch, error_code, expected_status):
+    from tldw_Server_API.app.core.exceptions import ChatConfigurationError
+
+    app = _make_app()
+    _override_user(app, [EVALS_MANAGE])
+    grader = _grader(monkeypatch, "")
+    grader.side_effect = ChatConfigurationError("admin refused", provider="openai", error_code=error_code)
+    with TestClient(app) as client:
+        response = client.post(_SIMPLEQA, params={"question": "2+2?"}, json=_ANSWER)
+    assert response.status_code == expected_status
+    detail = response.json()["detail"]
+    assert detail["error_code"] == error_code
+    assert detail["message"]
+    grader.assert_awaited_once()
+
+
+def test_simpleqa_returns_400_for_content_filtered_judge_reply(monkeypatch):
+    app = _make_app()
+    _override_user(app, [EVALS_MANAGE])
+    grader = _grader(monkeypatch, "")
+    grader.return_value = {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]}
+    with TestClient(app) as client:
+        response = client.post(_SIMPLEQA, params={"question": "2+2?"}, json=_ANSWER)
+    assert response.status_code == 400
+    assert "content filter" in response.json()["detail"].lower()
     grader.assert_awaited_once()
 
 
