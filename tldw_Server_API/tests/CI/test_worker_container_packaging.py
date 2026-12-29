@@ -102,3 +102,22 @@ def test_embeddings_compose_mounts_package_config_and_shared_storage(stage: str)
     assert mounts["/app/Databases/user_databases"] == "chroma-data"
     if stage == "embedding":
         assert (compose.parent / mounts["/app/Models"]).resolve() == ROOT / "models"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stage", ("chunking", "embedding", "storage", "content"))
+def test_embeddings_compose_workers_share_the_api_jobs_database(stage: str) -> None:
+    """A worker on another Jobs database cannot update or see the cancellation of a root job."""
+    compose = ROOT / "Dockerfiles" / "docker-compose.embeddings.yml"
+    service = yaml.safe_load(compose.read_text())["services"][f"{stage}-workers"]
+    assert "JOBS_DB_URL=${JOBS_DB_URL:-}" in service["environment"]
+    assert "JOBS_PG_SKIP_SCHEMA_INIT=true" in service["environment"], "per-message DDL deadlocks with other workers"
+    assert "default" in service["networks"], "postgres is on the API file's default network"
+
+
+@pytest.mark.unit
+def test_embeddings_compose_redis_is_reachable_from_the_api_and_the_workers() -> None:
+    """The merged redis service must join the API's default network as well as the workers' network."""
+    compose = ROOT / "Dockerfiles" / "docker-compose.embeddings.yml"
+    networks = yaml.safe_load(compose.read_text())["services"]["redis"]["networks"]
+    assert {"default", "tldw-network"} <= set(networks)

@@ -170,7 +170,8 @@ pip install torch torchvision torchaudio --index-url https://download.pytorch.or
 
 ### Environment and Redis Worker
 ```bash
-export JOBS_DB_URL="sqlite:///Databases/jobs.db"  # optional; set Postgres URL for shared Jobs DB
+# Same value as the API's. Unset on both sides means SQLite at Databases/jobs.db, which both must then share.
+# export JOBS_DB_URL="postgresql://<user>:<password>@<host>:5432/<db>"
 export REDIS_URL="redis://localhost:6379"
 ```
 
@@ -188,6 +189,36 @@ empty one that denies nothing). With the shipped compose files, run `Dockerfiles
 run on the host, mount the repo's `Databases` directory instead. With PostgreSQL (multi-user), set the workers'
 `DATABASE_URL` to `postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>` and put them on the
 API's network.
+
+**All four stages must share the API's Jobs database.** The API stores each root job there; the workers look it up to
+report progress and results and to tell whether it was cancelled. A worker on another Jobs database still runs the
+queued message, but the job's status never changes.
+
+- Single-user: leave `JOBS_DB_URL` unset unless the API has one. Both sides then use `jobs.db` in the shared
+  `app-data` volume.
+- Multi-user: the entrypoint of `Dockerfiles/docker-compose.multi-user-postgres.yml` derives the API's `JOBS_DB_URL`
+  inside its container, so the workers cannot inherit it. Export the same value before starting compose: the first of
+  `TLDW_JOBS_DB_URL_OVERRIDE`, `TLDW_DATABASE_URL_OVERRIDE` and the PostgreSQL URL above that applies. Percent-encode
+  the user, password and database name. `Dockerfiles/docker-compose.embeddings.yml` passes `JOBS_DB_URL` to all four
+  workers; left unset, they fall back to SQLite without an error.
+- PostgreSQL: set `JOBS_PG_SKIP_SCHEMA_INIT=true` on the workers (the compose file does). The API creates the Jobs
+  tables; a worker that repeats this for each message can deadlock with another worker's update. An interrupted message
+  is delivered again after `EMBEDDINGS_REDIS_RECLAIM_IDLE_MS` (default 5 minutes).
+
+The workers must also see the API's user files. The multi-user file keeps `user_databases` inside `app-data`, so delete
+the `chroma-data:/app/Databases/user_databases` line of each worker in `docker-compose.embeddings.yml` before you use
+the command below; that volume would hide the users' media databases. `docker-compose.host-storage.yml` uses bind
+mounts, so give the workers its `../docker-data` mounts instead of the named volumes.
+
+```bash
+export TLDW_ENV_FILE="$PWD/tldw_Server_API/Config_Files/.env"
+export AUTH_MODE=multi_user
+export JWT_SECRET_KEY="<the API's>"
+export DATABASE_URL="postgresql://<user>:<password>@postgres:5432/<db>"
+export JOBS_DB_URL="$DATABASE_URL"
+docker compose -f Dockerfiles/docker-compose.multi-user-postgres.yml \
+  -f Dockerfiles/docker-compose.embeddings.yml up -d --build
+```
 
 ```bash
 export EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
@@ -214,6 +245,7 @@ services:
       - SINGLE_USER_API_KEY=${SINGLE_USER_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - REDIS_URL=redis://redis:6379
+      - JOBS_DB_URL=${JOBS_DB_URL:-}
     volumes:
       - ./Databases:/app/Databases  # users.db too: the worker reads the API's provider overrides from it
       - ./models/embedding_models_data:/app/models/embedding_models_data
@@ -223,7 +255,7 @@ services:
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage all
     environment:
       - REDIS_URL=redis://redis:6379
-      - JOBS_DB_URL=sqlite:///Databases/jobs.db
+      - JOBS_DB_URL=${JOBS_DB_URL:-}  # the API's; unset on both: jobs.db in the shared ./Databases
       - AUTH_MODE=${AUTH_MODE:-single_user}  # the API's
       - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}  # the API's AuthNZ database
       - SINGLE_USER_API_KEY  # the API's real key (single-user); passed only when set
@@ -239,7 +271,7 @@ services:
 ```
 
 ### Kubernetes (example)
-Deploy API and Redis worker as separate Deployments. Ensure Redis and the Jobs DB (SQLite volume or Postgres service) are reachable. Health probes should use `GET /api/v1/embeddings/health` on the API.
+Deploy API and Redis worker as separate Deployments. Ensure both reach the same Redis and the same Jobs DB (shared SQLite volume, or the same Postgres `JOBS_DB_URL`). Health probes should use `GET /api/v1/embeddings/health` on the API.
 
 ---
 
