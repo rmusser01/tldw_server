@@ -967,26 +967,17 @@ class RegistrationService:
         password_hash: str,
         conn
     ):
-        """Add password to user's password history"""
-        async with self._optional_registration_write(conn, "registration_password_history"):
-            if self._is_postgres_backend():
-                # PostgreSQL
-                await conn.execute(
-                    """
-                    INSERT INTO password_history (user_id, password_hash)
-                    VALUES ($1, $2)
-                    """,
-                    user_id, password_hash
-                )
-            else:
-                # SQLite
-                await conn.execute(
-                    """
-                    INSERT INTO password_history (user_id, password_hash)
-                    VALUES (?, ?)
-                    """,
-                    (user_id, password_hash)
-                )
+        """Add password to user's password history; a failure must fail the registration."""
+        if self._is_postgres_backend():
+            await conn.execute(
+                "INSERT INTO password_history (user_id, password_hash) VALUES ($1, $2)",
+                user_id, password_hash
+            )
+        else:
+            await conn.execute(
+                "INSERT INTO password_history (user_id, password_hash) VALUES (?, ?)",
+                (user_id, password_hash)
+            )
 
     async def _log_registration(
         self,
