@@ -199,6 +199,7 @@ product-claims-core failed once on Windows / Python 3.13 (7457b1f7806): the clai
 Second Opus review (89933250b9a..ea378a2e47d): one important and five minor findings, all fixed. The IndexTTS eviction test again proves that eviction frees the engine; the first MCP Hub test also waits for the chosen slot; the wait is cheaper; an unneeded gc.collect is gone; the sitemap test ignores the environment. Left for dev: a late auth template reply overwrites mappings added while it loads (ExternalServersTab.tsx, older bug).
 On the user's request, 0.1.48 includes the admin sign-in redirect fix from dev PR #6104 (its TASK-18610), unchanged at 16e545b2f08. The old check fails 10 of the new test cases. In Chromium with a stub backend, the crafted links land on / and an ordinary one on /users/42.
 Third Opus review (ea378a2e47d..af4c44c0342): ready, two minor findings on the claim edit tests, both fixed. The stale-publish test now asserts that the old edit really tried to publish, and the provider stubs wait up to 30 s.
+Regenerated the record from 4a30ac6aa111e19c650a599ae29822347e2b341b: 9268 files, 4 hashes changed, SHA-256 a18499c133e9a9c80eddcba09025962f2f347bb8a5707d2e0612212d59cc618f. The earlier approval does not cover this record. Fresh human approval is required.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

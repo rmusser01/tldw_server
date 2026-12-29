@@ -4,7 +4,7 @@
   "product_version": "0.1.48",
   "repository": "https://github.com/rmusser01/tldw_server",
   "source_url": "https://github.com/rmusser01/tldw_server/tree/v0.1.48",
-  "protected_source_revision": "6726e97be255fed276e4ef49690c32f60e9c960d",
+  "protected_source_revision": "4a30ac6aa111e19c650a599ae29822347e2b341b",
   "release_date": "2026-12-18",
   "countdown_start": "2028-12-18T12:00:00Z",
   "protected_paths": [
@@ -28,7 +28,7 @@
   },
   "protected_file_manifest": {
     "path": "LICENSES/releases/0.1.48/protected-files.sha256",
-    "sha256": "c3b580369a6386e2b47dcb387eef3e28af2b838a252f9afa61bfd90d36caf48f"
+    "sha256": "a18499c133e9a9c80eddcba09025962f2f347bb8a5707d2e0612212d59cc618f"
   },
   "required_notices": [
     "LICENSE",
@@ -42,7 +42,7 @@
     "protected_source_snapshot": {
       "manifest": "LICENSES/releases/0.1.48/protected-files.sha256",
       "result": "verified",
-      "source_revision": "6726e97be255fed276e4ef49690c32f60e9c960d"
+      "source_revision": "4a30ac6aa111e19c650a599ae29822347e2b341b"
     },
     "protected_binaries": {
       "published": false,

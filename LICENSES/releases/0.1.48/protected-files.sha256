@@ -170,7 +170,7 @@ cb63e14cec659a6f8415ce599a61b025ffc37ee02832635be2eca524a02b1f94  admin-ui/app/t
 4093926e1e3734fd5d34fbbffa00a3b9daa2f2b5d50c44d054a375956fa92d0c  admin-ui/app/teams/[id]/page.tsx
 665cf4726680a495ccfd0c791e40332ab75746455e633e8ffa2aeb640264c9d2  admin-ui/app/teams/__tests__/page.test.tsx
 a5bfea0d4d538a992000078fef8e5d00733d91f1fb638ab2708a0dd892f7cb94  admin-ui/app/teams/page.tsx
-5e07080bd1a6d9e630a91bf02fdcbea6de74ea051201ad8a3124955a5c5ed0bb  admin-ui/app/usage/__tests__/page.test.tsx
+eebb1cc42caa65c0e2230adf68f526c308543a346c45121344431586d51446d0  admin-ui/app/usage/__tests__/page.test.tsx
 9799f718e977308f7125e5589d2fb14f2e6a9d5099853b0f84cc6a3241f2a9a7  admin-ui/app/usage/page.tsx
 1c1799c1880d35d982c69f5adcf2b28906218c27d04bf99c26c7e234b4395586  admin-ui/app/users/[id]/__tests__/page.test.tsx
 7a56ee1c8a1ceb41b1232602bd8db5c7c69bc1c51ca587256de01e21f139c2d3  admin-ui/app/users/[id]/api-keys/__tests__/page.test.tsx
@@ -336,8 +336,8 @@ b9d0d3c81c07d89338e213dbd68d9fb4e3412ae67c58c3f853e33a4dd34b6a40  admin-ui/lib/a
 761066869ce578ae6388a9b1d7d36271ad7365e48ff0cec4cffafc3ad0ffad03  admin-ui/lib/api-config.ts
 256011f32f7481950be6e49e91f2a5eacc875fc584980777973ff521075da2c3  admin-ui/lib/api-keys-hub.test.ts
 cd5fc19efa2fcc981bfcf28c454f1565bd8148ca7c5c8ed80b9c9c008a4afcdc  admin-ui/lib/api-keys-hub.ts
-363cfb13fe60a786efd6c35ff30f87f2fb39720385e455caa45359626509b0c2  admin-ui/lib/auth-navigation.test.ts
-b89fcf9e9a6d63d24010b9bf043795a90c3fa8b17cbd2e7555d5bb6c21adaeb0  admin-ui/lib/auth-navigation.ts
+e2e34164ceac11479af55ae7d9b00e2d44d506909e294d9deef4a50e80429af9  admin-ui/lib/auth-navigation.test.ts
+b6104873ceac7d7cd6de0fe3567678e51ad34a6fca1f3976b3e8b8c1046eeefd  admin-ui/lib/auth-navigation.ts
 6e7c86c650c4be6670b77c641f80cd7cf04cd78b156fbc3ddf829e9f0bf819cd  admin-ui/lib/auth.test.ts
 96451c3229f61eea72df1eaca38c8d9431553567c7238ae6131aeb16b8990cfe  admin-ui/lib/auth.ts
 0bcb9bfb4727195eb01a75381898e3671e9cdeb3da70d946132793f6bf04a016  admin-ui/lib/billing.ts
@@ -3441,7 +3441,7 @@ c6ef0c1a519d3b9448e696e5a095017a4e62a3ea37e0673d8e554c5b96b57df4  apps/packages/
 51478cf6d4a6e1f09329132c8c9dd8f73d40520ae2a163c155df1fffe7e664a5  apps/packages/ui/src/components/Option/MCPHub/__tests__/DeploymentDiagnosticsPanel.test.tsx
 d370ed13e717530f04a5c2d2e061120f614d7988a96c3fec15cfd41d713e1928  apps/packages/ui/src/components/Option/MCPHub/__tests__/ExternalServersTab.partial-save.test.tsx
 02159e03567db56653621f8046380fcb0199422e4dd0b78693100dabb724fdcb  apps/packages/ui/src/components/Option/MCPHub/__tests__/ExternalServersTab.simple-setup.test.tsx
-7a592b9eb641784dcd6b31e238c2aa8381aa99ec543923086b8aa4435289408b  apps/packages/ui/src/components/Option/MCPHub/__tests__/ExternalServersTab.test.tsx
+7c5d8df1d077d002af05a314501c25f59690e20d22f0d52e108c7fb439d4fd48  apps/packages/ui/src/components/Option/MCPHub/__tests__/ExternalServersTab.test.tsx
 533056e489c929e71fd1e0640f377cca3d3a6277d56d38295d6e0f6c52139c10  apps/packages/ui/src/components/Option/MCPHub/__tests__/GovernanceAuditTab.test.tsx
 7a2a3aa99d9c1b72a017ba4856e957fd334b7a118449203205ec6adcc74a738a  apps/packages/ui/src/components/Option/MCPHub/__tests__/GovernancePacksTab.test.tsx
 594bcf32e1e4917a8a7af8e98d05beeabfc3a8d04bb83684459a7955f904daa8  apps/packages/ui/src/components/Option/MCPHub/__tests__/McpHubPage.first-run-status.test.tsx
