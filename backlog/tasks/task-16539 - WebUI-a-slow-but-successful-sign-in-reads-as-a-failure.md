@@ -21,6 +21,7 @@ Found by the live check of 2026-12-15 (live-c/report.md F2). The client's 10 s d
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no — F4 adds a guard inside ADR-104's accepted design and removes the known limit the ADR states; its rationale is unchanged, as with the earlier in-place amendments listed on its Related task line. F1-F3 are client defects.
 Tests: TldwAuth.email-links.test.ts (five calls carry timeoutMs 60000; fake-timer case still pending at 10 s), login-page.test.tsx (status 0 shows tldw.mfa.noAnswer). Not walked live (ruling 6). Commits: the F2 commit and the final-review fixes on fix/authnz-dev-findings (PR L). Known limits: the token refresh stays at 10 s; the fixed 60 s overrides a configured requestTimeoutMs above 60000; the no-answer copy also shows for immediate network errors (all status 0). Bandit: not applicable (TypeScript only).
+Review fixes: read live route state from SingletonRouter.router + module-scoped activeMagicLinkToken so post-unmount redirects cannot hijack navigation or overwrite replacement tokens stripped from router.query; updated auth-magic-link.test.tsx next/router mock to clone per-render snapshots matching makePublicRouterInstance and verify remounted replacement token stripping; paired waitForRequest with submit action in login-and-mfa.spec.ts.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

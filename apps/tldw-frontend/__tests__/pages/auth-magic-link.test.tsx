@@ -5,11 +5,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const routerMock = vi.hoisted(() => ({
   isReady: true,
+  pathname: "/auth/magic-link",
   query: {} as Record<string, unknown>,
   replace: vi.fn(),
   push: vi.fn()
 }))
-vi.mock("next/router", () => ({ useRouter: () => routerMock }))
+vi.mock("next/router", () => ({
+  default: {
+    get router() {
+      return routerMock
+    }
+  },
+  useRouter: () => ({ ...routerMock, query: { ...routerMock.query } })
+}))
 
 const deploymentMock = vi.hoisted(() => ({ hosted: false }))
 vi.mock("@/services/tldw/deployment-mode", () => ({
@@ -52,6 +60,7 @@ describe("/auth/magic-link", () => {
     sessionStorage.clear()
     deploymentMock.hosted = false
     routerMock.isReady = true
+    routerMock.pathname = "/auth/magic-link"
     routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
     routerMock.replace.mockReset().mockResolvedValue(true)
     clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user" })
@@ -432,17 +441,27 @@ describe("/auth/magic-link", () => {
     const firstToken = link({ email: "alice@example.com", user_id: 7 })
     const replacementToken = link({ email: "bob@example.com", user_id: 8 })
     routerMock.query = { token: firstToken }
-    let view!: ReturnType<typeof render>
-    authMock.verifyMagicLink.mockImplementation(async () => {
-      routerMock.query = { token: replacementToken }
-      view.unmount()
-      return { access_token: "a", token_type: "bearer" }
-    })
-    view = render(<MagicLinkPage />)
+    let resolveVerify!: (value: { access_token: string; token_type: string }) => void
+    authMock.verifyMagicLink.mockImplementation(
+      () => new Promise((resolve) => { resolveVerify = resolve })
+    )
+    const firstView = render(<MagicLinkPage />)
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
     await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenCalledOnce())
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    firstView.unmount()
+
+    // Remount with replacement link and simulate Next.js shallow replace clearing ?token= from the URL.
+    routerMock.query = { token: replacementToken }
+    const replacementView = render(<MagicLinkPage />)
+    await screen.findByText(/bob@example\.com/)
+    routerMock.query = {}
+
+    await act(async () => {
+      resolveVerify({ access_token: "a", token_type: "bearer" })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
     expect(routerMock.replace).not.toHaveBeenCalledWith("/")
+    replacementView.unmount()
   })
 
   it("does not hijack navigation if the user leaves the magic-link route before completion", async () => {

@@ -3249,8 +3249,8 @@ async def _mfa_code_valid(mfa_service: Any, user_id: int, code: str, db: Any) ->
     on ``db``, or else an unused backup code, which this spends."""
     secret = await mfa_service.get_user_totp_secret(user_id)
     step = mfa_service.totp_step(secret, code) if secret else None
-    if step is not None and await mfa_service.record_totp_step(user_id, step, conn=db):
-        return True
+    if step is not None:
+        return bool(await mfa_service.record_totp_step(user_id, step, conn=db))
     return bool(await mfa_service.verify_backup_code(user_id, code))
 
 

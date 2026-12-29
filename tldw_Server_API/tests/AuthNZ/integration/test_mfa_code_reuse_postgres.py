@@ -47,7 +47,20 @@ async def test_a_time_step_is_recorded_once_when_two_sign_ins_race_pg(lock_db): 
         second = asyncio.create_task(
             repo.set_count_if_greater(**step, value=1000, now=datetime.now(timezone.utc), conn=b)
         )
-        await asyncio.sleep(0.3)
+        b_pid = b.get_server_pid()
+        deadline = asyncio.get_running_loop().time() + 5.0
+        waiting = False
+        while asyncio.get_running_loop().time() < deadline:
+            waiting = bool(
+                await a.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)",
+                    b_pid,
+                )
+            )
+            if waiting:
+                break
+            await asyncio.sleep(0.02)
+        assert waiting, "second transaction did not block on row lock before commit"
         assert not second.done()
         await a_tx.commit()
         assert await second is False

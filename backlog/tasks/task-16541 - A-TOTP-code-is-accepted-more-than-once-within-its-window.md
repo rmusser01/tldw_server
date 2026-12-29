@@ -22,6 +22,7 @@ Found by the live check of 2026-12-15 (TOTP note, live-c/report.md line 164; inv
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no — F4 adds a guard inside ADR-104's accepted design and removes the known limit the ADR states; its rationale is unchanged, as with the earlier in-place amendments listed on its Related task line. F1-F3 are client defects.
 Tests: test_mfa_code_reuse_sqlite.py (T1, T2), test_mfa_code_reuse_postgres.py (T1, T2, test_a_time_step_is_recorded_once_when_two_sign_ins_race_pg), test_auth_endpoints_extended.py::test_mfa_login_grants_nothing_when_the_code_cannot_be_recorded; SQLite/unit set 157 passed, PostgreSQL set 90 passed; admin-ui real-backend local-enrollment.spec.ts 1 passed. Walk-through L4: one code 200 at /auth/mfa/login, 401 Invalid MFA token on a second challenge, 401 mfa_invalid on a new link. Commits: the F4 commit, the docs commit and the final-review fixes on fix/authnz-dev-findings (PR L). Environment skips: bandit and mypy are not installed in the shared venv; ruff --select S on the changed app files shows no new finding; CI's security and backend-required lanes run bandit and mypy.
+Review fixes: honored explicitly injected self.db_pool in MFAService.record_totp_step, short-circuited replayed TOTP codes in _mfa_code_valid instead of falling through to verify_backup_code, and replaced fixed sleep(0.3) with pg_locks polling in test_mfa_code_reuse_postgres.py.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

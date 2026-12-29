@@ -312,7 +312,8 @@ class MFAService:
         False when that step or a later one is already recorded: the code was used. The repository is on the current
         pool, which picks the dialect, as ``enable_mfa(conn=)`` does.
         """
-        return await AuthnzRateLimitsRepo(await get_db_pool()).set_count_if_greater(
+        pool = self.db_pool if (self.db_pool is not None and self is not _mfa_service) else await get_db_pool()
+        return await AuthnzRateLimitsRepo(pool).set_count_if_greater(
             identifier=f"user:{int(user_id)}",
             attempt_type="totp_step",
             value=step,

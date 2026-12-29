@@ -31,15 +31,14 @@ test.describe('before hydration', () => {
       await page.getByLabel(/username or email/i).fill('admin');
       const password = page.getByLabel(/^password$/i);
       await password.fill('AdminPass123!');
-      const navigation = page.waitForRequest(
-        (r) => r.isNavigationRequest() && new URL(r.url()).pathname === '/login',
-      );
-      if (submit === 'click') {
-        await page.getByRole('button', { name: /sign in/i }).click();
-      } else {
-        await password.press('Enter');
-      }
-      const request = await navigation;
+      const [request] = await Promise.all([
+        page.waitForRequest(
+          (r) => r.isNavigationRequest() && new URL(r.url()).pathname === '/login',
+        ),
+        submit === 'click'
+          ? page.getByRole('button', { name: /sign in/i }).click()
+          : password.press('Enter'),
+      ]);
       expect(request.method()).toBe('POST');
       expect(new URL(request.url()).search).toBe('');
       await page.waitForLoadState();

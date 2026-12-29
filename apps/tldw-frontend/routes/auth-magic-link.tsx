@@ -1,7 +1,7 @@
 import React from "react"
 import Head from "next/head"
 import Link from "next/link"
-import { useRouter } from "next/router"
+import SingletonRouter, { useRouter } from "next/router"
 
 import { EMAIL_SHAPE, EmailLinkForm } from "@web/components/auth/EmailLinkForm"
 import { HostedOnlyRoutePlaceholder } from "@web/components/navigation/HostedOnlyRoutePlaceholder"
@@ -15,6 +15,7 @@ import { errorCode, isAccountLockedError, noteUnlockLanding } from "@/services/t
 import { decodeJwtPayload } from "@/utils/media-navigation-scope"
 
 const PAGE_PATH = "/auth/magic-link"
+let activeMagicLinkToken: string | null = null
 const NEUTRAL_LINE =
   "This link does not say which account it is for. Continue only if you asked for it."
 const NO_TOKEN_LINE =
@@ -164,6 +165,9 @@ const MagicLinkLanding = ({ ready, token, replacementPending, setRequestPending 
   const router = useRouter()
   const mounted = React.useRef(false)
   const replaced = React.useRef(false)
+  if (token) {
+    activeMagicLinkToken = token
+  }
   if (replacementPending || ("token" in router.query && router.query.token !== token)) {
     replaced.current = true
   }
@@ -246,10 +250,19 @@ const MagicLinkLanding = ({ ready, token, replacementPending, setRequestPending 
         : tldwAuth.verifyMagicLink(token, connection))
       // Signing in to another account remounts the app, so this page may be gone: land from here.
       if (!mounted.current) {
-        const queryReplaced = "token" in router.query && router.query.token !== token
-        const leftPage =
-          typeof router.pathname === "string" && router.pathname !== "" && router.pathname !== PAGE_PATH
-        if (!replaced.current && !queryReplaced && !leftPage) {
+        const liveRouter = SingletonRouter.router ?? router
+        const liveQuery = liveRouter.query ?? {}
+        const tokenSuperseded =
+          (activeMagicLinkToken !== null && activeMagicLinkToken !== token) ||
+          ("token" in liveQuery && liveQuery.token !== token)
+        const livePathname =
+          typeof liveRouter.pathname === "string" && liveRouter.pathname !== ""
+            ? liveRouter.pathname
+            : typeof window !== "undefined"
+              ? window.location.pathname
+              : ""
+        const leftPage = livePathname !== "" && livePathname !== PAGE_PATH
+        if (!replaced.current && !tokenSuperseded && !leftPage) {
           if (isUnlock) noteUnlockLanding(claims.restore_email === true ? "taken_back" : "unlocked")
           void router.replace(isUnlock ? "/settings/sessions" : "/").catch(() => undefined)
         }
