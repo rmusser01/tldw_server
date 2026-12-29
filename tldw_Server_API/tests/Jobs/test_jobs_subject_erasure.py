@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import jobs_subject_erasure as erasure
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
     hold_staged_upload,
     upload_staging_directory,
@@ -22,6 +23,12 @@ pytestmark = pytest.mark.integration
 
 MARKER = "private-literature-marker"
 OWNER_COLUMN_TABLES = {"jobs", "jobs_archive", "job_events", "job_resource_heads", *erasure.OWNER_TABLES}
+COVERED_BY_JOB = {"job_attachments", "job_dependencies"}
+# Totals, settings, cursors and capabilities. None of them describes a person.
+NOT_PERSONAL = {
+    "job_counters", "job_queue_controls", "job_sla_policies", "job_workflow_schema", "notes_semantic_health_sweep",
+    "slides_standalone_reconciliation", "slides_standalone_key_registry",
+}
 # Named ahead of PR 5993, which creates them.
 NOT_CREATED_YET = {"workspace_vector_attempts", "workspace_vector_epochs"}
 NOW = {"sqlite": "DATETIME('now')", "postgres": "NOW()"}
@@ -32,6 +39,7 @@ def jobs(request, tmp_path, monkeypatch):
     monkeypatch.setenv("JOBS_COUNTERS_ENABLED", "true")
     monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "true")
     monkeypatch.setenv("JOBS_ARCHIVE_BEFORE_DELETE", "true")
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
     if request.param == "postgres":
         return JobManager(backend="postgres", db_url=request.getfixturevalue("jobs_pg_dsn"))
@@ -114,21 +122,10 @@ def _fill(jobs, workflow, owner):
         conn.commit()
 
 
-def test_every_jobs_table_with_an_owner_is_covered(jobs):
-    """A new table with an owner column needs a decision here before it ships."""
+def test_every_jobs_table_has_a_decision(jobs):
+    """A new table in the Jobs database must be erased or named here before it ships."""
     WorkflowCase.from_manager(jobs).install()
-    with_owner = set()
-    for table in _tables(jobs):
-        if jobs.backend == "postgres":
-            query, params = (
-                "SELECT column_name AS name FROM information_schema.columns "
-                "WHERE table_schema=current_schema() AND table_name=?", (table,),
-            )
-        else:
-            query, params = f"SELECT name FROM pragma_table_info('{table}')", ()
-        if "owner_user_id" in {row["name"] for row in sql(jobs, query, params, rows=True)}:
-            with_owner.add(table)
-    assert with_owner == OWNER_COLUMN_TABLES - NOT_CREATED_YET
+    assert set(_tables(jobs)) == (OWNER_COLUMN_TABLES | COVERED_BY_JOB | NOT_PERSONAL) - NOT_CREATED_YET
 
 
 def test_erasure_clears_the_subject_from_every_table_and_nobody_else(jobs):
@@ -164,7 +161,8 @@ def test_running_job_keeps_an_empty_cancelled_row_its_worker_can_see(jobs):
 
     (row,) = _rows(jobs, "jobs")
     kept = {name for name, value in row.items() if value is not None}
-    assert kept <= erasure.KEPT_COLUMNS
+    assert kept <= erasure.KEPT_COLUMNS | {"payload"}
+    assert jobs.get_job(job["id"])["payload"] == {}
     assert (row["status"], row["cancellation_reason"]) == ("cancelled", erasure.ERASED_REASON)
     assert _should_cancel(jobs, job["id"])
     lease = {"worker_id": "worker", "lease_id": job["lease_id"]}
@@ -182,6 +180,34 @@ def test_repeated_erasure_drops_empty_rows_only_after_a_day(jobs):
     sql(jobs, "UPDATE jobs SET cancelled_at='2000-01-01 00:00:00'")
     assert erasure.erase_subject_jobs(jobs, "7") == 0
     assert _rows(jobs, "jobs") == []
+
+
+def test_repeated_erasure_blanks_what_a_worker_wrote_late(jobs):
+    job = _start(jobs, "7")
+    erasure.erase_subject_jobs(jobs, "7")
+    jobs.update_job_progress(job["id"], progress_message=MARKER)
+    jobs.add_job_attachment(job["id"], kind="log", content_text=MARKER, job_uuid=job["uuid"])
+    erasure.erase_subject_jobs(jobs, "7")
+    assert _snapshot(jobs, MARKER) == {}
+
+
+def test_emptied_rows_do_not_stop_pruning(jobs):
+    """Pruning reads the payload of an archived optimization job and expects an object."""
+    _start(jobs, "7", domain="prompt_studio", job_type="optimization")
+    erasure.erase_subject_jobs(jobs, "7")
+    sql(jobs, "UPDATE jobs SET created_at='2000-01-01', cancelled_at='2000-01-01', completed_at='2000-01-01'")
+    assert jobs.prune_jobs(statuses=["cancelled"], older_than_days=1, domain="prompt_studio") == 1
+
+
+def test_counting_does_not_wait_for_a_writer(tmp_path):
+    jobs = JobManager(tmp_path / "busy.db")
+    _create(jobs, "7")
+    writer = jobs._connect()
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        assert erasure.count_subject_jobs(jobs, "7") == 1
+    finally:
+        writer.close()
 
 
 def test_job_the_user_just_cancelled_still_signals_its_worker(jobs):
@@ -248,10 +274,14 @@ def test_events_and_attachments_without_an_owner_follow_the_job(jobs):
 def test_single_account_also_owns_jobs_recorded_without_an_owner(jobs):
     _create(jobs, None)
     _create(jobs, None, domain="admin_webhooks")
+    # Pruning removed this event's job earlier.
+    sql(jobs, "INSERT INTO job_events(job_id,domain,event_type,request_id) VALUES(999,'media','legacy',?)", (MARKER,))
     assert erasure.erase_subject_jobs(jobs, "7") == 0
     assert erasure.count_subject_jobs(jobs, "7", include_unowned=True) == 1
     assert erasure.erase_subject_jobs(jobs, "7", include_unowned=True) == 1
     assert [row["domain"] for row in _rows(jobs, "jobs")] == ["admin_webhooks"]
+    assert not _rows(jobs, "job_events", "request_id=?", (MARKER,))
+    assert _rows(jobs, "job_events", "domain='admin_webhooks'")
 
 
 def test_empty_slides_row_still_answers_its_worker(jobs):
@@ -262,7 +292,7 @@ def test_empty_slides_row_still_answers_its_worker(jobs):
               f"{NOW[jobs.backend]})", (uuid, json.dumps({"title": MARKER})))
     erasure.erase_subject_jobs(jobs, "7")
     found = jobs.resolve_slides_generation_job(job_uuid=uuid, owner_user_id="7", idempotency_key="opaque-digest")
-    assert (found["status"], found["payload"]) == ("cancelled", None)
+    assert (found["status"], found["payload"]) == ("cancelled", {})
 
 
 @pytest.mark.parametrize("reading", [False, True])
@@ -282,11 +312,33 @@ def test_staged_upload_goes_with_its_job(jobs, tmp_path, monkeypatch, reading):
         assert folder.exists() == reading
 
 
+def test_working_files_of_jobs_go_with_them(jobs, tmp_path, monkeypatch):
+    """Without their jobs nothing else would ever remove these files."""
+    files = {}
+    for owner in ("7", "8"):
+        job = _create(jobs, owner, domain="audiobooks", job_type="audiobook")
+        base = DatabasePaths.get_user_base_directory(owner)
+        files[owner] = [
+            DatabasePaths.get_user_reading_imports_dir(owner) / f"reading_job_{uuid4().hex}",
+            DatabasePaths.get_user_vector_store_dir(owner) / "embeddings_jobs" / str(uuid4()) / "chunks.json",
+            DatabasePaths.get_user_temp_outputs_dir(owner) / f".audiobook-{job['uuid']}" / "chapter.wav",
+            base / DatabasePaths.VECTOR_STORE_SUBDIR / "keep",
+            DatabasePaths.get_user_temp_outputs_dir(owner) / "keep",
+        ]
+        for file in files[owner]:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(MARKER)
+    erasure.erase_subject_jobs(jobs, "7")
+    assert [file.exists() for file in files["7"]] == [False, False, False, True, True]
+    assert all(file.exists() for file in files["8"])
+
+
 @pytest.mark.pg_jobs
-def test_erasure_works_under_row_security_and_refuses_without_scope(jobs_pg_dsn, monkeypatch):
+def test_erasure_works_under_row_security_and_refuses_without_scope(jobs_pg_dsn, monkeypatch, tmp_path):
     from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_rls_policies_pg
     from tldw_Server_API.tests.Jobs.test_jobs_rls_postgres import _dsn_or_skip
 
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     admin_dsn, restricted_dsn = _dsn_or_skip(monkeypatch)
     ensure_jobs_rls_policies_pg(admin_dsn)
     # Set up and inspect as the superuser. The restricted manager signs in as the limited role itself.
@@ -319,6 +371,7 @@ def _cursor_without_scope(conn):
 @pytest.fixture
 def request_service(tmp_path, monkeypatch):
     """The real service and Jobs database. Every other store is a recorder."""
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
     calls = []

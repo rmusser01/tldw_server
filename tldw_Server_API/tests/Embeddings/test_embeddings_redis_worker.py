@@ -316,3 +316,42 @@ async def test_main_fails_closed_when_the_store_raises(authnz_users_db, monkeypa
         await redis_worker.main()
 
     assert recorder.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "runs"), [("queued", True), ("cancelled", False), ("erased", False)])
+async def test_stage_does_not_run_after_its_job_was_cancelled_or_erased(monkeypatch, tmp_path, state, runs):
+    """The queued message still carries the text, so running it would write erased content back."""
+    from tldw_Server_API.app.core.DB_Management.jobs_subject_erasure import erase_subject_jobs
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    jobs = JobManager(tmp_path / "jobs.db")
+    monkeypatch.setattr(redis_worker.jobs_worker, "_jobs_manager", lambda: jobs)
+    root = jobs.create_job(
+        domain="embeddings", queue="default", job_type="embeddings_pipeline", payload={}, owner_user_id="7",
+    )
+    if state == "cancelled":
+        assert jobs.cancel_job(root["id"])
+    elif state == "erased":
+        erase_subject_jobs(jobs, "7")
+    ran = []
+
+    async def content(*_args, **_kwargs):
+        ran.append(True)
+        return {"embedding_count": 1, "chunks_processed": 1}
+
+    monkeypatch.setattr(redis_worker.jobs_worker, "_handle_content_job", content)
+    monkeypatch.setattr(redis_worker.jobs_worker, "_resolve_model_provider", lambda *_a: ("model", "provider"))
+    client = InMemoryAsyncRedis(decode_responses=True)
+    streams = redis_pipeline.RedisEmbeddingsQueues(
+        streams={"content": "embeddings:content"}, groups={"content": "content-workers"}, dlq_prefix="embeddings:dlq",
+    )
+    await redis_worker._handle_stage_message(
+        stage="content", message_id="1-0", client=client, streams=streams,
+        fields={"root_job_uuid": root["uuid"], "user_id": "7", "content": "private text", "document_id": "1",
+                "collection_name": "c"},
+    )
+    assert bool(ran) == runs
+    # The failure stream would keep the text as well.
+    assert await client.xlen(streams.dlq_stream("content")) == 0

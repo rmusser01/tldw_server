@@ -109,7 +109,10 @@ def _terminal_upload_jobs(uploads: list[dict[str, Any]]) -> list[tuple[dict[str,
         except Exception as exc:  # noqa: BLE001 - ambiguous or unavailable Jobs evidence must protect this input
             logger.warning("Archive Jobs receipt {} unavailable ({})", snapshot_id, type(exc).__name__)
             continue
-        if (
+        if job is None and upload["status"] == "staged":
+            # It was queued, so its job existed and was erased since (ADR-374). Nothing will process it.
+            terminal.append((upload, "cancelled"))
+        elif (
             job
             and job.get("status") in {"cancelled", "failed"}
             and job.get("payload")

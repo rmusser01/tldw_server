@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import erase_staged_upload
 
 if TYPE_CHECKING:
@@ -36,7 +38,12 @@ OWNER_TABLES = (
 
 # What an emptied row keeps. Any other column, including one added later, is blanked.
 KEPT_COLUMNS = frozenset(
-    ["id", "uuid", "domain", "queue", "job_type", "owner_user_id", "status", "priority", "max_retries", "expired_lease_policy", "quarantine_threshold", "claim_count", "retry_count", "acquired_at", "started_at", "created_at", "updated_at", "cancelled_at", "cancellation_reason", "resource", "resource_authority_uuid", "resource_generation", "resource_settings_json", "resource_settings_fingerprint"]
+    [
+        *("id", "uuid", "domain", "queue", "job_type", "owner_user_id", "status", "priority", "max_retries"),
+        *("expired_lease_policy", "quarantine_threshold", "claim_count", "retry_count", "acquired_at", "started_at"),
+        *("created_at", "updated_at", "cancelled_at", "cancellation_reason", "resource", "resource_authority_uuid"),
+        *("resource_generation", "resource_settings_json", "resource_settings_fingerprint"),
+    ]
 )
 
 # Jobs without an owner belong to the only account of a single-user server. Admin webhooks are the server's.
@@ -80,8 +87,8 @@ class _Jobs:
 
 
 @contextmanager
-def _transaction(manager: JobManager, owner: str) -> Iterator[_Jobs]:
-    """Open one write transaction that can see every row of the owner, or fail."""
+def _transaction(manager: JobManager, owner: str, *, write: bool = True) -> Iterator[_Jobs]:
+    """Open one transaction that can see every row of the owner, or fail."""
     postgres = manager.backend == "postgres"
     with manager.scoped_rls_context(is_admin=True, domain_allowlist=None, owner_user_id=owner):
         conn = manager._connect()
@@ -98,7 +105,7 @@ def _transaction(manager: JobManager, owner: str) -> Iterator[_Jobs]:
                 if (scope["admin"], scope["owner"]) != ("true", owner):
                     raise RuntimeError("Jobs row-security scope could not be set")
             else:
-                jobs.run("BEGIN IMMEDIATE")
+                jobs.run("BEGIN IMMEDIATE" if write else "BEGIN")
             yield jobs
             conn.commit()
         except BaseException:
@@ -112,7 +119,7 @@ def count_subject_jobs(manager: JobManager, user_id: int | str, *, include_unown
     """Count the user's current and archived jobs, without rows that were already emptied."""
     owner = str(user_id)
     subject = "(owner_user_id = ?" + (_UNOWNED if include_unowned else "") + ")"
-    with _transaction(manager, owner) as jobs:
+    with _transaction(manager, owner, write=False) as jobs:
         return sum(
             jobs.rows(
                 f"SELECT COUNT(*) AS n FROM {table} WHERE {subject} AND {_NOT_EMPTIED}",  # nosec B608 - constants
@@ -171,6 +178,12 @@ def erase_subject_jobs(manager: JobManager, user_id: int | str, *, include_unown
             owner,
             ids,
         )
+        if include_unowned:
+            # Events also outlive pruned jobs. Those without a job are the server's own.
+            jobs.run(
+                "DELETE FROM job_events WHERE owner_user_id IS NULL AND job_id IS NOT NULL "
+                "AND (domain IS NULL OR domain <> 'admin_webhooks')"
+            )
         jobs.run(
             f"DELETE FROM job_attachments WHERE {jobs.among('job_uuid')} "  # nosec B608
             f"OR (job_uuid IS NULL AND {jobs.among('job_id')})",
@@ -191,16 +204,18 @@ def erase_subject_jobs(manager: JobManager, user_id: int | str, *, include_unown
         )
         columns = [column[0] for column in jobs.run("SELECT * FROM jobs LIMIT 0").description]
         blanked = ", ".join(
-            f"{name} = NULL" for name in columns if name not in KEPT_COLUMNS and name != "idempotency_key"
+            f"{name} = NULL" for name in columns if name not in KEPT_COLUMNS | {"payload", "idempotency_key"}
         )
+        # Rows emptied earlier are emptied again, because a worker can write to one before it stops.
         jobs.run(
-            f"UPDATE jobs SET {blanked}, status = 'cancelled', "  # nosec B608
+            # Pruning and several workers expect an object as the payload.
+            f"UPDATE jobs SET {blanked}, payload = '{{}}', status = 'cancelled', "  # nosec B608
             "cancelled_at = COALESCE(cancelled_at, CURRENT_TIMESTAMP), cancellation_reason = ?, "
             # The slides worker finds its cancelled job by this key, which is a keyed digest.
             "idempotency_key = CASE WHEN domain = 'slides' AND job_type = 'presentation.generate' "
             f"THEN idempotency_key END WHERE {jobs.among('id')}",
             ERASED_REASON,
-            [row["id"] for row in live if row["held"] and row["cancellation_reason"] != ERASED_REASON],
+            [row["id"] for row in live if row["held"]],
         )
         jobs.run("UPDATE job_resource_heads SET active_job_uuid = NULL WHERE owner_user_id = ?", owner)
         # An emptied row still refers to its head.
@@ -211,10 +226,26 @@ def erase_subject_jobs(manager: JobManager, user_id: int | str, *, include_unown
         )
         _reduce_counters(manager, jobs, live)
         # Last, because files cannot be rolled back, and before the commit, because only these rows name them.
-        for row in (*live, *archived):
-            if row["domain"] == "media_ingest" and row["uuid"]:
-                erase_staged_upload(row["uuid"])
+        _erase_files(owner, [*live, *archived])
         return sum(row["cancellation_reason"] != ERASED_REASON for row in (*live, *archived))
+
+
+def _erase_files(owner: str, rows: list[dict[str, Any]]) -> None:
+    """Remove uploads and working files that nothing would clean up once their jobs are gone."""
+    user = DatabasePaths.resolve_user_base_directory(owner)
+    # These two folders hold only files of the user's reading import and embedding jobs.
+    folders = [
+        user / DatabasePaths.READING_IMPORTS_SUBDIR,
+        user / DatabasePaths.VECTOR_STORE_SUBDIR / "embeddings_jobs",
+    ]
+    for row in rows:
+        if row["domain"] == "media_ingest" and row["uuid"]:
+            erase_staged_upload(row["uuid"])
+        elif row["domain"] == "audiobooks" and row["uuid"]:
+            folders.append(user / DatabasePaths.OUTPUTS_TEMP_SUBDIR / f".audiobook-{row['uuid']}")
+    for folder in folders:
+        if folder.exists():
+            shutil.rmtree(folder)
 
 
 def _reduce_counters(manager: JobManager, jobs: _Jobs, live: list[dict[str, Any]]) -> None:

@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, TypedDict
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from loguru import logger
 
@@ -255,6 +255,22 @@ async def _decide(stage: str, message_id: str, fields: dict[str, Any],
     return {"action": action, "result": result, "payload": payload, "media_id": media_id, "user_id": user_id}
 
 
+def _job_is_gone(root_uuid: Any) -> bool:
+    """Whether the job behind a queued message was cancelled or erased.
+
+    The message still carries the text, so running it would write erased content back (ADR-374).
+    """
+    try:
+        root = str(UUID(str(root_uuid)))
+    except ValueError:
+        return False  # Some old standalone stages used another kind of key and have no job.
+    manager = jobs_worker._jobs_manager()
+    # Without the scope, row security would hide every job and stop all work.
+    with manager.scoped_rls_context(is_admin=True, domain_allowlist=None, owner_user_id=None):
+        job = manager.get_job_or_archived_by_uuid(root)
+    return job is None or job.get("status") == "cancelled"
+
+
 async def _admin_recovery(delivery: _Delivery, fields: dict[str, Any], ref: str) -> tuple[str | None, bool]:
     """Authorize only the operator-created entry for this exact failed root."""
     from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
@@ -295,6 +311,10 @@ async def _handle_stage_message(
     *, stage: str, message_id: str, fields: dict[str, Any], client: Any,
     streams: redis_pipeline.RedisEmbeddingsQueues, delivery: _Delivery | None = None,
 ) -> None:
+    if await asyncio.to_thread(_job_is_gone, fields.get("root_job_uuid") or fields.get("job_id")):
+        if delivery:
+            await delivery.command("finish")
+        return
     saved = await delivery.command("resume") if delivery else None
     admin_key = None
     fields = dict(fields)
