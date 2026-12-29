@@ -43,7 +43,8 @@ carries the text, and its workers never looked at the job at all.
    missing row stops nothing, because it can also mean that a worker uses another Jobs database.
 5. **One transaction.** Rows change together or not at all, so an interrupted erasure can be run again. On PostgreSQL
    the erasure checks that the row-security scope is set, and fails otherwise. Hidden rows would look like a finished
-   erasure.
+   erasure. The reading-import and embedding folders are removed after the commit. If only that fails, the next
+   attempt finishes it but reports no jobs, so the server log keeps the number.
 6. **Named tables.** The tables are listed in code, because a PostgreSQL Jobs database can share its schema with content
    stores that also have an owner column. A test fails when the Jobs database has a table that is neither erased nor
    named as not personal. The two workspace vector tables of PR 5993 are already listed.
