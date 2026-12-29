@@ -8,11 +8,11 @@
 
 **Tech Stack:** Python 3.11+ / FastAPI / Pydantic v2 / SQLite & PostgreSQL (`WatchlistsDatabase`) / APScheduler (`workflows_scheduler.py`) / Pytest · TypeScript (strict) / React / Ant Design / TanStack Query / Vitest / `@tldw/api-types`.
 
-**Spec:** `Docs/superpowers/specs/2026-12-28-watchlists-ux-triage-briefings-scheduling-design.md` (Backlog: `TASK-18441`).
+**Spec:** `Docs/superpowers/specs/2026-12-28-watchlists-ux-triage-briefings-scheduling-design.md` (Backlog: `TASK-18573`).
 
 ## Global Constraints
 
-- **Backlog & ADR:** Track all work under `TASK-18441` via `backlog-py`; `ADR required: no` (links `ADR-141`, `ADR-116`, `ADR-322`, `ADR-069`).
+- **Backlog & ADR:** Track all work under `TASK-18573` via `backlog-py`; `ADR required: no` (links `ADR-141`, `ADR-116`, `ADR-322`, `ADR-069`).
 - **Dedupe invariant:** Never delete rows from `seen_items` when deleting `scraped_items`.
 - **SQLite variable limit:** Never bind bulk item ID lists with `IN (?, ?, ...)` for arbitrary batches; bind JSON via `json_each(?)` (SQLite) / `jsonb_array_elements_text(CAST(? AS jsonb))` (PostgreSQL).
 - **Displayed date invariant:** Evaluate `older_than_days` using `_ITEM_PUBLISHED_SQL` (`CASE WHEN SUBSTR(si.published_at, 1, 1) BETWEEN '0' AND '9' THEN si.published_at ELSE si.created_at END <= cutoff_iso`).
@@ -588,7 +588,7 @@ Expected: PASS.
 
 ```bash
 git add tldw_Server_API/app/core/DB_Management/Watchlists_DB.py tldw_Server_API/tests/Watchlists/test_items_delete_restore_db.py
-git commit -m "feat(watchlists): add scraped_items soft-delete, batch cleanup, and restore in DB (TASK-18441)"
+git commit -m "feat(watchlists): add scraped_items soft-delete, batch cleanup, and restore in DB (TASK-18573)"
 ```
 
 ---
@@ -850,7 +850,7 @@ Expected: PASS.
 
 ```bash
 git add tldw_Server_API/app/api/v1/schemas/watchlists_schemas.py tldw_Server_API/app/api/v1/endpoints/watchlists.py tldw_Server_API/app/core/DB_Management/Watchlists_DB.py tldw_Server_API/tests/Watchlists/test_items_delete_and_check_now_api.py
-git commit -m "feat(watchlists): add item delete/restore endpoints and watchlist-wide check-now (TASK-18441)"
+git commit -m "feat(watchlists): add item delete/restore endpoints and watchlist-wide check-now (TASK-18573)"
 ```
 
 ---
@@ -996,7 +996,7 @@ Expected: PASS.
 
 ```bash
 git add tldw_Server_API/app/api/v1/schemas/watchlists_schemas.py tldw_Server_API/app/core/DB_Management/Watchlists_DB.py tldw_Server_API/app/core/Watchlists/pipeline.py tldw_Server_API/app/api/v1/endpoints/watchlists.py tldw_Server_API/app/services/workflows_scheduler.py tldw_Server_API/tests/Watchlists/test_dynamic_scope_and_schedule_reconcile.py
-git commit -m "feat(watchlists): add all_watchlist_sources dynamic scope and orphaned schedule reconciliation (TASK-18441)"
+git commit -m "feat(watchlists): add all_watchlist_sources dynamic scope and orphaned schedule reconciliation (TASK-18573)"
 ```
 
 ---
@@ -1133,7 +1133,7 @@ Expected: PASS.
 
 ```bash
 git add apps/packages/api-types apps/packages/ui/src/types/watchlists.ts apps/packages/ui/src/services/watchlists.ts apps/packages/ui/src/components/Option/Watchlists/SourcesTab/source-usage.ts apps/packages/ui/src/components/Option/Watchlists/JobsTab/job-summaries.ts apps/packages/ui/src/services/__tests__/watchlists-items-delete.test.ts apps/packages/ui/src/components/Option/Watchlists/SourcesTab/__tests__/source-usage.test.ts
-git commit -m "feat(watchlists): add typed item delete/restore services and dynamic scope helpers (TASK-18441)"
+git commit -m "feat(watchlists): add typed item delete/restore services and dynamic scope helpers (TASK-18573)"
 ```
 
 ---
@@ -1294,7 +1294,7 @@ Expected: PASS.
 
 ```bash
 git add apps/packages/ui/src/components/Option/Watchlists/ItemsTab/
-git commit -m "feat(watchlists): add always-visible Updates action bar, cleanup modal, and manual feed check (TASK-18441)"
+git commit -m "feat(watchlists): add always-visible Updates action bar, cleanup modal, and manual feed check (TASK-18573)"
 ```
 
 ---
@@ -1408,7 +1408,7 @@ Expected: PASS.
 
 ```bash
 git add apps/packages/ui/src/components/Option/Watchlists/ItemsTab/ apps/packages/ui/src/components/Option/Watchlists/AlertsTab/AlertsTab.tsx apps/packages/ui/src/assets/locale/en/watchlists.json apps/packages/ui/src/public/_locales/en/watchlists.json
-git commit -m "feat(watchlists): add inline row quick actions, reader delete, stacked undo, and Read/Unread copy (TASK-18441)"
+git commit -m "feat(watchlists): add inline row quick actions, reader delete, stacked undo, and Read/Unread copy (TASK-18573)"
 ```
 
 ---
@@ -1459,7 +1459,7 @@ Expected: PASS.
 
 ```bash
 git add apps/packages/ui/src/components/Option/Watchlists/OverviewTab/
-git commit -m "feat(watchlists): clarify Briefing update, edit, and feed-check actions (TASK-18441)"
+git commit -m "feat(watchlists): clarify Briefing update, edit, and feed-check actions (TASK-18573)"
 ```
 
 ---
@@ -1557,6 +1557,6 @@ cd ../tldw-frontend && node scripts/check-shared-hooks.mjs && bunx tsc --project
 ```
 Expected: All unit/component tests, lint ratchets, strict TS, OpenAPI check, and Bandit report 0 new findings.
 
-- [ ] **Step 5: Update Backlog task `TASK-18441` and commit**
+- [ ] **Step 5: Update Backlog task `TASK-18573` and commit**
 
-Update `TASK-18441` acceptance criteria, verification results, and final summary via `backlog-py`, then commit all Task 8 changes cleanly.
+Update `TASK-18573` acceptance criteria, verification results, and final summary via `backlog-py`, then commit all Task 8 changes cleanly.

@@ -1,5 +1,5 @@
 ---
-id: TASK-18441
+id: TASK-18573
 title: Improve /watchlists UX for feed item deletion, manual checks, briefing updates,
   and auto-scheduled feeds
 status: Done

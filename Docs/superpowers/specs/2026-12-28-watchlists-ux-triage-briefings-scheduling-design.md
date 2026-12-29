@@ -1,7 +1,7 @@
 # `/watchlists` UX Remediation: Feed Item Deletion, Manual Checks, Briefing Updates & Auto-Scheduled Feeds
 
 - **Date:** 2026-12-28
-- **Backlog Task:** `TASK-18441`
+- **Backlog Task:** `TASK-18573`
 - **Status:** Design Spec (awaiting user review)
 - **ADR Check:** `ADR required: no` — reuses the existing `watchlists` `deleted_at`/`restore_expires_at` reversible-delete lifecycle pattern, extends `JobScope` and `SourcesCheckNowRequest` additively, and preserves governing boundaries in `ADR-141` (5-tab cadence IA), `ADR-116` (feed auto-pause), `ADR-322` (schedule-generation fencing), and `ADR-069` (`@tldw/api-types` contract).
 
