@@ -587,8 +587,12 @@ class AuthnzBillingRepo:
             "price_usd_monthly",
             "price_usd_yearly",
         )
-        async with self.db_pool.acquire() as conn:
-            return await fetch_all(conn, self._is_postgres(conn), query, (), columns)
+        try:
+            async with self.db_pool.acquire() as conn:
+                return await fetch_all(conn, self._is_postgres(conn), query, (), columns)
+        except Exception:
+            logger.exception("Failed to list subscription analytics")
+            raise
 
     async def list_subscriptions(
         self,

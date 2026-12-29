@@ -598,6 +598,16 @@ def _unique_metadata_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return fields
 
 
+def _extract_watchlists_require_include_default(meta: dict[str, Any]) -> bool | None:
+    """Resolve the watchlists include-default flag consistently across GET and PATCH."""
+    wl = meta.get("watchlists") if isinstance(meta.get("watchlists"), dict) else None
+    if isinstance(wl, dict) and isinstance(wl.get("require_include_default"), bool):
+        return bool(wl["require_include_default"])
+    if isinstance(meta.get("watchlists_require_include_default"), bool):
+        return bool(meta["watchlists_require_include_default"])
+    return None
+
+
 async def update_org_watchlists_settings(
     org_id: int,
     payload: OrganizationWatchlistsSettingsUpdate,
@@ -648,7 +658,7 @@ async def update_org_watchlists_settings(
                 )
         return OrganizationWatchlistsSettingsResponse(
             org_id=org_id,
-            require_include_default=wl.get("require_include_default"),
+            require_include_default=_extract_watchlists_require_include_default(meta),
         )
     except HTTPException:
         raise
@@ -680,11 +690,7 @@ async def get_org_watchlists_settings(
             try:
                 meta = json.loads(meta_raw)
                 if isinstance(meta, dict):
-                    wl = meta.get("watchlists") if isinstance(meta.get("watchlists"), dict) else None
-                    if isinstance(wl, dict) and isinstance(wl.get("require_include_default"), bool):
-                        require_include_default = bool(wl.get("require_include_default"))
-                    elif isinstance(meta.get("watchlists_require_include_default"), bool):
-                        require_include_default = bool(meta.get("watchlists_require_include_default"))
+                    require_include_default = _extract_watchlists_require_include_default(meta)
             except _ADMIN_ORGS_NONCRITICAL_EXCEPTIONS:
                 pass
         return OrganizationWatchlistsSettingsResponse(org_id=org_id, require_include_default=require_include_default)

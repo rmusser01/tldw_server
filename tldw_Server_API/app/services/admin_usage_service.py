@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import csv
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from io import StringIO
 from typing import Any
 
@@ -94,6 +94,18 @@ def _usage_csv(header: Iterable[str], rows: Iterable[Iterable[Any]]) -> str:
     return output.getvalue()
 
 
+def _parse_iso_date_bound(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="Invalid date format; expected YYYY-MM-DD")
+    try:
+        return date.fromisoformat(cleaned).isoformat()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid date format; expected YYYY-MM-DD") from exc
+
+
 def _daily_filter(
     pg: bool, org_ids: list[int] | None, start: str | None, end: str | None, user_id: int | None = None
 ) -> tuple[str, list[Any]]:
@@ -104,8 +116,8 @@ def _daily_filter(
         org_ids,
         (
             ("u.user_id = ?", user_id),
-            ("u.day >= " + bound, start),
-            ("u.day <= " + bound, end),
+            ("u.day >= " + bound, _parse_iso_date_bound(start)),
+            ("u.day <= " + bound, _parse_iso_date_bound(end)),
         ),
     )
 
@@ -276,9 +288,18 @@ def _llm_filter(
     status_code: int | None = None,
 ) -> tuple[str, list[Any]]:
     def timestamp(value: str | datetime | None) -> str | datetime | None:
-        if not value:
+        if value is None:
             return None
-        instant = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else value
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                raise HTTPException(status_code=422, detail="Invalid datetime format")
+            try:
+                instant = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="Invalid datetime format") from exc
+        else:
+            instant = value
         if instant.tzinfo:
             instant = instant.astimezone(timezone.utc).replace(tzinfo=None)
         # SQLite's CURRENT_TIMESTAMP uses a space. Keep the indexed column bare.
