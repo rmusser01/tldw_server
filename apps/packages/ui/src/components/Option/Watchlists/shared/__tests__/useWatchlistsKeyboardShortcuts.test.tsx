@@ -56,4 +56,21 @@ describe("useWatchlistsKeyboardShortcuts", () => {
     expect(actions.onRefresh).toHaveBeenCalledTimes(1)
     expect(actions.onSwitchTab).not.toHaveBeenCalled()
   })
+
+  it("handles uppercase N and R and suppresses shortcuts when an AntD popover or select dropdown is open", () => {
+    fireEvent.keyDown(document, { key: "N" })
+    fireEvent.keyDown(document, { key: "R" })
+    expect(actions.onNewEntity).toHaveBeenCalledTimes(1)
+    expect(actions.onRefresh).toHaveBeenCalledTimes(1)
+
+    document.body.innerHTML = '<div class="ant-popover"></div>'
+    fireEvent.keyDown(document, { key: "n" })
+    fireEvent.keyDown(document, { key: "1" })
+    expect(actions.onNewEntity).toHaveBeenCalledTimes(1)
+    expect(actions.onSwitchTab).not.toHaveBeenCalled()
+
+    document.body.innerHTML = '<div class="ant-select-dropdown"></div>'
+    fireEvent.keyDown(document, { key: "r" })
+    expect(actions.onRefresh).toHaveBeenCalledTimes(1)
+  })
 })

@@ -1054,10 +1054,13 @@ async def upload_flashcard_asset(
     file: UploadFile = File(...),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ):
-    file_bytes = await file.read()
+    # One extra byte lets the validator distinguish an exact fit from an oversized image.
+    max_bytes = get_max_flashcard_asset_bytes()
+    file_bytes = await file.read(max_bytes + 1)
     is_valid, error_message, width, height = validate_uploaded_image_bytes(
         file_bytes,
         file.content_type or "",
+        max_bytes=max_bytes,
     )
     if not is_valid:
         raise HTTPException(status_code=400, detail=error_message or "Invalid image upload")
@@ -2357,29 +2360,19 @@ def list_study_pack_jobs(
     principal: AuthPrincipal = Depends(get_auth_principal),
     jm: JobManager = Depends(get_job_manager),
 ) -> StudyPackJobListResponse:
-    fetch_limit = limit + offset
-    jobs = jm.list_jobs(
-        domain=STUDY_PACKS_DOMAIN,
-        queue=study_pack_jobs_queue(),
-        status=status,
-        owner_user_id=str(current_user.id),
-        job_type=STUDY_PACKS_JOB_TYPE,
-        limit=fetch_limit,
-        sort_by="created_at",
-        sort_order="desc",
-    )
-    visible_jobs: list[dict[str, Any]] = []
+    filters: dict[str, Any] = {
+        "domain": STUDY_PACKS_DOMAIN,
+        "queue": study_pack_jobs_queue(),
+        "status": status,
+        "owner_user_id": str(current_user.id),
+        "job_type": STUDY_PACKS_JOB_TYPE,
+    }
+    jobs = jm.list_jobs(**filters, limit=limit, offset=offset, sort_by="created_at", sort_order="desc")
+    paged_jobs = []
     for job in jobs:
         _ensure_study_pack_job_access(job, current_user=current_user, principal=principal)
-        visible_jobs.append(_serialize_study_pack_job(job))
-    paged_jobs = visible_jobs[offset:offset + limit]
-    total = jm.count_jobs(
-        domain=STUDY_PACKS_DOMAIN,
-        queue=study_pack_jobs_queue(),
-        status=status,
-        owner_user_id=str(current_user.id),
-        job_type=STUDY_PACKS_JOB_TYPE,
-    )
+        paged_jobs.append(_serialize_study_pack_job(job))
+    total = jm.count_jobs(**filters)
     pagination = build_offset_pagination_meta(
         limit=limit,
         offset=offset,

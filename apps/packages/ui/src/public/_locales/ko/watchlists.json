@@ -7453,5 +7453,326 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "지금 이 모니터를 실행하고 설정된 전달을 전송합니다."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "지금 실행 및 전달"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "지금 이 모니터를 실행하여 새 브리핑을 생성합니다."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "새 브리핑 모니터"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "요약이나 오디오를 생성할 때 호스팅 공급자가 출처 발췌본을 수신할 수 있습니다. 아래에서 테스트를 실행해 서버에 설정된 공급자를 확인하세요."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "테스트 전달을 보내려면 4단계에서 이메일 또는 Chatbook 전달을 활성화하세요."
+  },
+  "jobs_runNowAria": {
+    "message": "Run {{name}} now"
+  },
+  "jobs_runNowDisabledAria": {
+    "message": "Activate {{name}} to run it manually"
+  },
+  "jobs_previewMonitorAria": {
+    "message": "Preview {{name}}"
+  },
+  "runs_viewDetailsAria": {
+    "message": "View details for run #{{id}}"
+  },
+  "runs_openReportsAria": {
+    "message": "Open reports for run #{{id}}"
+  },
+  "runs_cancellingAria": {
+    "message": "Cancelling run #{{id}}"
+  },
+  "runs_cancelFailedRetryAria": {
+    "message": "Cancel failed for run #{{id}}. Retry."
+  },
+  "runs_cancelRunAria": {
+    "message": "Cancel run #{{id}}"
+  },
+  "outputs_previewAria": {
+    "message": "Preview {{title}}"
+  },
+  "outputs_regenerateAria": {
+    "message": "Regenerate {{title}}"
+  },
+  "templates_assignToMonitorAria": {
+    "message": "Assign {{name}} to monitor"
+  },
+  "templates_viewOrCopyAria": {
+    "message": "View or copy {{name}}"
+  },
+  "templates_editAria": {
+    "message": "Edit {{name}}"
+  },
+  "templates_deleteAria": {
+    "message": "Delete {{name}}"
+  },
+  "runs_cancelRunConfirm": {
+    "message": "Stop this active run now?"
+  },
+  "header_moreActionsAria": {
+    "message": "Watchlist actions"
+  },
+  "jobs_allScheduledTasks": {
+    "message": "All scheduled tasks"
+  },
+  "jobs_viewActivity": {
+    "message": "View Activity"
+  },
+  "jobs_scope_inactiveFeedsHint": {
+    "message": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
+  },
+  "jobs_form_topicSubscriptionError": {
+    "message": "Failed to update tracked topic subscription"
+  },
+  "reports_builder_open": {
+    "message": "Create report"
+  },
+  "jobs_searchPlaceholder": {
+    "message": "Search monitors..."
+  },
+  "jobs_searchAria": {
+    "message": "Search monitors"
+  },
+  "jobs_statusFilterAria": {
+    "message": "Filter monitors by status"
+  },
+  "jobs_statusFilterAll": {
+    "message": "All statuses"
+  },
+  "jobs_statusActive": {
+    "message": "Active"
+  },
+  "jobs_statusInactive": {
+    "message": "Inactive"
+  },
+  "jobs_clearFilters": {
+    "message": "Clear filters"
+  },
+  "jobs_emptyNoFeeds": {
+    "message": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule."
+  },
+  "jobs_emptyFiltered": {
+    "message": "No monitors match your current filter."
+  },
+  "jobs_empty": {
+    "message": "No monitors yet. Create one to check feeds on a schedule."
+  },
+  "jobs_emptyGoToFeeds": {
+    "message": "Add feeds"
+  },
+  "jobs_form_savedPresetsCount": {
+    "message": "{{count}} saved"
+  },
+  "jobs_form_savedPresetsOptional": {
+    "message": "Optional"
+  },
+  "runs_empty": {
+    "message": "No monitor activity yet. Run a monitor to see results here."
+  },
+  "runs_emptyFiltered": {
+    "message": "No activity runs match your current filters."
+  },
+  "runs_statusFailedPartial": {
+    "message": "Failed & partial"
+  },
+  "runs_monitorFallback": {
+    "message": "Monitor #{{id}}"
+  },
+  "runs_attention_partial": {
+    "message": "{{count}} partly completed."
+  },
+  "runs_attention_viewNewestProblemRun": {
+    "message": "View newest problem run"
+  },
+  "runs_hideAdvancedColumns": {
+    "message": "Hide advanced columns"
+  },
+  "runs_showAdvancedColumns": {
+    "message": "Show advanced columns"
+  },
+  "runs_detail_audioStatusContext": {
+    "message": "audio status"
+  },
+  "runs_detail_filterLogsPlaceholder": {
+    "message": "Filter logs..."
+  },
+  "runs_detail_filterLogsAria": {
+    "message": "Filter logs"
+  },
+  "runs_detail_logMatchCount": {
+    "message": "{{matched}} / {{total}} lines"
+  },
+  "runs_detail_copyLogs": {
+    "message": "Copy logs"
+  },
+  "runs_detail_noMatchingLogLines": {
+    "message": "No matching log lines."
+  },
+  "outputs_previewContext": {
+    "message": "report preview"
+  },
+  "outputs_previewError": {
+    "message": "Failed to load report content"
+  },
+  "outputs_emptyFiltered": {
+    "message": "No reports match your current filters."
+  },
+  "outputs_empty": {
+    "message": "No reports yet. Run a monitor or build a report from your Updates."
+  },
+  "templates_preview_context": {
+    "message": "template preview"
+  },
+  "templates_preview_error": {
+    "message": "Preview failed"
+  },
+  "templates_preview_flowCheckContext": {
+    "message": "template flow check"
+  },
+  "templates_preview_flowCheckError": {
+    "message": "Flow-check failed"
+  },
+  "items_moreViews": {
+    "message": "More views"
+  },
+  "items_moreActions": {
+    "message": "More actions"
+  },
+  "items_filtersAndDisplay": {
+    "message": "Filters"
+  },
+  "items_markReadHint": {
+    "message": "Mark as read (m)"
+  },
+  "items_markUnreadHint": {
+    "message": "Mark as unread (m)"
+  },
+  "items_openOriginalHint": {
+    "message": "Open original article (o)"
+  },
+  "alerts_filters_moreFilters": {
+    "message": "More filters"
+  },
+  "alerts_topics_context": {
+    "message": "tracked topics"
+  },
+  "overview_stats_allCaughtUp": {
+    "message": "All caught up"
+  },
+  "overview_stats_noOpenAlerts": {
+    "message": "None open"
+  },
+  "healthBar_runsAttention": {
+    "message": "{{count}} need review"
+  },
+  "healthBar_runsAttention_one": {
+    "message": "{{count}} needs review"
+  },
+  "healthBar_runsAttention_other": {
+    "message": "{{count}} need review"
+  },
+  "healthBar_reportsCount": {
+    "message": "{{count}} saved"
+  },
+  "forms_discardTitle": {
+    "message": "Discard unsaved changes?"
+  },
+  "forms_discardBody": {
+    "message": "You have unsaved edits in this form. Closing now will discard them."
+  },
+  "forms_discardAction": {
+    "message": "Discard changes"
+  },
+  "forms_keepEditing": {
+    "message": "Keep editing"
+  },
+  "sources_filterByStatus": {
+    "message": "Filter by status"
+  },
+  "sources_allStatuses": {
+    "message": "All statuses"
+  },
+  "sources_healthOptions_healthy": {
+    "message": "Healthy"
+  },
+  "sources_healthOptions_paused": {
+    "message": "Paused"
+  },
+  "sources_healthOptions_error": {
+    "message": "Error / Backoff"
+  },
+  "sources_healthOptions_inactive": {
+    "message": "Inactive"
+  },
+  "sources_resumePausedCount": {
+    "message": "Resume paused ({{count}})"
+  },
+  "sources_resumedPausedSuccess": {
+    "message": "Resumed {{count}} paused feeds"
+  },
+  "sources_resumedPausedSuccess_one": {
+    "message": "Resumed {{count}} paused feed"
+  },
+  "sources_resumedPausedSuccess_other": {
+    "message": "Resumed {{count}} paused feeds"
+  },
+  "sources_resumedPausedPartial": {
+    "message": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+  },
+  "sources_form_skipArticleFetch": {
+    "message": "Use feed summary only (skip full article fetch)"
+  },
+  "sources_form_skipArticleFetchHelp": {
+    "message": "Keep RSS/Atom entry summaries without downloading each linked article page."
+  },
+  "sources_form_groupsHelp": {
+    "message": "Assign this feed to one or more groups."
+  },
+  "sources_seen_context": {
+    "message": "seen stats"
+  },
+  "sources_seen_loadError": {
+    "message": "Failed to load seen stats"
+  },
+  "containers_emptyPresets_newsTitle": {
+    "message": "Daily News Digest"
+  },
+  "containers_emptyPresets_newsDescription": {
+    "message": "Track developing news with a scheduled written briefing and optional spoken audio."
+  },
+  "containers_emptyPresets_ctiTitle": {
+    "message": "CTI / Advisory Watch"
+  },
+  "containers_emptyPresets_ctiDescription": {
+    "message": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules."
+  },
+  "containers_emptyPresets_researchTitle": {
+    "message": "Research & Release Tracker"
+  },
+  "containers_emptyPresets_researchDescription": {
+    "message": "Follow releases, papers, or blogs and turn new updates into a clean written digest."
+  },
+  "containers_emptyPresets_opmlDescription": {
+    "message": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+  },
+  "help_startTour": {
+    "message": "Start guided tour"
+  },
+  "keyboardShortcuts_readerTitle": {
+    "message": "Updates reader shortcuts"
+  },
+  "commandPalette_commands_switchWatchlist": {
+    "message": "Switch Watchlist: {{name}}"
+  },
+  "outputs_deleteAria": {
+    "message": "Delete {{title}}"
   }
 }
