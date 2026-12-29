@@ -142,7 +142,8 @@ const withClearedDiagnosticEnv = async (fn: () => Promise<void>) => {
 
 describe("ExternalServersTab", () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    // Reset, not clear: a one-time reply left by a failed test must not reach the next one.
+    vi.resetAllMocks()
     mocks.listExternalServers.mockResolvedValue([
       {
         id: "docs-managed",
@@ -1160,8 +1161,10 @@ describe("ExternalServersTab", () => {
 
     const findCredentialInput = async (legacy = false) => {
       const input = await screen.findByLabelText(legacy ? /^secret$/i : /^slot secret$/i)
+      // The select shows its first option before the slot is chosen, and choosing it clears the draft.
+      // Only the clear button waits for the choice.
       if (!legacy) await waitFor(() =>
-        expect(screen.getByLabelText(/^credential slot$/i)).toHaveValue("token_readonly")
+        expect(screen.getByRole("button", { name: /^clear slot secret$/i })).toBeEnabled()
       )
       return input
     }
