@@ -501,11 +501,19 @@ def test_nonowner_removes_render_atomically_after_owner_migration(migrated_colle
         type_="presentation_render", title="Private title", format_="webm", job_id=7,
         storage_path=f"deck-uuid-v1-{token}.webm", idempotency_key=key, metadata_json='{"caption":"private"}',
     )
+    from psycopg import errors
+
     with scoped_context(user_id=1):
         assert db.delete_output_artifact(artifact.id, hard=True)
         assert db.get_removed_presentation_render_token(key) == token
+        assert serving_backend.execute("SELECT user_id FROM removed_presentation_renders").rows == [{"user_id": "1"}]
     with scoped_context(user_id=2):
         assert other.get_removed_presentation_render_token(key) is None
+        assert not serving_backend.execute("SELECT * FROM removed_presentation_renders").rows
+        with pytest.raises(errors.InsufficientPrivilege), serving_backend.transaction() as conn:
+            conn.execute("INSERT INTO removed_presentation_renders VALUES ('1', 'different', '')")
+    with scoped_context(user_id=None):
+        assert not serving_backend.execute("SELECT * FROM removed_presentation_renders").rows
     assert owner.execute("SELECT * FROM removed_presentation_renders").rows == [
         {"user_id": "1", "render_key": key, "file_token": token}
     ]
@@ -516,6 +524,8 @@ def test_nonowner_removes_render_atomically_after_owner_migration(migrated_colle
     [
         ("DROP TABLE public.audio_studio_idempotency_keys",),
         ("ALTER TABLE public.outputs DISABLE TRIGGER record_removed_presentation_render",),
+        ("ALTER TABLE public.removed_presentation_renders NO FORCE ROW LEVEL SECURITY",),
+        ("CREATE POLICY unexpected ON public.removed_presentation_renders USING (true)",),
         ("ALTER TABLE public.user_notifications DROP COLUMN delivery_status",),
         ("ALTER TABLE public.audiobook_projects DROP COLUMN project_id",),
         ("ALTER TABLE public.audiobook_projects DROP COLUMN project_id_checked_at",),
@@ -545,6 +555,8 @@ def test_nonowner_removes_render_atomically_after_owner_migration(migrated_colle
     ids=[
         "late-table",
         "disabled-render-removal-trigger",
+        "unforced-render-removals",
+        "unexpected-render-policy",
         "backfill-column",
         "project-column",
         "project-repair-revision",
@@ -1132,6 +1144,7 @@ async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_backgroun
     monkeypatch.setattr(CollectionsDatabase, "update_file_artifact_export", lose_race)
     job = {
         "job_type": "file_artifact_export",
+        "owner_user_id": str(export_owner_id),
         "payload": {"file_id": row.id, "user_id": str(export_owner_id), "export_format": "csv"},
     }
     result = await _handle_export_job(job)

@@ -571,10 +571,18 @@ def test_repository_impact_traversal_passes_remaining_row_bound(
         direction: str,
         *,
         anchor_file_path: str,
-        max_rows: int | None = None,
+        max_rows: int,
+        excluded_edge_ids: set[str],
     ) -> list[sqlite3.Row]:
         requested_row_limits.append(max_rows)
-        return original_select(conn, node_ids, direction, anchor_file_path=anchor_file_path, max_rows=max_rows)
+        return original_select(
+            conn,
+            node_ids,
+            direction,
+            anchor_file_path=anchor_file_path,
+            max_rows=max_rows,
+            excluded_edge_ids=excluded_edge_ids,
+        )
 
     monkeypatch.setattr(repository_module, "_select_relationships_for_nodes", _spy_select_relationships_for_nodes)
 

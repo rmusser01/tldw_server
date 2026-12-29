@@ -1089,6 +1089,198 @@ def test_register_source_id_less_files_do_not_share_placeholder_content_hash(rea
     )["content_hash"]
 
 
+@pytest.mark.parametrize("start_enabled", [False, True])
+@pytest.mark.asyncio
+async def test_worker_processes_registered_original_once_after_opt_in(
+    real_hydration_db, media_db, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_enabled: bool,
+) -> None:
+    """Run the actual worker and service with a controlled PDF extractor."""
+    from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
+    from tldw_Server_API.app.core.Ingestion_Sources import local_directory
+
+    data_root = tmp_path / "allowed" / "openwebui"
+    source = data_root / "uploads" / "notes.pdf"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(PDF_BYTES)
+    storage = tmp_path / "owned"
+    _write_openwebui_hydration_db(data_root, files=[{
+        "id": "paper", "user_id": "ow-user", "filename": "notes.pdf",
+        "path": "uploads/notes.pdf", "hash": "source-metadata-hash",
+    }])
+    _patch_allowed_roots(monkeypatch, data_root.parent)
+    real_hydration_db.add_message_metadata("msg-a", extra=_metadata(refs=[{"id": "paper"}])["extra"])
+    service = ChatbookService("101", real_hydration_db, user_id_int=101)
+    monkeypatch.setattr(jobs_worker, "_get_service", lambda user_id: service)
+    monkeypatch.setattr(service, "_get_media_db", lambda: media_db)
+    monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(storage))
+    calls = []
+
+    def extract(path: Path, **kwargs: Any) -> dict[str, str]:
+        calls.append((path, path.read_bytes()))
+        if not start_enabled and len(calls) == 1:
+            return {"status": "Error", "error": "parser unavailable"}
+        return {"status": "Success", "content": "Extracted paper"}
+
+    monkeypatch.setattr(local_directory, "process_pdf", extract)
+
+    async def run(job_id: int, enabled: bool) -> dict[str, Any]:
+        return await jobs_worker._handle_job({
+            "id": job_id,
+            "job_type": jobs_worker.OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
+            "owner_user_id": "101",
+            "payload": {
+                "openwebui_data_root": str(data_root),
+                "scope": {"conversation_ids": ["conv-a"], "source_user_id": "ow-user"},
+                "process_supported_files": enabled,
+            },
+        })
+
+    def item() -> dict[str, Any]:
+        metadata = real_hydration_db.get_message_metadata("msg-a")
+        registered, = metadata["extra"]["openwebui_import"]["hydration"]["items"]
+        return registered
+
+    first = await run(1, start_enabled)
+    assert first["registered_media_files"] == 1
+    original = item()
+    media_id = original["media_id"]
+    owned = storage / original["storage_path"]
+    source.write_bytes(PDF_BYTES + b"source changed")
+    if not start_enabled:
+        assert original["processing_status"] == "skipped"
+        assert first["processed_files"] == 0
+        assert calls == []
+        failed = await run(2, True)
+        assert failed["warnings"] == ["paper:processing_failed"]
+        assert failed["processed_files"] == 0
+        assert item()["processing_status"] == "failed"
+        assert media_db.get_media_file(media_id)["uuid"] == original["media_file_id"]
+        assert owned.read_bytes() == PDF_BYTES
+        success = await run(3, True)
+        assert success["already_hydrated"] == 1
+    else:
+        success = first
+    assert success["processed_files"] == 1
+    assert success["warnings"] == []
+    assert item()["processing_status"] == "completed"
+    assert not item().get("warning_code")
+    assert media_db.get_media_by_id(media_id)["content"] == "Extracted paper"
+    _add_hydration_message(real_hydration_db, "msg-b")
+    real_hydration_db.add_message_metadata("msg-b", extra=_metadata(refs=[{"id": "paper"}])["extra"])
+    replay = await run(4, True)
+    assert replay["processed_files"] == 0
+    assert replay["already_hydrated"] == 2
+    linked = real_hydration_db.get_message_metadata("msg-b")["extra"]["openwebui_import"]["hydration"]
+    assert linked["items"][0]["processing_status"] == "completed"
+    assert item()["media_id"] == media_id
+    assert item()["processing_status"] == "completed"
+    row, = media_db.get_media_files(media_id)
+    assert row["uuid"] == original["media_file_id"] == item()["media_file_id"]
+    assert calls == [(owned, PDF_BYTES)] * (1 if start_enabled else 2)
+
+
+def test_hydration_extracts_text_but_preserves_user_edits_and_unsupported_files(
+    real_hydration_db, media_db, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a supported, unchanged placeholder is eligible for text extraction."""
+    root = tmp_path / "allowed" / "openwebui"
+    (root / "uploads").mkdir(parents=True)
+    files = []
+    for name in ("paper.txt", "edited.txt", "unknown.bin"):
+        (root / "uploads" / name).write_text("Original text", encoding="utf-8")
+        files.append({
+            "id": name, "user_id": "ow-user", "filename": name, "path": f"uploads/{name}", "hash": name,
+        })
+    _write_openwebui_hydration_db(root, files=files)
+    _patch_allowed_roots(monkeypatch, root.parent)
+    real_hydration_db.add_message_metadata("msg-a", extra=_metadata(refs=files)["extra"])
+    service = ChatbookService("101", real_hydration_db, user_id_int=101)
+    monkeypatch.setattr(service, "_get_media_db", lambda: media_db)
+    monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(tmp_path / "owned"))
+    request = {"openwebui_data_root": str(root), "scope": {"conversation_ids": ["conv-a"]}}
+    initial = service.run_openwebui_attachment_hydration(**request)
+    ids = {row["file_id"]: row["media_id"] for row in initial["items"]}
+    media_db.apply_synced_document_content_update(media_id=ids["edited.txt"], content="My edits")
+    unsupported = media_db.get_media_by_id(ids["unknown.bin"])
+    retry = service.run_openwebui_attachment_hydration(**request, process_supported_files=True)
+    assert retry["summary"]["processed_files"] == 1
+    assert {row["file_id"]: row["processing_status"] for row in retry["items"]} == {
+        "paper.txt": "completed", "edited.txt": "skipped", "unknown.bin": "skipped",
+    }
+    assert media_db.get_media_by_id(ids["paper.txt"])["content"] == "Original text"
+    assert media_db.get_media_by_id(ids["edited.txt"])["content"] == "My edits"
+    assert media_db.get_media_by_id(ids["unknown.bin"]) == unsupported
+
+
+@pytest.mark.parametrize("failure", ["partial-copy", "insert"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_registration_rolls_back_only_new_state_and_retries_cleanly(
+    real_hydration_db, media_db, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, existing: bool,
+) -> None:
+    """Rollback protects existing files and rows, even when the insert already ran."""
+    source = tmp_path / "paper.pdf"
+    source.write_bytes(PDF_BYTES)
+    storage = tmp_path / "owned"
+    storage.mkdir()
+    url = "openwebui://user/101/file/paper"
+    prior = None
+    prior_files = []
+    prior_paths = []
+    if existing:
+        media_id, _, _ = media_db.add_media_with_keywords(
+            url=url, title="Existing paper", media_type="pdf", content="Existing notes", owner_user_id=101,
+        )
+        thumbnail = storage / "thumbnail.png"
+        thumbnail.write_bytes(PNG_BYTES)
+        media_db.insert_media_file(media_id, "thumbnail", thumbnail.name)
+        prior = media_db.get_media_by_id(media_id)
+        prior_files = media_db.get_media_files(media_id)
+        prior_paths.append(thumbnail)
+
+    def register() -> hydration.OpenWebUIHydrationPreviewItem:
+        return hydration.register_non_image_reference(
+            real_hydration_db, media_db, _reference(file_id="paper"), _resolved_file(source, file_id="paper"),
+            owner_user_id=101, storage_root=storage,
+        )
+
+    published_during_copy = []
+    insert = media_db.insert_media_file
+
+    def fail_copy(source: Any, target: Any, **kwargs: Any) -> None:
+        target.write(source.read(4))
+        target.flush()
+        published_during_copy.extend(storage.rglob("original-*.pdf"))
+        raise OSError("disk full")
+
+    def fail_insert(**kwargs: Any) -> None:
+        insert(**kwargs)
+        raise RuntimeError("registration interrupted")
+
+    with monkeypatch.context() as patch:
+        if failure == "partial-copy":
+            patch.setattr(hydration.shutil, "copyfileobj", fail_copy)
+        else:
+            patch.setattr(media_db, "insert_media_file", fail_insert)
+        failed = register()
+
+    assert failed.status == "media_registration_failed"
+    assert media_db.get_media_by_id(failed.media_id) == prior
+    assert media_db.get_media_files(failed.media_id) == prior_files
+    assert [path for path in storage.rglob("*") if path.is_file()] == prior_paths
+    assert published_during_copy == []
+    success = register()
+    assert success.status == "registered_media"
+    if existing:
+        assert success.media_id == prior["id"]
+        assert thumbnail.read_bytes() == PNG_BYTES
+        assert media_db.get_media_by_id(success.media_id)["content"] == "Existing notes"
+    replay = register()
+    assert replay.media_file_id == success.media_file_id
+    originals = [row for row in media_db.get_media_files(success.media_id) if row["file_type"] == "original"]
+    assert [row["uuid"] for row in originals] == [success.media_file_id]
+    assert (storage / success.storage_path).read_bytes() == PDF_BYTES
+
+
 def test_register_non_image_processing_hook_is_optional_and_failure_keeps_media_file(
     real_hydration_db,
     media_db,

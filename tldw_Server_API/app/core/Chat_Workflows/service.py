@@ -330,11 +330,9 @@ class ChatWorkflowService:
                 idempotency_key,
             )
             if existing_by_key is not None:
-                replay_step_index = int(run["current_step_index"]) if run.get("status") == "active" else None
                 self._validate_replayed_round(
                     existing_round=existing_by_key,
-                    run_id=run_id,
-                    step_index=replay_step_index,
+                    run=run,
                     round_index=round_index,
                     user_message=normalized_user_message,
                 )
@@ -567,19 +565,33 @@ class ChatWorkflowService:
         self,
         *,
         existing_round: dict[str, Any],
-        run_id: str,
-        step_index: int | None,
+        run: dict[str, Any],
         round_index: int,
         user_message: str,
     ) -> None:
         """Validate that a stored dialogue round matches the submitted replay request."""
-        if existing_round["run_id"] != run_id:
+        if (
+            existing_round["run_id"] != run["run_id"]
+            or int(existing_round["round_index"]) != round_index
+            or existing_round["user_message"] != user_message
+        ):
             raise ChatWorkflowConflictError("idempotency key has already been used for a different dialogue round")
-        if step_index is not None and int(existing_round["step_index"]) != step_index:
-            raise ChatWorkflowConflictError("idempotency key has already been used for a different dialogue round")
-        if int(existing_round["round_index"]) != round_index:
-            raise ChatWorkflowConflictError("idempotency key has already been used for a different dialogue round")
-        if existing_round["user_message"] != user_message:
+
+        if run.get("status") != "active":
+            return
+        current_step_index = int(run["current_step_index"])
+        if int(existing_round["step_index"]) == current_step_index:
+            return
+
+        # The request has no step index. A completed round from an earlier step
+        # is unambiguous unless it also targets the current dialogue round.
+        steps = self._get_template_snapshot(run)["steps"]
+        targets_current_round = (
+            current_step_index < len(steps)
+            and self._get_step_type(steps[current_step_index]) == "dialogue_round_step"
+            and int(run.get("active_round_index", 0)) == round_index
+        )
+        if existing_round["status"] != "completed" or targets_current_round:
             raise ChatWorkflowConflictError("idempotency key has already been used for a different dialogue round")
 
     def _get_template_snapshot(self, run: dict[str, Any]) -> dict[str, Any]:

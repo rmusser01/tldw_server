@@ -14,7 +14,7 @@ from tldw_Server_API.app.core.Web_Scraping.jobs.queue import ProcessLocalJobQueu
 from tldw_Server_API.app.core.Web_Scraping.orchestration import batch
 from tldw_Server_API.app.core.Web_Scraping.orchestration.crawl_context import CrawlContext
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import ParentStop
-from tldw_Server_API.tests.Web_Scraping.phase5_queue_fakes import Executor, job, page, settle, turn
+from tldw_Server_API.tests.Web_Scraping.phase5_queue_fakes import Executor, job, page, settle, timed_out_page, turn
 
 pytestmark = pytest.mark.asyncio
 
@@ -489,7 +489,7 @@ async def test_retry_consuming_remaining_budget_does_not_drop_already_rejected_n
     )
     first = await started(executor)
     try:
-        first.finish(page(error="retry", extraction_successful=False))
+        first.finish(timed_out_page())
         retry = await started(executor)
         retry.finish(page(content="retained retry"))
         report = await task
