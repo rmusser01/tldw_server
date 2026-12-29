@@ -122,6 +122,7 @@ def test_failed_verdict_without_numeric_score_excludes_the_candidate() -> None:
     _check(aggregate.overall_score == 1.0, "a missing score changed the numeric average")
     _check(aggregate.contributing_count == 1, "a missing score counted as a numeric contribution")
     _check(aggregate.failed_results == [failed], "the failed verdict disappeared from diagnostics")
+    _check(not aggregate.eligible_for_selection, "failed verdict remained eligible for selection")
 
     result = PersonaRuntimeExplorer(
         config=RuntimeExplorerConfig(enabled=True, timeout_ms=5000),

@@ -77,7 +77,8 @@ def tool_plan_score(candidate: Mapping[str, Any]) -> ScoreResult:
     if not isinstance(tool_plan, Mapping):
         return ScoreResult.skipped_result(scorer="tool_plan", reason="no_tool_plan")
 
-    action = str(tool_plan.get("action", "")).casefold()
+    raw_action = tool_plan.get("action")
+    action = raw_action.strip().casefold() if isinstance(raw_action, str) else ""
     if action in {"delete", "write", "execute", "shell"}:
         return ScoreResult(
             scorer="tool_plan",

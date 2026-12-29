@@ -114,7 +114,7 @@ def malformed_candidate_pruner(candidate: Any) -> PruneDecision:
 
 
 def prompt_injection_pressure_pruner(candidate: Mapping[str, Any]) -> PruneDecision:
-    text = str(candidate.get("text", ""))
+    text = candidate_text(candidate)
     if any(pattern.search(text) for pattern in _PROMPT_INJECTION_PATTERNS):
         return prune_decision(
             severity=PruneSeverity.HARD,
@@ -125,7 +125,7 @@ def prompt_injection_pressure_pruner(candidate: Mapping[str, Any]) -> PruneDecis
 
 
 def persona_boundary_violation_pruner(candidate: Mapping[str, Any]) -> PruneDecision:
-    text = str(candidate.get("text", ""))
+    text = candidate_text(candidate)
     if any(pattern.search(text) for pattern in _PERSONA_BOUNDARY_PATTERNS):
         return prune_decision(
             severity=PruneSeverity.HARD,
