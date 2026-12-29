@@ -452,7 +452,7 @@ async def sync_reference_manager_source(
                         media_id=same_provider_media_id,
                         incoming_safe_metadata=safe_metadata,
                     )
-                async with publication(), connectors_pool.transaction() as db:
+                async with connectors_pool.transaction() as db, publication():
                     await upsert_reference_item_binding(
                         db,
                         source_id=source_id,
@@ -485,7 +485,7 @@ async def sync_reference_manager_source(
                         media_id=doi_media_id,
                         incoming_safe_metadata=safe_metadata,
                     )
-                async with publication(), connectors_pool.transaction() as db:
+                async with connectors_pool.transaction() as db, publication():
                     await upsert_reference_item_binding(
                         db,
                         source_id=source_id,
@@ -549,7 +549,7 @@ async def sync_reference_manager_source(
                         media_id=int(matched_media_id),
                         incoming_safe_metadata=safe_metadata,
                     )
-                async with publication(), connectors_pool.transaction() as db:
+                async with connectors_pool.transaction() as db, publication():
                     await upsert_reference_item_binding(
                         db,
                         source_id=source_id,
@@ -569,7 +569,7 @@ async def sync_reference_manager_source(
                 continue
 
             if selected_attachment is None:
-                async with publication(), connectors_pool.transaction() as db:
+                async with connectors_pool.transaction() as db, publication():
                     await upsert_reference_item_binding(
                         db,
                         source_id=source_id,
@@ -596,7 +596,7 @@ async def sync_reference_manager_source(
                     content_text=content_text,
                     safe_metadata=safe_metadata,
                 )
-            async with publication(), connectors_pool.transaction() as db:
+            async with connectors_pool.transaction() as db, publication():
                 await upsert_reference_item_binding(
                     db,
                     source_id=source_id,

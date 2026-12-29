@@ -5,6 +5,7 @@ import base64
 import contextlib
 import hashlib
 import html
+import inspect
 import json
 import os
 import re
@@ -25,6 +26,7 @@ try:
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 except ImportError:  # pragma: no cover - optional
     JobManager = None  # type: ignore
+from tldw_Server_API.app.core.config_sections.jobs import jobs_lease_max_seconds
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.Connectors_DB import file_item_connection
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
@@ -53,6 +55,7 @@ from tldw_Server_API.app.core.External_Sources.connector_attempt import (
     current_attempt,
     publication,
 )
+from tldw_Server_API.app.core.Jobs.worker_owner import resolve_worker_owner
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _CONNECTOR_PROVIDER_ERRORS = (httpx.HTTPError, NetworkError, RetryExhaustedError, EgressPolicyError)
@@ -148,7 +151,31 @@ def _record_gmail_item_error(
     return 1
 
 
-async def _release_inactive_gmail_reservation(
+def _jobs_scope(jm: Any, owner: int | None):
+    """Use dispatcher authority only while polling across connector owners."""
+    scoped = getattr(jm, "scoped_rls_context", None) or (
+        getattr(JobManager, "scoped_rls_context", None) if JobManager is not None else None
+    )
+    if not callable(scoped):
+        return contextlib.nullcontext()
+    return scoped(
+        is_admin=owner is None,
+        domain_allowlist=DOMAIN,
+        owner_user_id=None if owner is None else str(owner),
+    )
+
+
+def _call_job_ack(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Pass require_live_lease=True whenever the Jobs manager implementation supports it."""
+    try:
+        if "require_live_lease" in inspect.signature(fn).parameters:
+            kwargs.setdefault("require_live_lease", True)
+    except (TypeError, ValueError):
+        pass
+    return fn(*args, **kwargs)
+
+
+async def _release_inactive_source_reservation(
     jm: Any, pool: Any, source_id: int, jid: int, lease_id: str | None, previous_source: dict[str, Any] | None,
 ) -> None:
     """A terminated attempt can release only its own source reservation."""
@@ -157,12 +184,15 @@ async def _release_inactive_gmail_reservation(
     with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
         async with pool.transaction() as db:
             await release_source_sync_reservation(db, source_id=source_id, job_id=str(jid), previous=previous_source)
-            current = jm.get_job(jid) or {}
+            current = await asyncio.to_thread(jm.get_job, jid) or {}
             if (
                 current.get("status") not in {"cancelled", "completed", "failed", "quarantined"}
                 or current.get("completion_token") not in {None, lease_id}
             ):
                 raise _GmailLeaseLost()
+
+
+_release_inactive_gmail_reservation = _release_inactive_source_reservation
 
 
 async def _settle_gmail_source(
@@ -206,14 +236,14 @@ async def _settle_gmail_source(
                 reserved_transaction=True,
                 keep_reservation=True,
             )
-            if not ctx.jm.owns_live_lease(ctx.jid, ctx.lease_id):
+            if not await asyncio.to_thread(ctx.jm.owns_live_lease, ctx.jid, ctx.lease_id):
                 raise _GmailLeaseLost()
             stage = "checkpoint_finalize_failed"
             async with publication():
                 written = write_checkpoint()
             stage = "source_finalize_failed"
-    except _GmailLeaseLost:
-        await _release_inactive_gmail_reservation(
+    except (ConnectorLeaseLost, _GmailLeaseLost):
+        await _release_inactive_source_reservation(
             ctx.jm, ctx.pool, ctx.source_id, ctx.jid, ctx.lease_id, ctx.previous_source,
         )
         raise
@@ -223,13 +253,18 @@ async def _settle_gmail_source(
         raise _GmailSyncFailure(stage, result) from None
 
     try:
-        check_receipt = ctx.jm.owns_live_lease(ctx.jid, ctx.lease_id) and ctx.jm.complete_job(
-            ctx.jid,
-            result=result,
-            worker_id=ctx.worker_id,
-            lease_id=ctx.lease_id,
-            completion_token=ctx.lease_id,
-            enforce=True,
+        check_receipt = bool(
+            await asyncio.to_thread(ctx.jm.owns_live_lease, ctx.jid, ctx.lease_id)
+            and await asyncio.to_thread(
+                _call_job_ack,
+                ctx.jm.complete_job,
+                ctx.jid,
+                result=result,
+                worker_id=ctx.worker_id,
+                lease_id=ctx.lease_id,
+                completion_token=ctx.lease_id,
+                enforce=True,
+            )
         )
     except _CONNECTOR_STATE_ERRORS:
         # A lost response may still have committed.
@@ -237,7 +272,7 @@ async def _settle_gmail_source(
     accepted = False
     if check_receipt:
         try:
-            durable = ctx.jm.get_job(ctx.jid) or {}
+            durable = await asyncio.to_thread(ctx.jm.get_job, ctx.jid) or {}
         except _CONNECTOR_STATE_ERRORS as exc:
             raise _GmailLeaseLost() from exc
         # A same-token replay acknowledges the prior operation and preserves its original result.
@@ -252,7 +287,7 @@ async def _settle_gmail_source(
                 await release_source_sync_reservation(
                     db, source_id=ctx.source_id, job_id=str(ctx.jid), previous=ctx.previous_source or {},
                 )
-                current = ctx.jm.get_job(ctx.jid) or {}
+                current = await asyncio.to_thread(ctx.jm.get_job, ctx.jid) or {}
                 if (
                     not current
                     or current.get("completion_token") not in {None, ctx.lease_id}
@@ -995,7 +1030,7 @@ async def _process_file_sync_changes(
     remote_id = str(source.get("remote_id") or "")
     recursive = bool((source.get("options") or {}).get("recursive", True))
     try:
-        async with publication(), pool.transaction() as db:
+        async with pool.transaction() as db, publication():
             require_file_lease()
             await svc.upsert_source_sync_state(
                 db,
@@ -1121,7 +1156,7 @@ async def _process_file_sync_changes(
                         safe_metadata={"export_mime": export_mime} if export_mime else None,
                     )
 
-                async with publication(), pool.transaction() as db:
+                async with pool.transaction() as db, publication():
                     require_file_lease()
                     reconcile_result = await sync_coordinator.reconcile_file_change(
                         file_item_connection(db, postgres=postgres),
@@ -1149,7 +1184,7 @@ async def _process_file_sync_changes(
                     type(exc).__name__,
                 )
                 require_file_lease()
-                async with publication(), pool.transaction() as db:
+                async with pool.transaction() as db, publication():
                     if await _mark_file_binding_degraded(
                         file_item_connection(db, postgres=postgres),
                         source_id=source_id,
@@ -1172,7 +1207,7 @@ async def _process_file_sync_changes(
         if counts["retryable_files"]:
             return counts, sync_state
         final_cursor = str(cursor_hint or next_cursor or file_cursor).strip() or file_cursor
-        async with publication(), pool.transaction() as db:
+        async with pool.transaction() as db, publication():
             require_file_lease()
             # Clearing receipts and replacing their cursor share one commit.
             if final_cursor != file_cursor:
@@ -1229,7 +1264,7 @@ async def _degrade_bootstrap_file_download_failure(
         metadata={"mime_type": mime, "size": size, "modified_at": modified_at},
     )
     require_file_lease()
-    async with publication(), pool.transaction() as db:
+    async with pool.transaction() as db, publication():
         degraded = await _mark_file_binding_degraded(
             file_item_connection(db, postgres=svc._is_postgres_connection(db)),
             source_id=source_id,
@@ -1302,7 +1337,7 @@ async def _reconcile_bootstrap_file_item(
             text=content_text,
             safe_metadata={"export_mime": export_mime} if export_mime else None,
         )
-        async with publication(), pool.transaction() as db:
+        async with pool.transaction() as db, publication():
             require_file_lease()
             reconcile_result = await sync_coordinator.reconcile_file_change(
                 file_item_connection(db, postgres=svc._is_postgres_connection(db)),
@@ -1326,7 +1361,7 @@ async def _reconcile_bootstrap_file_item(
         )
         require_file_lease()
         degraded_delta = 0
-        async with publication(), pool.transaction() as db:
+        async with pool.transaction() as db, publication():
             if await _mark_file_binding_degraded(
                 file_item_connection(db, postgres=svc._is_postgres_connection(db)),
                 source_id=source_id,
@@ -1367,23 +1402,27 @@ async def _settle_provider_attempt(
     previous_source: dict[str, Any] | None,
     failure: Exception | None,
     result: dict[str, Any] | None = None,
+    shutdown: bool = False,
 ) -> None:
-    """Commit source settlement only when Jobs accepts this delivery. No result or error means shutdown."""
+    """Commit source settlement only when Jobs accepts this delivery."""
     from tldw_Server_API.app.core.External_Sources.connectors_service import (
         SourceSyncReservationLost,
         finish_source_sync_job,
         release_source_sync_reservation,
     )
 
+    if result is None and failure is None and not shutdown:
+        failure = RuntimeError("Connector import completed without a result")
+
     try:
-        if not lease_id or not jm.owns_live_lease(jid, lease_id):
+        if not lease_id or not await asyncio.to_thread(jm.owns_live_lease, jid, lease_id):
             return
         async with pool.transaction() as db:
             if result is not None:
                 await finish_source_sync_job(
                     db, source_id=source_id, job_id=str(jid), outcome="success", reserved_transaction=True,
                 )
-            elif failure is None:
+            elif shutdown:
                 await release_source_sync_reservation(db, source_id=source_id, job_id=str(jid), previous=previous_source)
             else:
                 error = _describe_provider_error(failure) if isinstance(failure, _CONNECTOR_PROVIDER_ERRORS) else str(failure)
@@ -1392,19 +1431,25 @@ async def _settle_provider_attempt(
                     error=error, reserved_transaction=True,
                 )
             # Roll back the source write if Jobs refuses this attempt's acknowledgement.
-            if not jm.owns_live_lease(jid, lease_id):
+            if not await asyncio.to_thread(jm.owns_live_lease, jid, lease_id):
                 raise SourceSyncReservationLost()
             if result is not None:
-                acknowledged = jm.complete_job(
+                acknowledged = await asyncio.to_thread(
+                    _call_job_ack,
+                    jm.complete_job,
                     jid, result=result, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id, enforce=True,
                 )
-            elif failure is None:
-                acknowledged = jm.release_job(jid, worker_id=worker_id, lease_id=lease_id, enforce=True)
+            elif shutdown:
+                acknowledged = await asyncio.to_thread(
+                    jm.release_job, jid, worker_id=worker_id, lease_id=lease_id, enforce=True,
+                )
             else:
                 retryable = isinstance(failure, (_ConnectorPDFConversionError, _FileSyncIncomplete, _FileBootstrapIncomplete))
                 if isinstance(failure, _CONNECTOR_PROVIDER_ERRORS):
                     retryable = _retryable_provider_error(failure)
-                acknowledged = jm.fail_job(
+                acknowledged = await asyncio.to_thread(
+                    _call_job_ack,
+                    jm.fail_job,
                     jid, error=error, retryable=retryable, backoff_seconds=30 if retryable else None,
                     worker_id=worker_id, lease_id=lease_id, completion_token=lease_id, enforce=True,
                 )
@@ -1430,7 +1475,10 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
             logger.info("Stopping connectors worker on shutdown signal")
             return
         try:
-            job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=120, worker_id=worker_id)
+            with _jobs_scope(jm, None):
+                job = await asyncio.to_thread(
+                    jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=120, worker_id=worker_id,
+                )
             if not job:
                 await asyncio.sleep(poll_sleep)
                 continue
@@ -1446,7 +1494,10 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                 # Process import job
                 payload: dict[str, Any] = job.get("payload") or {}
                 source_id = int(payload["source_id"]) if payload.get("source_id") is not None else None
-                user_id = int(payload["user_id"]) if payload.get("user_id") is not None else None
+                if job.get("owner_user_id") is not None and str(job.get("owner_user_id")).strip():
+                    user_id = int(resolve_worker_owner(job, payload))
+                else:
+                    user_id = int(payload["user_id"]) if payload.get("user_id") is not None else None
                 if not source_id or not user_id:
                     raise ValueError("invalid job payload")
                 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -1457,77 +1508,84 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                 )
 
                 pool = await get_db_pool()
-                attempt = ConnectorAttempt(jm, jid, lease_id)
-                lease_cap = max(1, int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600"))
-                async with attempt.renewable(min(_LEASE_RENEW_INTERVAL, lease_cap / 4)):
-                    async with publication(), pool.transaction() as db:
-                        previous_source = await get_source_sync_state(db, source_id=source_id)
-                        attempt.previous_source = previous_source
-                        sync_state = await start_source_sync_job(
-                            db,
-                            source_id=source_id,
-                            job_id=str(jid),
-                        )
-                    if str((sync_state or {}).get("active_job_id") or "") != str(jid):
-                        jm.fail_job(
+                with _jobs_scope(jm, user_id):
+                    attempt = ConnectorAttempt(jm, jid, lease_id)
+                    lease_cap = max(1, jobs_lease_max_seconds())
+                    async with attempt.renewable(min(_LEASE_RENEW_INTERVAL, lease_cap / 4)):
+                        async with pool.transaction() as db, publication():
+                            previous_source = await get_source_sync_state(db, source_id=source_id)
+                            attempt.previous_source = previous_source
+                            sync_state = await start_source_sync_job(
+                                db,
+                                source_id=source_id,
+                                job_id=str(jid),
+                            )
+                        if str((sync_state or {}).get("active_job_id") or "") != str(jid):
+                            await asyncio.to_thread(
+                                _call_job_ack,
+                                jm.fail_job,
+                                jid,
+                                error=f"Active sync job already exists for source {source_id}",
+                                retryable=True,
+                                backoff_seconds=30,
+                                worker_id=worker_id,
+                                lease_id=lease_id,
+                                completion_token=lease_id,
+                                enforce=True,
+                            )
+                            continue
+                        job_type = str(job.get("job_type") or "import")
+                        source_settled = await _process_import_job(
+                            jm,
                             jid,
-                            error=f"Active sync job already exists for source {source_id}",
-                            retryable=True,
-                            backoff_seconds=30,
-                            worker_id=worker_id,
-                            lease_id=lease_id,
-                            completion_token=lease_id,
-                            enforce=True,
+                            lease_id,
+                            worker_id,
+                            source_id,
+                            user_id,
+                            job_type=job_type,
                         )
+                    if source_settled:
                         continue
-                    job_type = str(job.get("job_type") or "import")
-                    source_settled = await _process_import_job(
-                        jm,
-                        jid,
-                        lease_id,
-                        worker_id,
-                        source_id,
-                        user_id,
-                        job_type=job_type,
+                    await _settle_provider_attempt(
+                        jm, pool, jid=jid, lease_id=lease_id, worker_id=worker_id, source_id=source_id,
+                        previous_source=previous_source, failure=None, result=attempt.result,
                     )
-                if source_settled:
-                    continue
-                await _settle_provider_attempt(
-                    jm, pool, jid=jid, lease_id=lease_id, worker_id=worker_id, source_id=source_id,
-                    previous_source=previous_source, failure=None, result=attempt.result,
-                )
             except _GmailLeaseLost:
                 continue
             except _GmailSyncFailure as failure:
                 if pool is None or source_id is None or user_id is None:
                     raise
-                try:
-                    failed_acked = bool(
-                        lease_id is not None and jm.owns_live_lease(jid, lease_id)
-                        and jm.fail_job(
-                            jid,
-                            error=str(failure),
-                            retryable=False,
-                            worker_id=worker_id,
-                            lease_id=lease_id,
-                            completion_token=lease_id,
-                            enforce=True,
-                            error_code="gmail_sync_failed",
-                            error_stack=failure.result,
+                with _jobs_scope(jm, user_id):
+                    try:
+                        failed_acked = bool(
+                            lease_id is not None
+                            and await asyncio.to_thread(jm.owns_live_lease, jid, lease_id)
+                            and await asyncio.to_thread(
+                                _call_job_ack,
+                                jm.fail_job,
+                                jid,
+                                error=str(failure),
+                                retryable=False,
+                                worker_id=worker_id,
+                                lease_id=lease_id,
+                                completion_token=lease_id,
+                                enforce=True,
+                                error_code="gmail_sync_failed",
+                                error_stack=failure.result,
+                            )
                         )
-                    )
-                except _CONNECTOR_STATE_ERRORS as exc:
-                    logger.warning(
-                        "Gmail failure job acknowledgement error for source {} job {} ({})",
-                        source_id,
-                        jid,
-                        type(exc).__name__,
-                    )
-                    await _release_inactive_gmail_reservation(jm, pool, source_id, jid, lease_id, previous_source)
-                    continue
-                if not failed_acked:
-                    await _release_inactive_gmail_reservation(jm, pool, source_id, jid, lease_id, previous_source)
-                    continue
+                    except _CONNECTOR_STATE_ERRORS as exc:
+                        logger.warning(
+                            "Gmail failure job acknowledgement error for source {} job {} ({})",
+                            source_id,
+                            jid,
+                            type(exc).__name__,
+                        )
+                        await _release_inactive_source_reservation(jm, pool, source_id, jid, lease_id, previous_source)
+                        continue
+                    if not failed_acked:
+                        await _release_inactive_source_reservation(jm, pool, source_id, jid, lease_id, previous_source)
+                        continue
                 _record_gmail_run_failure(failure.result["reason"])
                 with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
                     async with pool.transaction() as db:
@@ -1544,38 +1602,48 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                                 finally:
                                     _close_connector_media_db(media)
             except ConnectorLeaseLost:
+                if pool is not None and source_id is not None:
+                    with _jobs_scope(jm, user_id):
+                        await _release_inactive_source_reservation(jm, pool, source_id, jid, lease_id, previous_source)
                 continue
             except _FileSyncIncomplete as partial:
                 if pool is None or source_id is None:
                     raise
-                try:
-                    if jm.update_job_progress(jid, lease_id=lease_id, progress_message=json.dumps(partial.counts)) is False:
-                        continue
-                    await _settle_provider_attempt(
-                        jm, pool, jid=jid, lease_id=lease_id, worker_id=worker_id, source_id=source_id,
-                        previous_source=previous_source, failure=partial,
-                    )
-                except Exception as settle_error:
-                    # A fresh attempt can reclaim the same job and its source reservation.
-                    logger.warning("File sync {} retry settlement failed: {}", jid, type(settle_error).__name__)
+                with _jobs_scope(jm, user_id):
+                    try:
+                        if await asyncio.to_thread(
+                            jm.update_job_progress, jid, lease_id=lease_id, progress_message=json.dumps(partial.counts)
+                        ) is False:
+                            continue
+                        await _settle_provider_attempt(
+                            jm, pool, jid=jid, lease_id=lease_id, worker_id=worker_id, source_id=source_id,
+                            previous_source=previous_source, failure=partial,
+                        )
+                    except Exception as settle_error:
+                        # A fresh attempt can reclaim the same job and its source reservation.
+                        logger.warning("File sync {} retry settlement failed: {}", jid, type(settle_error).__name__)
             except asyncio.CancelledError:
                 if pool is not None and source_id is not None:
-                    await _settle_provider_attempt(
-                        jm, pool, jid=jid, lease_id=lease_id, worker_id=worker_id,
-                        source_id=source_id, previous_source=previous_source, failure=None,
-                    )
+                    with _jobs_scope(jm, user_id):
+                        await _settle_provider_attempt(
+                            jm, pool, jid=jid, lease_id=lease_id, worker_id=worker_id,
+                            source_id=source_id, previous_source=previous_source, failure=None, shutdown=True,
+                        )
                 raise
             except _CONNECTOR_NONCRITICAL_EXCEPTIONS as failure:
-                if pool is not None and source_id is not None:
-                    await _settle_provider_attempt(
-                        jm, pool, jid=jid, lease_id=lease_id, worker_id=worker_id,
-                        source_id=source_id, previous_source=previous_source, failure=failure,
-                    )
-                else:
-                    jm.fail_job(
-                        jid, error=str(failure), retryable=False, worker_id=worker_id,
-                        lease_id=lease_id, completion_token=lease_id, enforce=True,
-                    )
+                with _jobs_scope(jm, user_id):
+                    if pool is not None and source_id is not None:
+                        await _settle_provider_attempt(
+                            jm, pool, jid=jid, lease_id=lease_id, worker_id=worker_id,
+                            source_id=source_id, previous_source=previous_source, failure=failure,
+                        )
+                    else:
+                        await asyncio.to_thread(
+                            _call_job_ack,
+                            jm.fail_job,
+                            jid, error=str(failure), retryable=False, worker_id=worker_id,
+                            lease_id=lease_id, completion_token=lease_id, enforce=True,
+                        )
         except _CONNECTOR_STATE_ERRORS:
             await asyncio.sleep(poll_sleep)
 
@@ -1743,7 +1811,7 @@ async def _import_connector_source(
             new_tokens = await refresh(refresh_token)
             if not new_tokens or not new_tokens.get("access_token"):
                 raise
-            async with publication(), pool.transaction() as db:
+            async with pool.transaction() as db, publication():
                 saved = await update_account_tokens(db, user_id, account_id, new_tokens)
             if not saved:
                 raise
@@ -2080,7 +2148,7 @@ async def _import_connector_source(
         if not renewed or not renewed.subscription_id:
             raise ValueError(f"Webhook renewal failed for provider={provider} source_id={source_id}")
 
-        async with publication(), pool.transaction() as db:
+        async with pool.transaction() as db, publication():
             await upsert_source_sync_state(
                 db,
                 source_id=source_id,
@@ -2136,7 +2204,7 @@ async def _import_connector_source(
                     sync_reference_manager_source,
                 )
 
-                async with publication(), pool.transaction() as db:
+                async with pool.transaction() as db, publication():
                     reference_sync_state = await get_source_sync_state(
                         db,
                         source_id=source_id,
@@ -2179,7 +2247,7 @@ async def _import_connector_source(
                     "metadata_only": int(reference_result.get("metadata_only") or 0),
                     "attachment_skips": reference_result.get("attachment_skips", {}),
                 }
-                async with publication(), pool.transaction() as db:
+                async with pool.transaction() as db, publication():
                     await upsert_source_sync_state(
                         db,
                         source_id=source_id,
@@ -2214,7 +2282,7 @@ async def _import_connector_source(
                             recursive=bool(options.get("recursive", True)), source_type=str(src.get("type")),
                         )
                         bootstrap_cursor = bootstrap_cursor or graph_cursor
-                    async with publication(), pool.transaction() as db:
+                    async with pool.transaction() as db, publication():
                         require_file_lease()
                         await upsert_source_sync_state(
                             db, source_id=source_id, bootstrap_cursor=bootstrap_cursor,
@@ -2464,7 +2532,7 @@ async def _import_connector_source(
                             continue
 
                     try:
-                        async with publication(), pool.transaction() as db:
+                        async with pool.transaction() as db, publication():
                             await record_ingested_item(
                                 db,
                                 source_id=source_id,
@@ -2627,7 +2695,7 @@ async def _import_connector_source(
                     logger.warning(f"add_media_with_keywords failed: {e}")
                 if ingested:
                     # Record ingestion cache
-                    async with publication(), pool.transaction() as db:
+                    async with pool.transaction() as db, publication():
                         await record_ingested_item(
                             db,
                             source_id=source_id,
@@ -2653,7 +2721,7 @@ async def _import_connector_source(
                             "deferred": deferred,
                         },
                     )
-                async with publication(), pool.transaction() as db:
+                async with pool.transaction() as db, publication():
                     require_file_lease()
                     await upsert_source_sync_state(
                         db,

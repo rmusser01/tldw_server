@@ -850,6 +850,8 @@ async def test_cancelled_attempts_item_error_is_not_a_failed_gmail_operation(gma
     monkeypatch.setattr(worker, "publication", cancel_after_item)
     job = await g.run()
     assert job["status"] == "cancelled"
+    source = await sources.get_source_sync_state(g.db, source_id=g.source)
+    assert source["active_job_id"] is None
     assert not any(name == "email_sync_failures_total" or labels.get("status") == "failed" for name, labels in metrics)
     assert not g.media.get_email_sync_state(**g.scope)["error_state"]
 

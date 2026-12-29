@@ -171,7 +171,7 @@ async def test_worker_requeues_job_when_source_fence_is_owned_by_other_job(
 
         def fail_job(
             self, job_id, *, error, retryable, worker_id, lease_id, completion_token=None,
-            backoff_seconds=None, enforce=False,
+            backoff_seconds=None, enforce=False, require_live_lease=False,
         ):
             assert enforce
             self.failures.append(
