@@ -76,6 +76,11 @@ def test_postgres_workspace_clone_snapshot_is_repeatable_and_returns_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _seed_workspace_snapshot(postgres_db)
+    postgres_db.workspace_store.append_workspace_artifact_export_ref(
+        "workspace-source",
+        "artifact-1",
+        {"format": "json", "artifact_version_id": "artifact-1:v1"},
+    )
     caller_connection = postgres_db.get_connection()
     backend = postgres_db.backend
     pool = backend.get_pool()
@@ -207,6 +212,11 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _seed_workspace_snapshot(postgres_db)
+    postgres_db.workspace_store.append_workspace_artifact_export_ref(
+        "workspace-source",
+        "artifact-1",
+        {"format": "json", "artifact_version_id": "artifact-1:v1"},
+    )
     other_user_db = CharactersRAGDB(
         ":memory:",
         client_id="user-2",
@@ -230,6 +240,7 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
             backend.execute(
                 "GRANT SELECT ON workspaces, workspace_sources, workspace_notes, "
                 "workspace_artifacts, workspace_artifact_versions, "
+                "workspace_artifact_export_receipts, "
                 f"workspace_resource_memberships TO {ident(role_name)}",
                 connection=connection,
             )
@@ -270,6 +281,12 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
         assert other_user_db.workspace_store.list_workspace_resource_memberships(
             "workspace-source"
         ) == []
+        with other_user_db.transaction() as other_conn:
+            other_receipt_count = other_conn.execute(
+                "SELECT COUNT(*) AS n FROM workspace_artifact_export_receipts WHERE workspace_id = ?",
+                ("workspace-source",),
+            ).fetchone()["n"]
+        assert other_receipt_count == 0
         with scoped_context(
             user_id="user-2",
             org_ids=[],
@@ -284,6 +301,22 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
         assert {row["id"] for row in postgres_db.workspace_store.list_workspaces()} == {
             "workspace-source"
         }
+        owner_artifact = postgres_db.workspace_store.get_workspace_artifact("workspace-source", "artifact-1")
+        assert owner_artifact is not None
+        assert owner_artifact["export_refs"] == [{"format": "json", "artifact_version_id": "artifact-1:v1"}]
+        with scoped_context(
+            user_id="user-1",
+            org_ids=[],
+            team_ids=[],
+            is_admin=False,
+            session_role=role_name,
+        ):
+            owner_snapshot = postgres_db.workspace_store.read_workspace_clone_snapshot("workspace-source")
+        assert any(
+            art["id"] == "artifact-1"
+            and art["export_refs"] == [{"format": "json", "artifact_version_id": "artifact-1:v1"}]
+            for art in owner_snapshot.artifacts
+        )
     finally:
         try:
             for database in (postgres_db, other_user_db):
@@ -323,6 +356,11 @@ def test_postgres_workspace_snapshot_setup_failure_stops_before_table_queries(
     failure_mode: str,
 ) -> None:
     _seed_workspace_snapshot(postgres_db)
+    postgres_db.workspace_store.append_workspace_artifact_export_ref(
+        "workspace-source",
+        "artifact-1",
+        {"format": "json", "artifact_version_id": "artifact-1:v1"},
+    )
     caller_connection = postgres_db.get_connection()
     backend = postgres_db.backend
     pool = backend.get_pool()

@@ -661,7 +661,12 @@ def _workspace_artifact_version_for_export(
     """Fetch the current artifact or a version snapshot for export."""
     artifact = db.workspace_store.get_workspace_artifact_for_export(workspace_id, artifact_id, artifact_version_id)
     if artifact is None:
-        detail = "Workspace artifact version not found" if artifact_version_id is not None else "Workspace artifact not found"
+        if artifact_version_id is not None and db.workspace_store.get_workspace_artifact_for_export(
+            workspace_id, artifact_id, None
+        ) is not None:
+            detail = "Workspace artifact version not found"
+        else:
+            detail = "Workspace artifact not found"
         raise HTTPException(status_code=404, detail=detail)
     return artifact
 

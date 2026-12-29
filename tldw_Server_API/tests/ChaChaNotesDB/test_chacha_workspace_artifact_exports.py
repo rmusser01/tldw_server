@@ -5,10 +5,8 @@ from threading import Barrier
 
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints.workspaces import _workspace_artifact_version_for_export
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-from tldw_Server_API.app.core.DB_Management.chacha import sqlite_schema
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
 
 
 @pytest.fixture
@@ -74,7 +72,7 @@ def test_export_cost_does_not_grow_with_prior_receipts(artifact_db):
         statements = []
         conn.set_trace_callback(statements.append)
         try:
-            _workspace_artifact_version_for_export(db, "w", "a", version_id)
+            db.workspace_store.get_workspace_artifact_for_export("w", "a", version_id)
             db.workspace_store.append_workspace_artifact_export_ref("w", "a", {"fresh": True})
         finally:
             conn.set_trace_callback(None)
@@ -84,24 +82,56 @@ def test_export_cost_does_not_grow_with_prior_receipts(artifact_db):
         assert not any(sql.startswith("update") or "from workspace_artifact_export" in sql for sql in statements)
 
 
-def test_legacy_snapshot_uses_current_defaults_after_upgrade(artifact_db):
-    db = artifact_db
-    conn = db.get_connection()
-    with db.transaction() as txn:
-        txn.execute("DROP TABLE IF EXISTS workspace_artifact_export_receipts")
-        columns = {r[1] for r in txn.execute("PRAGMA table_info(workspace_artifact_versions)")}
-        if "content_type" in columns:
-            txn.execute("ALTER TABLE workspace_artifact_versions DROP COLUMN content_type")
-            txn.execute("ALTER TABLE workspace_artifact_versions DROP COLUMN schema_version")
-        sqlite_schema._ensure_workspace_subresource_schema_sqlite(db.ctx, txn)
-    version = _workspace_artifact_version_for_export(db, "w", "a", "a:v1")
-    assert (version["content_type"], version["schema_version"]) == ("text/plain", 3)
-    assert {r[1] for r in conn.execute("PRAGMA table_info(workspace_artifact_versions)")} >= {
-        "content_type",
-        "schema_version",
-    }
-    db.workspace_store.append_workspace_artifact_export_ref("w", "a", {"after": True})
-    assert db.workspace_store.get_workspace_artifact("w", "a")["export_refs"] == [{"legacy": 1}, {"after": True}]
+def test_legacy_snapshot_uses_current_defaults_after_upgrade(tmp_path):
+    db_path = tmp_path / "legacy-exports.db"
+    db = CharactersRAGDB(db_path=str(db_path), client_id="export-owner")
+    try:
+        db.workspace_store.upsert_workspace("w", "Exports")
+        db.workspace_store.add_workspace_artifact(
+            "w",
+            {
+                "id": "a",
+                "artifact_type": "brief",
+                "title": "First",
+                "content": "Old",
+                "content_type": "text/plain",
+                "schema_version": 3,
+                "review_state": "accepted",
+                "export_refs": [{"legacy": 1}],
+            },
+        )
+        with db.transaction() as txn:
+            txn.execute("DROP TABLE IF EXISTS workspace_artifact_export_receipts")
+            columns = {r[1] for r in txn.execute("PRAGMA table_info(workspace_artifact_versions)")}
+            if "content_type" in columns:
+                txn.execute("ALTER TABLE workspace_artifact_versions DROP COLUMN content_type")
+                txn.execute("ALTER TABLE workspace_artifact_versions DROP COLUMN schema_version")
+            # Simulate a pre-upgrade DB whose repair cookie already matched the old schema.
+            cookie = txn.execute("PRAGMA main.schema_version").fetchone()[0]
+            txn.execute(
+                "INSERT OR REPLACE INTO db_schema_version (schema_name, version) VALUES ('chacha_sqlite_repairs_v1', ?)",
+                (cookie,),
+            )
+    finally:
+        db.close_all_connections()
+
+    reopened = CharactersRAGDB(db_path=str(db_path), client_id="export-owner")
+    try:
+        conn = reopened.get_connection()
+        version = reopened.workspace_store.get_workspace_artifact_for_export("w", "a", "a:v1")
+        assert version is not None
+        assert (version["content_type"], version["schema_version"]) == ("text/plain", 3)
+        assert {r[1] for r in conn.execute("PRAGMA table_info(workspace_artifact_versions)")} >= {
+            "content_type",
+            "schema_version",
+        }
+        reopened.workspace_store.append_workspace_artifact_export_ref("w", "a", {"after": True})
+        assert reopened.workspace_store.get_workspace_artifact("w", "a")["export_refs"] == [
+            {"legacy": 1},
+            {"after": True},
+        ]
+    finally:
+        reopened.close_all_connections()
 
 
 @pytest.mark.parametrize("artifact_db", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
@@ -131,6 +161,51 @@ def test_returned_refs_can_be_submitted_without_copying_receipts(artifact_db):
     updated = store.update_workspace_artifact("w", "a", {"export_refs": original}, expected_version=1)
     assert updated["export_refs"] == [*original, {"later": 1}]
     assert store.get_workspace_artifact_version("w", "a", "a:v2")["export_refs"] == [{"legacy": 1}]
+
+    fetched = store.get_workspace_artifact("w", "a")["export_refs"]
+    appended = store.update_workspace_artifact(
+        "w",
+        "a",
+        {"export_refs": [*fetched, {"manual": "v3"}]},
+        expected_version=2,
+    )
+    assert appended["export_refs"] == [
+        {"legacy": 1},
+        {"manual": "v3"},
+        {"format": "md", "artifact_version_id": "a:v1"},
+        {"later": 1},
+    ]
+    assert store.get_workspace_artifact_version("w", "a", "a:v3")["export_refs"] == [
+        {"legacy": 1},
+        {"manual": "v3"},
+    ]
+
+
+def test_update_workspace_artifact_normalizes_null_identity_fields(artifact_db):
+    store = artifact_db.workspace_store
+    updated = store.update_workspace_artifact(
+        "w",
+        "a",
+        {"title": "Kept", "content_type": None, "schema_version": None},
+        expected_version=1,
+    )
+    assert (updated["content_type"], updated["schema_version"]) == ("text/plain", 3)
+    v2 = store.get_workspace_artifact_version("w", "a", "a:v2")
+    assert v2 is not None
+    assert (v2["content_type"], v2["schema_version"]) == ("text/plain", 3)
+    with pytest.raises(InputError):
+        store.update_workspace_artifact("w", "a", {"schema_version": -1}, expected_version=2)
+
+
+def test_receipts_blocked_on_staged_clone_workspace(artifact_db):
+    store = artifact_db.workspace_store
+    with artifact_db.transaction() as conn:
+        conn.execute(
+            "UPDATE workspaces SET system_operation_state = 'staged' WHERE id = ?",
+            ("w",),
+        )
+    with pytest.raises(ConflictError, match="Workspace artifact version missing or unavailable"):
+        store.append_workspace_artifact_export_ref("w", "a", {"seq": 99})
 
 
 def test_clone_snapshot_has_ordered_receipts_and_no_cross_artifact_leakage(artifact_db):

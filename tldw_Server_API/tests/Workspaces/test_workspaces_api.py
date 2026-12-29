@@ -2112,6 +2112,12 @@ def test_workspace_artifact_export_accepted_version_preserves_identity_and_refs(
             assert current["artifact"]["content_type"] == "text/plain"
             assert current["artifact"]["schema_version"] == 7
             assert current["content"] == "New body"
+            missing_art = client.post(
+                "/api/v1/workspaces/ws-export-api/artifacts/missing-artifact/exports",
+                json={"format": "json", "artifact_version_id": "missing-artifact:v1"},
+            )
+            assert missing_art.status_code == 404
+            assert missing_art.json()["detail"] == "Workspace artifact not found"
     finally:
         workspace_fastapi_app.dependency_overrides.pop(get_request_user, None)
         workspace_fastapi_app.dependency_overrides.pop(get_chacha_db_for_user, None)

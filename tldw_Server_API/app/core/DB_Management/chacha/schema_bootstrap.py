@@ -20,7 +20,12 @@ from tldw_Server_API.app.core.DB_Management.chacha import (
     schema_sql,
     sqlite_schema,
 )
-from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps, study_pack_jobs
+from tldw_Server_API.app.core.DB_Management.chacha.migrations import (
+    postgres_steps,
+    sqlite_steps,
+    study_pack_jobs,
+    workspace_artifact_receipts,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ExternalConnection, chacha_operation
 from tldw_Server_API.app.core.DB_Management.chacha.postgres_note_schema_contracts import (
     POSTGRES_CORE_INDEX_STATEMENTS,
@@ -93,7 +98,7 @@ def _sqlite_repairs_current(ctx: Any, path: Path) -> bool:
         "AND version = (SELECT schema_version FROM pragma_schema_version)",
         (_SQLITE_REPAIR_MARKER,),
     ).fetchone()
-    return marker is not None
+    return marker is not None and workspace_artifact_receipts.sqlite_workspace_artifact_receipts_ready(conn)
 
 
 @contextmanager
@@ -1119,6 +1124,7 @@ def _ingestion_receipt_table_ready_postgres(ctx, conn: Any, *, repair: bool) -> 
     if not repair:
         return False
     _ensure_ingestion_receipt_table_postgres(ctx.backend, conn)
+    workspace_artifact_receipts.postgres_workspace_artifact_receipts_ready(ctx, conn, repair=True)
     _verify_ingestion_receipt_owner_policy(ctx, conn)
     return True
 
@@ -1229,6 +1235,10 @@ def _postgres_schema_is_current(
         return False
     if not _ingestion_receipt_table_ready_postgres(ctx, conn, repair=repair_receipts):
         return False
+    if not workspace_artifact_receipts.postgres_workspace_artifact_receipts_ready(
+        ctx, conn, repair=repair_receipts,
+    ):
+        return False
     postgres_schema._verify_note_attachment_schema_postgres(ctx, conn, runtime=True)
     postgres_schema._verify_note_task_schema_postgres(ctx, conn, runtime=True)
     has_owner_authority = postgres_schema._verify_notes_moodboard_studio_schema_postgres(ctx, conn)
@@ -1304,6 +1314,7 @@ def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
     """Apply post-step PostgreSQL schema repairs after versioned migrations."""
     postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
     _ensure_ingestion_receipt_table_postgres(ctx.backend, conn)
+    workspace_artifact_receipts.postgres_workspace_artifact_receipts_ready(ctx, conn, repair=True)
     if current_version >= 97:
         study_pack_jobs.postgres_study_pack_job_receipts_ready(ctx, conn, repair=True)
     if current_version >= 92:

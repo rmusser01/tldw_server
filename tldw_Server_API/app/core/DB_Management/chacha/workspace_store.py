@@ -6160,7 +6160,8 @@ class WorkspaceStore:
                 "ON v.workspace_id = a.workspace_id AND v.artifact_id = a.id "
                 "JOIN workspaces w ON w.id = a.workspace_id "
                 "WHERE a.workspace_id = ? AND a.id = ? AND v.artifact_version_id = COALESCE(?, a.artifact_version_id) "
-                "AND w.deleted = FALSE AND w.native_chat_admission_closed = FALSE" + owner + lock,
+                "AND w.deleted = FALSE AND w.native_chat_admission_closed = FALSE "
+                "AND w.system_operation_state IS NULL" + owner + lock,
                 (self._dump_workspace_artifact_json(dict(export_ref), {}), workspace_id, artifact_id, version_id, *owner_params),
             )
             if cursor.rowcount != 1:
@@ -6196,15 +6197,31 @@ class WorkspaceStore:
                 entity="workspace_artifacts",
                 entity_id=artifact_id,
             )
-        # A client may echo the public history on edit. Never copy those receipt
-        # rows into the next snapshot, even if another export arrived since GET.
+        # A client may echo the public history on edit (optionally appending new explicit refs).
+        # Never copy existing receipt rows into the next snapshot, even if another export arrived since GET.
         submitted = updates.get("export_refs")
         legacy = existing["export_refs"]
-        if submitted and len(submitted) > len(legacy) and submitted[:len(legacy)] == legacy:
+        if isinstance(submitted, list) and len(submitted) > len(legacy) and submitted[:len(legacy)] == legacy:
             public = {**existing, "export_refs": list(legacy)}
             self._hydrate_export_receipts(workspace_id, [public], artifact_id=artifact_id)
-            if public["export_refs"][:len(submitted)] == submitted:
-                updates = {**updates, "export_refs": legacy}
+            receipts = public["export_refs"][len(legacy):]
+            max_prefix = min(len(receipts), len(submitted) - len(legacy))
+            matched = 0
+            for idx in range(max_prefix):
+                if submitted[len(legacy) + idx] != receipts[idx]:
+                    break
+                matched = idx + 1
+            if matched:
+                updates = {**updates, "export_refs": [*legacy, *submitted[len(legacy) + matched :]]}
+        if "content_type" in updates:
+            normalized_ct = str(updates["content_type"] or "").strip() or str(existing.get("content_type") or "text/markdown")
+            updates = {**updates, "content_type": normalized_ct}
+        if "schema_version" in updates:
+            raw_sv = updates["schema_version"]
+            normalized_sv = int(existing.get("schema_version") or 1) if raw_sv is None or raw_sv == 0 else int(raw_sv)
+            if normalized_sv < 1:
+                raise InputError("schema_version must be a positive integer.")
+            updates = {**updates, "schema_version": normalized_sv}
         next_version = expected_version + 1
         next_root_artifact_id = str(existing.get("root_artifact_id") or artifact_id)
         previous_version_id = self._workspace_artifact_version_id(artifact_id, expected_version)
@@ -6304,6 +6321,10 @@ class WorkspaceStore:
     def delete_workspace_artifact(self, workspace_id: str, artifact_id: str) -> None:
         """Hard-delete a workspace artifact."""
         with self._ctx.transaction() as conn:
+            conn.execute(
+                "DELETE FROM workspace_artifact_export_receipts WHERE workspace_id = ? AND artifact_id = ?",
+                (workspace_id, artifact_id),
+            )
             conn.execute(
                 "DELETE FROM workspace_artifact_versions WHERE workspace_id = ? AND artifact_id = ?",
                 (workspace_id, artifact_id),
