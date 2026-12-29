@@ -140,6 +140,7 @@ async def test_shared_guardian_winner_controls_notification_and_transparency(
         supervised_module.logger.remove(sink)
     assert [rule.action for rule in overlay.block_patterns] == ["block"]
     assert any(f"winner={expected.id}" in record for record in records)
+    assert all("topic" not in record for record in records)
     result = engine.check_text("this topic", "child1")
     assert await engine.check_text_async("this topic", "child1") == result
     assert result.matched_policy_id == expected.id
@@ -190,6 +191,60 @@ def test_shared_guardian_selection_preserves_phase_and_redactions(db, engine):
         ("alpha", "block", "output"),
         ("alpha", "redact", "input"),
         ("beta", "redact", "input"),
+    ]
+
+
+@pytest.mark.parametrize("winner_first", [False, True])
+@pytest.mark.asyncio
+async def test_shared_guardian_phase_overlap_and_cross_category_ties_are_order_independent(
+    db, engine, monkeypatch, winner_first
+):
+    """Overlapping 'both' vs 'input' phases and differing categories still pick the deterministic winner."""
+    first = _setup_active_relationship(db)
+    second = _setup_active_relationship(db, guardian="guardian2")
+    public = db.create_governance_policy(
+        owner_user_id="guardian2", name="Homework", policy_mode="guardian", transparent=True
+    )
+    hidden = db.create_policy(
+        first.id,
+        pattern="topic",
+        action="block",
+        phase="both",
+        category="",
+        severity="warning",
+        notify_guardian=False,
+        message_to_dependent="Hidden",
+    )
+    visible = db.create_policy(
+        second.id,
+        pattern="Topic",
+        action="block",
+        phase="input",
+        category="class",
+        governance_policy_id=public.id,
+        severity="critical",
+        notify_guardian=True,
+        message_to_dependent="Visible",
+    )
+    rows = db.list_active_policies_for_dependent("child1")
+    rows.sort(key=lambda policy: policy.id == visible.id, reverse=winner_first)
+    monkeypatch.setattr(db, "list_active_policies_for_dependent", lambda uid: rows)
+
+    input_result = engine.check_text("this topic", "child1", phase="input")
+    assert await engine.check_text_async("this topic", "child1", phase="input") == input_result
+    assert input_result.matched_policy_id == visible.id
+    assert input_result.severity == "critical"
+    assert input_result.notify_guardian is True
+    assert input_result.rule_name_visible == "Homework"
+
+    output_result = engine.check_text("this topic", "child1", phase="output")
+    assert output_result.matched_policy_id == hidden.id
+    assert output_result.notify_guardian is False
+
+    overlay = engine.build_moderation_policy_overlay("child1", ModerationPolicy())
+    assert [(rule.phase, sorted(rule.categories)) for rule in overlay.block_patterns] == [
+        ("input", ["class"]),
+        ("both", ["supervised"]),
     ]
 
 
