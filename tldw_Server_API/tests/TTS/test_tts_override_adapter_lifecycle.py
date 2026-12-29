@@ -590,12 +590,113 @@ async def test_realtime_closing_reader_aborts_session_once(realtime: Any) -> Non
 
 @pytest.mark.asyncio
 async def test_realtime_self_hosted_session_has_one_owner(speech_runtime: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    finish_calls = 0
+
+    async def finish(_self: Any) -> None:
+        nonlocal finish_calls
+        finish_calls += 1
+
+    monkeypatch.setattr(speech_runtime.adapter_type, "finish", finish, raising=False)
     monkeypatch.setattr(
         speech_runtime.adapter_type, "create_realtime_session", lambda adapter, _: adapter, raising=False
     )
     session = (await _open_realtime(speech_runtime, {"mode": "complete"})).session
     await session.close()
+    await session.finish()
+    assert finish_calls == 0
     assert speech_runtime.events == ["adapter_closed"]
+
+
+@pytest.mark.asyncio
+async def test_realtime_close_cancelled_while_waiting_on_finish_still_releases_adapter() -> None:
+    """Cancelling close() while finish() holds the lock must still release the owned adapter."""
+    from tldw_Server_API.app.core.TTS.realtime_session import AdapterOwnedRealtimeSession
+
+    finish_started = asyncio.Event()
+    release_finish = asyncio.Event()
+    released = asyncio.Event()
+
+    class SlowFinishSession:
+        async def push_text(self, delta: str) -> None:
+            return None
+
+        async def commit(self) -> None:
+            return None
+
+        async def finish(self) -> None:
+            finish_started.set()
+            await release_finish.wait()
+
+        async def audio_stream(self):
+            if False:
+                yield b""
+
+    async def release() -> None:
+        released.set()
+
+    owned = AdapterOwnedRealtimeSession(SlowFinishSession(), release)
+    finish_task = asyncio.create_task(owned.finish())
+    await asyncio.wait_for(finish_started.wait(), 2)
+    close_task = asyncio.create_task(owned.close())
+    await asyncio.sleep(0)
+    close_task.cancel()
+    release_finish.set()
+    await asyncio.wait_for(finish_task, 2)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(close_task, 2)
+    assert released.is_set()
+
+
+@pytest.mark.asyncio
+async def test_realtime_cleanup_errors_do_not_mask_primary_exception_or_skip_release() -> None:
+    """Errors in source.aclose() or session.close() must not mask primary errors or leak the adapter."""
+    from tldw_Server_API.app.core.TTS.realtime_session import AdapterOwnedRealtimeSession
+
+    events: list[str] = []
+
+    class _BrokenSource:
+        def __init__(self) -> None:
+            self._yielded = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self) -> bytes:
+            if not self._yielded:
+                self._yielded = True
+                return b"frame"
+            raise TTSGenerationError("primary stream failure", provider="mock")
+
+        async def aclose(self) -> None:
+            events.append("source_close_error")
+            raise RuntimeError("source aclose failed")
+
+    class BrokenCleanupSession:
+        async def push_text(self, delta: str) -> None:
+            return None
+
+        async def commit(self) -> None:
+            return None
+
+        async def finish(self) -> None:
+            return None
+
+        async def close(self) -> None:
+            events.append("abort_error")
+            raise RuntimeError("abort failed")
+
+        def audio_stream(self):
+            return _BrokenSource()
+
+    async def release() -> None:
+        events.append("adapter_closed")
+
+    owned = AdapterOwnedRealtimeSession(BrokenCleanupSession(), release)
+    stream = owned.audio_stream()
+    assert await stream.__anext__() == b"frame"
+    with pytest.raises(TTSGenerationError, match="primary stream failure"):
+        await stream.__anext__()
+    assert events == ["source_close_error", "abort_error", "adapter_closed"]
 
 
 @pytest.mark.asyncio

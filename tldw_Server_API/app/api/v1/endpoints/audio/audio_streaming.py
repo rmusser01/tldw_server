@@ -267,6 +267,41 @@ async def _await_child_task(task: Any) -> None:
     except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug("audio child task failed error_type={}", type(exc).__name__)
 
+async def _close_private_realtime_session(session: Any) -> None:
+    """Close an AdapterOwnedRealtimeSession best-effort without masking primary errors."""
+    if isinstance(session, AdapterOwnedRealtimeSession):
+        with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+            await session.close()
+
+
+def _register_private_realtime_cleanup(stack: contextlib.AsyncExitStack, session: Any) -> None:
+    """Register cleanup of a private realtime TTS session on an exit stack."""
+    if isinstance(session, AdapterOwnedRealtimeSession):
+        stack.push_async_callback(_close_private_realtime_session, session)
+
+
+async def _close_realtime_tts_session_resources(
+    session: Any,
+    sender_task: Any,
+    credential_scope: Any,
+    credential_scope_entered: bool,
+) -> None:
+    """Finalize realtime TTS session, stop sender, release private adapter, and exit credentials."""
+    try:
+        if session is not None:
+            with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                await session.finish()
+        if sender_task and not sender_task.done():
+            sender_task.cancel()
+            await _await_child_task(sender_task)
+    finally:
+        try:
+            await _close_private_realtime_session(session)
+        finally:
+            if credential_scope is not None and credential_scope_entered:
+                await credential_scope.__aexit__(None, None, None)
+
+
 AUDIO_STREAM_FACTORY_TIMEOUT_SECONDS = 300.0
 AUDIO_STREAM_ITERATOR_TIMEOUT_SECONDS = 5.0
 AUDIO_STREAM_NEXT_TIMEOUT_SECONDS = 300.0
@@ -2961,8 +2996,7 @@ async def websocket_audio_chat_stream(
                             user_id=rt_user_id,
                         )
                         overlap_session = getattr(rt_handle, "session", None)
-                        if isinstance(overlap_session, AdapterOwnedRealtimeSession):
-                            tts_scope_stack.push_async_callback(overlap_session.close)
+                        _register_private_realtime_cleanup(tts_scope_stack, overlap_session)
                         overlap_provider = (
                             getattr(rt_handle, "provider", None)
                             or tts_provider
@@ -4140,8 +4174,7 @@ async def websocket_tts_realtime(
                 if sender_task and not sender_task.done():
                     sender_task.cancel()
                     await _await_child_task(sender_task)
-                if isinstance(session, AdapterOwnedRealtimeSession):
-                    await session.close()
+                await _close_private_realtime_session(session)
 
                 try:
                     handle = await tts_service.open_realtime_session(
@@ -4221,26 +4254,12 @@ async def websocket_tts_realtime(
         # (anyio's cancel scope does not recognise it) and escapes it (TASK-13950.7).
         cleanup_cancelled: Optional[asyncio.CancelledError] = None
 
-        async def _close_realtime_tts_resources() -> None:
-            try:
-                if session is not None:
-                    with contextlib.suppress(
-                        *_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS
-                    ):
-                        await session.finish()
-                if sender_task and not sender_task.done():
-                    sender_task.cancel()
-                    await _await_child_task(sender_task)
-            finally:
-                try:
-                    if isinstance(session, AdapterOwnedRealtimeSession):
-                        await session.close()
-                finally:
-                    if credential_scope is not None and credential_scope_entered:
-                        await credential_scope.__aexit__(None, None, None)
-
         try:
-            await _bounded_daemon.await_owned_worker(_close_realtime_tts_resources())
+            await _bounded_daemon.await_owned_worker(
+                _close_realtime_tts_session_resources(
+                    session, sender_task, credential_scope, credential_scope_entered
+                )
+            )
         except asyncio.CancelledError as cancelled:
             cleanup_cancelled = cancelled
         except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as cleanup_exc:

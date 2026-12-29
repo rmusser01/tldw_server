@@ -89,7 +89,7 @@ class AdapterOwnedRealtimeSession(RealtimeTTSSession):
     async def finish(self) -> None:
         """End input once. A scheduled audio reader may not have run yet."""
         async with self._lock:
-            if self._ended:
+            if self._ended or self._closed:
                 return
             self._ended = True
             try:
@@ -106,20 +106,31 @@ class AdapterOwnedRealtimeSession(RealtimeTTSSession):
         for name in ("close", "aclose", "abort", "cancel", "finish"):
             method = getattr(self._session, name, None)
             if callable(method):
-                result = method()
-                if inspect.isawaitable(result):
-                    await result
+                try:
+                    result = method()
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception as exc:
+                    logger.debug(
+                        "Realtime TTS session abort hook '{}' failed ({})",
+                        name,
+                        type(exc).__name__,
+                    )
                 break
 
     async def close(self) -> None:
         """Abort an unused or interrupted session, including a paused audio stream."""
-        async with self._lock:
-            await self._close_locked()
+        async def _run() -> None:
+            async with self._lock:
+                await self._close_locked()
+
+        await await_owned_worker(_run())
 
     async def _close_locked(self) -> None:
         if self._closed:
             return
         self._closed = True
+        self._ended = True if self._session_is_adapter else self._ended
         if self._pending_reads:
             # An abort hook need not wake a blocked read, especially after finish().
             # Drain the provider calls before aclose() touches the running iterators.
@@ -137,7 +148,16 @@ class AdapterOwnedRealtimeSession(RealtimeTTSSession):
             source = self._session.audio_stream()
             close = getattr(source, "aclose", None)
             if callable(close):
-                self._cleanup.push_async_callback(close)
+                async def _close_source() -> None:
+                    try:
+                        await close()
+                    except Exception as exc:
+                        logger.debug(
+                            "Realtime TTS source audio stream close failed ({})",
+                            type(exc).__name__,
+                        )
+
+                self._cleanup.push_async_callback(_close_source)
             iterator = source.__aiter__()
             while not self._closed:
                 read = asyncio.ensure_future(iterator.__anext__())
