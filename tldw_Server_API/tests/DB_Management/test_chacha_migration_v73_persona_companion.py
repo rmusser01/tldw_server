@@ -118,7 +118,12 @@ def test_published_companion_v69_lineage_preserves_preferences_and_reopens(
         for statement in split_sql_statements(CharactersRAGDB._MIGRATION_SQL_V72_TO_V73_PERSONA_COMPANION):
             if not statement.lstrip().startswith("UPDATE db_schema_version"):
                 conn.execute(statement)
-        conn.execute("UPDATE db_schema_version SET version = 69")
+        # Other stores keep independent version markers in this table.
+        other_markers = "SELECT schema_name, version FROM db_schema_version WHERE schema_name <> ?"
+        chat_schema = (CharactersRAGDB._SCHEMA_NAME,)
+        before = dict(conn.execute(other_markers, chat_schema))
+        conn.execute("UPDATE db_schema_version SET version = 69 WHERE schema_name = ?", chat_schema)
+        assert dict(conn.execute(other_markers, chat_schema)) == before
         conn.execute(
             "INSERT INTO persona_buddy_preferences VALUES (?, ?, ?, ?, ?)",
             ("legacy-owner", "roaming", 4, "2026-08-23T00:00:00Z", "2026-08-23T00:00:00Z"),
@@ -157,7 +162,12 @@ def test_companion_upgrade_failure_rolls_back_new_catalog_and_marker(
         with pytest.raises(Exception, match="companion migration interrupted"):
             CharactersRAGDB(db_path, "rollback-owner")
     with sqlite3.connect(db_path) as conn:
-        assert conn.execute("SELECT version FROM db_schema_version").fetchone()[0] == 72
+        assert (
+            conn.execute(
+                "SELECT version FROM db_schema_version WHERE schema_name = ?", (CharactersRAGDB._SCHEMA_NAME,)
+            ).fetchone()[0]
+            == 72
+        )
         assert "companion_behavior_json" not in {
             row[1] for row in conn.execute("PRAGMA table_info(persona_visual_packs)")
         }

@@ -238,6 +238,7 @@ describe("NotesManagerPage stage 24 keyword picker prioritization", () => {
     const recentSection = await screen.findByTestId("notes-keyword-picker-recent-section")
     const recentButtons = within(recentSection).getAllByRole("button")
 
+    expect(within(recentSection).getByText("Recently used")).toHaveClass("text-caption")
     expect(recentButtons.map((button) => button.textContent?.trim())).toContain("beta (5)")
     expect(recentButtons.map((button) => button.textContent?.trim())).toContain("alpha (2)")
   })

@@ -1,19 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Button,
-  Modal,
   Pagination,
   Space,
   Switch,
   Table,
-  Tag,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { useAntdModal } from "@/hooks/useAntdModal"
 import type { ColumnsType } from "antd/es/table"
 import { Copy, Edit2, ExternalLink, Eye, Play, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { Alert } from "@/components/ui/primitives/Alert"
+import { useNavigate } from "react-router-dom"
+import { Alert, Badge } from "@/components/ui/primitives"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
 import { useFetchWatchlistsQuery, useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
@@ -45,7 +45,7 @@ import {
   summarizeScopeCounts
 } from "./job-summaries"
 import { JobPreviewModal } from "./JobPreviewModal"
-import { mapWatchlistsError } from "../shared/watchlists-error"
+import { createWatchlistsUndoScopeChangedError, mapWatchlistsError, toWatchlistsUndoError } from "../shared/watchlists-error"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 import { buildClonedWatchlistJobPayload } from "./clone-utils"
 
@@ -78,12 +78,32 @@ const isAudioBriefingEnabled = (outputPrefs: unknown): boolean => {
   if (!outputPrefs || typeof outputPrefs !== "object" || Array.isArray(outputPrefs)) {
     return false
   }
-  const value = (outputPrefs as Record<string, unknown>).generate_audio
-  return value === true
+  const prefs = outputPrefs as Record<string, unknown>
+  const pipeline = prefs.briefing_pipeline
+  if (pipeline && typeof pipeline === "object" && !Array.isArray(pipeline)) {
+    const audio = (pipeline as Record<string, unknown>).audio
+    if (audio && typeof audio === "object" && !Array.isArray(audio)) {
+      if (typeof (audio as Record<string, unknown>).enabled === "boolean") {
+        return (audio as Record<string, unknown>).enabled === true
+      }
+    }
+  }
+  return prefs.generate_audio === true
+}
+
+const useSafeNavigate = () => {
+  try {
+    return useNavigate()
+  } catch {
+    return null
+  }
 }
 
 export const JobsTab: React.FC = () => {
+  const navigate = useSafeNavigate()
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
+  const modal = useAntdModal()
   const { showUndoNotification } = useUndoNotification()
   const { isConstrained } = useWatchlistsViewport()
 
@@ -204,20 +224,11 @@ export const JobsTab: React.FC = () => {
         ),
         duration: undoWindowSeconds,
         onUndo: async () => {
-          if (!isCurrentAccount()) throw new DOMException("Watchlists account changed", "AbortError")
+          if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
           try {
             await restoreWatchlistJob(toJobRestoreId(deletedJob))
-          } catch (restoreErr) {
-            const restoreError = mapWatchlistsError(restoreErr, {
-              t,
-              context: t("watchlists:jobs.title", "Monitors"),
-              operationLabel: t("watchlists:errors.operation.retry", "retry"),
-              fallbackMessage: t(
-                "watchlists:jobs.undoRestoreError",
-                "Could not restore this monitor. Refresh Monitors and retry while the undo timer is active."
-              )
-            })
-            throw new Error(restoreError.description)
+          } catch (error) {
+            throw toWatchlistsUndoError(error, t, t("watchlists:jobs.title", "Monitors"))
           } finally {
             await invalidateWatchlists("jobs", "job-preview", "overview")
           }
@@ -272,12 +283,13 @@ export const JobsTab: React.FC = () => {
       )
     }
 
-    Modal.confirm({
+    modal.confirm({
+      rootClassName: "watchlists-portal",
       title: t("watchlists:jobs.deleteConfirm", "Delete this monitor?"),
       content: warnings.length > 0 ? (
         <div className="space-y-2">
           {warnings.map((warning, index) => (
-            <p key={index} className="text-sm text-warning">
+            <p key={index} className="text-sm text-warn">
               {warning}
             </p>
           ))}
@@ -322,7 +334,7 @@ export const JobsTab: React.FC = () => {
               className="px-0"
               onClick={() => setActiveTab?.("runs")}
             >
-              View Activity
+              {t("watchlists:jobs.viewActivity", "View Activity")}
             </Button>
           </span>
         )
@@ -403,9 +415,9 @@ export const JobsTab: React.FC = () => {
           <span className="inline-flex items-center gap-2">
             <span className="font-medium">{name}</span>
             {isAudioBriefingEnabled(record.output_prefs) && (
-              <Tag color="purple" data-testid={`job-audio-enabled-chip-${record.id}`}>
+              <Badge variant="info" size="sm" data-testid={`job-audio-enabled-chip-${record.id}`}>
                 {t("watchlists:jobs.audioEnabledChip", "Audio on")}
-              </Tag>
+              </Badge>
             )}
           </span>
           {record.description && (
@@ -493,7 +505,7 @@ export const JobsTab: React.FC = () => {
               className="flex items-center gap-2"
               data-testid={`job-filters-summary-${record.id}`}
             >
-              <Tag>{summary.count}</Tag>
+              <Badge variant="secondary" size="sm">{summary.count}</Badge>
               <span className="text-sm text-text-muted truncate">
                 {summary.preview}
               </span>
@@ -574,13 +586,16 @@ export const JobsTab: React.FC = () => {
         const runNowTooltip = record.active
           ? t("watchlists:jobs.runNow", "Run Now")
           : t("watchlists:jobs.runNowDisabledHint", "Activate this monitor to run it manually")
+        const runNowAria = record.active
+          ? t("watchlists:jobs.runNowAria", "Run {{name}} now", { name: record.name })
+          : t("watchlists:jobs.runNowDisabledAria", "Activate {{name}} to run it manually", { name: record.name })
         return (
         <Space size="small">
           <Tooltip title={runNowTooltip}>
             <Button
               type="text"
               size="small"
-              aria-label={runNowTooltip}
+              aria-label={runNowAria}
               icon={<Play className="h-4 w-4" />}
               onClick={() => handleTriggerRun(record.id)}
               loading={triggeringJobId === record.id}
@@ -591,7 +606,7 @@ export const JobsTab: React.FC = () => {
             <Button
               type="text"
               size="small"
-              aria-label={t("watchlists:jobs.preview.button", "Preview")}
+              aria-label={t("watchlists:jobs.previewMonitorAria", "Preview {{name}}", { name: record.name })}
               icon={<Eye className="h-4 w-4" />}
               onClick={() => {
                 setPreviewJobId(record.id)
@@ -602,7 +617,7 @@ export const JobsTab: React.FC = () => {
             <Button
               type="text"
               size="small"
-              aria-label={t("common:edit", "Edit")}
+              aria-label={t("watchlists:jobs.editMonitorAria", "Edit {{name}}", { name: record.name })}
               icon={<Edit2 className="h-4 w-4" />}
               onClick={() => openJobForm(record.id)}
             />
@@ -622,7 +637,7 @@ export const JobsTab: React.FC = () => {
               type="text"
               size="small"
               danger
-              aria-label={t("common:delete", "Delete")}
+              aria-label={t("watchlists:jobs.deleteMonitorAria", "Delete {{name}}", { name: record.name })}
               icon={<Trash2 className="h-4 w-4" />}
               onClick={() => requestDeleteConfirmation(record)}
             />
@@ -656,18 +671,65 @@ export const JobsTab: React.FC = () => {
     }
     return (
       <div className="flex items-center gap-2" data-testid={`job-filters-summary-${job.id}`}>
-        <Tag>{summary.count}</Tag>
+        <Badge variant="secondary" size="sm">{summary.count}</Badge>
         <span className="min-w-0 truncate text-sm text-text-muted">{summary.preview}</span>
       </div>
     )
   }
 
+  const renderJobsEmptyState = () => (
+    <div className="space-y-2.5 py-6 text-center" data-testid="watchlists-jobs-empty">
+      <p className="m-0 text-sm text-text-muted">
+        {(sourceCatalog?.total ?? 0) === 0 && !jobsSearch.trim() && jobsStatusFilter === "all"
+          ? t(
+              "watchlists:jobs.emptyNoFeeds",
+              "Add feeds to this Watchlist first, then create a monitor to check them on a schedule."
+            )
+          : jobsSearch.trim() || jobsStatusFilter !== "all"
+            ? t("watchlists:jobs.emptyFiltered", "No monitors match your current filter.")
+            : t("watchlists:jobs.empty", "No monitors yet. Create one to check feeds on a schedule.")}
+      </p>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        {(sourceCatalog?.total ?? 0) === 0 && !jobsSearch.trim() && jobsStatusFilter === "all" && (
+          <Button type="primary" size="small" onClick={() => setActiveTab("sources")}>
+            {t("watchlists:jobs.emptyGoToFeeds", "Add feeds")}
+          </Button>
+        )}
+        {!jobsSearch.trim() && jobsStatusFilter === "all" ? (
+          <Button
+            type={(sourceCatalog?.total ?? 0) === 0 ? "default" : "primary"}
+            size="small"
+            onClick={() => openJobForm()}
+          >
+            {t("watchlists:jobs.addJob", "Add Monitor")}
+          </Button>
+        ) : (
+          <Button
+            size="small"
+            onClick={() => {
+              setJobsSearch("")
+              setJobsStatusFilter("all")
+              setJobsPage(1)
+            }}
+          >
+            {t("watchlists:jobs.clearFilters", "Clear filters")}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+
   const renderConstrainedJobList = () => (
     <div className="space-y-3" data-testid="watchlists-jobs-constrained-list">
+      {!jobsLoading && (!Array.isArray(jobs) || jobs.length === 0) ? (
+        <div className="rounded-lg border border-border bg-surface p-3">
+          {renderJobsEmptyState()}
+        </div>
+      ) : null}
       {(Array.isArray(jobs) ? jobs : []).map((job) => {
-        const runNowLabel = job.active
-          ? t("watchlists:jobs.runNow", "Run Now")
-          : t("watchlists:jobs.runNowDisabledHint", "Activate this monitor to run it manually")
+        const runNowAria = job.active
+          ? t("watchlists:jobs.runNowAria", "Run {{name}} now", { name: job.name })
+          : t("watchlists:jobs.runNowDisabledAria", "Activate {{name}} to run it manually", { name: job.name })
         return (
           <article
             key={job.id}
@@ -679,9 +741,9 @@ export const JobsTab: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-text">{job.name}</span>
                   {isAudioBriefingEnabled(job.output_prefs) && (
-                    <Tag color="purple" data-testid={`job-audio-enabled-chip-${job.id}`}>
+                    <Badge variant="info" size="sm" data-testid={`job-audio-enabled-chip-${job.id}`}>
                       {t("watchlists:jobs.audioEnabledChip", "Audio on")}
-                    </Tag>
+                    </Badge>
                   )}
                 </div>
                 {job.description ? (
@@ -757,7 +819,7 @@ export const JobsTab: React.FC = () => {
                 type="text"
                 size="small"
                 className="min-h-11 min-w-11"
-                aria-label={runNowLabel}
+                aria-label={runNowAria}
                 icon={<Play className="h-4 w-4" />}
                 onClick={() => handleTriggerRun(job.id)}
                 loading={triggeringJobId === job.id}
@@ -767,7 +829,7 @@ export const JobsTab: React.FC = () => {
                 type="text"
                 size="small"
                 className="min-h-11 min-w-11"
-                aria-label={t("watchlists:jobs.previewForMonitorAria", "Preview {{name}}", { name: job.name })}
+                aria-label={t("watchlists:jobs.previewMonitorAria", "Preview {{name}}", { name: job.name })}
                 icon={<Eye className="h-4 w-4" />}
                 onClick={() => {
                   setPreviewJobId(job.id)
@@ -833,11 +895,17 @@ export const JobsTab: React.FC = () => {
             {t("watchlists:jobs.description", "Create monitors that automatically fetch and process updates from your feeds.")}
           </div>
           <a
-            href="/scheduled-tasks"
+            href="#/scheduled-tasks"
+            onClick={(event) => {
+              if (navigate) {
+                event.preventDefault()
+                navigate("/scheduled-tasks")
+              }
+            }}
             className="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary hover:underline"
             data-testid="watchlists-jobs-scheduled-tasks-link"
           >
-            <span>All scheduled tasks</span>
+            <span>{t("watchlists:jobs.allScheduledTasks", "All scheduled tasks")}</span>
             <ExternalLink className="h-3 w-3" aria-hidden />
           </a>
         </div>
@@ -878,10 +946,10 @@ export const JobsTab: React.FC = () => {
             setJobsSearch(event.target.value)
             setJobsPage(1)
           }}
-          placeholder="Search monitors..."
-          aria-label="Search monitors"
+          placeholder={t("watchlists:jobs.searchPlaceholder", "Search monitors...")}
+          aria-label={t("watchlists:jobs.searchAria", "Search monitors")}
           data-testid="watchlists-jobs-search"
-          className="h-8 w-60 max-w-full rounded-md border border-border bg-surface px-2.5 text-sm text-text placeholder:text-text-subtle focus:border-primary focus:outline-none"
+          className="h-8 w-60 max-w-full rounded-md border border-border bg-surface px-2.5 text-sm text-text placeholder:text-text-subtle focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
         />
         <select
           value={jobsStatusFilter}
@@ -889,14 +957,42 @@ export const JobsTab: React.FC = () => {
             setJobsStatusFilter(event.target.value as "all" | "active" | "inactive")
             setJobsPage(1)
           }}
-          aria-label="Filter monitors by status"
+          aria-label={t("watchlists:jobs.statusFilterAria", "Filter monitors by status")}
           data-testid="watchlists-jobs-status-filter"
-          className="h-8 rounded-md border border-border bg-surface px-2.5 text-sm text-text focus:border-primary focus:outline-none"
+          className="h-8 rounded-md border border-border bg-surface px-2.5 text-sm text-text focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
         >
-          <option value="all">All statuses</option>
-          <option value="active">Active</option>
-          <option value="inactive">Inactive</option>
+          <option value="all">{t("watchlists:jobs.statusFilterAll", "All statuses")}</option>
+          <option value="active">{t("watchlists:jobs.statusActive", "Active")}</option>
+          <option value="inactive">{t("watchlists:jobs.statusInactive", "Inactive")}</option>
         </select>
+        {((typeof sourceCatalog?.total === "number" &&
+          sourceCatalog.total > (sourceCatalog.items?.length ?? 0)) ||
+          (typeof groupCatalog?.total === "number" &&
+            groupCatalog.total > (groupCatalog.items?.length ?? 0))) && (
+          <span
+            className="text-xs text-text-muted"
+            data-testid="jobs-catalog-truncation-notice"
+          >
+            {typeof sourceCatalog?.total === "number" &&
+            sourceCatalog.total > (sourceCatalog.items?.length ?? 0)
+              ? t(
+                  "watchlists:jobs.scopeCatalogTruncated",
+                  "Showing {{shown}} of {{total}} feed labels.",
+                  {
+                    shown: sourceCatalog.items.length,
+                    total: sourceCatalog.total
+                  }
+                )
+              : t(
+                  "watchlists:jobs.groupCatalogTruncated",
+                  "Showing {{shown}} of {{total}} group labels.",
+                  {
+                    shown: groupCatalog?.items?.length ?? 0,
+                    total: groupCatalog?.total ?? 0
+                  }
+                )}
+          </span>
+        )}
       </div>
 
       {jobsLoadError && (
@@ -960,6 +1056,7 @@ export const JobsTab: React.FC = () => {
           }}
           size="middle"
           scroll={{ x: showAdvancedColumns ? 1150 : 900 }}
+          locale={{ emptyText: renderJobsEmptyState() }}
         />
       )}
 

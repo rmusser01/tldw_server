@@ -79,20 +79,20 @@ const TaskActivityNotice: React.FC<TaskActivityNoticeProps> = ({
     <div
       className={
         compact
-          ? "mt-2 rounded-md border border-warn/40 bg-warn/10 px-2 py-1 text-[11px] text-warn"
-          : "mt-2 rounded border border-primary/40 bg-primary/10 px-2 py-2 text-[12px] text-primary"
+          ? "mt-2 rounded-md border border-warn/40 bg-warn/10 px-2 py-1 text-caption text-warn"
+          : "mt-2 rounded border border-primary/40 bg-primary/10 px-2 py-2 text-caption text-primary"
       }
       role="status"
       aria-live="polite"
       data-testid={testId}
     >
-      <div className="font-medium" title={multiSourceTitle}>{summary}</div>
-      <div className="mt-1 flex items-center gap-2">
+      <div className="break-words font-medium" title={multiSourceTitle}>{summary}</div>
+      <div className="mt-1 flex flex-wrap items-center gap-2">
         {onInspect ? (
           <Button
             size="small"
             type="link"
-            className="h-auto !px-0 text-[12px]"
+            className="h-auto !px-0 text-caption"
             aria-label={t("option:notesSearch.taskActivityInspectAria", {
               defaultValue: "Inspect task activity"
             })}
@@ -105,7 +105,7 @@ const TaskActivityNotice: React.FC<TaskActivityNoticeProps> = ({
           <Button
             size="small"
             type="link"
-            className="h-auto !px-0 text-[12px]"
+            className="h-auto !px-0 text-caption"
             loading={dismissingEventId === firstEvent.id || dismissingEventId === "all"}
             aria-label={t("option:notesSearch.taskActivityDismissAria", {
               defaultValue: "Dismiss task activity"

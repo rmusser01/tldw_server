@@ -63,7 +63,7 @@ def _calls_in(nodes: Iterable[ast.AST]) -> list[LadderCall]:
     for root in roots:
         for node in ast.walk(root):
             if _is_registry_loop(node):
-                found.extend((node.lineno, node.col_offset, LadderCall(name, {})) for name in _registry_names())  # type: ignore[attr-defined]
+                found.extend((node.lineno, node.col_offset, LadderCall(name, {})) for name in _registry_names())
                 skipped.update(id(call) for call in ast.walk(node) if isinstance(call, ast.Call))
     for root in roots:
         for node in ast.walk(root):

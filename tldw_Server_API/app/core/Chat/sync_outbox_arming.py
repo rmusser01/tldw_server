@@ -82,7 +82,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -97,13 +97,17 @@ from tldw_Server_API.app.core.DB_Management.retry_policy import is_retryable_con
 from tldw_Server_API.app.core.Sync_Contracts.errors import SyncStoreConfigurationError, SyncStoreError
 from tldw_Server_API.app.core.Utils.executor_registry import register_executor
 
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Sync.v2.models import SyncDomain
+    from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+
 # How long a completion waits for its owner's Sync profile lookup; past it, the lookup counts as failed for now.
 PROFILE_LOOKUP_TIMEOUT_SEC = 2.0
 # The profile lookups' own threads (``_PROFILE_LOOKUP_POOL``), registered for the app's shutdown under this name.
 PROFILE_LOOKUP_THREADS = 4
 PROFILE_LOOKUP_POOL_NAME = "sync_outbox_profile_lookups"
 # What an armed save enqueues; the owner's default dataset must be able to take both.
-_ARMED_DOMAINS = ("chat.conversation", "chat.message")
+_ARMED_DOMAINS: tuple[SyncDomain, ...] = ("chat.conversation", "chat.message")
 # Lookup failures that may clear by themselves: a timeout, a lost connection, a store or database that did not answer.
 _TRANSIENT_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (
     TimeoutError,
@@ -249,10 +253,10 @@ async def arm_completion_save(
     scope_type: str,
     media_analysis: bool,
     versioned: bool,
-    lookup_active_profile: Callable[[], object | None],
+    lookup_active_profile: Callable[[], SyncV2Service | None],
     tenant_id: str | None = None,
     lookup_timeout_sec: float = PROFILE_LOOKUP_TIMEOUT_SEC,
-    lookup_global_profile: Callable[[], object | None] | None = None,
+    lookup_global_profile: Callable[[], SyncV2Service | None] | None = None,
 ) -> SyncOutboxArming | None:
     """Decide whether this completion's saves are recorded in the outbox, and set it for the request.
 
@@ -298,7 +302,7 @@ async def arm_completion_save(
             )
             current_sync_outbox_arming.set(None)
             return None
-        service: object | None = None
+        service: SyncV2Service | None = None
         lookup = functools.partial(
             contextvars.copy_context().run, _publishable_profile, lookup_active_profile, owner_id
         )
@@ -315,7 +319,7 @@ async def arm_completion_save(
     return arming
 
 
-def _publishable_profile(lookup_active_profile: Callable[[], object | None], owner_id: str) -> object | None:
+def _publishable_profile(lookup_active_profile: Callable[[], SyncV2Service | None], owner_id: str) -> SyncV2Service | None:
     """Return the owner's active Sync service when its default dataset can take the chats a save enqueues."""
     from tldw_Server_API.app.core.Sync.v2.server_origin import (  # Sync loads only for a save that could be armed
         applied_capture_refusal,

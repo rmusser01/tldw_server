@@ -51,7 +51,7 @@ async def _close_for_auth_revocation(st: PersonaLiveStream) -> None:
         {"result": "revoked"},
     )
     with contextlib.suppress(RuntimeError, OSError):
-        await st.stream.ws.close(code=1008)
+        await st.active_stream.ws.close(code=1008)
 
 
 async def _auth_revalidation_watchdog(st: PersonaLiveStream) -> None:
@@ -123,7 +123,7 @@ async def _emit_notice(
         "reason_code": str(reason_code) if reason_code else None,
     }
     payload.update(extra)
-    await st.stream.send_json(payload)
+    await st.active_stream.send_json(payload)
 
 
 async def _emit_assistant_delta(
@@ -141,7 +141,7 @@ async def _emit_assistant_delta(
         "text_delta": str(text_delta or ""),
     }
     payload.update(extra)
-    await st.stream.send_json(payload)
+    await st.active_stream.send_json(payload)
 
 
 async def _emit_tool_plan(
@@ -165,7 +165,7 @@ async def _emit_tool_plan(
         "companion": dict(companion or {}),
         "persona_id": str(persona_id_value or ""),
     }
-    await st.stream.send_json(payload)
+    await st.active_stream.send_json(payload)
 
 
 async def _emit_tool_call(
@@ -192,7 +192,7 @@ async def _emit_tool_call(
         "policy": dict(policy or {}),
         "why": str(why or ""),
     }
-    await st.stream.send_json(payload)
+    await st.active_stream.send_json(payload)
     st._schedule_persona_live_processing_notice(
         session_id=session_id,
         reason_code="VOICE_TOOL_EXECUTION_PROCESSING",
@@ -227,7 +227,7 @@ async def _emit_tool_result(
     payload.setdefault("output", None)
     payload.setdefault("result", payload.get("output"))
     payload.setdefault("reason_code", None)
-    await st.stream.send_json(payload)
+    await st.active_stream.send_json(payload)
 
 
 def _cancel_persona_live_processing_notice(st: PersonaLiveStream, session_id: str) -> None:

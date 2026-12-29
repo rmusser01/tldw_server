@@ -108,7 +108,7 @@ class ProfileTraversalPolicy:
         self.hooks, self.controls = hooks, controls
         self._fetch_document = fetch_document
         self._prepared = False
-        self.active_entry = None
+        self.active_entry: FrontierEntry | None = None
 
     def _prepare(self) -> None:
         """Prepare only after engine admission has bounded the request seed."""
@@ -149,14 +149,14 @@ class ProfileTraversalPolicy:
         if bool(options.get("enable_domain_map")):
             raw = options.get("domain_map") or ""
             try:
-                weights = (
+                raw_weights = (
                     dict(raw)
                     if isinstance(raw, Mapping)
                     else json.loads(raw)
                     if str(raw).strip().startswith("{")
                     else dict(part.split(":", 1) for part in str(raw).split(",") if ":" in part)
                 )
-                weights = {str(key).lower(): float(value) for key, value in weights.items()}
+                weights = {str(key).lower(): float(value) for key, value in raw_weights.items()}
             except (TypeError, ValueError):
                 weights = {}
             if weights:
@@ -386,6 +386,46 @@ def _observe_progress(
         _observe(log_counter, "webscraping.crawl.pages_crawled")
 
 
+async def _fetch_registered_document(
+    url: str,
+    context: CrawlContext,
+    fetch_owned_document: Callable[[str], Awaitable[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Register transport ownership before any policy/HTTP dispatch."""
+    context.check()
+    owner = PhysicalWork()
+    registered = asyncio.Event()
+
+    async def execute() -> dict[str, Any]:
+        # Also gate eager task factories: registration must precede dispatch,
+        # not merely precede the caller's next await.
+        await registered.wait()
+        token = physical_work.set(owner)
+        try:
+            return await fetch_owned_document(url)
+        finally:
+            physical_work.reset(token)
+
+    def completed(done: asyncio.Task) -> None:
+        owner.finish()
+        if not done.cancelled():
+            done.exception()
+
+    task = asyncio.create_task(execute())
+    task.add_done_callback(completed)
+
+    def cancel() -> None:
+        task.cancel()
+
+    context.attach(WorkHandle(task, owner.drained, cancel))
+    registered.set()
+    try:
+        return await asyncio.shield(task)
+    except BaseException:
+        task.cancel()
+        raise
+
+
 async def execute_crawl(
     request: CrawlRequest,
     *,
@@ -428,35 +468,7 @@ async def execute_crawl(
     queued_handles: list[WorkHandle[PageData]] = []
 
     async def fetch_document(url: str) -> dict[str, Any]:
-        """Register transport ownership before any policy/HTTP dispatch."""
-        context.check()
-        owner = PhysicalWork()
-        registered = asyncio.Event()
-
-        async def execute() -> dict[str, Any]:
-            # Also gate eager task factories: registration must precede dispatch,
-            # not merely precede the caller's next await.
-            await registered.wait()
-            token = physical_work.set(owner)
-            try:
-                return await fetch_owned_document(url)
-            finally:
-                physical_work.reset(token)
-
-        def completed(done: asyncio.Task) -> None:
-            owner.finish()
-            if not done.cancelled():
-                done.exception()
-
-        task = asyncio.create_task(execute())
-        task.add_done_callback(completed)
-        context.attach(WorkHandle(task, owner.drained, task.cancel))
-        registered.set()
-        try:
-            return await asyncio.shield(task)
-        except BaseException:
-            task.cancel()
-            raise
+        return await _fetch_registered_document(url, context, fetch_owned_document)
 
     async def fetch_owned_document(url: str) -> dict[str, Any]:
         """Govern each discovery/robots redirect without an extracted-page debit."""
@@ -513,15 +525,17 @@ async def execute_crawl(
             url = target
         raise article.ArticleFailure("fetch_error", "redirect")
 
-    policy = ProfileTraversalPolicy(
+    policy: ProfileTraversalPolicy | None = ProfileTraversalPolicy(
         plan, config=config, headers=headers, fetch_document=fetch_document, hooks=hooks, controls=context
     )
 
     def progress(snapshot: Mapping[str, Any]) -> None:
         nonlocal committed
+        if policy is None:
+            return
         _observe_progress(plan, policy, snapshot, committed)
         committed = snapshot["pages_scraped"]
-        if hooks.on_progress:
+        if hooks is not None and hooks.on_progress:
             hooks.on_progress(snapshot)
 
     def start_entry(entry: FrontierEntry, execution: Mapping[str, Any] | None = None) -> WorkHandle[PageData]:
@@ -541,7 +555,9 @@ async def execute_crawl(
             async def document() -> PageData:
                 token = physical_work.set(owner)
                 try:
-                    response = await fetch_document(entry.url)
+                    if policy is None:
+                        raise RuntimeError("Crawl owner has retired")
+                    response = await policy._fetch_document(entry.url)
                     if response["status"] >= 400:
                         raise RuntimeError("discovery transport failed")
                     return PageData(
@@ -560,7 +576,11 @@ async def execute_crawl(
 
             task = asyncio.create_task(document())
             task.add_done_callback(lambda _done: owner.finish())
-            return WorkHandle(task, owner.drained, task.cancel)
+
+            def cancel() -> None:
+                task.cancel()
+
+            return WorkHandle(task, owner.drained, cancel)
 
         def prepare_plan(
             page_plan: article.ArticlePlan,
@@ -603,7 +623,7 @@ async def execute_crawl(
 
         return article.start_page(
             entry.url,
-            list(page_cookies),
+            [dict(cookie) for cookie in page_cookies],
             controls=context,
             request_context=RuntimeRequestContext(source=profile, stage="fetch", user_id=request.context.user_id),
             discover=links,
@@ -683,6 +703,8 @@ async def execute_crawl(
         transform = browser_http_fallback = page_dependencies = None
         stored = None
         requested_agent = None
-        config = headers = header_copy = credentials = options = cookies = hooks = policy = acquire = fetch_document = (
-            None
-        )
+        config = {}
+        headers = {}
+        cookies = ()
+        hooks = policy = None
+        del header_copy, credentials, options, acquire, fetch_document

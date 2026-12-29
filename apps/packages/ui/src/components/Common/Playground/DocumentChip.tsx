@@ -41,7 +41,7 @@ export const DocumentChip: React.FC<DocumentChipProps> = ({
   const Container: React.ElementType = showLink ? "a" : "div"
   const containerClasses = [
     isCompact
-      ? "inline-flex items-center gap-2 rounded-full border border-border bg-surface2 px-3 py-1 text-xs text-text"
+      ? "inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-surface2 px-3 py-1 text-caption text-text"
       : "mb-2 mr-2 inline-flex items-center gap-2 rounded-2xl border border-border bg-surface2 px-3 py-2 text-text hover:bg-surface",
     className
   ]
@@ -50,7 +50,7 @@ export const DocumentChip: React.FC<DocumentChipProps> = ({
   const iconSizeClass = isCompact ? "h-3.5 w-3.5" : "h-4 w-4"
   const iconColorClass = isCompact ? "text-text-subtle" : "text-text-muted"
   const titleClass = isCompact
-    ? "text-xs font-medium text-text"
+    ? "font-medium text-text"
     : "text-sm font-medium text-text"
 
   return (

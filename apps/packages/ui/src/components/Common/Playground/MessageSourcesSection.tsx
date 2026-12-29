@@ -67,7 +67,7 @@ export const MessageSourcesSection = React.memo(function MessageSourcesSection(
           ),
           children: (
             <div className="mb-3 flex flex-col gap-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-[11px] text-text-muted">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text-muted">
                 <span>
                   {t(
                     "playground:sources.citationWorkflowHint",
@@ -78,7 +78,7 @@ export const MessageSourcesSection = React.memo(function MessageSourcesSection(
                   <button
                     type="button"
                     onClick={() => onAskWithSources(sources)}
-                    className="rounded border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     {t(
                       "playground:sources.askWithSources",
@@ -88,7 +88,7 @@ export const MessageSourcesSection = React.memo(function MessageSourcesSection(
                   <button
                     type="button"
                     onClick={onOpenKnowledgePanel}
-                    className="rounded border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     {t(
                       "playground:sources.openKnowledgePanel",

@@ -113,7 +113,7 @@ const OverflowMenuItem: React.FC<{
           id={reasonId}
           // Read as the item's description, not as a child of the menu.
           role="none"
-          className="-mt-1 max-w-[240px] px-3 pb-2 pl-9 text-[11px] leading-snug text-text-muted"
+          className="-mt-1 max-w-[240px] px-3 pb-2 pl-9 text-caption leading-snug text-text-muted"
         >
           {reason}
         </p>
@@ -290,12 +290,15 @@ export function MessageActionsBar({
     setOverflowOpen(open)
     if (restoreFocus) actionTriggerRef.current?.focus()
   }
-  React.useEffect(() => {
+  // Not an effect on overflowOpen: the popup mounts its content after that runs.
+  const focusFirstAction = (open: boolean) => {
     const menu = actionMenuRef.current
-    if (!overflowOpen || !menu) return
+    if (!open || !menu) return
     scheduleFocusFirstVisibleElement(MENU_ITEMS, menu, () =>
-      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected)
-  }, [overflowOpen])
+      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected &&
+      // Keep an action the reader already reached while the menu was opening.
+      !menu.contains(document.activeElement))
+  }
   const showLeftFeedback = !editMode && showFeedbackControls
   const copyFailedHint = useCopyFailedHint()
 
@@ -601,7 +604,7 @@ export function MessageActionsBar({
             </button>
             <span
               data-testid="variant-count-label"
-              className="tabular-nums text-[11px]"
+              className="tabular-nums text-caption"
             >
               {`${resolvedVariantIndex + 1} of ${variantCount}`}
             </span>
@@ -708,6 +711,7 @@ export function MessageActionsBar({
         {overflowItems.length > 0 && (
           <Popover
             open={overflowOpen}
+            afterOpenChange={focusFirstAction}
             onOpenChange={changeActionMenu}
             trigger="click"
             placement="bottomRight"

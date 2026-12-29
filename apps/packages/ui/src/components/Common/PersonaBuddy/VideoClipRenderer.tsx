@@ -7,6 +7,7 @@ import {
 } from "@/services/persona-visual-assets"
 import type { PersonaVideoAnimation, PersonaVisualAsset } from "@/types/persona-visuals"
 
+import { PersonaVisualRequestContext } from "./PersonaVisualRequestContext"
 import { SpriteFrameRenderer } from "./SpriteFrameRenderer"
 import { getAssetsById, resolveSpriteAnimationForState, videoManifestFor } from "./personaVisualAssets"
 import type { PersonaVisualRendererComponentProps } from "./personaVisualRenderers"
@@ -66,6 +67,7 @@ const VideoLayer = ({
   onFailure: (corrupt: boolean) => void
   onEnd: () => void
 }) => {
+  const { requestScope } = React.useContext(PersonaVisualRequestContext)
   const element = React.useRef<HTMLVideoElement>(null)
   const callbacks = React.useRef({ onPresented, onRetry, onFailure, onEnd })
   callbacks.current = { onPresented, onRetry, onFailure, onEnd }
@@ -84,6 +86,7 @@ const VideoLayer = ({
       try {
         const acquired = await acquirePersonaVisualAsset(clip.asset, {
           signal,
+          requestScope,
           maxBytes: PERSONA_VIDEO_MAX_BYTES
         })
         if (signal.aborted) {
@@ -141,7 +144,7 @@ const VideoLayer = ({
       video.load()
       handle?.release()
     }
-  }, [clip])
+  }, [clip, requestScope])
 
   return <video
     ref={element}

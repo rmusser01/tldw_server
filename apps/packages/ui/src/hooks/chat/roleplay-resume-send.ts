@@ -3,6 +3,7 @@ import {
   retireCharacterVisualTurn,
   type CharacterVisualTurn
 } from "@/services/character-visual-state"
+import { requireSettledRoleplay } from "./roleplay-resume-source"
 import { isSnapshotAddress, settleCharacterVisualTurn } from "./character-visual-settlement"
 import { useStoreMessageOption } from "@/store/option"
 import type { Dispatch, SetStateAction } from "react"
@@ -25,6 +26,7 @@ import {
 } from "@/services/chat-history-selection"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { getServerCapabilities } from "@/services/tldw/server-capabilities"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   loadServicePromptSnapshot,
   type ServicePromptSnapshot
@@ -232,14 +234,7 @@ export const sendSavedRoleplay = async (
       if (!entry?.turn.roleplay_resume)
         throw new Error("roleplay_resume_recovery_changed")
     } else {
-      const unfinished = retained.filter(
-        (value) =>
-          value.turn.roleplay_resume &&
-          value.turn.state !== "refused" &&
-          value.turn.outcome !== "complete"
-      )
-      if (unfinished.length)
-        throw new Error("roleplay_resume_review_required")
+      requireSettledRoleplay(retained)
     }
     if (entry) {
       loadedRecovery = true
@@ -260,11 +255,12 @@ export const sendSavedRoleplay = async (
       requestScope: owner.request_scope
     })
     if (
+      snapshot.scopeInvalidatedSignal.aborted ||
       chatDraftOwnerKey(snapshot.requestScope) !==
-        chatDraftOwnerKey(owner.request_scope) ||
-      !nextTransportIsCurrent()
+        chatDraftOwnerKey(owner.request_scope)
     )
-      throw new Error("request_config_scope_changed")
+      throw createServicePromptScopeChangedError()
+    if (!nextTransportIsCurrent()) throw new Error("stale_selection")
     if (protocol?.completion?.saved) {
       await finishSaved()
       return true

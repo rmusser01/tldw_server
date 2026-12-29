@@ -4,7 +4,7 @@ Audio provides API-facing support services for transcription, translation, text-
 
 ## Start Here
 
-- `transcription_service.py` maps OpenAI-compatible transcription models to local Whisper/faster-whisper model identifiers.
+- `whisper_models.py` maps OpenAI-compatible transcription models to faster-whisper identifiers for audio routes and Jobs.
 - `tts_service.py` sanitizes speech requests, resolves provider credentials, infers TTS providers from model ids, and maps TTS exceptions to HTTP errors.
 - `streaming_service.py` contains shared WebSocket streaming helpers, queue/backpressure behavior, and metrics hooks.
 - `quota_helpers.py` centralizes audio quota and fail-open policy helpers.
@@ -24,9 +24,16 @@ Audio provides API-facing support services for transcription, translation, text-
 - Apply quota helpers and bounded fail-open policy for audio usage.
 - Encode and decode Qwen3-TTS tokenizer payloads with configured limits.
 
+## Speech readiness
+
+Authenticated callers can read `GET /api/v1/audio/health`. This endpoint and setup use cached TTS capabilities and configuration. An enabled provider can have a null capability envelope payload until its first synthesis. Kokoro reports dependency checks separately from adapter initialization. Kitten remains unprepared until its selected model loads. After a provider credential rejection, the next successful call clears its current authentication failure and retains historical error totals.
+
+`GET /api/v1/audio/transcriptions/health` is passive by default. Administrators can request `warm=true` for Whisper. The request waits for initialization on a worker thread and reports the outcome under `warm.ok`.
+
 ## Module Map
 
-- `transcription_service.py`: transcription model alias handling and transcription service helpers.
+- `transcription_service.py` loads optional Whisper model metadata lazily for audio routes.
+- `whisper_models.py` resolves direct sizes and aliases against live metadata or built-in sizes when metadata is unavailable.
 - `tts_service.py`: TTS request sanitization, provider inference, credential resolution, and exception mapping.
 - `streaming_service.py`: WebSocket streaming runtime helpers, queue behavior, and metrics registration.
 - `quota_helpers.py`: quota lookup, quota exception handling, and fail-open minutes.
@@ -45,8 +52,8 @@ Audio provides API-facing support services for transcription, translation, text-
 
 ## Extension Points
 
-- Add a transcription model alias in `transcription_service.py` and cover it with audio transcription tests.
-- Add TTS provider inference in `_infer_tts_provider_from_model` inside `tts_service.py`.
+- Add a Whisper alias in `whisper_models.py` and cover it with audio transcription tests.
+- Keep TTS model inference aligned between HTTP and streaming requests.
 - Add or adjust TTS HTTP error behavior in `_raise_for_tts_error`.
 - Change quota behavior in `quota_helpers.py` and check audio quota tests.
 - Extend streaming behavior in `streaming_service.py` and endpoint tests that patch streaming imports.

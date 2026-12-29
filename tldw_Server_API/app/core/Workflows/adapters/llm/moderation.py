@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_a
 from tldw_Server_API.app.core.Moderation.execution_models import (
     ExecutionBounds,
     FailureMetadata,
+    SubstitutionBatchResult,
     SubstitutionRuleSnapshot,
     execution_scope,
 )
@@ -102,6 +103,8 @@ def _custom_substitute(text: str, patterns: list[str], replacement: str) -> tupl
     with execution_scope() as scope:
         request = snapshot_substitution_request(text, rules, None, ExecutionBounds())
         result = get_execution_runner().execute(request, scope).result
+    if not isinstance(result, SubstitutionBatchResult):
+        raise ModerationExecutionError("invalid_response")
     if result.skipped_rule_indices:
         logger.warning("Invalid custom redaction pattern skipped count={}", len(result.skipped_rule_indices))
     return result.text, result.count

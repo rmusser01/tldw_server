@@ -124,7 +124,7 @@ export const PlaygroundContextWindowModal: React.FC<PlaygroundContextWindowModal
                 {t("playground:insights.modalTitle", "Session insights")}
               </button>
             ) : null}
-            <p className="text-sm text-text-muted">
+            <p className="text-body text-text-muted">
               {t(
                 "playground:tokens.contextWindowOverrideDescription",
                 "Set a chat-level context window override. Leave empty to use the model default."
@@ -147,7 +147,7 @@ export const PlaygroundContextWindowModal: React.FC<PlaygroundContextWindowModal
                 )
               }}
             />
-            <div className="space-y-1 text-xs text-text-muted">
+            <div className="space-y-1 text-caption text-text-muted">
               <p>
                 {t(
                   "playground:tokens.effectiveContextWindow",

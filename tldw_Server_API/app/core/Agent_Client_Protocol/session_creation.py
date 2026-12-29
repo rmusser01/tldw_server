@@ -46,4 +46,5 @@ async def create_runner_session(
         elif name != "agent_type":
             raise TypeError(f"ACP runner cannot accept required session keyword {name}")
     signature.bind(**kwargs)
-    return await create(**kwargs)
+    session_id: str = await create(**kwargs)
+    return session_id

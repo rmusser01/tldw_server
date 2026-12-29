@@ -1,4 +1,5 @@
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import { downloadBlob } from "@/utils/download-blob"
 import type {
   PersonaVisualAsset,
@@ -43,6 +44,7 @@ import type {
 } from "@/types/persona-visuals"
 
 type PersonaVisualFetchInit = {
+  requestScope?: ServicePromptRequestScope
   method?: string
   body?: BodyInit | object | null
   headers?: Record<string, string>
@@ -80,6 +82,12 @@ const packPath = (
     personaId,
     `/visual-packs/${encodeURIComponent(packId)}${suffix}`
   ) as `/api/v1/persona/profiles/${string}/visual-packs/${string}${string}`
+
+export const personaVisualAssetPath = (
+  personaId: string,
+  packId: string,
+  assetId: string
+) => packPath(personaId, packId, `/assets/${encodeURIComponent(assetId)}/content`)
 
 const visualLibraryPath = (
   suffix = ""
@@ -122,6 +130,7 @@ export async function fetchPersonaVisualJson<T>(
   const headers = { ...(init.headers || {}) }
   const response = await tldwClient.fetchWithAuth(path as any, {
     method: init.method || "GET",
+    ...(init.requestScope ? { requestScope: init.requestScope } : {}),
     headers,
     body: normalizeBody(init.body, headers),
     ...(init.signal ? { signal: init.signal } : {}),
@@ -253,11 +262,12 @@ export const normalizePersonaVisualStarterPackList = (
 }
 
 export async function listPersonaVisualPacks(
-  personaId: string
+  personaId: string,
+  requestScope?: ServicePromptRequestScope
 ): Promise<PersonaVisualPackListResponse> {
   const payload = await fetchPersonaVisualJson<
     PersonaVisualPack[] | PersonaVisualPackListResponse
-  >(personaVisualPath(personaId, "/visual-packs"))
+  >(personaVisualPath(personaId, "/visual-packs"), { requestScope })
   return normalizePersonaVisualPackList(payload)
 }
 
@@ -305,9 +315,10 @@ export async function getPersonaVisualRendererCapabilities(): Promise<
 export async function getPersonaVisualPack(
   personaId: string,
   packId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  requestScope?: ServicePromptRequestScope
 ): Promise<PersonaVisualPack> {
-  return fetchPersonaVisualJson<PersonaVisualPack>(packPath(personaId, packId), { signal })
+  return fetchPersonaVisualJson<PersonaVisualPack>(packPath(personaId, packId), { signal, requestScope })
 }
 
 export async function createPersonaVisualPack(

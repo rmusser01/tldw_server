@@ -106,7 +106,9 @@ async def summarize_usage_for_key_month(key_id: int) -> dict[str, Any]:
     return out
 
 
-async def is_key_over_budget(key_id: int) -> dict[str, Any]:
+async def is_key_over_budget(
+    key_id: int, *, limits: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """
     Determine whether the given API key has exceeded any configured consumption limits for its current day and rolling 30-day window.
 
@@ -118,13 +120,36 @@ async def is_key_over_budget(key_id: int) -> dict[str, Any]:
         - `month` - 30-day usage summary with keys `tokens` (int) and `usd` (float).
         - `limits` - the stored limit configuration for the key (as returned by the database), or an empty dict when no limits exist.
     """
-    limits = await get_key_limits(key_id)
+    # Middleware has already loaded this key's limits for its allowlist checks.
+    if limits is None:
+        limits = await get_key_limits(key_id)
+    elif limits.get("id") != key_id:
+        raise ValueError("Budget limits do not match the API key")
     if not limits or not limits.get("is_virtual"):
         return {"over": False, "reasons": [], "day": {}, "month": {}, "limits": limits or {}}
 
-    day = await summarize_usage_for_key_day(key_id)
-    month = await summarize_usage_for_key_month(key_id)
+    if limits.get("rotated_from") is None:
+        day = await summarize_usage_for_key_day(key_id)
+        month = await summarize_usage_for_key_month(key_id)
+    else:
+        from tldw_Server_API.app.core.DB_Management.virtual_key_lineage import rotation_budget_usage
 
+        try:
+            day, month = await rotation_budget_usage(await get_db_pool(), key_id, limits["rotated_from"])
+        except Exception:  # noqa: BLE001 - an unverified lineage cannot authorize a fresh budget
+            logger.error("Unable to verify rotated virtual key usage")
+            return {"over": True, "reasons": ["budget_check_failed"], "day": {}, "month": {}, "limits": limits}
+
+    reasons = budget_exceeded_reasons(limits, day, month)
+    result = {"over": len(reasons) > 0, "reasons": reasons, "day": day, "month": month, "limits": limits}
+    _debug_log(f"VK over_budget check: key_id={key_id} -> {result}")
+    return result
+
+
+def budget_exceeded_reasons(limits: dict[str, Any] | None, day: dict[str, Any], month: dict[str, Any]) -> list[str]:
+    """Compare the supplied usage with the inclusive thresholds for a virtual key."""
+    if not limits or not limits.get("is_virtual"):
+        return []
     reasons = []
     d_tok = limits.get("llm_budget_day_tokens")
     if d_tok is not None and day["tokens"] >= int(d_tok):
@@ -138,7 +163,4 @@ async def is_key_over_budget(key_id: int) -> dict[str, Any]:
     m_usd = limits.get("llm_budget_month_usd")
     if m_usd is not None and month["usd"] >= float(m_usd):
         reasons.append(f"month_usd_exceeded:{month['usd']}/{m_usd}")
-
-    result = {"over": len(reasons) > 0, "reasons": reasons, "day": day, "month": month, "limits": limits}
-    _debug_log(f"VK over_budget check: key_id={key_id} -> {result}")
-    return result
+    return reasons

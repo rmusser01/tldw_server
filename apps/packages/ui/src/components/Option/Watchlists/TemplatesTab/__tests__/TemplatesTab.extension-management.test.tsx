@@ -168,8 +168,8 @@ describe("TemplatesTab constrained management", () => {
     expect(within(card).getByText("HTML")).toBeInTheDocument()
     expect(within(card).getByText("v3")).toBeInTheDocument()
     expect(within(card).getByText("5 versions")).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Edit" })).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Delete" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Edit cti-mece-brief" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Delete cti-mece-brief" })).toBeInTheDocument()
   })
 
   it("preserves the desktop Templates table above the constrained breakpoint", async () => {

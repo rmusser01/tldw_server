@@ -314,7 +314,7 @@ describe("Markdown Mermaid fences", () => {
   })
 
   it("preserves plain code blocks when Mermaid rendering is disabled", () => {
-    const { container } = render(
+    render(
       <Markdown
         message={"```mermaid\ngraph TD\nA --> B\n```"}
         codeBlockVariant="plain"
@@ -323,8 +323,9 @@ describe("Markdown Mermaid fences", () => {
     )
 
     expect(screen.queryByTestId("mermaid-diagram-block")).not.toBeInTheDocument()
-    expect(container.textContent).toContain("graph TD\nA --> B")
-    expect(container.querySelector("pre")).not.toBeInTheDocument()
+    const code = screen.getByRole("code")
+    expect(code.textContent).toBe("graph TD\nA --> B")
+    expect(code.parentElement).not.toHaveClass("prism-code")
     expect(mermaidDiagramBlockMock).not.toHaveBeenCalled()
   })
 

@@ -11,7 +11,7 @@ import asyncio
 import concurrent.futures
 import os
 import threading
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Iterator
 from contextlib import suppress
 from typing import Any, Callable, Optional
 
@@ -225,7 +225,7 @@ async def wrap_sync_stream(
     sync_iter: Iterable[str],
     *,
     max_queue_size: int = _DEFAULT_SYNC_STREAM_QUEUE_SIZE,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """Bridge a sync generator into an async iterator without blocking the event loop."""
     max_queue_size = max(1, int(max_queue_size or _DEFAULT_SYNC_STREAM_QUEUE_SIZE))
     loop = asyncio.get_running_loop()

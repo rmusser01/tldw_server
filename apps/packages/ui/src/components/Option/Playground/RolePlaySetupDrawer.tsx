@@ -1146,14 +1146,14 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       maskClosable={false}
       keyboard={!saving}
       footer={
-        <div className="space-y-2">
+        <div className="space-y-2 break-words text-body">
           {personaIdentityUnavailable && (
-            <p id={personaGuidanceId} role="status" className="text-sm text-text-muted">
+            <p id={personaGuidanceId} role="status" className="text-text-muted">
               {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
             </p>
           )}
           {applyError ? (
-            <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-2 text-sm text-text">
+            <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-2 text-text">
               {applyError}
             </p>
           ) : null}
@@ -1215,7 +1215,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       }
       title={t("playground:composer.characterScene", "Character & scene")}>
       {modalContextHolder}
-      <div ref={contentRef} className="min-w-0 space-y-4" data-testid="role-play-setup-drawer">
+      <div ref={contentRef} className="min-w-0 space-y-4 break-words text-body" data-testid="role-play-setup-drawer">
         {loading && !sceneDraft ? (
           <div role="status" aria-live="polite">
             <Skeleton active />
@@ -1228,7 +1228,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
           </div>
         ) : null}
         {sceneLoadError ? (
-          <p role="alert" className="rounded-md border border-warn/40 bg-warn/10 p-2 text-xs text-warn">
+          <p role="alert" className="rounded-md border border-warn/40 bg-warn/10 p-2 text-caption text-warn">
             {sceneLoadError}
           </p>
         ) : null}
@@ -1244,7 +1244,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             aria-label={t("playground:composer.context.character", "Character")}
             className="rounded-md border border-border bg-surface p-3">
             <fieldset disabled={draftLocked} className="min-w-0 space-y-1">
-              <h3 className="text-sm font-semibold text-text">
+              <h3 className="text-label font-semibold text-text">
                 {t("playground:composer.context.character", "Character")}
               </h3>
               <AssistantSelect
@@ -1282,7 +1282,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               />
               {/* Tracked: the sheet passes no selectionModePreference, so its character picks apply as tracked. */}
               {startsNewChat({ kind: "character", id: "", name: "", metadata: { selectionMode: "tracked" } }) ? (
-                <p className="text-xs text-text-subtle">
+                <p className="text-caption text-text-subtle">
                   {switchChat.temporaryChat
                     ? t(
                         "playground:composer.switchStartsNewChatTemporary",
@@ -1302,10 +1302,10 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             <fieldset disabled={draftLocked} className="min-w-0 space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-semibold text-text">
+                  <h3 className="text-label font-semibold text-text">
                     {t("playground:composer.context.scene", "Scene")}
                   </h3>
-                  <p className="text-xs text-text-muted">
+                  <p className="text-caption text-text-muted">
                     {scenePreview.tokenCount > 0
                       ? `${scenePreview.tokenCount} tokens`
                       : scenePreview.active
@@ -1340,7 +1340,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                   </Button>
                 </div>
                 {hiddenSceneDetails > 0 ? (
-                  <p className="text-xs text-text-subtle">
+                  <p className="text-caption text-text-subtle">
                     {t(
                       "playground:composer.sceneAlsoClears",
                       hiddenSceneDetails === 1
@@ -1360,9 +1360,9 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               aria-label={t("playground:composer.avatar", "Avatar")}
               className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface p-3">
               <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-text">{t("playground:composer.avatar", "Avatar")}</h3>
-                <p className="truncate text-sm text-text">{avatarName ?? t("playground:composer.avatarNone", "No avatar")}</p>
-                <p className="text-xs text-text-muted">
+                <h3 className="text-label font-semibold text-text">{t("playground:composer.avatar", "Avatar")}</h3>
+                <p className="min-w-0 break-words text-body text-text">{avatarName ?? t("playground:composer.avatarNone", "No avatar")}</p>
+                <p className="text-caption text-text-muted">
                   {t("playground:composer.avatarDecoration", "Decoration only; doesn't change the conversation")}
                 </p>
               </div>
@@ -1383,20 +1383,20 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             aria-label={t("playground:composer.context.behavior", "Behavior")}
             className="space-y-1 rounded-md border border-border bg-surface p-3"
             data-testid="role-play-behavior">
-            <h3 className="text-sm font-semibold text-text">
+            <h3 className="text-label font-semibold text-text">
               {t("playground:composer.context.behavior", "Behavior")}
             </h3>
-            <div className="flex min-h-9 items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5">
+            <div className="flex min-h-9 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5">
               {instructionsSummary ? (
-                <span className="flex min-w-0 items-center gap-1 text-sm text-text">
-                  <span className="truncate">{instructionsSourceLabel(instructionsSummary, t, instructionsCharacter)}</span>
+                <span className="flex min-w-0 flex-wrap items-center gap-1 text-body text-text">
+                  <span className="min-w-0 break-words">{instructionsSourceLabel(instructionsSummary, t, instructionsCharacter)}</span>
                   {instructionsSummary.edited ? (
-                    <span className="shrink-0 text-text-muted">{t("playground:instructions.edited", "(edited)")}</span>
+                    <span className="text-caption text-text-muted">{t("playground:instructions.edited", "(edited)")}</span>
                   ) : null}
                 </span>
               ) : <span />}
               {onEditInstructions ? (
-                <Button size="small" disabled={saving} onClick={onEditInstructions}>
+                <Button size="small" className="!h-auto !whitespace-normal" disabled={saving} onClick={onEditInstructions}>
                   {t("playground:composer.editInInstructions", "Edit in Instructions")}
                 </Button>
               ) : null}

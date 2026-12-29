@@ -390,7 +390,7 @@ describe("playground cockpit summary helpers", () => {
         historyId: "history-1",
         serverChatTitle: "Should not leak",
         serverChatLoadState: "failed",
-        serverChatLoadError: "Should not leak",
+        serverChatLoadRecovery: "Should not leak",
       }),
     ).toEqual({
       label: "Local chat",
@@ -408,15 +408,15 @@ describe("playground cockpit summary helpers", () => {
         historyId: null,
         serverChatTitle: "Archived investigation",
         serverChatLoadState: "failed",
-        serverChatLoadError: "Conversation no longer exists",
+        serverChatLoadRecovery: "Check whether the chat is still in History.",
       }),
     ).toEqual({
       label: "Server chat",
       title: "Archived investigation",
-      detail: "Conversation no longer exists",
+      detail: "Check whether the chat is still in History.",
       status: "failed",
       statusLabel: "Load failed",
-      error: "Conversation no longer exists",
+      error: "Check whether the chat is still in History.",
     });
   });
 

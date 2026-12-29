@@ -416,7 +416,7 @@ export function buildCockpitSessionSummary(input: {
   historyId: string | null | undefined;
   serverChatTitle?: string | null;
   serverChatLoadState?: CockpitSessionLoadState | null;
-  serverChatLoadError?: string | null;
+  serverChatLoadRecovery?: string | null;
   serverChatState?: string | null;
   serverChatTopic?: string | null;
   serverChatSource?: string | null;
@@ -459,7 +459,7 @@ export function buildCockpitSessionSummary(input: {
   }
 
   const status = input.serverChatLoadState || "idle";
-  const error = normalizeText(input.serverChatLoadError);
+  const recovery = normalizeText(input.serverChatLoadRecovery);
   if (status === "loading") {
     return {
       label: copy.serverChatLabel,
@@ -475,10 +475,10 @@ export function buildCockpitSessionSummary(input: {
     return {
       label: copy.serverChatLabel,
       title: normalizeText(input.serverChatTitle),
-      detail: error || copy.failedDetail,
+      detail: recovery || copy.failedDetail,
       status: "failed",
       statusLabel: copy.failedStatusLabel,
-      error,
+      error: recovery,
     };
   }
 
