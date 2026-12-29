@@ -3130,14 +3130,15 @@ class MessageStore:
 
     def count_root_messages_for_conversation(self, conversation_id: str) -> int:
         """Count root (parentless) messages for a conversation."""
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
         query = (
             "SELECT COUNT(1) FROM messages m "
             "JOIN conversations c ON m.conversation_id = c.id "
             "WHERE m.conversation_id = ? AND m.parent_message_id IS NULL "
-            "AND m.deleted = FALSE AND c.deleted = FALSE"
-        )
+            f"AND m.deleted = FALSE AND c.deleted = FALSE{owner_filter}"
+        )  # nosec B608 - fixed owner_filter predicate and ? placeholders only
         try:
-            cursor = self._ctx.execute_query(query, (conversation_id,))
+            cursor = self._ctx.execute_query(query, (conversation_id, *owner_params), read_only=True)
             row = cursor.fetchone()
             if row is None:
                 return 0
@@ -3200,6 +3201,14 @@ class MessageStore:
         message. One extra sibling ID detects truncation without fetching its
         content. The parent index also lets leaves skip a separate child query.
         """
+        if limit < 1 or offset < 0 or max_depth < 1 or node_limit < 1:
+            raise InputError(
+                "Tree page requires positive limit, max_depth, node_limit and non-negative offset"
+            )
+        if offset > 2**63 - 1:
+            return []
+
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
         selected: dict[str, bool] = {}
 
         def visit(parent_id: str | None, depth: int) -> None:
@@ -3207,10 +3216,10 @@ class MessageStore:
             params: tuple[Any, ...]
             if parent_id is None:
                 predicate = "m.parent_message_id IS NULL"
-                params = (conversation_id, min(limit, remaining), offset)
+                params = (conversation_id, *owner_params, min(limit, remaining), offset)
             else:
                 predicate = "m.parent_message_id = ?"
-                params = (conversation_id, parent_id, remaining + 1, 0)
+                params = (conversation_id, parent_id, *owner_params, remaining + 1, 0)
             query = f"""
                 SELECT m.id, EXISTS (
                     SELECT 1 FROM messages child
@@ -3219,10 +3228,10 @@ class MessageStore:
                 ) AS has_children
                 FROM messages m JOIN conversations c ON c.id = m.conversation_id
                 WHERE m.conversation_id = ? AND {predicate}
-                  AND m.deleted = FALSE AND c.deleted = FALSE
+                  AND m.deleted = FALSE AND c.deleted = FALSE{owner_filter}
                 ORDER BY m.timestamp, m.last_modified, m.id
                 LIMIT ? OFFSET ?
-            """  # nosec B608
+            """  # nosec B608 - fixed predicates and ? placeholders only
             siblings = self._ctx.execute_query(query, params, read_only=True).fetchall()
             for row in siblings:
                 if len(selected) >= node_limit:
@@ -3248,11 +3257,12 @@ class MessageStore:
                 SELECT m.id, m.parent_message_id, m.sender, m.content, m.timestamp
                 FROM messages m JOIN conversations c ON c.id = m.conversation_id
                 WHERE m.conversation_id = ? AND m.id IN ({placeholders})
-                  AND m.deleted = FALSE AND c.deleted = FALSE
-            """  # nosec B608
-            cursor = self._ctx.execute_query(query, (conversation_id, *batch), read_only=True)
+                  AND m.deleted = FALSE AND c.deleted = FALSE{owner_filter}
+            """  # nosec B608 - fixed predicates and ? placeholders only
+            cursor = self._ctx.execute_query(query, (conversation_id, *batch, *owner_params), read_only=True)
+            columns = [col[0] for col in cursor.description] if cursor.description else []
             for row in cursor.fetchall():
-                record = dict(row)
+                record = dict(row) if hasattr(row, "keys") else dict(zip(columns, row, strict=True))
                 message_id = record["id"]
                 record["truncated"] = selected[message_id]
                 records[message_id] = record

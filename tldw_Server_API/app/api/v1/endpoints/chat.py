@@ -2601,18 +2601,22 @@ async def get_conversation_tree(
             card = db.get_character_card_by_id(int(character_id))
             character_name = card.get("name") if card else None
 
-        total_root_threads = db.count_root_messages_for_conversation(conversation_id)
         message_cap = min(max(TREE_MESSAGE_CAP_DEFAULT, 1), TREE_MESSAGE_CAP_MAX)
-        rows = await await_owned_worker(
-            asyncio.to_thread(
-                db.message_store.get_message_tree_page,
+
+        def _load_tree_page() -> tuple[int, list[dict[str, Any]]]:
+            total = db.message_store.count_root_messages_for_conversation(conversation_id)
+            if total == 0 or offset >= total:
+                return total, []
+            page_rows = db.message_store.get_message_tree_page(
                 conversation_id,
                 limit=limit,
                 offset=offset,
                 max_depth=max_depth,
                 node_limit=message_cap,
             )
-        )
+            return total, page_rows
+
+        total_root_threads, rows = await await_owned_worker(asyncio.to_thread(_load_tree_page))
         nodes: dict[str, ConversationTreeNode] = {}
         roots: list[ConversationTreeNode] = []
         for msg in rows:

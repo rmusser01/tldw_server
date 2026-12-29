@@ -175,38 +175,57 @@ def test_chat_analytics_pagination_edges(
         test_client.app.dependency_overrides.pop(get_chacha_db_for_user, None)
 
 
-@pytest.fixture(params=["sqlite", "postgres"])
+@pytest.fixture(params=["sqlite", "postgresql"])
 def tree_db(tmp_path, request):
-    """Exercise the same tree queries against both supported backends."""
-    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-
-    backend = None
-    if request.param == "postgres":
-        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-    try:
-        db = CharactersRAGDB(tmp_path / "tree.db", client_id="1", owner_user_id="1", backend=backend)
+    """Exercise the same tree queries against SQLite and RLS-enforced PostgreSQL."""
+    if request.param == "sqlite":
+        db = CharactersRAGDB(tmp_path / "tree.db", client_id="1", owner_user_id="1")
         try:
-            yield db
+            foreign = db.add_conversation({"title": "Other owner", "client_id": "2"})
+            yield request.param, db, foreign
         finally:
             db.close_all_connections()
+        return
+
+    backend = request.getfixturevalue("pg_restricted_backend")
+    db = CharactersRAGDB(":memory:", client_id="1", owner_user_id="1", backend=backend)
+    other_db = CharactersRAGDB(":memory:", client_id="2", owner_user_id="2", backend=backend)
+    try:
+        foreign = other_db.add_conversation({"title": "Other owner", "client_id": "2"})
+        other_db.add_message(
+            {
+                "conversation_id": foreign,
+                "sender": "user",
+                "content": "foreign-secret",
+                "timestamp": datetime(2024, 1, 1, tzinfo=timezone.utc).isoformat(),
+            }
+        )
+        yield request.param, db, foreign
     finally:
-        if backend is not None:
-            backend.get_pool().close_all()
+        other_db.close_all_connections()
+        db.close_all_connections()
 
 
-@pytest.mark.integration
-def test_conversation_tree_respects_message_cap(test_client, tree_db, auth_headers, monkeypatch):
-    """A wide sibling list must not displace an earlier subtree or load hidden content."""
-    from types import SimpleNamespace
-
+@pytest.fixture
+def tree_cap_client(test_client, tree_db, monkeypatch):
+    """Configure the mounted app with tree_db and a tight message cap for tree cap tests."""
     from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
     from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 
+    backend_name, db, foreign = tree_db
     cap = 5
     monkeypatch.setattr(chat_endpoint, "TREE_MESSAGE_CAP_DEFAULT", cap)
     monkeypatch.setattr(chat_endpoint, "TREE_MESSAGE_CAP_MAX", cap)
-    monkeypatch.setitem(test_client.app.dependency_overrides, get_chacha_db_for_user, lambda: tree_db)
-    foreign = tree_db.add_conversation({"title": "Other owner", "client_id": "2"})
+    monkeypatch.setitem(test_client.app.dependency_overrides, get_chacha_db_for_user, lambda: db)
+    return backend_name, db, foreign, cap
+
+
+@pytest.mark.integration
+def test_conversation_tree_respects_message_cap(test_client, tree_cap_client, auth_headers, monkeypatch):
+    """A wide sibling list must not displace an earlier subtree or load hidden content."""
+    from types import SimpleNamespace
+
+    backend_name, tree_db, foreign, cap = tree_cap_client
     tree_db.workspace_store.upsert_workspace("ws-1", "Tree workspace")
     conversation = tree_db.add_conversation(
         {"title": "Wide", "client_id": "1", "scope_type": "workspace", "workspace_id": "ws-1"}
@@ -252,12 +271,20 @@ def test_conversation_tree_respects_message_cap(test_client, tree_db, auth_heade
 
     monkeypatch.setattr(tree_db, "execute_query", observe)
     scope = {"scope_type": "workspace", "workspace_id": "ws-1"}
+    expected_foreign_status = 404 if backend_name == "postgresql" else 403
+    if backend_name == "postgresql":
+        assert (
+            tree_db.message_store.get_message_tree_page(
+                foreign, limit=10, offset=0, max_depth=4, node_limit=10
+            )
+            == []
+        )
     for mount in ("chat", "chats"):
         url = f"/api/v1/{mount}/conversations/{conversation}/tree"
         content_ids.clear()
         binds.clear()
         other = f"/api/v1/{mount}/conversations/{foreign}/tree"
-        assert test_client.get(other, headers=auth_headers).status_code == 403
+        assert test_client.get(other, headers=auth_headers).status_code == expected_foreign_status
         assert test_client.get(url, headers=auth_headers).status_code == 404
         assert not content_ids
 
@@ -272,7 +299,7 @@ def test_conversation_tree_respects_message_cap(test_client, tree_db, auth_heade
         assert left["children"][0]["children"][0]["content"] == "4"
         assert right["id"] == second and right["truncated"] and not right["children"]
         assert len(content_ids) == cap
-        assert max(binds) <= cap + 1
+        assert max(binds) <= cap + (2 if backend_name == "postgresql" else 1)
 
         content_ids.clear()
         response = test_client.get(url, params={**scope, "offset": 1, "max_depth": 1}, headers=auth_headers)
@@ -281,6 +308,48 @@ def test_conversation_tree_respects_message_cap(test_client, tree_db, auth_heade
         assert [(item["id"], item["truncated"]) for item in roots] == [(root, True), (last, False)]
         assert not response.json()["pagination"]["has_more"]
         assert len(content_ids) == 2 and set(content_ids) == {root, last}
+
+        overflow = test_client.get(url, params={**scope, "offset": 2**63}, headers=auth_headers)
+        assert overflow.status_code == 200, overflow.text
+        overflow_data = overflow.json()
+        assert overflow_data["root_threads"] == []
+        assert overflow_data["pagination"]["has_more"] is False
+
+
+@pytest.mark.integration
+def test_message_tree_page_batching_and_validation(chacha_db: CharactersRAGDB):
+    """Hydrating >400 nodes chunks bind parameters cleanly and invalid bounds fail fast."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import InputError
+
+    conversation = chacha_db.add_conversation({"title": "Batch", "client_id": "1"})
+    base = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    expected_ids = [
+        chacha_db.add_message(
+            {
+                "conversation_id": conversation,
+                "parent_message_id": None,
+                "sender": "user",
+                "content": f"msg-{i}",
+                "timestamp": (base + timedelta(seconds=i)).isoformat(),
+            }
+        )
+        for i in range(425)
+    ]
+    rows = chacha_db.message_store.get_message_tree_page(
+        conversation, limit=500, offset=0, max_depth=2, node_limit=425
+    )
+    assert [row["id"] for row in rows] == expected_ids
+    assert chacha_db.message_store.get_message_tree_page(
+        conversation, limit=10, offset=2**63, max_depth=2, node_limit=10
+    ) == []
+    for bad_kwargs in (
+        {"limit": 0, "offset": 0, "max_depth": 1, "node_limit": 1},
+        {"limit": 1, "offset": -1, "max_depth": 1, "node_limit": 1},
+        {"limit": 1, "offset": 0, "max_depth": 0, "node_limit": 1},
+        {"limit": 1, "offset": 0, "max_depth": 1, "node_limit": 0},
+    ):
+        with pytest.raises(InputError):
+            chacha_db.message_store.get_message_tree_page(conversation, **bad_kwargs)
 
 
 @pytest.mark.integration
