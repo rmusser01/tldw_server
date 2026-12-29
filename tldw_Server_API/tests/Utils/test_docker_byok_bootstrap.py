@@ -180,6 +180,7 @@ def test_single_user_incidental_postgres_url_checks_default_sqlite(tmp_path):
     assert not (tmp_path / "app.env").exists()
 
 
+@pytest.mark.postgres
 def test_multi_user_override_checks_postgres_before_writing_config(tmp_path, pg_temp_db):
     """Exercise the same preflight against a fixture-owned PostgreSQL database."""
     import psycopg
@@ -195,11 +196,56 @@ def test_multi_user_override_checks_postgres_before_writing_config(tmp_path, pg_
     assert not (tmp_path / "app.env").exists()
 
 
-@pytest.mark.parametrize("missing", ["table", "count", "absent_tables"])
+@pytest.mark.postgres
+@pytest.mark.parametrize("owner", ["user", "org"])
+def test_multi_user_forced_rls_postgres_detects_existing_payloads(tmp_path, pg_restricted_backend, owner):
+    """Under FORCE ROW LEVEL SECURITY with NOSUPERUSER NOBYPASSRLS, preflight must still see encrypted rows."""
+    from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra as migrations
+    from tldw_Server_API.app.core.DB_Management.provider_credential_policies import PROVIDER_DDL
+
+    backend = pg_restricted_backend
+    cfg = backend.config
+    url = f"postgresql://{cfg.pg_user}:{cfg.pg_password}@{cfg.pg_host}:{cfg.pg_port}/{cfg.pg_database}"
+    with backend.transaction() as conn:
+        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO users VALUES (1)")
+        conn.execute(migrations._CREATE_USER_PROVIDER_SECRETS[0][0])
+        conn.execute(migrations._CREATE_ORG_PROVIDER_SECRETS[0][0])
+        for table in ("user_provider_secrets", "org_provider_secrets"):
+            for sql in PROVIDER_DDL[table]:
+                conn.execute(sql)
+        if owner == "user":
+            conn.execute("SELECT set_config('app.provider_scope', 'user:1', true)")
+            conn.execute(
+                "INSERT INTO user_provider_secrets (user_id, provider, encrypted_blob) VALUES (1, 'openai', 'fixture')"
+            )
+        else:
+            conn.execute("SELECT set_config('app.provider_scope', 'shared:org:1', true)")
+            conn.execute(
+                "INSERT INTO org_provider_secrets (scope_type, scope_id, provider, encrypted_blob) "
+                "VALUES ('org', 1, 'openai', 'fixture')"
+            )
+
+    result = _start(tmp_path, "", AUTH_MODE="multi_user", TLDW_DATABASE_URL_OVERRIDE=url)
+    assert result.returncode != 0
+    assert "encrypted BYOK payload" in result.stderr
+    assert url not in result.stdout + result.stderr
+    assert not (tmp_path / "app.env").exists()
+
+
+def test_whitespace_only_byok_key_triggers_preflight_refusal(tmp_path):
+    _create_payload(tmp_path / "Databases" / "users.db", "user")
+    result = _start(tmp_path, DEFAULT, BYOK_ENCRYPTION_KEY="   ")
+    assert result.returncode != 0
+    assert "encrypted BYOK payload" in result.stderr
+    assert not (tmp_path / "app.env").exists()
+
+
+@pytest.mark.parametrize("missing", ["table", "metadata", "count", "absent_tables", "initialized_absent"])
 def test_postgres_inspection_distinguishes_missing_rows_from_absent_tables(
     monkeypatch: pytest.MonkeyPatch, missing: str
 ) -> None:
-    """A missing result row cannot establish that the store is empty."""
+    """A missing result row or initialized database with absent tables cannot establish an empty store."""
     from unittest.mock import MagicMock
 
     import psycopg
@@ -208,16 +254,96 @@ def test_postgres_inspection_distinguishes_missing_rows_from_absent_tables(
 
     connection = MagicMock()
     cursor = connection.__enter__.return_value.cursor.return_value.__enter__.return_value
+    no_rls_meta = ("public", "org_provider_secrets", False, False, False, False, True)
     cursor.fetchone.side_effect = {
         "table": [None],
-        "count": [("present",), None],
+        "metadata": [("org_provider_secrets",), None],
+        "count": [("org_provider_secrets",), no_rls_meta, None],
         "absent_tables": [(None,), (None,)],
+        "initialized_absent": [(None,), (None,)],
     }[missing]
     monkeypatch.setattr(psycopg, "connect", lambda url: connection)
 
     url = "postgresql://localhost/synthetic"
     if missing == "absent_tables":
-        assert count_existing_payloads(url, "multi_user", "postgres", False) == 0  # nosec B101
+        assert count_existing_payloads(url, "multi_user", " postgres ", False) == 0  # nosec B101
+    elif missing == "initialized_absent":
+        with pytest.raises(RuntimeError, match="marked initialized"):
+            count_existing_payloads(url, "multi_user", "postgres", True)
     else:
         with pytest.raises(RuntimeError, match="PostgreSQL inspection returned no row"):
             count_existing_payloads(url, "multi_user", "postgres", False)
+
+
+@pytest.mark.parametrize("failure_mode", ["restrictive_org", "missing_user_fk", "rls_ok_counts"])
+def test_postgres_rls_policy_verification_and_scoped_counting(
+    monkeypatch: pytest.MonkeyPatch, failure_mode: str
+) -> None:
+    """Verify forced-RLS org inventory, per-user scoping, restrictive-policy rejection, and FK checks."""
+    from unittest.mock import MagicMock
+
+    import psycopg
+
+    from tldw_Server_API.app.core.DB_Management.byok_preflight import (
+        _ORG_INVENTORY_CLAUSE,
+        _USER_POLICY_EXPRESSION,
+        count_existing_payloads,
+    )
+
+    connection = MagicMock()
+    cursor = connection.__enter__.return_value.cursor.return_value.__enter__.return_value
+    org_rls_meta = ("public", "org_provider_secrets", True, True, False, False, True)
+    user_rls_meta = ("public", "user_provider_secrets", True, True, False, False, True)
+    users_no_rls_meta = ("public", "users", False, False, False, False, True)
+
+    if failure_mode == "restrictive_org":
+        cursor.fetchone.side_effect = [("org_provider_secrets",), org_rls_meta]
+        cursor.fetchall.side_effect = [
+            [("deny_all", "SELECT", "RESTRICTIVE", ["public"], "false")],
+        ]
+        monkeypatch.setattr(psycopg, "connect", lambda url: connection)
+        with pytest.raises(RuntimeError, match="restrictive row-level security"):
+            count_existing_payloads("postgresql://localhost/synthetic", "multi_user", "postgres", False)
+    elif failure_mode == "missing_user_fk":
+        cursor.fetchone.side_effect = [
+            (None,),
+            ("user_provider_secrets",),
+            user_rls_meta,
+            ("users",),
+            users_no_rls_meta,
+            None,
+        ]
+        cursor.fetchall.side_effect = [
+            [("credential_scope", "ALL", "PERMISSIVE", ["public"], _USER_POLICY_EXPRESSION)],
+        ]
+        monkeypatch.setattr(psycopg, "connect", lambda url: connection)
+        with pytest.raises(RuntimeError, match="validated user_id foreign key"):
+            count_existing_payloads("postgresql://localhost/synthetic", "multi_user", "postgres", False)
+    else:
+        cursor.fetchone.side_effect = [
+            ("org_provider_secrets",),
+            org_rls_meta,
+            (2,),
+            ("user_provider_secrets",),
+            user_rls_meta,
+            ("users",),
+            users_no_rls_meta,
+            (1,),
+            (1,),
+            (3,),
+        ]
+        cursor.fetchall.side_effect = [
+            [
+                (
+                    "credential_inventory",
+                    "SELECT",
+                    "PERMISSIVE",
+                    ["public"],
+                    f"({_ORG_INVENTORY_CLAUSE} OR (current_setting('app.provider_scope'::text, true) = ('inventory:'::text || scope_type)))",
+                )
+            ],
+            [("credential_scope", "ALL", "PERMISSIVE", ["public"], _USER_POLICY_EXPRESSION)],
+            [(10,), (20,)],
+        ]
+        monkeypatch.setattr(psycopg, "connect", lambda url: connection)
+        assert count_existing_payloads("postgresql://localhost/synthetic", "multi_user", "postgres", False) == 6  # nosec B101

@@ -45,6 +45,10 @@ generate_key() {
   fi
 }
 
+trim_ws() {
+  printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+
 is_placeholder_key() {
   key="$1"
   case "$key" in
@@ -236,11 +240,13 @@ fi
 
 # Keep the existing file precedence for real keys. A blank or placeholder
 # in the file must not hide an explicitly supplied process key.
-case "${BYOK_ENCRYPTION_KEY:-}" in
-  ""|CHANGE_ME*) [ -z "$incoming_byok_key" ] || export BYOK_ENCRYPTION_KEY="$incoming_byok_key" ;;
+trimmed_incoming_byok_key="$(trim_ws "$incoming_byok_key")"
+trimmed_incoming_secondary_key="$(trim_ws "$incoming_secondary_key")"
+case "$(trim_ws "${BYOK_ENCRYPTION_KEY:-}")" in
+  ""|CHANGE_ME*) [ -z "$trimmed_incoming_byok_key" ] || export BYOK_ENCRYPTION_KEY="$trimmed_incoming_byok_key" ;;
 esac
-case "${BYOK_SECONDARY_ENCRYPTION_KEY:-}" in
-  ""|CHANGE_ME*) [ -z "$incoming_secondary_key" ] || export BYOK_SECONDARY_ENCRYPTION_KEY="$incoming_secondary_key" ;;
+case "$(trim_ws "${BYOK_SECONDARY_ENCRYPTION_KEY:-}")" in
+  ""|CHANGE_ME*) [ -z "$trimmed_incoming_secondary_key" ] || export BYOK_SECONDARY_ENCRYPTION_KEY="$trimmed_incoming_secondary_key" ;;
 esac
 
 file_auth_mode="${AUTH_MODE:-}"
@@ -332,7 +338,7 @@ fi
 AUTH_MARKER_FILE="${AUTH_MARKER_DIR}/.authnz_initialized_${AUTH_MODE}"
 
 # Inspect before the first config write, including creation of a missing env file.
-case "${BYOK_ENCRYPTION_KEY:-}" in
+case "$(trim_ws "${BYOK_ENCRYPTION_KEY:-}")" in
   ""|CHANGE_ME*) check_byok_generation ;;
 esac
 
@@ -390,7 +396,7 @@ fi
 # Auto-generate MCP secrets if missing or placeholder (min 32 chars each)
 for mcp_var in MCP_JWT_SECRET MCP_API_KEY_SALT BYOK_ENCRYPTION_KEY; do
   eval current_val="\${$mcp_var:-}"
-  case "$current_val" in
+  case "$(trim_ws "$current_val")" in
     ""|CHANGE_ME*)
       new_val="$(generate_key)"
       eval export "$mcp_var=$new_val"
