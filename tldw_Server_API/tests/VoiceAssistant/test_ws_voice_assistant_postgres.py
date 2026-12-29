@@ -225,3 +225,49 @@ async def test_an_external_action_reads_its_connection_off_the_event_loop(pg_voi
         0,
     )
     assert pg_voice_db.outstanding() == []
+
+@pytest.mark.parametrize("hard_delete", [False, True])
+def test_voice_command_delete_requires_owner_and_persona(pg_voice_db, hard_delete):
+    from tldw_Server_API.app.core.VoiceAssistant.db_helpers import (
+        delete_voice_command,
+        get_user_voice_commands,
+        get_voice_command,
+        save_voice_command,
+    )
+    from tldw_Server_API.app.core.VoiceAssistant.schemas import VoiceCommand
+
+    db = pg_voice_db.db
+    command = VoiceCommand(
+        id="owned", user_id=1, persona_id="first", name="hello", phrases=["hello"], action_type=ActionType.LLM_CHAT
+    )
+    save_voice_command(db, command)
+    assert get_voice_command(db, "owned", 1, "first")
+    assert [row.id for row in get_user_voice_commands(db, 1, persona_id="first")] == ["owned"]
+    assert not delete_voice_command(db, "owned", 2, hard_delete, persona_id="first")
+    assert not delete_voice_command(db, "owned", 1, hard_delete, persona_id="second")
+    assert delete_voice_command(db, "owned", 1, hard_delete, persona_id="first")
+    assert not delete_voice_command(db, "owned", 1, hard_delete, persona_id="first")
+
+
+def test_discard_confirmation_matches_owner_and_turn(pg_voice_db):
+    """A failed refresh must not cancel a later question, even for an identical command."""
+    from tldw_Server_API.app.core.VoiceAssistant.db_helpers import get_voice_session, save_voice_session
+    from tldw_Server_API.app.core.VoiceAssistant.schemas import VoiceSessionContext, VoiceSessionState
+
+    db = pg_voice_db.db
+    pending = VoiceIntent(action_type=ActionType.CUSTOM, raw_text="prepare report")
+    session = VoiceSessionContext(
+        session_id="pending-refresh", user_id=1, state=VoiceSessionState.AWAITING_CONFIRMATION, pending_intent=pending
+    )
+    session.add_turn("user", pending.raw_text)
+    save_voice_session(db, session)
+    payload = pending.model_dump(mode="json")
+    db.discard_voice_confirmation(session.session_id, 2, payload, session.conversation_history)
+    db.discard_voice_confirmation(session.session_id, 1, payload, [])
+    saved = get_voice_session(db, session.session_id)
+    assert saved is not None and saved.pending_intent == pending
+    db.discard_voice_confirmation(session.session_id, 1, payload, session.conversation_history)
+    saved = get_voice_session(db, session.session_id)
+    assert saved is not None and saved.pending_intent is None
+    assert saved.state == VoiceSessionState.IDLE
+    assert saved.conversation_history == session.conversation_history

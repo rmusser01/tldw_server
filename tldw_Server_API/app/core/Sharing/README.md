@@ -33,6 +33,8 @@ Sharing owns the core services behind workspace, chatbook, and prototype workspa
 
 - `app/api/v1/endpoints/sharing.py` wires these services to workspace shares, organization/team sharing, public share preview, prototype private-link exchange, and admin/audit routes.
 - `app/core/AuthNZ/repos/shared_workspace_repo.py` supplies persistence for shared workspace access records.
+- Revoking an organization or team share preserves its ID for audit history. Sharing with that scope again creates a fresh ID with the newly requested permissions. Token handles stay unique after revocation.
+- SQLite migration 114 and PostgreSQL bootstrap keep one setting per key and scope. When older null-scope settings conflict, the latest timestamp wins, then the highest row ID. Missing timestamps sort last.
 - `app/core/Prototype_Workspaces/` uses the same token service for prototype workspace private-link sharing.
 - The resolver crosses `ChaChaNotes_DB`, `Media_DB_v2`, and embedding namespaces so shared reads use owner data while mutations remain permission-checked.
 

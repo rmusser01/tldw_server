@@ -47,7 +47,7 @@ exports[`ImportExportTab import result details > matches baseline snapshot for i
       class="text-sm text-warn mt-1"
     >
       <span
-        class="ant-typography block text-xs css-dev-only-do-not-override-3uaqrl css-var-root"
+        class="ant-typography block text-xs css-dev-only-do-not-override-13xtzji css-var-root"
       >
         Some rows were skipped. Review the details below, fix those rows, then import them again.
       </span>
@@ -59,14 +59,14 @@ exports[`ImportExportTab import result details > matches baseline snapshot for i
         >
           <div>
             <span
-              class="ant-typography css-dev-only-do-not-override-3uaqrl css-var-root"
+              class="ant-typography css-dev-only-do-not-override-13xtzji css-var-root"
             >
               <code>
                 Line 9
               </code>
             </span>
             <span
-              class="ant-typography ml-2 css-dev-only-do-not-override-3uaqrl css-var-root"
+              class="ant-typography ml-2 css-dev-only-do-not-override-13xtzji css-var-root"
             >
               Missing required field: Front
             </span>
@@ -75,12 +75,12 @@ exports[`ImportExportTab import result details > matches baseline snapshot for i
             class="flex flex-wrap items-center gap-2 pl-1"
           >
             <span
-              class="ant-typography ant-typography-secondary block css-dev-only-do-not-override-3uaqrl css-var-root"
+              class="ant-typography ant-typography-secondary block css-dev-only-do-not-override-13xtzji css-var-root"
             >
               Add a non-empty Front value on that row, or map your header to the Front column.
             </span>
             <button
-              class="ant-btn css-dev-only-do-not-override-3uaqrl css-var-root ant-btn-link ant-btn-color-link ant-btn-variant-link ant-btn-sm !h-auto !p-0 text-xs"
+              class="ant-btn css-dev-only-do-not-override-13xtzji css-var-root ant-btn-link ant-btn-color-link ant-btn-variant-link ant-btn-sm !h-auto !p-0 text-xs"
               data-testid="flashcards-import-error-help-0"
               type="button"
             >
@@ -101,14 +101,14 @@ exports[`ImportExportTab import result details > matches baseline snapshot for i
   data-testid="flashcards-transfer-summary-formats"
 >
   <span
-    class="ant-typography block css-dev-only-do-not-override-3uaqrl css-var-root"
+    class="ant-typography block css-dev-only-do-not-override-13xtzji css-var-root"
   >
     <strong>
       Supported formats
     </strong>
   </span>
   <span
-    class="ant-typography ant-typography-secondary css-dev-only-do-not-override-3uaqrl css-var-root"
+    class="ant-typography ant-typography-secondary css-dev-only-do-not-override-13xtzji css-var-root"
   >
     Import: CSV, TSV, JSON, JSONL, Structured Q&A, APKG · Export: TSV, CSV, JSON, APKG
   </span>
@@ -120,14 +120,14 @@ exports[`ImportExportTab import result details > matches baseline snapshot for i
   data-testid="flashcards-transfer-summary-limits"
 >
   <span
-    class="ant-typography block css-dev-only-do-not-override-3uaqrl css-var-root"
+    class="ant-typography block css-dev-only-do-not-override-13xtzji css-var-root"
   >
     <strong>
       Current import limits
     </strong>
   </span>
   <span
-    class="ant-typography ant-typography-secondary css-dev-only-do-not-override-3uaqrl css-var-root"
+    class="ant-typography ant-typography-secondary css-dev-only-do-not-override-13xtzji css-var-root"
   >
     Limits unavailable
   </span>
