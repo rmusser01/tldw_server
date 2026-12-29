@@ -39,7 +39,13 @@ def selected_service(monkeypatch):
         def _convert_request(self, request):
             from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSRequest
 
-            return TTSRequest(text=request.input, model=request.model, voice=request.voice, format=AudioFormat.MP3)
+            return TTSRequest(
+                text=request.input,
+                model=request.model,
+                voice=request.voice,
+                format=AudioFormat.MP3,
+                stream=bool(getattr(request, "stream", False)),
+            )
 
         async def _prepare_generate_speech_request(self, **kwargs):
             adapter = await self._get_adapter(

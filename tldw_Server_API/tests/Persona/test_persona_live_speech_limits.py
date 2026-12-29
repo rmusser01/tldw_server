@@ -7,9 +7,13 @@ from typing import Any
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
-from tldw_Server_API.app.core.Persona import live_stream_voice
+from tldw_Server_API.app.core.Persona import live_stream_helpers, live_stream_voice, live_tts
 from tldw_Server_API.app.core.Persona.live_voice_runtime import PersonaLiveVoiceRegistry
-from tldw_Server_API.tests.Persona.test_persona_live_tts_providers import selected_service  # noqa: F401 -- pytest discovers the imported fixture by name.
+from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSRequest
+from tldw_Server_API.app.core.TTS.adapters.fish_s2_adapter import FishS2Adapter
+from tldw_Server_API.tests.Persona.test_persona_live_tts_providers import (
+    selected_service,  # noqa: F401 -- pytest discovers the imported fixture by name.
+)
 
 pytestmark = pytest.mark.integration
 
@@ -137,3 +141,38 @@ async def test_oversized_provider_block_returns_only_requested_prefix(
     """The WebSocket chunker must never receive the oversized provider payload."""
     audio, codec = await persona_ep._generate_persona_live_tts_audio("Hi", provider="openai", voice="nova", max_bytes=5)
     assert (audio, codec) == (b"provi", "mp3")  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_prepare_persona_speech_disables_streaming_when_format_cannot_stream(
+    selected_service: Any,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
+) -> None:
+    """Fish S2 native_http supports mp3 synthesis but rejects mp3 streaming."""
+    adapter = FishS2Adapter({"backend": "native_http"})
+    adapter._initialized = True
+    adapter._capabilities = await adapter.get_capabilities()
+    selected_service.adapter = adapter
+
+    is_valid, err = await adapter.validate_request(
+        TTSRequest(text="Hello", voice="ref-1", format=AudioFormat.MP3, stream=True)
+    )
+    assert is_valid is False and err and "wav" in err.lower()  # nosec B101
+    is_valid_wav, err_wav = await adapter.validate_request(
+        TTSRequest(text="Hello", voice="ref-1", format=AudioFormat.WAV, stream=True)
+    )
+    assert (is_valid_wav, err_wav) == (True, None)  # nosec B101
+    assert await live_tts.prepare_persona_speech({"tts_provider": "fish_s2", "tts_voice": "ref-1"}) is False  # nosec B101
+
+
+def test_clamp_persona_live_helpers_reject_non_finite_booleans_and_fractional_ints() -> None:
+    """Malformed float/int settings fall back to their safe default instead of clamping."""
+    for bad_float in ("NaN", float("nan"), float("inf"), float("-inf"), True, False, None, "abc"):
+        assert (
+            live_stream_helpers._clamp_persona_live_float(bad_float, default=0.5, min_value=0.0, max_value=1.0) == 0.5
+        )  # nosec B101
+    assert live_stream_helpers._clamp_persona_live_float("1.5", default=0.5, min_value=0.0, max_value=1.0) == 1.0  # nosec B101
+
+    for bad_int in (True, False, 51.9, "51.9", float("nan"), float("inf"), None, "abc"):
+        assert live_stream_helpers._clamp_persona_live_int(bad_int, default=10, min_value=1, max_value=100) == 10  # nosec B101
+    assert live_stream_helpers._clamp_persona_live_int(51.0, default=10, min_value=1, max_value=100) == 51  # nosec B101
+    assert live_stream_helpers._clamp_persona_live_int("200", default=10, min_value=1, max_value=100) == 100  # nosec B101

@@ -13,6 +13,7 @@ import binascii
 import contextlib
 import hashlib
 import json
+import math
 import re
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -810,10 +811,15 @@ def _clamp_persona_live_float(
     min_value: float,
     max_value: float,
 ) -> float:
+    if isinstance(value, bool):
+        return default
     try:
-        return max(min_value, min(max_value, float(value)))
+        parsed = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(parsed):
+        return default
+    return max(min_value, min(max_value, parsed))
 
 
 def _clamp_persona_live_int(
@@ -823,10 +829,18 @@ def _clamp_persona_live_int(
     min_value: int,
     max_value: int,
 ) -> int:
-    try:
-        return int(max(min_value, min(max_value, int(value))))
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
         return default
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return default
+        parsed = int(value)
+    else:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return default
+    return max(min_value, min(max_value, parsed))
 
 
 def _apply_persona_live_trigger_phrases(

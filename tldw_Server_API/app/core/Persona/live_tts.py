@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
+from dataclasses import replace
 from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
@@ -152,7 +153,7 @@ async def prepare_persona_speech(
             )
             if not await adapter.ensure_initialized():
                 raise RuntimeError("The selected speech provider could not initialize.")
-            result = await adapter.validate_request(prepared)
+            result = await adapter.validate_request(replace(prepared, stream=False))
             if isinstance(result, tuple) and not result[0]:
                 raise ValueError("The selected speech model, voice or output format is unavailable.")
             # Kitten initialization is model-independent; warm the exact model
@@ -163,7 +164,12 @@ async def prepare_persona_speech(
             # Kokoro loads assets lazily after initialization.
             if selected == "kokoro" and not await adapter._ensure_model_loaded():
                 raise RuntimeError("Kokoro model and voice assets could not be loaded.")
-            return bool(getattr(getattr(adapter, "capabilities", None), "supports_streaming", False))
+            supports_streaming = bool(getattr(getattr(adapter, "capabilities", None), "supports_streaming", False))
+            if supports_streaming:
+                stream_result = await adapter.validate_request(replace(prepared, stream=True))
+                if isinstance(stream_result, tuple) and not stream_result[0]:
+                    supports_streaming = False
+            return supports_streaming
         finally:
             try:
                 service._cleanup_transient_pocket_tts_cpp_voice_path(prepared or unified)
