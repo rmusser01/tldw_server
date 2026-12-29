@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
+from collections.abc import Iterator
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -17,13 +17,26 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     SYSTEM_CONFIGURE,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.Moderation import (
+    moderation_service as moderation_service_mod,
+    review_service as review_service_mod,
+)
+
+
+@pytest.fixture(autouse=True)
+def _reset_moderation_review_service_cache() -> Iterator[None]:
+    review_service_mod.get_moderation_review_service.cache_clear()
+    try:
+        yield
+    finally:
+        review_service_mod.get_moderation_review_service.cache_clear()
 
 
 def _make_principal(
     *,
     is_admin: bool,
-    roles: Optional[list[str]] = None,
-    permissions: Optional[list[str]] = None,
+    roles: list[str] | None = None,
+    permissions: list[str] | None = None,
 ) -> AuthPrincipal:
     return AuthPrincipal(
         kind="user",
@@ -42,7 +55,7 @@ def _make_principal(
 
 def _build_app(
     monkeypatch: pytest.MonkeyPatch,
-    principal: Optional[AuthPrincipal],
+    principal: AuthPrincipal | None,
     *,
     fail_with_401: bool = False,
     moderation_service: object | None = None,
@@ -83,8 +96,9 @@ def _build_app(
             }
 
     service = moderation_service or _StubModerationService()
-    monkeypatch.setattr(moderation_mod, "get_moderation_service", lambda: service)
-    monkeypatch.setattr(moderation_mod, "get_moderation_review_service", lambda: service)
+    monkeypatch.setattr(moderation_service_mod, "_moderation_service", service)
+    monkeypatch.setattr(review_service_mod, "ModerationReviewService", lambda: service)
+    review_service_mod.get_moderation_review_service.cache_clear()
 
     return app
 
@@ -388,3 +402,9 @@ async def test_moderation_review_bulk_and_audit_use_specific_permissions(
         audit_resp = client.get("/api/v1/moderation/review/audit")
 
     assert audit_resp.status_code == 200
+
+
+def test_moderation_service_getters_and_review_cache_remain_canonical() -> None:
+    assert moderation_mod.get_moderation_service is moderation_service_mod.get_moderation_service
+    assert moderation_mod.get_moderation_review_service is review_service_mod.get_moderation_review_service
+    assert review_service_mod.get_moderation_review_service.cache_info().currsize == 0

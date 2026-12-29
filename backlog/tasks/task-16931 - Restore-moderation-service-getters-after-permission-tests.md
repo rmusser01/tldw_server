@@ -25,6 +25,7 @@ The permission test helper assigns two module getters and leaks its last service
 ADR assessment — no new decision. This test-only change leaves the existing service and database contracts unchanged. Reproduce on dev, fix the test, then verify the integration separately.
 Reserve TASK-16930 for the separate MCP test repair already in progress.
 Reproduced the classification failure after the permission suite on dev. The repaired order passed all 23 checks including task format. The same order led the 786 passing checks with #4740. Bandit reported the same issue types and counts with suppressions ignored. The Python guard, Ruff and shard checks passed. Mypy excluded this test file.
+ADR required: no — test-only isolation fix restoring moderation service getters without changing production code or contracts. Review follow-up: patched moderation_service_mod._moderation_service and review_service_mod.ModerationReviewService on their home modules with autouse cache_clear() instead of monkeypatching endpoints.moderation (passing test_endpoint_monkeypatch_ratchet.py with 0 growth and dropping endpoints/moderation.py other count 4->2); added in-file getter/cache canonicality regression test; replaced remaining Optional[...] with | None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
