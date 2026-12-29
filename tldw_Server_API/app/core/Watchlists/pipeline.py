@@ -38,6 +38,7 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
@@ -46,12 +47,14 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.Collections.embedding_queue import enqueue_embeddings_job_for_item
 from tldw_Server_API.app.core.Collections.utils import hash_text_sha256, truncate_text, word_count
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import SourceRow, WatchlistsDatabase
+from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
 from tldw_Server_API.app.core.feature_flags import is_personalization_enabled
 from tldw_Server_API.app.core.Personalization.companion_activity import build_watchlist_item_added_activity
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
@@ -77,11 +80,13 @@ _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
     AttributeError,
     ConnectionError,
+    EgressPolicyError,
     FileNotFoundError,
     ImportError,
     IndexError,
     KeyError,
     LookupError,
+    NetworkError,
     OSError,
     PermissionError,
     RuntimeError,
@@ -507,6 +512,50 @@ def _normalize_url(url: str) -> str:
         return url
 
 
+def _evaluate_ingested_item_alerts(
+    db: WatchlistsDatabase,
+    *,
+    item: Any,
+    source: Any,
+    job_watchlist_id: int | None,
+    use_source_memberships: bool,
+    alert_caches: tuple[Any, Any],
+) -> None:
+    """Evaluate cached content alert rules for a newly ingested Watchlist item."""
+    rules_for_watchlist, memberships_for_source = alert_caches
+    try:
+        if use_source_memberships:
+            # Source refreshes use their memberships, not the system job's imported scope.
+            target_watchlist_ids = memberships_for_source(int(source.id))
+        else:
+            target_watchlist_id = job_watchlist_id
+            if target_watchlist_id is None:
+                source_watchlist_ids = memberships_for_source(int(source.id))
+                target_watchlist_id = source_watchlist_ids[0] if source_watchlist_ids else None
+            target_watchlist_ids = [target_watchlist_id] if target_watchlist_id is not None else []
+        for target_watchlist_id in target_watchlist_ids:
+            # One watchlist's failed rule snapshot must not skip the item's other watchlists.
+            try:
+                evaluate_content_alert_rules_for_item(
+                    db,
+                    watchlist_id=int(target_watchlist_id),
+                    item=item,
+                    source=source,
+                    rules=rules_for_watchlist(int(target_watchlist_id)),
+                )
+            except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as alert_err:
+                logger.debug(
+                    "watchlist content alert evaluation failed "
+                    f"(watchlist_id={target_watchlist_id}, item_id={getattr(item, 'id', '?')}): "
+                    f"{type(alert_err).__name__}"
+                )
+    except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as alert_err:
+        logger.debug(
+            "watchlist content alert evaluation failed "
+            f"(source_id={getattr(source, 'id', '?')}, item_id={getattr(item, 'id', '?')}): {type(alert_err).__name__}"
+        )
+
+
 def _resolve_collections_origin(
     source_settings: dict[str, Any] | None,
     job_output_prefs: dict[str, Any] | None,
@@ -807,6 +856,10 @@ async def run_watchlist_job(
             "filter_tallies": {},
         }
 
+        # Run-local snapshots are populated on first ingestion, including empty results.
+        rules_for_watchlist = cache(db.snapshot_content_alert_rules)
+        memberships_for_source = cache(db.list_source_watchlist_ids)
+
         # Bounded debug logging for filter decisions
         try:
             _max_debug = int(os.getenv("WATCHLISTS_FILTER_DEBUG_MAX", "100") or 100)
@@ -891,27 +944,14 @@ async def run_watchlist_job(
                                 )
                             )
                         if status == "ingested":
-                            try:
-                                if override_ids:
-                                    # Source refreshes use their memberships, not the system job's imported scope.
-                                    target_watchlist_ids = db.list_source_watchlist_ids(int(_src.id))
-                                else:
-                                    target_watchlist_id = getattr(job, "watchlist_id", None)
-                                    if target_watchlist_id is None:
-                                        source_watchlist_ids = db.list_source_watchlist_ids(int(_src.id))
-                                        target_watchlist_id = source_watchlist_ids[0] if source_watchlist_ids else None
-                                    target_watchlist_ids = [target_watchlist_id] if target_watchlist_id is not None else []
-                                for target_watchlist_id in target_watchlist_ids:
-                                    evaluate_content_alert_rules_for_item(
-                                        db,
-                                        watchlist_id=int(target_watchlist_id),
-                                        item=item,
-                                    )
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as alert_err:
-                                logger.debug(
-                                    "watchlist content alert evaluation failed "
-                                    f"(source_id={getattr(_src, 'id', '?')}, item_id={getattr(item, 'id', '?')}): {alert_err}"
-                                )
+                            _evaluate_ingested_item_alerts(
+                                db,
+                                item=item,
+                                source=_src,
+                                job_watchlist_id=getattr(job, "watchlist_id", None),
+                                use_source_memberships=bool(override_ids),
+                                alert_caches=(rules_for_watchlist, memberships_for_source),
+                            )
                     except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as rec_err:
                         logger.debug(f"record_scraped_item failed (source_id={getattr(_src, 'id', '?')}): {rec_err}")
 
