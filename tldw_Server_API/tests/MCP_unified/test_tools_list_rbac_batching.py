@@ -370,6 +370,9 @@ async def test_execution_started_during_discovery_uses_live_permissions() -> Non
         # Module visibility has already resolved the listing's permissions.
         pool.overrides["tools.execute:summary"] = 0
         decisions.append(await asyncio.create_task(protocol._check_authorization(call, live_context)))
+        response = await asyncio.create_task(protocol.process_request(call, live_context))
+        assert response.error is not None
+        assert response.error.code == -32001
         return [{"name": "summary", "inputSchema": {"type": "object"}}]
 
     module.get_tools = AsyncMock(side_effect=load_tools)
@@ -393,4 +396,22 @@ async def test_listing_respects_custom_scalar_check(monkeypatch: pytest.MonkeyPa
     result = await protocol._handle_tools_list({}, RequestContext(request_id="list", user_id=_USER_ID))
     assert result["tools"] == []
     custom_check.assert_awaited_once()
+    assert not pool.calls
+
+    async def selective_check(
+        _user_id: str | None,
+        resource: Resource,
+        _action: Action,
+        resource_id: str | None = None,
+    ) -> bool:
+        if resource is Resource.MODULE:
+            return True
+        return resource is Resource.TOOL and resource_id == "rbac_batch.tool_0"
+
+    monkeypatch.setattr(protocol, "_rbac_check", selective_check)
+    listed = await protocol._handle_tools_list({}, RequestContext(request_id="list-2", user_id=_USER_ID))
+    tool_map = {tool["name"]: tool["canExecute"] for tool in listed["tools"]}
+    assert tool_map["rbac_batch.tool_0"] is True
+    assert any(not allowed for name, allowed in tool_map.items() if name != "rbac_batch.tool_0")
+    assert all(not allowed for name, allowed in tool_map.items() if name != "rbac_batch.tool_0")
     assert not pool.calls

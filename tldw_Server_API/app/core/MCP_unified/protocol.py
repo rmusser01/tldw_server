@@ -780,13 +780,15 @@ class MCPProtocol:
             if not user_id:
                 return False
             try:
-                if policy is not self.rbac_policy:
+                if (
+                    policy is not self.rbac_policy
+                    or getattr(self._rbac_check, "__func__", None) is not MCPProtocol._rbac_check
+                ):
                     return await self._rbac_check(user_id, resource, action, resource_id)
-                ctx = resolved_by_user.get(user_id)
-                if ctx is None:
+                if user_id not in resolved_by_user:
                     result = resolve(user_id)
-                    ctx = await result if inspect.isawaitable(result) else result
-                    resolved_by_user[user_id] = ctx
+                    resolved_by_user[user_id] = await result if inspect.isawaitable(result) else result
+                ctx = resolved_by_user[user_id]
                 allowed = check_with_context(ctx, resource, action, resource_id)
                 if inspect.isawaitable(allowed):
                     allowed = await allowed
@@ -2160,7 +2162,18 @@ class MCPProtocol:
 
         def for_listing(check: Callable[..., Any]) -> Callable[..., Any]:
             # Retain the original call signature for custom permission hooks.
-            if batched_rbac_check is None or "rbac_check" not in inspect.signature(check).parameters:
+            if batched_rbac_check is None:
+                return check
+            if getattr(check, "__func__", None) in (
+                MCPProtocol._has_module_permission,
+                MCPProtocol._has_tool_permission,
+            ):
+                return partial(check, rbac_check=batched_rbac_check)
+            try:
+                parameters = inspect.signature(check).parameters
+            except (TypeError, ValueError):
+                return check
+            if "rbac_check" not in parameters:
                 return check
             return partial(check, rbac_check=batched_rbac_check)
 
