@@ -400,9 +400,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Embeddings.ChromaDB_Library:ChromaDBManager.process_and_store_content": {
-    "lines": 495,
+    "lines": 500,
     "params": 13,
-    "reason": null
+    "reason": "TASK-16945 write validation"
   },
   "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create:create_embeddings_batch": {
     "lines": 421,
