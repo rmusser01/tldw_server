@@ -741,7 +741,7 @@ describe("AlertsTab", () => {
     render(<AlertsTab />)
 
     expect(await screen.findByText("Filtered by Item #501")).toBeInTheDocument()
-    expect(screen.getByText("CVE-2026-9999 active exploitation observed")).toBeInTheDocument()
+    expect(await screen.findByText("CVE-2026-9999 active exploitation observed")).toBeInTheDocument()
     await waitFor(() => {
       expect(mocks.fetchAlerts).toHaveBeenCalledWith(
         42,

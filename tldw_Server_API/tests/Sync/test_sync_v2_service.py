@@ -6952,6 +6952,26 @@ def test_device_scoped_operations_require_registered_user_device(
         )
 
 
+def test_recovery_write_rechecks_revoked_device_at_commit(sync_service: SyncV2Service, monkeypatch):
+    """A device revoked after service validation cannot add a new recovery record."""
+    sync_service.enroll_dataset(user_id="user-1", dataset_id="dataset-1", domains=["notes.note"])
+    store = sync_service.store
+    write = store.store_key_record
+
+    def revoke_then_write(record):
+        store.revoke_device(user_id="user-1", device_id="device-1", revoke_key_records=True)
+        return write(record)
+
+    monkeypatch.setattr(store, "store_key_record", revoke_then_write)
+    with pytest.raises(SyncStoreError):
+        sync_service.store_key_recovery_bundle(
+            user_id="user-1", dataset_id="dataset-1", device_id="device-1",
+            key_purpose="dataset_recovery", wrapped_key_blob="wrapped:opaque",
+            kdf_metadata={"algorithm": "scrypt", "salt": "opaque-salt"},
+        )
+    assert not store.list_key_records("dataset-1", user_id="user-1")
+
+
 def test_list_key_recovery_bundles_returns_filtered_opaque_material(
     sync_service: SyncV2Service,
 ):

@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.VN_Assets.portability.cast import validate_archive
 from tldw_Server_API.app.core.VN_Assets.portability.conflicts import (
     build_update_existing_plan,
     detect_conflicts,
+    select_pack_candidates,
 )
 from tldw_Server_API.app.core.VN_Assets.portability.constants import (
     ASSET_BYTES_STATUS_MISSING,
@@ -106,11 +107,17 @@ class VNPackImportPreviewer:
             character=character,
         )
         self._progress(progress, "detecting_conflicts", {"fingerprint": preview_fingerprint})
-        conflicts = detect_conflicts(
+        title_key, candidate_ids = select_pack_candidates(
             repo=self.repo,
             owner_user_id=int(owner_user_id),
             manifest=manifest,
             pack=pack,
+        )
+        conflicts = detect_conflicts(
+            repo=self.repo,
+            title_key=title_key,
+            candidate_ids=candidate_ids,
+            manifest=manifest,
             slots=conflict_slots,
             items=conflict_items,
             character=character,
@@ -122,6 +129,7 @@ class VNPackImportPreviewer:
                     conflict["allowed_actions"].remove("update_existing")
         else:
             update_existing_plan = build_update_existing_plan(
+                candidate_ids=candidate_ids,
                 repo=self.repo,
                 owner_user_id=int(owner_user_id),
                 manifest=manifest,
