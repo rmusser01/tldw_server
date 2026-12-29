@@ -644,7 +644,7 @@ async def _owner_membership_scope(user_id: int) -> tuple[list[int], list[int]]:
     return team_ids, sorted(org_ids)
 
 
-def _bounded_optimization_error(exc: BaseException) -> PromptStudioJobError:
+def _bounded_optimization_error(exc: BaseException, *, operation: str = "Optimization") -> PromptStudioJobError:
     if isinstance(exc, PromptStudioJobError):
         return exc
     if isinstance(exc, LLMQuotaExceededError):
@@ -663,7 +663,7 @@ def _bounded_optimization_error(exc: BaseException) -> PromptStudioJobError:
     if isinstance(exc, SanitizedProviderStreamError):
         code = str(exc.code)
         return PromptStudioJobError(
-            "Optimization provider execution failed",
+            f"{operation} provider execution failed",
             retryable=code == "provider_unavailable",
             failure_code=code,
         )
@@ -675,18 +675,18 @@ def _bounded_optimization_error(exc: BaseException) -> PromptStudioJobError:
         )
     if isinstance(exc, (ChatConfigurationError, ValueError)):
         return PromptStudioJobError(
-            "Optimization provider configuration is invalid",
+            f"{operation} provider configuration is invalid",
             retryable=False,
             failure_code="provider_configuration_invalid",
         )
     if isinstance(exc, (DaemonCapacityError, TimeoutError, ChatProviderError, RuntimeError)):
         return PromptStudioJobError(
-            "Optimization provider is temporarily unavailable",
+            f"{operation} provider is temporarily unavailable",
             retryable=True,
             failure_code="provider_unavailable",
         )
     return PromptStudioJobError(
-        "Optimization job failed",
+        f"{operation} job failed",
         retryable=False,
     )
 
@@ -2031,7 +2031,35 @@ async def _handle_job(
                     await await_owned_worker(runtime.close())
         await _ensure_job_owner_active(user_id, auth_mode=auth_mode)
         if job_type == "evaluation":
-            return await processor.process_evaluation_job(payload, entity_id)
+            eval_runtime: ProviderCredentialRuntime | None = None
+
+            async def evaluation_runtime() -> ProviderCredentialRuntime:
+                """Resolve only after the processor verifies the persisted snapshot."""
+                nonlocal eval_runtime
+                owner_id = int(user_id)
+                try:
+                    team_ids, org_ids = await _owner_membership_scope(owner_id)
+                except Exception:  # noqa: BLE001 - map repository detail to one code
+                    raise ByokResolutionError(
+                        "credential_store_unavailable",
+                        "evaluation",
+                    ) from None
+                eval_runtime = ProviderCredentialRuntime(
+                    user_id=owner_id,
+                    team_ids=team_ids,
+                    org_ids=org_ids,
+                    trusted_base_url_override=False,
+                    override_snapshot_resolver=capture_provider_override_call_snapshot,
+                )
+                return eval_runtime
+
+            try:
+                return await processor.process_evaluation_job(payload, entity_id, get_runtime=evaluation_runtime)
+            except Exception as exc:  # noqa: BLE001 - only bounded errors belong in Jobs
+                raise_detached_error(_bounded_optimization_error(exc, operation="Evaluation"))
+            finally:
+                if eval_runtime is not None:
+                    await await_owned_worker(eval_runtime.close())
         return await processor.process_generation_job(payload, entity_id)
 
 

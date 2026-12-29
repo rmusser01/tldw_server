@@ -22,6 +22,7 @@ from .facade import (
     apply_preflight_advice,
     build_execution_context,
     evaluate_target,
+    policy_deadline,
     public_preflight_payload,
     run_preflight,
 )
@@ -81,6 +82,7 @@ __all__ = [
     "apply_preflight_advice",
     "build_execution_context",
     "evaluate_target",
+    "policy_deadline",
     "gather_analysis",
     "gather_analysis_with_context",
     "public_preflight_payload",

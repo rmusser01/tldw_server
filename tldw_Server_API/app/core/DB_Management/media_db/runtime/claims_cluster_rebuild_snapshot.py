@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterator
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -11,6 +12,10 @@ from tldw_Server_API.app.core.DB_Management.media_db.claims_cluster_rebuild_type
     ClusterRebuildStorageError,
     ClusterSourceRow,
     ClusterSourceSnapshot,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.row_security_scope import (
+    hidden_rows_visible,
+    policies_are_canonical,
 )
 from tldw_Server_API.app.core.Utils.claims_owner_identity import is_routable_claims_owner_id_text
 
@@ -54,11 +59,13 @@ def _placeholders(ids: tuple[int, ...]) -> str:
 
 
 def _assert_reference_visibility(db: MediaDatabase, conn: Any) -> None:
-    """Require full reference enumeration without bypassing RLS.
+    """Require full reference enumeration through ``hidden_rows_visible``.
 
     Ordinary SELECT relation locks pin these base-table definitions through commit.
-    Any deployed RLS on reference tables is unsupported: even permissive-looking
-    policies are not proof that another reference cannot be hidden.
+    Claims may carry only the known parent-visibility policy, which an admin scope
+    sees through because the Media policy does. Any other RLS on reference tables is
+    unsupported: even permissive-looking policies are not proof that another
+    reference cannot be hidden.
     """
     if db.backend_type != BackendType.POSTGRESQL:
         return
@@ -67,10 +74,16 @@ def _assert_reference_visibility(db: MediaDatabase, conn: Any) -> None:
     db._execute_with_connection(conn, "SELECT id FROM claim_clusters LIMIT 0")
     rows = db._fetchall_with_connection(
         conn,
-        "SELECT relkind, relrowsecurity FROM pg_class WHERE oid IN "
+        "SELECT relname, relkind, relrowsecurity FROM pg_class WHERE oid IN "
         "(to_regclass('claims'), to_regclass('claim_cluster_membership'), to_regclass('claim_clusters'))",
     )
-    if len(rows) != 3 or any(row["relkind"] != "r" or row["relrowsecurity"] for row in rows):
+    secured = {row["relname"] for row in rows if row["relrowsecurity"]}
+    if (
+        len(rows) != 3
+        or any(row["relkind"] != "r" for row in rows)
+        or secured - {"claims"}
+        or (secured and not policies_are_canonical(db, conn, ("claims", "media")))
+    ):
         raise ClusterRebuildStorageError("claims_cluster_corruption", retryable=False)
 
 
@@ -90,33 +103,38 @@ def lock_claim_rows(
     if conn is None:
         raise ValueError("an active caller connection is required")
     media_by_claim: dict[int, int] = {}
+    # Another owner's reference must be found and refused, never mistaken for absent.
     ids = tuple(sorted(set(claim_ids)))
-    for page in _id_pages(ids):
-        query = "SELECT id, media_id FROM Claims WHERE id IN ({ids}) ORDER BY id"
-        rows = db._fetchall_with_connection(conn, query.replace("{ids}", _placeholders(page)), page)
-        if len(rows) != len(page):
-            raise ClusterRebuildStorageError("claims_cluster_corruption", retryable=False)
-        media_by_claim.update((int(row["id"]), int(row["media_id"])) for row in rows)
-    for page in _id_pages(tuple(sorted(set(media_by_claim.values())))):
-        query = "SELECT id FROM Media WHERE id IN ({ids})"
-        params = page
-        if owner_user_id is not None:
-            query += " AND COALESCE(CAST(owner_user_id AS TEXT), client_id) = ?"
-            params = (*page, owner_user_id)
-        query += " ORDER BY id" + _lock_suffix(db)
-        rows = db._fetchall_with_connection(conn, query.replace("{ids}", _placeholders(page)), params)
-        if len(rows) != len(page):
-            # Hidden, deleted or missing Media is NOT proof of absent references.
-            raise ClusterRebuildStorageError("claims_cluster_foreign_reference", retryable=False)
-    for page in _id_pages(ids):
-        media_ids = tuple(sorted({media_by_claim[claim_id] for claim_id in page}))
-        query = "SELECT id, media_id FROM Claims WHERE id IN ({ids}) AND media_id IN ({media_ids}) ORDER BY id"
-        if db.backend_type == BackendType.POSTGRESQL:
-            query = "SELECT id, media_id FROM Claims WHERE id IN ({ids}) AND media_id IN ({media_ids}) ORDER BY id FOR UPDATE"
-        query = query.replace("{ids}", _placeholders(page)).replace("{media_ids}", _placeholders(media_ids))
-        rows = db._fetchall_with_connection(conn, query, (*page, *media_ids))
-        if len(rows) != len(page) or any(int(row["media_id"]) != media_by_claim[int(row["id"])] for row in rows):
-            raise ClusterRebuildStorageError("claims_cluster_source_changed", retryable=True)
+    with hidden_rows_visible(db, conn):
+        for page in _id_pages(ids):
+            query = "SELECT id, media_id FROM Claims WHERE id IN ({ids}) ORDER BY id"
+            rows = db._fetchall_with_connection(conn, query.replace("{ids}", _placeholders(page)), page)
+            if len(rows) != len(page):
+                raise ClusterRebuildStorageError("claims_cluster_corruption", retryable=False)
+            media_by_claim.update((int(row["id"]), int(row["media_id"])) for row in rows)
+    # The owner predicate is the proof, so the owner's own deleted Media counts too:
+    # otherwise its remaining cluster references would block every later rebuild.
+    with hidden_rows_visible(db, conn) if owner_user_id is not None else nullcontext():
+        for page in _id_pages(tuple(sorted(set(media_by_claim.values())))):
+            query = "SELECT id FROM Media WHERE id IN ({ids})"
+            params = page
+            if owner_user_id is not None:
+                query += " AND COALESCE(CAST(owner_user_id AS TEXT), client_id) = ?"
+                params = (*page, owner_user_id)
+            query += " ORDER BY id" + _lock_suffix(db)
+            rows = db._fetchall_with_connection(conn, query.replace("{ids}", _placeholders(page)), params)
+            if len(rows) != len(page):
+                # Transferred or missing Media is NOT proof of absent references.
+                raise ClusterRebuildStorageError("claims_cluster_foreign_reference", retryable=False)
+        for page in _id_pages(ids):
+            media_ids = tuple(sorted({media_by_claim[claim_id] for claim_id in page}))
+            query = "SELECT id, media_id FROM Claims WHERE id IN ({ids}) AND media_id IN ({media_ids}) ORDER BY id"
+            if db.backend_type == BackendType.POSTGRESQL:
+                query = "SELECT id, media_id FROM Claims WHERE id IN ({ids}) AND media_id IN ({media_ids}) ORDER BY id FOR UPDATE"
+            query = query.replace("{ids}", _placeholders(page)).replace("{media_ids}", _placeholders(media_ids))
+            rows = db._fetchall_with_connection(conn, query, (*page, *media_ids))
+            if len(rows) != len(page) or any(int(row["media_id"]) != media_by_claim[int(row["id"])] for row in rows):
+                raise ClusterRebuildStorageError("claims_cluster_source_changed", retryable=True)
 
 
 def _read_rows(
@@ -289,7 +307,8 @@ def lock_claim_cluster_cleanup(
         "SELECT cm.claim_id FROM claim_cluster_membership cm JOIN claim_clusters old ON old.id = cm.cluster_id "
         "WHERE old.user_id = ? ORDER BY cm.cluster_id, cm.claim_id LIMIT ?",
     ):
-        references = db._fetchall_with_connection(conn, query, (owner_user_id, limit + 1))
+        with hidden_rows_visible(db, conn):
+            references = db._fetchall_with_connection(conn, query, (owner_user_id, limit + 1))
         _check_bound(len(references), limit)
         claim_ids.update(int(row["claim_id"]) for row in references)
         _check_bound(len(claim_ids), limit)

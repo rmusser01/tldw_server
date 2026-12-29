@@ -280,7 +280,7 @@ describe("OverviewTab alert and health summary", () => {
 
       render(<OverviewTab />)
 
-      const failureTitle = await screen.findByText("Failed to load overview")
+      const failureTitle = await screen.findByText("Failed to load Briefing")
       expect(failureTitle.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
     } finally {
       consoleErrorSpy.mockRestore()
@@ -373,7 +373,7 @@ describe("OverviewTab alert and health summary", () => {
 
       await act(async () => { await vi.advanceTimersByTimeAsync(30_010) })
       expect(mocks.fetchOverviewMock).toHaveBeenCalledTimes(2)
-      expect(screen.queryByText("Failed to load overview")).not.toBeInTheDocument()
+      expect(screen.queryByText("Failed to load Briefing")).not.toBeInTheDocument()
       expect(screen.getByTestId("watchlists-overview-live-polite")).toHaveTextContent("")
       expect(screen.getByTestId("watchlists-overview-live-assertive")).toHaveTextContent("")
     } finally {
