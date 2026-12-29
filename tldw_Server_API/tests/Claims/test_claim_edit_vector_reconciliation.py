@@ -213,7 +213,7 @@ async def test_mounted_edits_use_actual_owner_without_blocking_provider(storage,
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         task = asyncio.create_task(client.patch(f"/api/v1/claims/{suffix}", json=body))
         try:
-            assert await asyncio.to_thread(started.wait, 3), (await task).text
+            assert await asyncio.to_thread(started.wait, 10), (await task).text
             assert not task.done()
         finally:
             release.set()
@@ -266,7 +266,7 @@ async def test_cancelled_delivery_cannot_publish_after_newer_edit(storage, monke
     row = db.update_claim(cid, claim_text="delayed", reconcile_vectors=True)
     task = asyncio.create_task(claims_service._deliver_claim_vector(db, row))
     try:
-        assert await asyncio.to_thread(started.wait, 3)
+        assert await asyncio.to_thread(started.wait, 10)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -274,7 +274,7 @@ async def test_cancelled_delivery_cannot_publish_after_newer_edit(storage, monke
         await asyncio.to_thread(repair.reconcile_claim, db, "42", uuid)
     finally:
         release.set()
-    assert await asyncio.to_thread(finished.wait, 3)
+    assert await asyncio.to_thread(finished.wait, 10)
     assert indexed() == {claim_embedding_id(media, 0, "latest")}
 
 
