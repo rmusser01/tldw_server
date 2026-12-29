@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.Web_Scraping.preflight.context import (
 from tldw_Server_API.app.core.Web_Scraping.preflight.probes import (
     BrowserProbeOptions,
     BrowserProbePage,
+    ProbeBudgetExhausted,
     ProbeError,
     ProbeTimeout,
     ProbeUnavailable,
@@ -638,6 +639,19 @@ class GuardedPlaywrightBrowserProbe:
             logger.warning("Browser egress decision failed.")
             return False
 
+    async def _admit_request(self, url: str, generation: int) -> bool:
+        """Charge the shared network budget once, after a fresh decision."""
+        if not await self._decision_allowed(url):
+            return False
+        # Policy evaluation may outlive the page that requested it.
+        if not self._admission_open or generation != self._generation:
+            return False
+        try:
+            await self._controls.reserve("request")
+        except ProbeBudgetExhausted:
+            return False
+        return True
+
     async def _abort_http(self, route: RuntimeBrowserRoute) -> None:
         try:
             await _await_shared_deadline(
@@ -706,9 +720,7 @@ class GuardedPlaywrightBrowserProbe:
                     # Fetch callback is the single authoritative admission point.
                     await self._continue_http(route)
                     return
-                if await self._decision_allowed(request.url):
-                    if self._controls.parent is not None:
-                        await self._controls.reserve("request")
+                if await self._admit_request(request.url, generation):
                     await self._continue_http(route)
                 else:
                     await self._abort_http(route)
@@ -739,7 +751,7 @@ class GuardedPlaywrightBrowserProbe:
                     await route.close(code=1008, reason="Acquisition stopped")
                     return
                 policy_url = _websocket_policy_url(route.url)
-                if policy_url is None or not await self._decision_allowed(policy_url):
+                if policy_url is None or not await self._admit_request(policy_url, generation):
                     await self._close_websocket(
                         route,
                         code=1008,
@@ -764,8 +776,6 @@ class GuardedPlaywrightBrowserProbe:
                 )
                 return
             try:
-                if self._controls.parent is not None:
-                    await self._controls.reserve("request")
                 await _await_shared_deadline(
                     self._controls,
                     lambda: _connect_web_socket_to_server(route),
