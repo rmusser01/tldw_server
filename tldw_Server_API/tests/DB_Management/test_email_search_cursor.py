@@ -9,6 +9,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from tldw_Server_API.app.core.DB_Management.backends.factory import reset_managed_sqlite_backends
 from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
@@ -22,6 +23,7 @@ def cursor_db(tmp_path):
         yield db
     finally:
         db.close_connection()
+        reset_managed_sqlite_backends(sqlite_targets=[db.db_path_str])
 
 
 def add_message(db, key, date=None, *, tenant=None, subject="Budget"):

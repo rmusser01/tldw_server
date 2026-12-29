@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.Sandbox.store import IdempotencyConflict
 from tldw_Server_API.app.core.Sandbox.workspace_volumes import SandboxWorkspaceVolumeService
 from tldw_Server_API.app.core.Workspaces.operations import (
+    WORKSPACE_OPERATION_ACTIVE_STATUSES,
     fingerprint_workspace_command,
     workspace_operation_response_payload,
 )
@@ -90,22 +91,15 @@ def provision_and_attach_sandbox_root(
             entity="workspace_operations",
             entity_id=str(operation.get("id") or ""),
         )
-    primary_root = db.workspace_store.get_workspace_primary_root(workspace_key)
-    if operation.get("status") == "succeeded":
-        return _result(
-            db=db,
-            workspace_id=workspace_key,
-            operation=operation,
-            primary_root=primary_root,
-            http_status_code=200,
+    if operation["result_ref"].get("sandbox_volume_id") or operation["status"] == "succeeded":
+        operation, root = reconcile_sandbox_root_operation(
+            db=db, sandbox_volume_service=sandbox_volume_service, operation=operation,
         )
-    if operation.get("result_ref", {}).get("sandbox_volume_id") and primary_root is not None:
         return _result(
             db=db,
             workspace_id=workspace_key,
             operation=operation,
-            primary_root=primary_root,
-            http_status_code=202,
+            primary_root=root,
         )
 
     try:
@@ -177,41 +171,106 @@ def provision_and_attach_sandbox_root(
     except (ConflictError, InputError, CharactersRAGDBError):
         raise
 
-    if str(volume.state.value) == "ready":
-        operation = db.workspace_store.update_workspace_operation(
-            workspace_key,
-            str(operation["id"]),
-            status="succeeded",
-            result_ref={"root_id": primary_root.get("root_id"), "sandbox_volume_id": volume.id},
-            diagnostics={"message": "Sandbox project root is ready.", "retryable": False},
-        )
-        return _result(
-            db=db,
-            workspace_id=workspace_key,
-            operation=operation,
-            primary_root=primary_root,
-            http_status_code=200,
-        )
-
+    status, diagnostics = _volume_progress(volume.state.value, volume.diagnostics.get("reason_code"))
     operation = db.workspace_store.update_workspace_operation(
         workspace_key,
         str(operation["id"]),
-        status="running",
+        status=status,
         result_ref={"root_id": primary_root.get("root_id"), "sandbox_volume_id": volume.id},
-        diagnostics={
-            "message": "Sandbox project root is attached but the durable runtime mount is not ready.",
-            "sandbox_volume_state": volume.state.value,
-            "reason_code": volume.diagnostics.get("reason_code") if isinstance(volume.diagnostics, dict) else None,
-            "retryable": True,
-        },
+        diagnostics=diagnostics,
     )
     return _result(
         db=db,
         workspace_id=workspace_key,
         operation=operation,
         primary_root=primary_root,
-        http_status_code=202,
     )
+
+
+def _volume_progress(state: str, reason_code: object) -> tuple[str, dict[str, Any]]:
+    """Use the same operation semantics on first attachment, poll and replay."""
+    if state == "ready":
+        return "succeeded", {"message": "Sandbox project root is ready.", "retryable": False}
+    failed = state in {"failed", "cleanup_pending"}
+    return ("failed" if failed else "running"), {
+        "message": (
+            "Sandbox project root provisioning failed."
+            if failed else "Sandbox project root is attached but the durable runtime mount is not ready."
+        ),
+        "sandbox_volume_state": state,
+        "reason_code": reason_code,
+        "retryable": not failed,
+    }
+
+
+def reconcile_sandbox_root_operation(
+    *,
+    db: CharactersRAGDB,
+    sandbox_volume_service: SandboxWorkspaceVolumeService,
+    operation: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Refresh a pending receipt without provisioning, rebinding or returning a replacement root."""
+    ref = operation["result_ref"]
+    volume_id = ref.get("sandbox_volume_id")
+    if not volume_id:
+        return operation, None
+
+    workspace_id = operation["workspace_id"]
+    store = db.workspace_store
+    binding = None
+    if operation["status"] in WORKSPACE_OPERATION_ACTIVE_STATUSES:
+        binding = sandbox_volume_service.validate_workspace_volume(
+            workspace_id=workspace_id, user_id=operation["user_id"], sandbox_volume_id=volume_id,
+        )
+
+    # Recheck the primary and the receipt after the external read. Commit the
+    # mount state and the operation transition together.
+    with db.transaction():
+        current = store.get_workspace_operation(workspace_id, operation["id"])
+        if current is None or current["result_ref"] != ref:
+            raise ConflictError(
+                "Workspace operation changed while checking the sandbox root.",
+                entity="workspace_operations",
+                entity_id=operation["id"],
+            )
+        root = store.get_workspace_primary_root(workspace_id)
+        if (
+            root is None
+            or root["backend"] != "sandbox_volume"
+            or root["root_id"] != ref.get("root_id")
+            or root["sandbox_volume_id"] != volume_id
+            or current["status"] == "conflicted"
+        ):
+            root = None
+        if binding is None or current["status"] not in WORKSPACE_OPERATION_ACTIVE_STATUSES:
+            return current, root
+        if (
+            root is None
+            or binding.sandbox_volume_id != volume_id
+            or (binding.root_id is not None and binding.root_id != root["root_id"])
+            or binding.reason_code == "workspace_sandbox_volume_owner_mismatch"
+        ):
+            return store.update_workspace_operation(
+                workspace_id,
+                current["id"],
+                status="conflicted",
+                diagnostics={
+                    "message": "The sandbox volume no longer matches the primary project root.",
+                    "code": "workspace_sandbox_root_mismatch",
+                    "retryable": False,
+                },
+            ), None
+
+        if root["sandbox_mount_state"] != binding.state:
+            root = store.update_workspace_project_root_state(
+                workspace_id, root["root_id"], {"sandbox_mount_state": binding.state}, root["version"],
+            )
+        status, diagnostics = _volume_progress(binding.state, binding.reason_code)
+        if current["status"] != status or current["diagnostics"].get("sandbox_volume_state") != binding.state:
+            current = store.update_workspace_operation(
+                workspace_id, current["id"], status=status, diagnostics=diagnostics,
+            )
+        return current, root
 
 
 def _coerce_request_data(
@@ -259,7 +318,6 @@ def _result(
     workspace_id: str,
     operation: Mapping[str, Any],
     primary_root: dict[str, Any] | None,
-    http_status_code: int,
 ) -> WorkspaceSandboxRootProvisionResult:
     workspace = db.workspace_store.get_workspace(workspace_id) or {}
     return WorkspaceSandboxRootProvisionResult(
@@ -267,5 +325,5 @@ def _result(
         workspace_profile=str(workspace.get("workspace_profile") or "research"),
         operation=workspace_operation_response_payload(operation),
         primary_root=primary_root,
-        http_status_code=http_status_code,
+        http_status_code=202 if operation["status"] in WORKSPACE_OPERATION_ACTIVE_STATUSES else 200,
     )

@@ -89,6 +89,24 @@ const SEVERITY_BADGE_VARIANTS = {
   neutral: "secondary",
 } satisfies Record<ReturnType<typeof getDesignSystemState>["severity"], BadgeVariant>
 
+export const tagColorToBadgeVariant = (color?: string | null): BadgeVariant => {
+  const normalized = String(color || "").trim().toLowerCase()
+  if (normalized === "green" || normalized === "success") return "success"
+  if (normalized === "red" || normalized === "error") return "danger"
+  if (normalized === "gold" || normalized === "orange" || normalized === "warning") return "warning"
+  if (
+    normalized === "blue" ||
+    normalized === "cyan" ||
+    normalized === "geekblue" ||
+    normalized === "purple" ||
+    normalized === "processing" ||
+    normalized === "info"
+  ) {
+    return "info"
+  }
+  return "secondary"
+}
+
 const toTitleCase = (value: string): string =>
   value
     .replace(/[_-]+/g, " ")
