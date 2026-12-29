@@ -140,8 +140,8 @@ async def test_unavailable_connections_never_reach_transport_or_mutate_memory(
             assert response.status_code == 404, response.text
             assert response.json()["detail"] == "Persona connection not found"
     assert requests_sent == []
-    for key in ("different-type", "archived"):
-        stored = db.get_persona_memory_entry_by_id(entry_id=key, user_id="1", persona_id="primary")
+    for key, pid in (("different-type", "primary"), ("archived", "primary"), ("other-persona", "other")):
+        stored = db.get_persona_memory_entry_by_id(entry_id=key, user_id="1", persona_id=pid)
         assert json.loads(stored["content"])["name"] == key
 
 
@@ -195,12 +195,15 @@ def test_voice_command_binding_and_dry_run_use_the_configured_id(
     command = client.post(f"{PROFILE}/voice-commands", json=definition)
     assert command.status_code == 201 and command.json()["connection_name"] == "target"
     command_url = f"{PROFILE}/voice-commands/{command.json()['id']}"
-    edited = client.put(command_url, json=definition)
-    assert edited.status_code == 200 and edited.json()["connection_status"] == "ok"
-    dry_run = client.post(f"{PROFILE}/voice-commands/test", json={"heard_text": "send example"})
-    assert dry_run.status_code == 200 and dry_run.json()["connection_status"] == "ok"
-    toggled = client.post(f"{command_url}/toggle", json={"enabled": False})
-    assert toggled.status_code == 200 and toggled.json()["connection_name"] == "target"
+    try:
+        edited = client.put(command_url, json=definition)
+        assert edited.status_code == 200 and edited.json()["connection_status"] == "ok"
+        dry_run = client.post(f"{PROFILE}/voice-commands/test", json={"heard_text": "send example"})
+        assert dry_run.status_code == 200 and dry_run.json()["connection_status"] == "ok"
+        toggled = client.post(f"{command_url}/toggle", json={"enabled": False})
+        assert toggled.status_code == 200 and toggled.json()["connection_name"] == "target"
+    finally:
+        client.delete(command_url)
 
 
 @pytest.mark.parametrize("method", ["put", "delete"])

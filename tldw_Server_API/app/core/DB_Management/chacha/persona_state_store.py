@@ -5046,7 +5046,7 @@ class PersonaStateStore:
             include_deleted=include_deleted,
         )
         query = f"SELECT * FROM persona_memory_entries WHERE {where_sql}"  # nosec B608
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return self._persona_memory_row_to_dict(cursor.fetchone())
 
     def count_persona_memory_entries(
