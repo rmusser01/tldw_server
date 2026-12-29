@@ -1,11 +1,12 @@
 ---
-id: TASK-18551
+id: TASK-18614
 title: Show a retryable state when the admin UI cannot verify a session
 status: Done
 labels:
 - admin-ui
 - auth
 - bug
+updated_date: 2026-12-29 18:59
 ---
 
 ## Description
@@ -34,6 +35,7 @@ Red: the slow, unreachable, 404/429/5xx and uncached-retry cases were redirected
 Live check (production build, stub backend, Chromium): slow, dropped and 500 answers give 503 with Cache-Control no-store at the requested address; Retry returns 200 once the backend answers; 401 goes to /login; an in-app link during an outage lands on the retry page.
 
 Kept as specified: only 401 and 403 count as signed out. The backend answers 400 for a deactivated user and 423 for an owner-locked account, so those sessions see the retry page, with access still blocked and Sign in again available.
+Renumbered from TASK-18551, which PR #6098 also uses. The first commit message keeps the old number.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
