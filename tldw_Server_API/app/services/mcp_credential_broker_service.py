@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     loads_envelope,
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc as _coerce_datetime
+from tldw_Server_API.app.services.mcp_credential_scope import binding_allowed
 from tldw_Server_API.app.services.mcp_hub_external_access_resolver import (
     McpHubExternalAccessResolver,
 )
@@ -319,6 +320,8 @@ class McpCredentialBrokerService:
                 ):
                     effective = dict(binding)
 
+        if effective and not await binding_allowed(self.repo, effective):
+            return None
         return effective
 
     async def _resolve_server_binding(
@@ -348,6 +351,8 @@ class McpCredentialBrokerService:
                 if self._binding_matches_server(binding=binding, server_id=server_id):
                     effective = dict(binding)
 
+        if effective and not await binding_allowed(self.repo, effective):
+            return None
         return effective
 
     @staticmethod
@@ -586,6 +591,14 @@ class McpCredentialBrokerService:
         if not ref:
             raise ValueError(f"Managed secret ref '{managed_secret_ref_id}' is not available")
 
+        expiry = _coerce_datetime(ref.get("expires_at"))
+        if (
+            ref.get("revoked_at")
+            or _normalize_status_state(ref.get("status")) not in _READY_STATES
+            or (ref.get("expires_at") is not None and (expiry is None or expiry <= datetime.now(timezone.utc)))
+        ):
+            raise PermissionError("Managed credential is unavailable")
+
         backend_name = str(ref.get("backend_name") or "").strip()
         if not backend_name:
             raise ValueError(f"Managed secret ref '{managed_secret_ref_id}' has no backend")
@@ -603,5 +616,5 @@ async def get_mcp_credential_broker_service() -> McpCredentialBrokerService:
     """Resolve the MCP credential broker service backed by the current MCP Hub repo."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     return McpCredentialBrokerService(repo=repo)

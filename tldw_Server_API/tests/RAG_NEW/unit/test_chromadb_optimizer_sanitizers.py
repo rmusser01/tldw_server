@@ -134,7 +134,7 @@ def test_client_get_collection_fallback_sanitizes_log(monkeypatch: pytest.Monkey
         "chromadb",
         type("FakeChromaModule", (), {"PersistentClient": _PersistentClientFactory()})(),
     )
-    monkeypatch.setattr(chromadb_optimizer, "Settings", lambda **_kwargs: object())
+    monkeypatch.setattr(chromadb_optimizer, "embedded_chroma_settings", lambda **_kwargs: object())
 
     client = OptimizedChromaStore("/tmp/source", "private_collection")
     client.optimizer.executor.shutdown(wait=True)
