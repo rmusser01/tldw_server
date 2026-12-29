@@ -321,29 +321,38 @@ def parse_pygmalion_card(card_data_json: dict[str, Any]) -> Optional[dict[str, A
         return None
 
 
+def _has_invalid_native_text_field(card_data: dict[str, Any], fields: tuple[str, ...]) -> bool:
+    return any(field in card_data and card_data[field] is not None and not isinstance(card_data[field], str) for field in fields)
+
+
 def parse_textgen_card(card_data_json: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Parse TextGen format character card."""
     try:
         # Create a copy to avoid mutating the input
         card_data = dict(card_data_json)
+        if _has_invalid_native_text_field(
+            card_data,
+            ('char_name', 'char_persona', 'char_greeting', 'context', 'greeting', 'example_dialogue'),
+        ):
+            return None
 
         # TextGen cards typically have a 'char_name' field instead of 'name'
-        if 'char_name' in card_data and 'name' not in card_data:
+        if isinstance(card_data.get('char_name'), str) and 'name' not in card_data:
             card_data['name'] = card_data['char_name']
 
         if 'name' not in card_data:
-            seed = f"{card_data.get('context', '')}|{card_data.get('greeting', '')}"
+            seed = f"{card_data.get('context') or ''}|{card_data.get('greeting') or ''}"
             digest = hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8]
             card_data['name'] = f"TextGen-{digest}"
 
         # Map TextGen-specific fields
-        if 'char_persona' in card_data and 'personality' not in card_data:
+        if isinstance(card_data.get('char_persona'), str) and 'personality' not in card_data:
             card_data['personality'] = card_data['char_persona']
 
-        if 'char_greeting' in card_data and 'first_mes' not in card_data:
+        if isinstance(card_data.get('char_greeting'), str) and 'first_mes' not in card_data:
             card_data['first_mes'] = card_data['char_greeting']
 
-        if 'context' in card_data:
+        if isinstance(card_data.get('context'), str):
             if 'description' not in card_data:
                 card_data['description'] = card_data['context']
             if 'personality' not in card_data:
@@ -351,10 +360,10 @@ def parse_textgen_card(card_data_json: dict[str, Any]) -> Optional[dict[str, Any
             if 'scenario' not in card_data:
                 card_data['scenario'] = card_data['context']
 
-        if 'greeting' in card_data and 'first_mes' not in card_data:
+        if isinstance(card_data.get('greeting'), str) and 'first_mes' not in card_data:
             card_data['first_mes'] = card_data['greeting']
 
-        if 'example_dialogue' in card_data and 'mes_example' not in card_data:
+        if isinstance(card_data.get('example_dialogue'), str) and 'mes_example' not in card_data:
             card_data['mes_example'] = card_data['example_dialogue']
 
         if isinstance(card_data.get('context'), str) and isinstance(card_data.get('greeting'), str):
@@ -371,56 +380,71 @@ def parse_alpaca_card(card_data_json: dict[str, Any]) -> Optional[dict[str, Any]
     try:
         # Create a copy to avoid mutating the input
         card_data = dict(card_data_json)
+        if _has_invalid_native_text_field(
+            card_data,
+            (
+                'char_name',
+                'char_description',
+                'char_personality',
+                'world_scenario',
+                'char_greeting',
+                'instruction',
+                'input',
+                'output',
+                'example_dialogue',
+            ),
+        ):
+            return None
 
         # Alpaca cards may have different field names
-        if 'char_name' in card_data and 'name' not in card_data:
+        if isinstance(card_data.get('char_name'), str) and 'name' not in card_data:
             card_data['name'] = card_data['char_name']
 
         if 'name' not in card_data:
-            seed = f"{card_data.get('instruction', '')}|{card_data.get('input', '')}"
+            seed = f"{card_data.get('instruction') or ''}|{card_data.get('input') or ''}"
             digest = hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8]
             card_data['name'] = f"Alpaca-{digest}"
 
-        if 'char_description' in card_data and 'description' not in card_data:
+        if isinstance(card_data.get('char_description'), str) and 'description' not in card_data:
             card_data['description'] = card_data['char_description']
 
-        if 'char_personality' in card_data and 'personality' not in card_data:
+        if isinstance(card_data.get('char_personality'), str) and 'personality' not in card_data:
             card_data['personality'] = card_data['char_personality']
 
-        if 'world_scenario' in card_data and 'scenario' not in card_data:
+        if isinstance(card_data.get('world_scenario'), str) and 'scenario' not in card_data:
             card_data['scenario'] = card_data['world_scenario']
 
-        if 'char_greeting' in card_data and 'first_mes' not in card_data:
+        if isinstance(card_data.get('char_greeting'), str) and 'first_mes' not in card_data:
             card_data['first_mes'] = card_data['char_greeting']
 
-        if 'instruction' in card_data:
+        if isinstance(card_data.get('instruction'), str):
             if 'description' not in card_data:
                 card_data['description'] = card_data['instruction']
             if 'scenario' not in card_data:
                 card_data['scenario'] = card_data['instruction']
 
-        if 'input' in card_data and 'personality' not in card_data:
+        if isinstance(card_data.get('input'), str) and 'personality' not in card_data:
             card_data['personality'] = card_data['input']
-        if 'instruction' in card_data and 'personality' not in card_data:
+        if isinstance(card_data.get('instruction'), str) and 'personality' not in card_data:
             card_data['personality'] = card_data['instruction']
 
-        if 'output' in card_data and 'first_mes' not in card_data:
+        if isinstance(card_data.get('output'), str) and 'first_mes' not in card_data:
             card_data['first_mes'] = card_data['output']
-        elif 'instruction' in card_data and 'first_mes' not in card_data:
+        elif isinstance(card_data.get('instruction'), str) and 'first_mes' not in card_data:
             card_data['first_mes'] = card_data['instruction']
 
-        if 'output' in card_data and 'mes_example' not in card_data:
+        if isinstance(card_data.get('output'), str) and 'mes_example' not in card_data:
             card_data['mes_example'] = card_data['output']
-        elif 'input' in card_data and 'mes_example' not in card_data:
+        elif isinstance(card_data.get('input'), str) and 'mes_example' not in card_data:
             card_data['mes_example'] = card_data['input']
 
-        if 'example_dialogue' in card_data and 'mes_example' not in card_data:
+        if isinstance(card_data.get('example_dialogue'), str) and 'mes_example' not in card_data:
             card_data['mes_example'] = card_data['example_dialogue']
 
         # A dataset row may contain only the instruction or only the input. Supply absent V1 fields
         # here so direct V1 parsing remains strict; non-text values (e.g. a chat request) still fail.
         if isinstance(card_data.get('instruction'), str) or isinstance(card_data.get('input'), str):
-            for field in ('description', 'scenario', 'first_mes', 'mes_example'):
+            for field in ('description', 'personality', 'scenario', 'first_mes', 'mes_example'):
                 card_data.setdefault(field, "")
 
         return parse_v1_card(card_data)
@@ -541,7 +565,10 @@ def validate_character_book_entry(entry: dict[str, Any], idx: int, entry_ids: se
     }
 
     for field, expected_type in optional_fields.items():
-        if field in entry and not isinstance(entry[field], expected_type):
+        if field in entry and (
+            not isinstance(entry[field], expected_type)
+            or (field == 'id' and isinstance(entry[field], bool))
+        ):
             validation_messages.append(
                 f"Entry '{entry_name}' (index {idx}): Field '{field}' must be of type '{expected_type.__name__ if isinstance(expected_type, type) else expected_type}'.")
 
@@ -556,11 +583,12 @@ def validate_character_book_entry(entry: dict[str, Any], idx: int, entry_ids: se
                         f"Entry '{entry_name}' (index {idx}): 'keys[{key_idx}]' must be a string.")
 
     # Check for unique ID if present
-    if isinstance(entry.get('id'), (int, float)):
-        if entry['id'] in entry_ids:
-            validation_messages.append(f"Entry '{entry_name}' (index {idx}): Duplicate entry ID '{entry['id']}'.")
+    entry_id = entry.get('id')
+    if isinstance(entry_id, (int, float)) and not isinstance(entry_id, bool):
+        if entry_id in entry_ids:
+            validation_messages.append(f"Entry '{entry_name}' (index {idx}): Duplicate entry ID '{entry_id}'.")
         else:
-            entry_ids.add(entry['id'])
+            entry_ids.add(entry_id)
 
     # Validate 'position' field if present
     if 'position' in entry and isinstance(entry['position'], str):
