@@ -25,6 +25,7 @@ from redis import asyncio as redis_async
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
+    DatabaseConnectionLostError,
     DatabaseLockError,
 )
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
@@ -442,6 +443,7 @@ _DIRECT_CREDENTIAL_STORE_UNAVAILABLE_EXCEPTIONS = (
     asyncpg.CannotConnectNowError,
     asyncpg.TooManyConnectionsError,
     ConnectionPoolExhaustedError,
+    DatabaseConnectionLostError,
     DatabaseLockError,
     OSError,
     TimeoutError,
@@ -1486,6 +1488,7 @@ class _PostgresConnectionBoundPool:
     """Expose one advisory-lock connection through the repository's pool API."""
 
     pool = object()
+    supports_provider_scope = True
 
     def __init__(self, connection: Any) -> None:
         self._connection = connection

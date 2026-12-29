@@ -45,6 +45,22 @@ describe("mapWatchlistsError", () => {
     expect(mapped.description).toContain("Verify your login/API key permissions")
   })
 
+  it("maps published_template_read_only 403 errors to Save as copy guidance", () => {
+    const mapped = mapWatchlistsError(
+      {
+        status: 403,
+        details: { detail: "published_template_read_only: built-in default cannot be edited" }
+      },
+      {
+        t,
+        context: "template"
+      }
+    )
+
+    expect(mapped.status).toBe(403)
+    expect(mapped.description).toContain("Save as copy")
+  })
+
   it("extracts status from nested response payloads", () => {
     const mapped = mapWatchlistsError(
       {
