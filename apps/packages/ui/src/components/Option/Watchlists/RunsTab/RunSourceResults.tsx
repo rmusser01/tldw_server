@@ -7,9 +7,11 @@ import { SOURCE_STATUS_BADGE, getSourceStatusVisual } from "../SourcesTab/source
 interface RunSourceResultsProps {
   /** `stats.source_statuses` from a run; stored as free-form JSON, so it is validated here. */
   statuses: unknown
+  sourceNamesById?: Record<number, string>
   onEditSource: (sourceId: number) => void
   onResumeSource?: (sourceId: number) => void
   resumingSourceIds?: number[]
+  resumedSourceIds?: number[]
 }
 
 interface SourceResult {
@@ -49,9 +51,11 @@ const severity = (result: SourceResult): number =>
 /** What each source did in one run, problems first. */
 export const RunSourceResults: React.FC<RunSourceResultsProps> = ({
   statuses,
+  sourceNamesById,
   onEditSource,
   onResumeSource,
-  resumingSourceIds
+  resumingSourceIds,
+  resumedSourceIds
 }) => {
   const { t } = useTranslation(["watchlists"])
   if (!Array.isArray(statuses) || statuses.length === 0) return null
@@ -94,20 +98,24 @@ export const RunSourceResults: React.FC<RunSourceResultsProps> = ({
           </thead>
           <tbody>
             {results.map((result, index) => {
-              const paused = isPausedStatus(result.status)
-              const visual = getSourceStatusVisual(result.status, !paused, t)
+              const sourceId = result.id
+              const isResumed = sourceId != null && Boolean(resumedSourceIds?.includes(sourceId))
+              const paused = isPausedStatus(result.status) && !isResumed
+              const visual = isResumed
+                ? { color: "green" as const, label: t("watchlists:runs.sources.resumed", "Resumed"), iconToken: "healthy" as const }
+                : getSourceStatusVisual(result.status, !paused, t)
               const name =
                 result.name ??
                 (result as { source_name?: string }).source_name ??
+                (sourceId != null ? sourceNamesById?.[sourceId] : undefined) ??
                 t("watchlists:runs.sources.unknown", "Unknown feed")
-              const sourceId = result.id
               const resuming = sourceId != null && Boolean(resumingSourceIds?.includes(sourceId))
               return (
                 <tr key={`${sourceId ?? "unknown"}-${index}`} className="border-t border-border align-top">
                   <td className="py-2 pe-3 text-text">{name}</td>
                   <td className="py-2 pe-3">
                     <Badge variant={SOURCE_STATUS_BADGE[visual.color]}>{visual.label}</Badge>
-                    {result.error && <div className="mt-1 text-xs text-text-muted">{result.error}</div>}
+                    {!isResumed && result.error && <div className="mt-1 text-xs text-text-muted">{result.error}</div>}
                   </td>
                   <td className="whitespace-nowrap py-2 pe-3 text-end tabular-nums text-text-muted">
                     {t("watchlists:runs.sources.count", "{{ingested}} of {{found}}", {

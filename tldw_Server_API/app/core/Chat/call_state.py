@@ -78,6 +78,7 @@ PARAMS: tuple[str, ...] = (
     "on_projection_rejected",
     "normalize_string_response",
     "estimated_request_tokens",
+    "round_token_totals",
 )
 
 LOCALS: tuple[str, ...] = (
@@ -146,8 +147,9 @@ class NonStreamCall:
     queue_failure_recorded: bool
     queue_for_exec: RateLimitedQueue | None
     run_first_metric_context: dict[str, Any] | None
+    round_token_totals: list[int] | None
     structured_metadata: dict[str, Any] | None
-    tool_auto_continue_meta: dict[str, bool] | None
+    tool_auto_continue_meta: dict[str, Any] | None
     tool_calls_to_save: list[dict[str, Any]] | None
     tool_execution_payload: list[dict[str, Any]] | None
 

@@ -217,6 +217,9 @@ RAG_PIPELINE_GATE_EXCLUDED: dict[str, str] = {
     ),
     f"{_RAG_NEW}integration/test_rag_agentic_api.py": "it skips on HTTP 500",
     f"{_RAG_NEW}integration/test_rag_benchmarks_ablation.py": "it skips without TestClient lifespan",
+    f"{_RAG_NEW}integration/test_rag_principal_identity.py": (
+        "kept out of dev-PR CI by owner decision (2026-12-25); it runs in the full suite"
+    ),
 }
 
 # Paths that run the required `chat-executors` job (TASK-13950.25): the golden-output test and the chat

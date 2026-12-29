@@ -565,6 +565,9 @@ async def test_change_password_uses_only_request_transaction(monkeypatch):
             assert new_password == "Changed@Pass#2024"
             return "new-hash"
 
+        async def check_password_history(self, user_id, candidate, db_connection, *, is_postgres=None):
+            return True
+
         async def set_password(self, user_id: int, new_hash: str, db_connection, *, is_postgres=None) -> None:
             db_connection.statements.append(("set_password", (user_id, new_hash)))
 
