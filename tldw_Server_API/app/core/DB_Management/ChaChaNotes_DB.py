@@ -2479,7 +2479,12 @@ class CharactersRAGDB:
         try:
             parameter_count: int | str = "[redacted]"
             if log_params:
-                parameter_count = 0 if script or params is None else len(params)
+                if script or params is None:
+                    parameter_count = 0
+                elif isinstance(params, (tuple, list, dict)):
+                    parameter_count = len(params)
+                else:
+                    parameter_count = 1
             logger.debug(
                 "Executing SQL (script={}, backend={}, parameter_count={})",
                 script,

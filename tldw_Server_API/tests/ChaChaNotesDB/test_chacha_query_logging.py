@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from io import StringIO
+from typing import Any, cast
 
 import pytest
 from loguru import logger
@@ -16,7 +17,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 def debug_output() -> Iterator[StringIO]:
     """Capture the real debug messages without changing the application's log level."""
     output = StringIO()
-    sink = logger.add(output, level="DEBUG", format="{message}")
+    sink = logger.add(output, level="DEBUG", format="{level} {message} {extra}")
     try:
         yield output
     finally:
@@ -33,10 +34,16 @@ def test_disabled_debug_does_not_render_parameters(quiz_db: CharactersRAGDB, mon
             rendered.append(True)
             return "rendered"
 
+        def __str__(self) -> str:
+            rendered.append(True)
+            return "rendered"
+
     monkeypatch.setattr(chacha.logger, "debug", lambda *args, **kwargs: None)
     data = Blob(b"image")
+    quiz_db.execute_query("CREATE TEMP TABLE blob_probe (value BLOB)", script=True)
     assert quiz_db.execute_query("SELECT ?", (data,)).fetchone()[0] == data
     assert quiz_db.execute_query("SELECT :data", {"data": data}).fetchone()[0] == data
+    quiz_db.execute_many("INSERT INTO blob_probe VALUES (?)", [(data,)])
     assert not rendered
 
 
@@ -101,6 +108,7 @@ def test_sqlite_content_logs(quiz_db: CharactersRAGDB, debug_output: StringIO) -
 
 
 @pytest.mark.integration
+@pytest.mark.postgres
 def test_postgres_content_logs(pg_database_config: DatabaseConfig, debug_output: StringIO) -> None:
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     db = CharactersRAGDB(db_path=":memory:", client_id="910001", backend=backend)
@@ -120,4 +128,28 @@ def test_sqlite_failure_logs_omit_statement_text(quiz_db: CharactersRAGDB, debug
             quiz_db.execute_many(statement, [(1,)])
         else:
             quiz_db.execute_query(statement, (1,))
-    assert "fixture-literal" not in debug_output.getvalue()
+    quiz_db.execute_query("CREATE TEMP TABLE unique_probe (id INTEGER PRIMARY KEY, label TEXT)", script=True)
+    quiz_db.execute_query("INSERT INTO unique_probe VALUES (1, 'seed')")
+    conflict_statement = "INSERT INTO unique_probe VALUES (1, 'fixture-integrity-literal' || ?)"
+    with pytest.raises(chacha.ConflictError):
+        if batch:
+            quiz_db.execute_many(conflict_statement, [("dup",)])
+        else:
+            quiz_db.execute_query(conflict_statement, ("dup",))
+    output = debug_output.getvalue()
+    assert "fixture-literal" not in output
+    assert "fixture-integrity-literal" not in output
+
+
+@pytest.mark.unit
+def test_scalar_params_log_count_one_without_secret_length(
+    quiz_db: CharactersRAGDB, debug_output: StringIO
+) -> None:
+    """Non-container scalar params must log parameter_count=1 rather than len(secret)."""
+    secret = "secret-scalar-value-1234567890"
+    with pytest.raises(chacha.CharactersRAGDBError):
+        quiz_db.execute_query("SELECT ?", cast(Any, secret))
+    output = debug_output.getvalue()
+    assert "parameter_count=1" in output
+    assert f"parameter_count={len(secret)}" not in output
+    assert secret not in output
