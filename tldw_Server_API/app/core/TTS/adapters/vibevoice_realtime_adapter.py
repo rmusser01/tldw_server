@@ -15,7 +15,7 @@ from urllib.parse import urlparse, urlunparse
 # Third-party Imports
 from loguru import logger
 
-from ...Chat.bounded_daemon import await_owned_worker
+from ...LLM_Calls.bounded_daemon import await_owned_worker
 from ...Security.egress import evaluate_url_policy
 from ..realtime_session import RealtimeSessionConfig, RealtimeTTSSession
 from ..tts_exceptions import (
@@ -326,6 +326,7 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
         self._closed = False
         self._aborted = False
         self._error: Optional[Exception] = None
+        self._release_task: Optional[asyncio.Task[None]] = None
 
     @property
     def drain_timeout(self) -> float:
@@ -470,6 +471,7 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
                     if msg_type == "done" and self._finishing:
                         return
                     if msg_type == "error":
+                        logger.debug("VibeVoice realtime backend reported error")
                         self._error = RuntimeError("VibeVoice realtime backend error")
                         return
                 elif msg.type == aiohttp.WSMsgType.ERROR:
@@ -486,11 +488,12 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
 
     async def _close(self) -> None:
         """Wake the consumer once and release the transport even on cancellation."""
-        if self._closed:
-            return
-        self._closed = True
-        self._queue.put_nowait(None)
-        await await_owned_worker(self._release_transport())
+        if not self._closed:
+            self._closed = True
+            self._queue.put_nowait(None)
+            self._release_task = asyncio.create_task(self._release_transport())
+        if self._release_task is not None:
+            await await_owned_worker(self._release_task)
 
     async def _release_transport(self) -> None:
         """Bound the close handshake independently of the backend drain."""

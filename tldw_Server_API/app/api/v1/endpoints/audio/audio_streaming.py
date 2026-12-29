@@ -322,6 +322,10 @@ async def _drain_realtime_websocket(
             return control.result()
         await drain
         return None
+    except BaseException:
+        if not sender.done():
+            sender.cancel()
+        raise
     finally:
         control.cancel()
         drain.cancel()
@@ -4173,6 +4177,7 @@ async def websocket_tts_realtime(
             try:
                 data = json.loads(raw_msg)
             except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
+                await _abort_realtime_session(session, sender_task)
                 await _send_error("bad_request", "Invalid JSON frame", close=False)
                 await websocket.close(code=4400)
                 return
@@ -4270,6 +4275,7 @@ async def websocket_tts_realtime(
             "TTS realtime WS error error_type={}",
             type(exc).__name__,
         )
+        await _abort_realtime_session(session, sender_task)
         with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
             await _send_error("internal_error", "Internal error", close=True)
     finally:

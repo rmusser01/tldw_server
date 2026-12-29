@@ -784,6 +784,8 @@ async def test_vibevoice_relay_does_not_wait_for_dead_peers(vibevoice_service, f
         peer = _VibeVoicePeer([b"blocked"] * 100, trigger="commit")
     peers.append(peer)
     idle = asyncio.Event()
+    send_stopped = asyncio.Event()
+    stopped_before_error = True
 
     class IdleSocket(DummyWebSocket):
         async def receive_text(self):
@@ -793,10 +795,20 @@ async def test_vibevoice_relay_does_not_wait_for_dead_peers(vibevoice_service, f
 
         async def send_bytes(self, data):
             if failure == "timeout":
-                await idle.wait()
+                try:
+                    await idle.wait()
+                finally:
+                    send_stopped.set()
             if failure == "send":
+                send_stopped.set()
                 raise RuntimeError("write failed")
             await super().send_bytes(data)
+
+        async def send_json(self, data):
+            nonlocal stopped_before_error
+            if failure == "timeout" and data.get("type") == "error":
+                stopped_before_error = send_stopped.is_set()
+            await super().send_json(data)
 
     ws = IdleSocket(
         [
@@ -807,6 +819,7 @@ async def test_vibevoice_relay_does_not_wait_for_dead_peers(vibevoice_service, f
     )
     await asyncio.wait_for(audio.websocket_tts_realtime(ws, token=None), 1)
     assert not ws.sent_bytes
+    assert stopped_before_error
     assert ws.sent_events[-1][1]["type"] == "error"
     assert sessions[0]._recv_task.done()
     assert peer.session_closes == peer.socket_closes == 1
@@ -894,10 +907,16 @@ async def test_vibevoice_final_drain_stops_on_client_abort(vibevoice_service, ac
 @pytest.mark.asyncio
 async def test_vibevoice_relay_cancel_during_drain(vibevoice_service):
     peers, sessions = vibevoice_service
-    peer = _VibeVoicePeer([b"blocked"] * 3)
-    peers.append(peer)
     writing = asyncio.Event()
     stopped = asyncio.Event()
+
+    class ClosingPeer(_VibeVoicePeer):
+        async def close(self):
+            self.stopped_at_close = stopped.is_set()
+            await super().close()
+
+    peer = ClosingPeer([b"blocked"] * 3)
+    peers.append(peer)
 
     class BlockedSocket(DummyWebSocket):
         async def send_bytes(self, data):
@@ -916,6 +935,7 @@ async def test_vibevoice_relay_cancel_during_drain(vibevoice_service):
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(route, 1)
     assert stopped.is_set()
+    assert peer.stopped_at_close
     assert sessions[0]._recv_task.done()
     assert peer.session_closes == peer.socket_closes == 1
     assert all(frame["type"] != "done" for frame in ws.sent_json)
@@ -1017,3 +1037,65 @@ async def test_finish_realtime_session_aborts_finish_immediately_on_sender_failu
             timeout=1.0,
         )
     assert finish_cancelled.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("case", ["done_on_commit", "abnormal_close_on_final", "premature_eof_on_commit"])
+async def test_vibevoice_recv_loop_terminal_and_close_code_branches(vibevoice_service, case):
+    """Ignore early done before final, and flag abnormal close codes or premature EOF."""
+    import aiohttp
+
+    peers, sessions = vibevoice_service
+
+    class BranchPeer(_VibeVoicePeer):
+        def __init__(self):
+            super().__init__([], terminal="done")
+            self.close_code = 1006 if case == "abnormal_close_on_final" else 1000
+            self._commit_seen = asyncio.Event()
+
+        async def send_json(self, payload):
+            await super().send_json(payload)
+            if payload.get("type") == "commit":
+                self._commit_seen.set()
+
+        def __aiter__(self):
+            return self._stream()
+
+        async def _stream(self):
+            await self._commit_seen.wait()
+            if case == "done_on_commit":
+                yield SimpleNamespace(type=aiohttp.WSMsgType.BINARY, data=b"part1")
+                yield SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps({"type": "done"}))
+                await self.triggered.wait()
+                yield SimpleNamespace(type=aiohttp.WSMsgType.BINARY, data=b"part2")
+                yield SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps({"type": "done"}))
+                await self.closed.wait()
+            elif case == "abnormal_close_on_final":
+                await self.triggered.wait()
+                yield SimpleNamespace(type=aiohttp.WSMsgType.BINARY, data=b"partial")
+                return
+            else:
+                yield SimpleNamespace(type=aiohttp.WSMsgType.BINARY, data=b"partial")
+                return
+
+    peer = BranchPeer()
+    peers.append(peer)
+    ws = DummyWebSocket(
+        [
+            {"type": "config", "format": "pcm"},
+            {"type": "text", "delta": "first"},
+            {"type": "commit"},
+            {"type": "text", "delta": "second"},
+            {"type": "final"},
+        ]
+    )
+    await asyncio.wait_for(audio.websocket_tts_realtime(ws, token=None), 2)
+    if case == "done_on_commit":
+        assert ws.sent_bytes == [b"part1", b"part2"]
+        assert ws.sent_events[-1][1]["type"] == "done"
+        assert sessions[0].error is None
+    else:
+        assert ws.sent_events[-1][1]["type"] == "error"
+        assert sessions[0].error is not None
+    assert peer.session_closes == peer.socket_closes == 1
