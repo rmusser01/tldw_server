@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.DB_Management.conversation_preference_restore_guar
 # Local Imports:
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+from tldw_Server_API.app.core.Utils import recovery_fence
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import get_project_relative_path
 
@@ -213,8 +214,13 @@ def backup_sqlite_database_file(source_path: Path, destination: Path) -> Path:
             raise ValueError("Backup destination has SQLite sidecars; close it and finish recovery before replacing it")
         if destination.exists():
             # An explicit output path can also point at a live database.
+            recovery_fence.require_replacement()
             for path in (staged, destination):
                 _refuse_sqlite_preference_file(str(path), timeout=timeout)
+        elif recovery_fence.configured():
+            # Publish without overwriting a competing creator after the existence check.
+            os.link(staged, destination)
+            return destination
         os.replace(staged, destination)
     return destination
 
@@ -226,6 +232,7 @@ def restore_sqlite_database_file(
     lock_timeout_seconds: float = 0.5,
 ) -> None:
     """Safely restore a target SQLite DB from a source SQLite file."""
+    recovery_fence.require_replacement()
     _copy_sqlite_database_via_backup(
         source_db_path=source_db_path,
         target_db_path=target_db_path,
@@ -529,6 +536,7 @@ def list_backups(backup_dir: str) -> str:
 def restore_single_db_backup(db_path: str, backup_dir: str, db_name: str, backup_name: str) -> str:
     """Restore database from a backup file."""
     try:
+        recovery_fence.require_replacement()
         safe_backup_name = _validate_backup_name(backup_name, _SQLITE_BACKUP_EXTS)
         if not safe_backup_name:
             error_msg = "Invalid backup name"
@@ -644,7 +652,7 @@ def postgres_backup_conninfo(dsn: str) -> dict[str, str]:
     from psycopg.conninfo import conninfo_to_dict
 
     try:
-        info = conninfo_to_dict(dsn)
+        info = {key: str(value) for key, value in conninfo_to_dict(dsn).items() if value is not None}
         supported = {"host", "port", "dbname", "user", "password", "sslmode", "sslrootcert", "connect_timeout"}
         database = info.get("dbname", "")
         if (
@@ -899,6 +907,10 @@ def restore_postgres_backup(
     Returns:
         str: "ok" on success or an error message on failure.
     """
+    try:
+        recovery_fence.require_replacement()
+    except recovery_fence.Refused:
+        return "offline recovery fence closed"
     if backend.backend_type != BackendType.POSTGRESQL:
         msg = "restore_postgres_backup requires a PostgreSQL backend"
         logger.error(msg)

@@ -250,3 +250,45 @@ describe('VN play scene components', () => {
     expect(screen.getByText('No choices are available yet.')).toBeInTheDocument();
   });
 });
+
+it('uses only paired uploaded or estimated maps for motion and drops stale depth', () => {
+  const scene = {
+    scene_version: 1,
+    background: { item_id: 10, content_url: '/day.png' },
+    depth: { item_id: 11, parent_item_id: 10, depth_kind: 'uploaded', content_url: '/depth.png' },
+  };
+  const { container, rerender } = render(<SceneStage events={[]} sceneState={scene} />);
+  expect(container.querySelector('canvas')).toBeInTheDocument();
+  rerender(<SceneStage events={[]} sceneState={{ ...scene, depth: { ...scene.depth, depth_kind: 'prompted' } }} />);
+  expect(container.querySelector('canvas')).toBeNull();
+  rerender(<SceneStage events={[]} sceneState={{ ...scene, background: { item_id: 12, content_url: '/dusk.png' } }} />);
+  expect(screen.queryByAltText('Scene depth layer')).toBeNull();
+  expect(container.querySelector('canvas')).toBeNull();
+});
+
+it('keeps cast positions and the last loaded pose through a superseded or broken request', () => {
+  const lead = { member_key: 'lead', stage_position: 'left', content_url: '/lead.png' };
+  const guest = { member_key: 'guest', stage_position: 'right', content_url: '/guest.png' };
+  const scene = (url: string, session_id = 1) => <SceneStage events={[]} sceneState={{
+    scene_version: 1, session_id, active_sprites: [guest, { ...lead, content_url: url }],
+  }} />;
+  const { container, rerender } = render(scene('/lead.png'));
+  const left = container.querySelector('[data-stage-position="left"]');
+  const right = container.querySelector('[data-stage-position="right"] img');
+  expect(left).toBeTruthy();
+  fireEvent.load(left!.querySelector('img')!);
+  rerender(scene('/smile.png'));
+  const stale = left!.querySelector('img[src="/smile.png"]')!;
+  rerender(scene('/wave.png'));
+  fireEvent.load(stale);
+  expect(left!.querySelector('img[src="/lead.png"]')).toBeTruthy();
+  fireEvent.error(left!.querySelector('img[src="/wave.png"]')!);
+  expect(left!.querySelector('img[src="/lead.png"]')).toBeTruthy();
+  rerender(scene('/happy.png'));
+  fireEvent.load(left!.querySelector('img[src="/happy.png"]')!);
+  expect(left!.querySelector('img[src="/happy.png"]')).toHaveAttribute('data-scene-asset-loaded');
+  expect(container.querySelector('[data-stage-position="right"] img')).toBe(right);
+  rerender(scene('/other.png', 2));
+  fireEvent.error(container.querySelector('img[src="/other.png"]')!);
+  expect(container.querySelector('img[src="/happy.png"]')).toBeNull();
+});

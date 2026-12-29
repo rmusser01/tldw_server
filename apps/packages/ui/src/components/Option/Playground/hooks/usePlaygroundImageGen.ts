@@ -33,6 +33,7 @@ import {
   type CompareResponseDiff
 } from "../compare-response-diff"
 import { resolveApiProviderForModel } from "@/utils/resolve-api-provider"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import {
   loadServicePromptSnapshot,
@@ -440,11 +441,11 @@ export function usePlaygroundImageGen(deps: UsePlaygroundImageGenDeps) {
         setImageGenerateSampler(config.sampler || "")
         setImageGenerateModel(config.model || "")
         setImageGenerateExtraParams(extraParams)
-      } catch (error) {
+      } catch {
         if (!isCurrent()) return
         notificationApi.error({
           message: t("playground:imageGeneration.settingsLoadFailedTitle", "Image settings unavailable"),
-          description: error instanceof Error ? error.message : t(
+          description: t(
             "playground:imageGeneration.settingsLoadFailedBody",
             "Could not load saved image settings. Your current settings were kept."
           )
@@ -579,6 +580,10 @@ export function usePlaygroundImageGen(deps: UsePlaygroundImageGenDeps) {
     const assertCurrent = () => {
       if (!isCurrent()) throw createServicePromptScopeChangedError()
     }
+    const reportRefinementError = (description: string) => notificationApi.error({
+      message: t("playground:imageGeneration.refineFailedTitle", "Prompt refinement failed"),
+      description
+    })
     try {
       assertCurrent()
       const startedAt =
@@ -592,7 +597,11 @@ export function usePlaygroundImageGen(deps: UsePlaygroundImageGenDeps) {
       const refinementPrompt =
         servicePromptSnapshot.definitions["image.prompt.refinement"]
       if (!refinementPrompt) {
-        throw new Error("Image prompt refinement settings are unavailable.")
+        reportRefinementError(t(
+          "playground:imageGeneration.refineSettingsUnavailable",
+          "Could not load prompt refinement settings. Try again."
+        ))
+        return
       }
       const provider = await resolveApiProviderForModel({
         modelId: normalizedModel,
@@ -624,12 +633,11 @@ export function usePlaygroundImageGen(deps: UsePlaygroundImageGenDeps) {
       assertCurrent()
       const candidate = extractImagePromptRefineCandidate(completionPayload)
       if (!candidate) {
-        throw new Error(
-          t(
-            "playground:imageGeneration.refineEmpty",
-            "Refiner returned an empty prompt. Try again."
-          )
-        )
+        reportRefinementError(t(
+          "playground:imageGeneration.refineEmpty",
+          "Refiner returned an empty prompt. Try again."
+        ))
+        return
       }
       const elapsedRaw =
         typeof performance !== "undefined" ? performance.now() : Date.now()
@@ -645,20 +653,13 @@ export function usePlaygroundImageGen(deps: UsePlaygroundImageGenDeps) {
       setImagePromptRefineModel(normalizedModel)
       setImagePromptRefineLatencyMs(latencyMs)
       setImagePromptRefineDiff(diff)
-    } catch (error: any) {
+    } catch (error) {
       if (!isCurrent()) return
-      notificationApi.error({
-        message: t(
-          "playground:imageGeneration.refineFailedTitle",
-          "Prompt refinement failed"
-        ),
-        description:
-          error?.message ||
-          t(
-            "playground:imageGeneration.refineFailedBody",
-            "Could not refine the image prompt."
-          )
-      })
+      reportRefinementError(formatServerRequestErrorToast(
+        error,
+        t("playground:imageGeneration.refineFailedBody", "Could not refine the image prompt."),
+        t
+      ))
     } finally {
       servicePromptSnapshot?.release()
       if (imageOperationRef.current === attempt) {
@@ -843,16 +844,15 @@ export function usePlaygroundImageGen(deps: UsePlaygroundImageGenDeps) {
       const focusIsCurrent = canFocus()
       closeImageGenerateModal()
       if (focusIsCurrent) textAreaFocus()
-    } catch (error: any) {
+    } catch (error) {
       if (imageOperationRef.current !== attempt || !attempt.isCurrent()) return
       notificationApi.error({
         message: t("error", { defaultValue: "Error" }),
-        description:
-          error?.message ||
-          t(
-            "playground:imageGeneration.generateFailed",
-            "Image generation request failed."
-          )
+        description: formatServerRequestErrorToast(
+          error,
+          t("playground:imageGeneration.generateFailed", "Image generation request failed."),
+          t
+        )
       })
     } finally {
       if (imageOperationRef.current === attempt) {

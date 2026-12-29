@@ -6058,12 +6058,17 @@ describe("PlaygroundForm role-play starter", () => {
             id: item.id,
             promptText: item.promptText,
             status: "blocked",
-            blockedReason: expect.stringContaining(
+            blockedReason: "dispatch_failed",
+            blockedRecovery: expect.stringContaining(
               "uses its saved roleplay setup"
-            )
+            ),
+            sourceContext: item.sourceContext
           })
         ])
       )
+      // The mock store updates the queue without notifying subscribers.
+      view.rerender(<PlaygroundForm droppedFiles={[]} />)
+      expect(screen.getByText(/uses its saved roleplay setup/)).toBeVisible()
       expect(queuedDocumentPreparation).not.toHaveBeenCalled()
       expect(source.setSelectedModel).not.toHaveBeenCalled()
       expect(onSubmitMock).not.toHaveBeenCalled()

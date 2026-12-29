@@ -393,8 +393,8 @@ export const mountReady = async ({
         input instanceof Request ? input.url : String(input),
         window.location.href,
       );
+      // Both modes verify the draft owner before enabling the composer.
       if (
-        mode === "pro" &&
         url.href === principalUrl &&
         init?.method === "GET" &&
         init.body === undefined &&

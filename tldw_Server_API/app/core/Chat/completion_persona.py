@@ -266,7 +266,7 @@ async def _persist_persona_chat_reply_if_enabled(
     assistant_text: str,
 ) -> bool:
     """Persist assistant replies for persona-backed chats when writeback is enabled."""
-    if not _persona_memory_write_enabled(assistant_context):
+    if assistant_context is None or not _persona_memory_write_enabled(assistant_context):
         return False
     if not conversation_id:
         return False
@@ -304,7 +304,7 @@ def _record_persona_telemetry_hooks(
     *,
     telemetry: dict[str, Any],
     provider: str,
-    model: str,
+    model: str | None,
     user_id: str | None,
     character_id: int | None,
     assistant_kind: str | None,

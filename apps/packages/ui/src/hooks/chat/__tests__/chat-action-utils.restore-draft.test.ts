@@ -25,4 +25,11 @@ describe("shouldRestoreDraftAfterSubmit", () => {
     expect(shouldRestoreDraftAfterSubmit(chatSubmitFailed("provider down"))).toBe(false)
     expect(shouldRestoreDraftAfterSubmit(chatSubmitSubmitted())).toBe(false)
   })
+
+  it.each([true, false])("honors a refused send's current-source guard (%s)", current => {
+    expect(shouldRestoreDraftAfterSubmit({
+      status: "failed", errorMessage: "refused", restoreDraft: true,
+      restoreDraftIsCurrent: () => current
+    })).toBe(current)
+  })
 })

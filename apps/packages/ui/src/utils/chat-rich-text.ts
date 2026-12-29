@@ -147,9 +147,22 @@ export const sanitizeChatRichHtml = (html: string): string => {
   })
 }
 
-export const enforceChatRichHtmlImagePolicy = (
+// Each turn has an h2. Keep the authored hierarchy without skipping levels
+// when a reply starts at ## or jumps from, for example, # to ####.
+export const createChatHeadingOutline = () => {
+  const ranks: number[] = []
+  return (tag: string) => {
+    const rank = Number(tag[1])
+    while (ranks.length && ranks[ranks.length - 1] >= rank) ranks.pop()
+    ranks.push(rank)
+    return `h${Math.min(6, 2 + ranks.length)}`
+  }
+}
+
+export const prepareChatRichHtmlForDisplay = (
   html: string,
-  allowExternalImages: boolean
+  allowExternalImages: boolean,
+  nestHeadings = false
 ): string => {
   const raw = String(html || "")
   if (typeof DOMParser === "undefined") return raw
@@ -196,17 +209,36 @@ export const enforceChatRichHtmlImagePolicy = (
     img.classList.add("rounded-md", "border", "border-border")
   }
 
+  if (nestHeadings) {
+    const nextHeading = createChatHeadingOutline()
+    for (const heading of doc.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+      heading.removeAttribute("aria-level")
+      const tag = heading.localName
+      const nestedTag = nextHeading(tag)
+      if (nestedTag === tag) continue
+
+      const nested = doc.createElement(nestedTag)
+      for (const { name, value } of heading.attributes) {
+        nested.setAttribute(name, value)
+      }
+      nested.dataset.chatMarkdownHeading = tag
+      nested.append(...heading.childNodes)
+      heading.replaceWith(nested)
+    }
+  }
+
   return doc.body.innerHTML
 }
 
 export const renderStCompatMarkdownToHtml = (
   markdown: string,
-  allowExternalImages: boolean
+  allowExternalImages: boolean,
+  nestHeadings = false
 ): string => {
   const preprocessed = preprocessStCompatMarkdown(String(markdown || ""))
   const rawRendered = stCompatMarked.parse(preprocessed)
   const renderedHtml =
     typeof rawRendered === "string" ? rawRendered : String(preprocessed)
   const safeHtml = sanitizeChatRichHtml(renderedHtml)
-  return enforceChatRichHtmlImagePolicy(safeHtml, allowExternalImages)
+  return prepareChatRichHtmlForDisplay(safeHtml, allowExternalImages, nestHeadings)
 }

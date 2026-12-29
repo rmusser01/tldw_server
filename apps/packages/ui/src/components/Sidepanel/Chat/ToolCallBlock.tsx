@@ -208,7 +208,7 @@ export const ToolCallBlock: React.FC<ToolCallBlockProps> = ({
       )}
       data-testid="tool-call-block"
     >
-      <div className="text-xs text-text-muted mb-1">
+      <div className="mb-1 text-caption text-text-muted">
         {t("common:toolCalls", "Tool Calls")} ({toolCalls.length})
       </div>
 
@@ -231,7 +231,7 @@ export const ToolCallBlock: React.FC<ToolCallBlockProps> = ({
             <button
               type="button"
               onClick={() => toggleExpand(call.id)}
-              className="w-full flex items-center gap-2 px-2 py-1.5 text-left hover:bg-surface2 rounded-md transition-colors"
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption transition-colors hover:bg-surface2"
               aria-expanded={isExpanded}
               title={getToolDisplayName(call.function.name)}
             >
@@ -243,12 +243,12 @@ export const ToolCallBlock: React.FC<ToolCallBlockProps> = ({
 
               <Icon className="size-3.5 text-primary flex-shrink-0" />
 
-              <span className="text-xs font-medium text-text truncate">
+              <span className="truncate font-medium text-text">
                 {getToolDisplayName(call.function.name)}
               </span>
 
               {argsPreview && (
-                <span className="text-xs text-text-subtle truncate max-w-[150px]">
+                <span className="max-w-[150px] truncate text-text-subtle">
                   {argsPreview}
                 </span>
               )}
@@ -257,7 +257,7 @@ export const ToolCallBlock: React.FC<ToolCallBlockProps> = ({
               {result && (
                 <span
                   className={classNames(
-                    "ml-auto text-xs px-1.5 py-0.5 rounded",
+                    "ml-auto rounded px-1.5 py-0.5",
                     result.error
                       ? "bg-danger/10 text-danger"
                       : "bg-success/10 text-success"
@@ -273,10 +273,10 @@ export const ToolCallBlock: React.FC<ToolCallBlockProps> = ({
               <div className="border-t border-border/40 px-2 py-2 space-y-2">
                 {/* Arguments */}
                 <div>
-                  <div className="text-[10px] uppercase tracking-wide text-text-muted mb-1">
+                  <div className="mb-1 text-label uppercase text-text-muted">
                     {t("common:arguments", "Arguments")}
                   </div>
-                  <pre className="text-xs bg-surface rounded p-2 overflow-x-auto max-h-32">
+                  <pre className="max-h-32 overflow-x-auto rounded bg-surface p-2 text-caption">
                     {formatFullArgs(call.function.arguments)}
                   </pre>
                 </div>
@@ -284,7 +284,7 @@ export const ToolCallBlock: React.FC<ToolCallBlockProps> = ({
                 {/* Result */}
                 {result && (
                   <div>
-                    <div className="text-[10px] uppercase tracking-wide text-text-muted mb-1">
+                    <div className="mb-1 text-label uppercase text-text-muted">
                       {t("common:result", "Result")}
                     </div>
                     {recipePayload ? (
@@ -294,7 +294,7 @@ export const ToolCallBlock: React.FC<ToolCallBlockProps> = ({
                     ) : (
                       <pre
                         className={classNames(
-                          "text-xs rounded p-2 overflow-x-auto max-h-48",
+                          "max-h-48 overflow-x-auto rounded p-2 text-caption",
                           result.error
                             ? "bg-danger/10 text-danger"
                             : "bg-surface"

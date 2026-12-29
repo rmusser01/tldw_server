@@ -102,6 +102,7 @@ def test_cached_postgres_adapter_does_not_write_sqlite_fts(
 ) -> None:
     """A cached PostgreSQL bootstrap must still disable SQLite-only FTS writes."""
     monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.Collections_DB.render_removals_ready", lambda _db: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.Collections_DB.output_versions_ready", lambda _db: True)
     executed_sql: list[str] = []
     backend = types.SimpleNamespace(
         backend_type=BackendType.POSTGRESQL,
@@ -251,6 +252,7 @@ def test_postgres_partial_migration_failure_evicts_memo_and_retries_until_final_
             raise RuntimeError("interrupted tag identity")
 
     monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.Collections_DB.render_removals_ready", lambda _db: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.Collections_DB.output_versions_ready", lambda _db: True)
     monkeypatch.setattr(CollectionsDatabase, "_backend_target_key", staticmethod(lambda _backend: key))
     monkeypatch.setattr(
         CollectionsDatabase,

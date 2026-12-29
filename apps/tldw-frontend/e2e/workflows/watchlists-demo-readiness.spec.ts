@@ -713,6 +713,10 @@ test.describe("Watchlists demo readiness gate", () => {
     await page.getByText("Weekdays", { exact: true }).click()
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(wizard.getByTitle("Weekdays")).toBeVisible()
+    await nextSetupStep(page)
+    await nextSetupStep(page)
+    await nextSetupStep(page)
+    await expect(wizard.locator('[aria-current="step"]')).toBeInViewport({ ratio: 0.99 })
   })
 
   test("preflights and creates the first guided news feed and monitor", async ({

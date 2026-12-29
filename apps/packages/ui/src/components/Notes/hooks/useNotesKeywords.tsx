@@ -16,6 +16,7 @@ import {
   toKeywordTestIdSegment,
 } from '../notes-manager-utils'
 import type { ConfirmDangerOptions } from '@/components/Common/confirm-danger'
+import { formatServerRequestErrorToast } from '@/utils/server-error-message'
 
 type ConfirmDanger = (options: ConfirmDangerOptions) => Promise<boolean>
 
@@ -252,6 +253,11 @@ export function useNotesKeywords(deps: UseNotesKeywordsDeps) {
     void loadAllKeywords()
   }, [isOnline, listMode, loadAllKeywords])
 
+  const reportTagRequestError = React.useCallback((error: unknown, key: string, defaultValue: string) => {
+    const summary = t(key, { defaultValue })
+    message.error(formatServerRequestErrorToast(error, summary, t))
+  }, [message, t])
+
   const loadKeywordManagementItems = React.useCallback(async () => {
     if (!isOnline) return [] as KeywordManagementItem[]
     setKeywordManagerLoading(true)
@@ -310,13 +316,13 @@ export function useNotesKeywords(deps: UseNotesKeywordsDeps) {
       setKeywordOptions(nextKeywords)
       setKeywordNoteCountByKey(nextCounts)
       return nextItems
-    } catch (error: any) {
-      message.error(String(error?.message || 'Could not load tag management data'))
+    } catch (error) {
+      reportTagRequestError(error, 'option:notesSearch.requestErrors.loadTags', 'Could not load tags.')
       return [] as KeywordManagementItem[]
     } finally {
       setKeywordManagerLoading(false)
     }
-  }, [isOnline, message])
+  }, [isOnline, reportTagRequestError])
 
   const refreshKeywordDataAfterManagement = React.useCallback(async () => {
     await loadKeywordManagementItems()
@@ -358,8 +364,9 @@ export function useNotesKeywords(deps: UseNotesKeywordsDeps) {
       .sort((a, b) => a.keyword.localeCompare(b.keyword))
   }, [keywordManagerItems, keywordMergeDraft])
 
-  const getRequestStatusCode = React.useCallback((error: any): number => {
-    const raw = Number(error?.status ?? error?.response?.status)
+  const getRequestStatusCode = React.useCallback((error: unknown): number => {
+    const response = error as { status?: unknown; response?: { status?: unknown } } | null
+    const raw = Number(response?.status ?? response?.response?.status)
     return Number.isFinite(raw) ? Math.floor(raw) : 0
   }, [])
 
@@ -385,14 +392,14 @@ export function useNotesKeywords(deps: UseNotesKeywordsDeps) {
         })
         message.success(`Deleted tag "${item.keyword}"`)
         await refreshKeywordDataAfterManagement()
-      } catch (error: any) {
+      } catch (error) {
         const statusCode = getRequestStatusCode(error)
         if (statusCode === 404 || statusCode === 409) {
           message.warning('Tag changed on the server. Reloaded tag list.')
           await loadKeywordManagementItems()
           return
         }
-        message.error(String(error?.message || 'Could not delete tag'))
+        reportTagRequestError(error, 'option:notesSearch.requestErrors.deleteTag', 'Could not delete the tag.')
       } finally {
         setKeywordManagerActionLoading(false)
       }
@@ -403,6 +410,7 @@ export function useNotesKeywords(deps: UseNotesKeywordsDeps) {
       keywordManagerActionLoading,
       loadKeywordManagementItems,
       message,
+      reportTagRequestError,
       refreshKeywordDataAfterManagement
     ]
   )
@@ -435,7 +443,7 @@ export function useNotesKeywords(deps: UseNotesKeywordsDeps) {
       setKeywordRenameDraft(null)
       message.success(`Renamed tag to "${String(renamed?.keyword || nextKeyword)}"`)
       await refreshKeywordDataAfterManagement()
-    } catch (error: any) {
+    } catch (error) {
       const statusCode = getRequestStatusCode(error)
       if (statusCode === 404 || statusCode === 409) {
         message.warning('Tag rename conflict. Reloaded tag list.')
@@ -443,7 +451,7 @@ export function useNotesKeywords(deps: UseNotesKeywordsDeps) {
         await loadKeywordManagementItems()
         return
       }
-      message.error(String(error?.message || 'Could not rename tag'))
+      reportTagRequestError(error, 'option:notesSearch.requestErrors.renameTag', 'Could not rename the tag.')
     } finally {
       setKeywordManagerActionLoading(false)
     }
@@ -453,6 +461,7 @@ export function useNotesKeywords(deps: UseNotesKeywordsDeps) {
     keywordRenameDraft,
     loadKeywordManagementItems,
     message,
+    reportTagRequestError,
     refreshKeywordDataAfterManagement
   ])
 
@@ -489,7 +498,7 @@ export function useNotesKeywords(deps: UseNotesKeywordsDeps) {
       setKeywordMergeDraft(null)
       message.success(`Merged "${keywordMergeDraft.source.keyword}" into "${target.keyword}"`)
       await refreshKeywordDataAfterManagement()
-    } catch (error: any) {
+    } catch (error) {
       const statusCode = getRequestStatusCode(error)
       if (statusCode === 404 || statusCode === 409) {
         message.warning('Tag merge conflict. Reloaded tag list.')
@@ -497,7 +506,7 @@ export function useNotesKeywords(deps: UseNotesKeywordsDeps) {
         await loadKeywordManagementItems()
         return
       }
-      message.error(String(error?.message || 'Could not merge tags'))
+      reportTagRequestError(error, 'option:notesSearch.requestErrors.mergeTags', 'Could not merge the tags.')
     } finally {
       setKeywordManagerActionLoading(false)
     }
@@ -508,6 +517,7 @@ export function useNotesKeywords(deps: UseNotesKeywordsDeps) {
     keywordMergeTargetOptions,
     loadKeywordManagementItems,
     message,
+    reportTagRequestError,
     refreshKeywordDataAfterManagement
   ])
 

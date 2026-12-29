@@ -45,6 +45,11 @@ afterEach(() => {
   useConnectionStore.setState({ state: connectedState })
 })
 
+const localCommandNames = [
+  "search", "web", "vision", "generate-image", "model", "new", "prompt", "note",
+  "steer", "redirect", "stop", "dispatch-hold", "skill", "mcp", "cli", "lesson"
+]
+
 const baseParams = {
   chatMode: "normal",
   setChatMode: vi.fn(),
@@ -128,7 +133,7 @@ describe("playground useSlashCommands", () => {
     expect(commandIo.openModelSelector).toHaveBeenCalledOnce()
   })
 
-  it("leaves plain messages and unknown commands unhandled", () => {
+  it("sends plain messages and requires confirmation for an unknown command", () => {
     const { result } = renderHook(() =>
       useSlashCommands({
         ...baseParams,
@@ -140,7 +145,12 @@ describe("playground useSlashCommands", () => {
     const unknown = result.current.resolveSubmissionIntent("/unknown thing")
     expect(plain).toMatchObject({ handled: false, message: "hello" })
     expect(plain.slashCommand).toBeUndefined()
-    expect(unknown).toMatchObject({ handled: false, message: "/unknown thing" })
+    expect(unknown).toMatchObject({
+      handled: true,
+      message: "/unknown thing",
+      unknownSlashCommand: "unknown",
+      requiresSecondEnterConfirm: true
+    })
     expect(() => executeSlashCommand(unknown)).not.toThrow()
   })
 
@@ -298,7 +308,7 @@ describe("playground useSlashCommands: /new, /prompt and server commands", () =>
     // Server commands follow the local ones, so the highlighted row stays put.
     await waitFor(() =>
       expect(result.current.filteredSlashCommands.map((item) => item.command)).toEqual([
-        "search", "web", "vision", "generate-image", "model", "new", "prompt", "note", "time", "weather"
+        ...localCommandNames, "time", "weather"
       ])
     )
     const time = result.current.filteredSlashCommands.find((item) => item.command === "time")!
@@ -308,10 +318,9 @@ describe("playground useSlashCommands: /new, /prompt and server commands", () =>
     })
     expect(time.action).toBeUndefined()
     // No local action: the draft goes to the server, which runs the command.
-    expect(result.current.resolveSubmissionIntent("/time UTC")).toMatchObject({
-      handled: false,
-      message: "/time UTC"
-    })
+    const intent = result.current.resolveSubmissionIntent("/time UTC")
+    expect(intent).toMatchObject({ handled: false, message: "/time UTC" })
+    expect(intent.unknownSlashCommand).toBeUndefined()
     // Picking it from the menu leaves "/time " in the composer for its arguments.
     const setField = vi.fn()
     act(() => {
@@ -328,9 +337,7 @@ describe("playground useSlashCommands: /new, /prompt and server commands", () =>
     const { result } = renderHook(() => useSlashCommands(baseParams))
     await waitFor(() => expect(commandIo.listChatCommands).toHaveBeenCalled())
     await act(async () => {})
-    expect(result.current.filteredSlashCommands.map((item) => item.command)).toEqual([
-      "search", "web", "vision", "generate-image", "model", "new", "prompt", "note"
-    ])
+    expect(result.current.filteredSlashCommands.map((item) => item.command)).toEqual(localCommandNames)
   })
 
   // Review: /chat makes no commands request on load; the first "/" asks once.

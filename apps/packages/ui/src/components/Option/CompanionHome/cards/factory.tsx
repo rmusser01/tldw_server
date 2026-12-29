@@ -60,7 +60,7 @@ export const COMPANION_HOME_CARD_CONFIG = {
     emptyLabel: "Reading queue is clear",
     emptyDescription: "Saved and in-progress reading items stay visible here so they do not get buried.",
     viewAllHref: "/collections",
-    viewAllLabel: "Reading List"
+    viewAllLabel: "Reading Lists"
   }
 } as const satisfies Record<string, CompanionHomeCardConfig>
 

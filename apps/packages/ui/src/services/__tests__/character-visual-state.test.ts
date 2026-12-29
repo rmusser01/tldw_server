@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from "vitest"
 import {
   beginCharacterVisualTurn,
   retireCharacterVisualTurn,
+  shareableCharacterStates,
+  subscribeVisualHosts,
   subscribeCharacterVisualHost
 } from "../character-visual-state"
 
@@ -113,5 +115,167 @@ it("isolates failed artwork from settlement and the next turn", () => {
   } finally {
     remove()
     broken()
+  }
+})
+
+const attemptId = "57a29a5e-7f4a-4a8f-8451-3f24b22802b0"
+const toolTurn = (allowSharing = () => true) => beginCharacterVisualTurn({
+  ...target, attemptId, signal: new AbortController().signal, allowSharing
+})
+const ack = { tldw_visual_mode_v1: { attempt_id: attemptId, mode: "tool" } }
+const toolEvent = (state: string, call_id: string) => ({
+  tldw_visual_state_v1: { attempt_id: attemptId, call_id, state }
+})
+const artwork = () => ({
+  ...host(),
+  shareableStates: () => ["joyful", "curious", "thinking", "secret", "broken", "curious"],
+  accepts: (state: string) => state !== "broken"
+})
+
+it("offers only exact, safe, opted-in states and never crosses hosts", () => {
+  const buddy = artwork()
+  const other = { ...artwork(), shareableStates: () => ["joyful"] }
+  const remove = subscribeCharacterVisualHost(buddy)
+  const detach = subscribeCharacterVisualHost(other)
+  try {
+    expect(shareableCharacterStates("owner", "chat", "9").sort()).toEqual(["curious", "joyful"])
+    expect(shareableCharacterStates("owner", "chat", "snapshot:chat")).toEqual([])
+    expect(attempt().offer).toBeUndefined()
+    expect(toolTurn(() => false).offer).toBeUndefined()
+    const turn = toolTurn()
+    expect(JSON.parse(turn.offer!)).toEqual({
+      version: 1, attempt_id: attemptId, surface: "playground", states: expect.arrayContaining(["joyful", "curious"])
+    })
+    turn.frame(ack, false)
+    turn.event({ state: "joyful", at_char: 0 }, 0)
+    turn.frame(toolEvent("curious", "a"), true)
+    turn.frame(toolEvent("joyful", "a"), true)
+    expect(turn.liveState).toBe("curious")
+    turn.settle(() => true)
+    expect(buddy.present).toHaveBeenCalledExactlyOnceWith("curious", expect.any(Function))
+    expect(other.present).not.toHaveBeenCalled()
+  } finally {
+    remove()
+    detach()
+  }
+})
+
+it("bounds offers and counts only valid admitted calls against the turn budget", () => {
+  const buddy = { ...artwork(), shareableStates: () => Array.from({ length: 25 }, (_, i) => "s" + i) }
+  const remove = subscribeCharacterVisualHost(buddy)
+  try {
+    const turn = toolTurn()
+    const states: string[] = JSON.parse(turn.offer!).states
+    expect(states).toHaveLength(16)
+    expect(turn.offer!.length).toBeLessThanOrEqual(2048)
+    turn.frame(ack, false)
+    turn.frame(toolEvent(states[0], "early"), false)
+    turn.frame(toolEvent("unknown", "a"), true)
+    turn.frame(toolEvent(states[0], "bad id"), true)
+    turn.frame({ ...toolEvent(states[0], "x"), choices: [] }, true)
+    turn.frame({ tldw_visual_state_v1: { attempt_id: "other", state: states[0], call_id: "z" } }, true)
+    expect(turn.liveState).toBeNull()
+    states.forEach((state, i) => turn.frame(toolEvent(state, String(i)), true))
+    expect(turn.liveState).toBe(states[4])
+    turn.settle(() => true)
+    expect(buddy.present).toHaveBeenCalledExactlyOnceWith(states[4], expect.any(Function))
+  } finally {
+    remove()
+  }
+})
+
+it.each([
+  { choices: [{ delta: { content: "Hi" } }] },
+  { tldw_visual_mode_v1: { attempt_id: attemptId, mode: "text" } },
+  { tldw_visual_mode_v1: { attempt_id: "stale", mode: "tool" } }
+])("keeps text mode when a valid acknowledgement did not precede content", (first) => {
+  const buddy = artwork()
+  const remove = subscribeCharacterVisualHost(buddy)
+  try {
+    const turn = toolTurn()
+    turn.frame(first, true)
+    turn.frame(ack, true)
+    turn.frame(toolEvent("curious", "a"), true)
+    turn.event({ state: "joyful", at_char: 0 }, 0)
+    expect(turn.liveState).toBeUndefined()
+    turn.settle(() => true)
+    expect(buddy.present).toHaveBeenCalledExactlyOnceWith("joyful", expect.any(Function))
+  } finally {
+    remove()
+  }
+})
+
+it("does not transfer accepted calls to an identical replacement host or fall back to text", () => {
+  const buddy = artwork()
+  const remove = subscribeCharacterVisualHost(buddy)
+  const turn = toolTurn()
+  turn.frame(ack, false)
+  turn.frame(toolEvent("curious", "a"), true)
+  remove()
+  const detach = subscribeCharacterVisualHost(buddy)
+  try {
+    turn.frame(toolEvent("curious", "b"), true)
+    turn.event({ state: "joyful", at_char: 0 }, 0)
+    expect(turn.liveState).toBeNull()
+    turn.settle(() => true)
+    expect(buddy.present).not.toHaveBeenCalled()
+  } finally {
+    detach()
+  }
+})
+
+it("notifies permission controls only on mount and unmount", () => {
+  const change = vi.fn()
+  const stop = subscribeVisualHosts(change)
+  try {
+    const remove = subscribeCharacterVisualHost(artwork())
+    toolTurn()
+    remove()
+    expect(change).toHaveBeenCalledTimes(2)
+  } finally {
+    stop()
+  }
+})
+
+it("retires a negotiated attempt even when a replacement grant has the same states", () => {
+  const buddy = artwork()
+  const remove = subscribeCharacterVisualHost(buddy)
+  let replaced = () => {}
+  try {
+    const turn = beginCharacterVisualTurn({
+      ...target, attemptId, signal: new AbortController().signal, allowSharing: () => true,
+      watchSharing: changed => { replaced = changed; return () => {} }
+    })
+    turn.frame(ack, true)
+    turn.frame(toolEvent("curious", "a"), true)
+    expect(turn.liveState).toBe("curious")
+    replaced()
+    turn.frame(toolEvent("joyful", "b"), true)
+    expect(turn.liveState).toBeNull()
+    turn.settle(() => true)
+    expect(buddy.present).not.toHaveBeenCalled()
+  } finally {
+    remove()
+  }
+})
+
+it("retains another bound host's own candidate after the latest recipient unmounts", () => {
+  const first = { ...artwork(), shareableStates: () => ["curious"] }
+  const last = { ...artwork(), shareableStates: () => ["joyful"] }
+  const remove = subscribeCharacterVisualHost(first)
+  const detach = subscribeCharacterVisualHost(last)
+  try {
+    const turn = toolTurn()
+    turn.frame(ack, true)
+    turn.frame(toolEvent("curious", "a"), true)
+    turn.frame(toolEvent("joyful", "b"), true)
+    detach()
+    expect(turn.liveState).toBeNull()
+    turn.settle(() => true)
+    expect(first.present).toHaveBeenCalledExactlyOnceWith("curious", expect.any(Function))
+    expect(last.present).not.toHaveBeenCalled()
+  } finally {
+    remove()
+    detach()
   }
 })

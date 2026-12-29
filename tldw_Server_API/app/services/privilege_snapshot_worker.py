@@ -47,6 +47,11 @@ async def process_snapshot_job(
     if target_scope == "user" and not user_ids:
         raise ValueError("user scope snapshot job requires at least one user_id")
 
+    # Header and detail rows commit together. Skip completed deliveries, but
+    # allow a failed transaction to be rebuilt on the next attempt.
+    if payload.get("snapshot_id") and await store.get_snapshot_header(snapshot_id=snapshot_id):
+        return snapshot_id
+
     summary_data, snapshot_users = await service.build_snapshot_summary(
         target_scope=target_scope,
         org_id=org_id,
@@ -72,6 +77,7 @@ async def process_snapshot_job(
             "summary": summary_model.dict(),
         },
         detail_items=detail_items,
+        replace_existing=False,
     )
     return snapshot_id
 

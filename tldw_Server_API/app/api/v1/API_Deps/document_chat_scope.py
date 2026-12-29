@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
 
 
 @dataclass(frozen=True)
@@ -39,7 +40,9 @@ async def resolve_document_chat_target(
 ) -> DocumentChatTarget:
     """Require current access to the exact live Media record."""
     async with asynccontextmanager(get_media_db_for_user)(request, current_user) as db:
-        record = await run_in_threadpool(db.get_media_by_id, media_id, include_deleted=False, include_trash=False)
+        record = await run_in_threadpool(
+            get_media_by_id, db, media_id, include_deleted=False, include_trash=False
+        )
     if not record or str(record.get("uuid")) != str(media_uuid):
         raise document_chat_unavailable()
     return DocumentChatTarget(media_id, media_uuid)

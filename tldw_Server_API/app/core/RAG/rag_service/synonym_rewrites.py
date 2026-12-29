@@ -26,7 +26,10 @@ def synonym_rewrites(query: str, term: str, aliases: Iterable[str]) -> Iterator[
     for alias in aliases:
         if not alias or alias.casefold() == term.casefold():
             continue
-        rewritten = pattern.sub(lambda match, replacement=alias: match_case(match[0], replacement), query)
+        def replace_match(match: re.Match[str], replacement: str = alias) -> str:
+            return match_case(match[0], replacement)
+
+        rewritten = pattern.sub(replace_match, query)
         if rewritten not in seen:
             seen.add(rewritten)
             yield alias, rewritten

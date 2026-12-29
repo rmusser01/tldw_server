@@ -105,7 +105,7 @@ def _variant_decode_fn(model: str, variant: str) -> DecodeFn | None:
             def _close_session() -> None:
                 nonlocal session, last_audio, last_text
                 if session is not None:
-                    with contextlib.suppress(_PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS):
                         session.close()
                 session = None
                 last_audio = np.array([], dtype=np.float32)
@@ -114,7 +114,7 @@ def _variant_decode_fn(model: str, variant: str) -> DecodeFn | None:
             def _reset_session() -> None:
                 nonlocal session
                 _close_session()
-                with contextlib.suppress(_PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS):
                     session = _create_mlx_stream()
 
             def _fn(audio_np: np.ndarray, sr: int) -> str:
@@ -225,7 +225,7 @@ class ParakeetCoreTranscriber:
         self._segment_index = 0
         reset_hook = getattr(self.decode_fn, "reset_session", None)
         if callable(reset_hook):
-            with contextlib.suppress(_PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS):
                 reset_hook()
 
     def close(self) -> None:
@@ -237,7 +237,7 @@ class ParakeetCoreTranscriber:
         """
         close_hook = getattr(self.decode_fn, "close", None)
         if callable(close_hook):
-            with contextlib.suppress(_PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_PARAKEET_TRANSCRIBER_NONCRITICAL_EXCEPTIONS):
                 close_hook()
 
     def get_full_transcript(self) -> str:
@@ -263,7 +263,7 @@ class ParakeetCoreTranscriber:
                 first = frame
             last = frame
             texts.append(frame["text"])
-        if first is last:
+        if first is None or last is None or first is last:
             return first
 
         # Older callers expect one dictionary. Include the exact audio span, even

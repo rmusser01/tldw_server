@@ -123,7 +123,7 @@ def update_claim(
                 conn, "UPDATE Claims SET claims_fts_tsv = CASE WHEN NOT deleted "
                 "THEN to_tsvector('english', coalesce(claim_text, '')) ELSE NULL END WHERE id = ?", (claim_id,),
             )
-        if reconcile_vectors:
+        if before is not None:
             claim_vector_work.record_edit(self, conn, before, claim_text, deleted)
 
     return self.get_claim_with_media(int(claim_id), include_deleted=True)
@@ -229,7 +229,7 @@ def update_claim_review(
                 (int(claim_id),),
             )
 
-        if reconcile_vectors:
+        if before is not None:
             claim_vector_work.record_edit(self, conn, before, corrected_text, None)
 
         old_status = row.get("review_status")

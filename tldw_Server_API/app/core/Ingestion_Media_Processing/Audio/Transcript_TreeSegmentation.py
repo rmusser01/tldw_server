@@ -328,6 +328,8 @@ class TreeSegmenter:
         chunks = [block["convo"] for block in self.blocks]
 
         async def run_embed() -> list[list[float]]:
+            if self.embedder is None:
+                raise RuntimeError("TreeSegmenter custom embedder is unavailable")
             return await self.embedder(chunks)
 
         # Simple retry loop to be resilient to transient embedding failures. Every attempt runs on the same loop, which

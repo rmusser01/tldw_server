@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import legacy_attachment_note_directory
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import legacy_attachment_note_directory
 from tldw_Server_API.app.core.Sync.v2.models import SyncAttachmentCreate
 from tldw_Server_API.app.core.Sync_Contracts.errors import SyncNotePurgedError
 from tldw_Server_API.tests.e2e import test_notes_purge_authority as authority

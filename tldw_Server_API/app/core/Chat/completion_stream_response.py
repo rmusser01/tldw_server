@@ -9,6 +9,7 @@ import re
 import time
 from typing import Any, Callable
 
+from anyio import CancelScope
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import SanitizedProviderStreamError
@@ -26,7 +27,6 @@ from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, raise_detached
 from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line, sse_data
 from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime
 
-
 # Absolute limits shared across provider dispatch and stream preflight.
 PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS = 60.0
 PROVIDER_STREAM_PRIME_MAX_BUFFERED_BYTES = 1024 * 1024
@@ -42,12 +42,37 @@ def _attach_credential_runtime_cleanup(
     stream_error_state: dict[str, Any] | None = None,
     *,
     sanitize_provider_errors: bool = True,
+    decorate_body: Callable[[Any], Any] | None = None,
+    on_close: Callable[[], Any] | None = None,
     initial_metadata: dict[str, Any] | None = None,
 ) -> Any:
     """Keep credentials alive through streaming and release them on termination."""
     body_iterator = response.body_iterator
+    closed = False
 
-    async def iterator():
+    async def close_once():
+        nonlocal closed
+        if closed:
+            return
+        closed = True
+        with CancelScope(shield=True):
+            try:
+                await _close_provider_stream_iterator(body_iterator)
+            finally:
+                try:
+                    if on_close is not None:
+                        await on_close()
+                finally:
+                    await runtime.close()
+
+    async def replay():
+        if initial_metadata is not None:
+            yield sse_data(initial_metadata)
+        if not sanitize_provider_errors:
+            async for chunk in body_iterator:
+                yield chunk
+            return
+
         error_emitted = False
 
         async def emit(chunk: Any):
@@ -68,26 +93,40 @@ def _attach_credential_runtime_cleanup(
             error_emitted = error_emitted or error_code is not None
             yield _provider_stream_error_frame_for_code(error_code) if error_code else chunk
 
+        for chunk in initial_chunks:
+            async for emitted_chunk in emit(chunk):
+                yield emitted_chunk
+        async for chunk in body_iterator:
+            async for emitted_chunk in emit(chunk):
+                yield emitted_chunk
+
+    async def owned_body():
+        replayed = replay()
+        outgoing = decorate_body(replayed) if decorate_body is not None else replayed
         try:
-            if initial_metadata is not None:
-                yield sse_data(initial_metadata)
-            if not sanitize_provider_errors:
-                async for chunk in body_iterator:
-                    yield chunk
-                return
-            for chunk in initial_chunks:
-                async for emitted_chunk in emit(chunk):
-                    yield emitted_chunk
-            async for chunk in body_iterator:
-                async for emitted_chunk in emit(chunk):
-                    yield emitted_chunk
+            async for chunk in outgoing:
+                yield chunk
         finally:
             try:
-                await _close_provider_stream_iterator(body_iterator)
+                await outgoing.aclose()
             finally:
-                await runtime.close()
+                await close_once()
 
-    response.body_iterator = iterator()
+    response.body_iterator = owned_body()
+    stream_response = response.stream_response
+
+    async def stream_with_cleanup(send):
+        try:
+            await stream_response(send)
+        finally:
+            # Send can fail while the generator is suspended at its first yield.
+            with CancelScope(shield=True):
+                try:
+                    await response.body_iterator.aclose()
+                finally:
+                    await close_once()
+
+    response.stream_response = stream_with_cleanup
     return response
 
 

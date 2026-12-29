@@ -1,11 +1,13 @@
 """Exact fixture access and shutdown evidence for the outbound backend check."""
 
+import asyncio
 import json
 import socket
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -34,6 +36,32 @@ print(os.environ.get("ORT_DISABLE_TELEMETRY"))
         cwd=ROOT, capture_output=True, text=True, timeout=8, check=True,
     )
     assert child.stdout.strip() == expected
+
+
+def test_fixture_uses_production_guarded_websocket(tmp_path):
+    """Resolve the real launcher import, stopping before a server can bind."""
+    from Helper_Scripts.ci import outbound_backend_smoke as smoke
+
+    from tldw_Server_API import app
+
+    class ConfigCaptured(Exception):
+        pass
+
+    # The CI contract suite runs without Uvicorn or application dependencies.
+    uvicorn = Mock()
+    uvicorn.Config.side_effect = ConfigCaptured
+    main = SimpleNamespace(__file__=Path.cwd() / "main.py")
+    with patch.dict(sys.modules, {"uvicorn": uvicorn}), patch.object(app, "main", main, create=True):
+        from tldw_Server_API.scripts.run_server_guarded_mcp import guarded_websocket
+
+        with pytest.raises(ConfigCaptured):
+            asyncio.run(smoke.serve_until_stop(tmp_path / "stop"))
+
+    options = uvicorn.Config.call_args.kwargs
+    assert options["ws"] is guarded_websocket
+    assert options["ws_per_message_deflate"] is False
+    assert options["host"] == "127.0.0.1"
+    assert options["lifespan"] == "on"
 
 
 def test_exact_numeric_and_static_names_never_hit_dns(monkeypatch):

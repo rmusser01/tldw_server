@@ -350,6 +350,7 @@ def _section_identities_for_headings(
     by_heading: dict[str, deque[tuple[str, str]]] = defaultdict(deque)
     by_kind: dict[str, deque[str]] = defaultdict(deque)
     by_body: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    section_id: str | None
     for index, section in enumerate(_iter_sections(existing_sections)):
         title = _render_section_title(section)
         kind = _normalize_section_kind(section.get("kind"), title, index)

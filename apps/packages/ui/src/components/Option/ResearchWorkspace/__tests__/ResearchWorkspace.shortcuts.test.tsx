@@ -79,8 +79,10 @@ vi.mock("@/hooks/useMediaQuery", () => ({
 }))
 
 vi.mock("@/store/workspace", () => ({
-  useWorkspaceStore: (selector: (state: typeof testState) => unknown) =>
-    selector(testState),
+  useWorkspaceStore: Object.assign(
+    (selector: (state: typeof testState) => unknown) => selector(testState),
+    { subscribe: vi.fn(() => () => {}) }
+  ),
   createWorkspaceStorage: () => ({
     getItem: (key: string) => {
       mockWorkspaceStorageGetItem.mockImplementationOnce(async (requestedKey: string) =>

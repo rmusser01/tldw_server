@@ -42,6 +42,7 @@ Use this page when you are deciding which API area to explore first. Use the lin
 | `web-scraping` | Create and manage web scraping jobs and captured web content. | Save web pages, scrape research sources, monitor web content. | [Web scraping guide](../User_Guides/Server/Web_Scraping_Ingestion_Guide.md) |
 | `web-clipper` | Save clipped browser content and request enrichment. | Browser extension saves, quick web capture, clipped-source cleanup. | Live OpenAPI |
 | `collections-feeds` | Manage feed collections and imported feed items. | RSS/Atom readers, collection-based ingestion, reading queues. | [Collections feeds API](Collections_Feeds_API.md) |
+| `personal-collections` | Create and edit a user's named collections and ordered mixed references. | Personal libraries and two-way Chatbook exchange. | [Personal Collections API](Personal_Collections_API.md) |
 | `collections-websub` | Receive and manage WebSub push callbacks for feed updates. | Push-driven feed ingestion and content refresh. | [Collections feeds API](Collections_Feeds_API.md) |
 | `files` | Work with generated or uploaded files exposed through the API. | Download artifacts, attach files to workflows, inspect file metadata. | Live OpenAPI |
 | `storage` | Manage user files, folders, downloads, quotas, trash, and storage usage. | File browsers, quota dashboards, artifact retention workflows. | [Storage API](Storage_API_Documentation.md) |

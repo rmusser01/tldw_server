@@ -6,6 +6,9 @@ import { normalizeTldwTtsResponseFormat } from "@/services/tts"
 import { inferTldwProviderFromModel } from "@/services/tts-provider"
 import { toServerTtsProviderKey } from "@/services/tldw/tts-provider-keys"
 import type { VoiceChatTtsMode } from "@/services/settings/ui-settings"
+import type { VoiceConversationReason, VoiceConversationRuntimeError } from "./voice-conversation-types"
+
+export type { VoiceConversationReason, VoiceConversationRuntimeError } from "./voice-conversation-types"
 
 type AudioHealthStateLike =
   | "unknown"
@@ -113,19 +116,6 @@ type VoiceConversationPreflight = {
   tts: VoiceConversationTtsConfig
 }
 
-export type VoiceConversationReason =
-  | "ok"
-  | "not_connected"
-  | "transport_missing"
-  | "auth_missing"
-  | "audio_unhealthy"
-  | "tts_config_missing"
-  | "tts_provider_unsupported"
-  | "model_missing"
-  | "voice_chat_disconnected"
-  | "voice_chat_tts_error"
-  | "voice_chat_error"
-
 export type VoiceConversationAvailability = {
   available: boolean
   reason: VoiceConversationReason
@@ -141,14 +131,6 @@ type VoiceConversationTtsResolution =
         "tts_config_missing" | "tts_provider_unsupported"
       >
     }
-
-type VoiceConversationRuntimeError = {
-  reason: Extract<
-    VoiceConversationReason,
-    "voice_chat_disconnected" | "voice_chat_tts_error" | "voice_chat_error"
-  >
-  message: string
-}
 
 const trimString = (value?: string | null): string => String(value || "").trim()
 

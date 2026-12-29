@@ -23,6 +23,7 @@ import {
 } from "@/utils/saved-question-retry"
 import type { ChatSubmitResult } from "@/hooks/chat/chat-action-utils"
 import type { HistoryCursorV1 } from "@/types/history-selection"
+import type { HistoryTurnRecovery } from "@/db/dexie/types"
 import {
   chronologicalHistoryNodes,
   hasReviewableHistory,
@@ -81,6 +82,7 @@ export function HistorySelectionReview({
   selection,
   onExpand,
   onBind,
+  onReprepareRecovery,
   hideRecovery,
   getRetryContext,
   onRetryRecovery,
@@ -102,6 +104,7 @@ export function HistorySelectionReview({
   onOpenModelSettings?: () => void
   onExpand?: () => void
   onBind?: () => void
+  onReprepareRecovery?: (turn: HistoryTurnRecovery) => void
   /** Leave out retained turns the transcript already shows or still handles (CS-04). */
   hideRecovery?: (
     entry: NonNullable<HistorySelectionController["recoveries"]>[number]
@@ -835,13 +838,13 @@ export function HistorySelectionReview({
           <p className="font-medium">
             {entry.turn.stopped_before_reply
               ? text("stoppedBeforeReplyTitle", "Stopped before a reply")
-              : entry.turn.state === "generated_unsaved"
-              ? text("recoveryUnsavedReplyTitle", "Reply not saved")
               : entry.turn.persistence === "server" && entry.turn.admission
                 ? questionAnswered(entry.turn)
                   ? text("recoveryAnsweredTitle", "Earlier reply not confirmed")
                   : text("recoveryUnconfirmedTitle", "Reply not confirmed")
-                : text("recoveryTitle", "No reply to this message")}
+                : entry.turn.state === "generated_unsaved"
+                  ? text("recoveryUnsavedReplyTitle", "Reply not saved")
+                  : text("recoveryTitle", "No reply to this message")}
           </p>
           {entry.turn.failure_reason && <p role="alert">{entry.turn.failure_reason}</p>}
           {entry.turn.failure_provider && (
@@ -945,7 +948,7 @@ export function HistorySelectionReview({
             setFailedKeep(null)
             try {
               const result = await keepHistoryTurnRecovery(selection, entry)
-              if (current() && result.status === "skipped") setFailedKeep(entry.turn.operation_id)
+              if (current() && result.status !== "kept") setFailedKeep(entry.turn.operation_id)
             } catch {
               if (current()) setFailedKeep(entry.turn.operation_id)
             } finally {
@@ -1027,6 +1030,30 @@ export function HistorySelectionReview({
         onClick={(event) => void acknowledgeRecovery("copy", entry, event.currentTarget)}>
         {text("copyRecovery", "Copy recovered text")}
       </Button>
+      {entry.turn.persistence === "server" && entry.turn.logical_user_message_id && (
+        <Button
+          disabled={!selection.settingsQualified || sendInProgress || retrying !== null || openingRecovery !== null || recoveryAction?.pending}
+          onClick={() => {
+            if (mounted.current && renderedSource.isCurrent() && renderedSelectionIsCurrent())
+              void selection.inspectRecovery(entry)
+          }}>
+          {text("verifyRecovery", "Verify saved outcome")}
+        </Button>
+      )}
+      {onReprepareRecovery && entry.turn.persistence === "server" && entry.turn.admission &&
+        entry.turn.finalized_selection && entry.turn.logical_user_message_id && !entry.turn.observed_result && (
+          <>
+            <p>{text("reprepareWarning", "A new send can produce another answer. The earlier outcome remains unresolved.")}</p>
+            <Button
+              disabled={!selection.settingsQualified || sendInProgress || retrying !== null || openingRecovery !== null || recoveryAction?.pending}
+              onClick={() => {
+                if (mounted.current && renderedSource.isCurrent() && renderedSelectionIsCurrent())
+                  onReprepareRecovery(entry.turn)
+              }}>
+              {text("reprepareRecovery", "Reprepare input")}
+            </Button>
+          </>
+        )}
       {(((entry.turn.action === 'edit_resend' ||
         entry.turn.action === 'regenerate' ||
         entry.turn.action === 'continue' ||

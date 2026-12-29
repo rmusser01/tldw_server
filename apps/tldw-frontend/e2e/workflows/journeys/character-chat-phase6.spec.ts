@@ -72,27 +72,24 @@ async function openRolePlaySetup(page: Page): Promise<void> {
     .toBe(true)
 }
 
-async function expectCharacterSessionsReachable(page: Page): Promise<void> {
+async function expectCharacterSessionsReachable(page: Page, viewportLabel: string): Promise<void> {
   const sessions = page.getByRole("region", {
     name: "Character chat sessions",
   })
-  if (await sessions.isVisible().catch(() => false)) {
-    return
+  const needsInspector = !(await sessions.isVisible().catch(() => false))
+  if (needsInspector) {
+    // The collapsed cockpit exposes the context tools through Inspect.
+    const inspect = page.getByTestId("playground-workbench-inspect-trigger")
+    if ((await inspect.getAttribute("aria-pressed")) !== "true") {
+      await inspect.click()
+    }
+    await page.getByTestId("inspector-view-tab-context").click()
   }
-
-  // Rail visibility is independent of focus mode and defaults to collapsed.
-  const restoreContext = page.getByRole("button", {
-    name: "Show context", exact: true,
-  })
-  if (await restoreContext.isVisible()) {
-    await restoreContext.click()
-  } else {
-    await page.getByRole("button", {
-      name: "Context", exact: true,
-    }).click()
-  }
-
   await expect(sessions).toBeVisible({ timeout: 30_000 })
+  await expect(async () => {
+    await expectNoHorizontalOverflow(page, `${viewportLabel} character sessions`)
+  }).toPass({ timeout: 5_000 })
+  if (needsInspector) await page.getByTestId("playground-workbench-close").click()
 }
 
 test.describe("Character Chat Phase 6 signoff", () => {
@@ -125,7 +122,7 @@ test.describe("Character Chat Phase 6 signoff", () => {
       await expect(
         page.getByTestId("playground-active-chat-mode"),
       ).toContainText("Character Chat", { timeout: 30_000 })
-      await expectCharacterSessionsReachable(page)
+      await expectCharacterSessionsReachable(page, viewport.label)
       await expect(
         page.getByTestId("character-chat-readiness-panel"),
       ).toBeVisible({ timeout: 30_000 })
