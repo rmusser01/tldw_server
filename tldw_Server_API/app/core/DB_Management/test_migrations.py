@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -132,9 +133,11 @@ class TestMigrations(unittest.TestCase):
 
         # Check migration was recorded
         cursor = conn.execute(
-            "SELECT version FROM schema_migrations WHERE version = 1 AND success = 1"
+            "SELECT applied_at FROM schema_migrations WHERE version = 1 AND success = 1"
         )
-        self.assertIsNotNone(cursor.fetchone())
+        (stamp,) = cursor.fetchone()
+        self.assertEqual(datetime.fromisoformat(stamp).tzinfo, timezone.utc)
+        self.assertIn(" ", stamp)
         conn.close()
 
     def test_execute_migration_down(self):
