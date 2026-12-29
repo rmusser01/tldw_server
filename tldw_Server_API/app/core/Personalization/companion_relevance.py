@@ -7,18 +7,18 @@ from typing import Any, Callable
 
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
-_MAX_CARD_CANDIDATES = 12
-_MAX_GOAL_CANDIDATES = 12
-_MAX_ACTIVITY_CANDIDATES = 18
+MAX_CARD_CANDIDATES = 12
+MAX_GOAL_CANDIDATES = 12
+MAX_ACTIVITY_CANDIDATES = 18
 
 
 def _normalize_text(value: Any) -> str:
     return " ".join(str(value or "").strip().lower().split())
 
 
-def _tokenize(value: Any) -> set[str]:
+def _tokenize(value: Any) -> list[str]:
     text = _normalize_text(value)
-    return {token for token in _TOKEN_RE.findall(text) if len(token) >= 2}
+    return list(dict.fromkeys(token for token in _TOKEN_RE.findall(text) if len(token) >= 2))
 
 
 def _flatten_values(value: Any, *, limit: int = 12) -> list[str]:
@@ -75,18 +75,18 @@ def _activity_text(event: dict[str, Any]) -> str:
     return " ".join(fragment for fragment in fragments if fragment)
 
 
-def _score_candidate(query_tokens: set[str], candidate_text: str) -> float:
+def _score_candidate(query_tokens: list[str], candidate_text: str) -> float:
     if not query_tokens:
         return 0.0
     normalized_text = _normalize_text(candidate_text)
-    candidate_tokens = _tokenize(normalized_text)
-    overlap = query_tokens & candidate_tokens
+    candidate_tokens = set(_tokenize(normalized_text))
+    overlap = candidate_tokens.intersection(query_tokens)
     if not overlap:
         return 0.0
     phrase_bonus = 0.0
     if len(overlap) >= 2:
-        joined_overlap = " ".join(sorted(overlap))
-        if joined_overlap and joined_overlap in normalized_text:
+        joined_overlap = " ".join(token for token in query_tokens if token in overlap)
+        if joined_overlap in normalized_text:
             phrase_bonus = 0.5
     density_bonus = len(overlap) / max(len(candidate_tokens), 1)
     return float(len(overlap)) + phrase_bonus + density_bonus
@@ -95,7 +95,7 @@ def _score_candidate(query_tokens: set[str], candidate_text: str) -> float:
 def _rank_items(
     items: list[dict[str, Any]],
     *,
-    query_tokens: set[str],
+    query_tokens: list[str],
     text_builder: Callable[[dict[str, Any]], str],
     max_items: int,
 ) -> list[dict[str, Any]]:
@@ -123,9 +123,9 @@ def rank_companion_candidates(
     safe_max_cards = max(0, int(max_cards))
     safe_max_goals = max(0, int(max_goals))
     safe_max_activities = max(0, int(max_activities))
-    bounded_cards = list(cards[:_MAX_CARD_CANDIDATES])
-    bounded_goals = list(goals[:_MAX_GOAL_CANDIDATES])
-    bounded_activities = list(activity_rows[:_MAX_ACTIVITY_CANDIDATES])
+    bounded_cards = list(cards[:MAX_CARD_CANDIDATES])
+    bounded_goals = list(goals[:MAX_GOAL_CANDIDATES])
+    bounded_activities = list(activity_rows[:MAX_ACTIVITY_CANDIDATES])
     query_tokens = _tokenize(query)
 
     if not query_tokens:
@@ -181,5 +181,8 @@ def rank_companion_candidates(
 
 
 __all__ = [
+    "MAX_ACTIVITY_CANDIDATES",
+    "MAX_CARD_CANDIDATES",
+    "MAX_GOAL_CANDIDATES",
     "rank_companion_candidates",
 ]

@@ -20,6 +20,10 @@ VN_Assets manages visual novel asset packs, asset-slot state, generated asset jo
 - Persist generated files safely and clean up blocked or unused generated assets.
 - Build asset manifests for runtime consumers.
 - Export, preview, and import portable asset-pack archives with conflict detection.
+  Each preview shares one ordered list of visible pack IDs between conflict reporting
+  and the update plan. Titles match after Unicode lowercasing and whitespace collapse.
+  The import rechecks the selected target against current data before applying updates.
+  Pack metadata requires SQLite ChaChaNotes even when AuthNZ runs on PostgreSQL.
 - Coordinate concurrency controls for backend asset generation.
 
 ## Module Map
@@ -43,6 +47,10 @@ VN_Assets manages visual novel asset packs, asset-slot state, generated asset jo
 - `app/services/vn_asset_jobs_worker.py` runs queued asset generation work.
 - `app/core/VN_Play/` and `app/core/VN_Scripts/` use VN asset readiness and manifests for runtime setup.
 - `app/core/Image_Generation/` and generated-file storage helpers supply provider output and file persistence.
+
+## Lazy depth generation
+
+Approving a background schedules only visible depth slots that depend on its slot. An approved companion covers its own parent item. A queued, enqueued or processing batch covers the selected slots, or the full pack when the selection is absent or null. The repository checks these conditions together and returns candidate IDs in slot order. Implicit jobs use the same admission and queue paths as explicit generation without building a pack-wide status response.
 
 ## Interrupted storage operations
 

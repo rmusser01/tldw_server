@@ -75,6 +75,12 @@ Research implements deep research run orchestration and provider-backed collecti
 - Provider-backed collection and synthesis fall back to test-mode simulations only when test mode is active.
 
 
+### Chat completion retries
+
+Packaging reserves a single delivery channel per run. If the original chat is missing, deleted or owned by someone else, the run owner receives a deduplicated notification. An owned chat receives one assistant message with a stable owner/run ID and completion metadata in one transaction. A retry verifies that message before recording delivery. A lost receipt cannot switch channels, even if the chat is later restored or deleted.
+
+Packaging retries a reserved delivery once immediately. A persistent storage error or a changed message leaves the handoff reserved for a later explicit retry, without changing the completed research result.
+
 ### Retrying a run deletion
 
 A successful `DELETE /api/v1/research/runs/{id}` removes the run's registered reports, source inventories and bundles from its owned output directories. A 503 with `research_output_cleanup_pending` means the run has been removed from listings and its remaining files are still tracked. Retry the same DELETE as the run owner, including after a server restart. A shared output remains readable until its last referencing run is deleted. External source files keep their original lifetime.
