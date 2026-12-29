@@ -456,6 +456,7 @@ async def apply_template(
                         "max_size",
                         "overlap",
                         "language",
+                        "tokenizer_name_or_path",
                         "hierarchical",
                         "min_chunk_size",
                         "preserve_sentences",
@@ -463,8 +464,12 @@ async def apply_template(
                         "semantic_similarity_threshold",
                         "semantic_overlap_sentences",
                         "json_chunkable_data_key",
+                        "summarization_detail",
+                        "custom_chapter_pattern",
                         "proposition_engine",
                         "proposition_aggressiveness",
+                        "proposition_min_proposition_length",
+                        "proposition_prompt_profile",
                     )
                     if key in options
                 },

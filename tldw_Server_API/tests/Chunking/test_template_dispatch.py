@@ -274,12 +274,81 @@ def test_apply_explicit_none_overrides_preserve_aliases_clamp_and_engine(catalog
     applied = response.json()["metadata"]["applied_options"]
     assert applied["max_size"] == 3
     assert applied["overlap"] == 2
+    assert applied["json_chunkable_data_key"] == "items"
     assert applied["proposition_engine"] == "llm"
     # The template must select the saved key and follow the strategy's window boundaries.
     expected = JSONChunkingStrategy().chunk(source, max_size=3, overlap=2, chunkable_key="items")
     chunks = [json.loads(row) for row in response.json()["chunks"]]
     assert [row["items"] for row in chunks[:2]] == [[1, 2, 3], [2, 3, 4]]
     assert chunks == [json.loads(row) for row in expected]
+
+
+def test_saved_native_alias_and_plain_postprocess_metadata_agree(catalog, no_fallback):
+    """Saved strategy-native aliases canonicalize into applied_options and plain postprocess keeps non-hierarchical metadata."""
+    client, save = catalog
+    save(
+        chunking={
+            "method": "json",
+            "config": {"max_size": 2, "overlap": 0, "chunkable_key": "data"},
+            "params": {"json_chunkable_data_key": "items"},
+        },
+        postprocessing=[{"type": "format_chunks", "params": {"template": "[{chunk}]"}}],
+    )
+    source = json.dumps({"data": [0], "items": [1, 2, 3, 4]})
+    response = client.post("/chunk_text", json={"text_content": source, "options": {"template_name": NAME}})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["applied_options"]["json_chunkable_data_key"] == "items"
+    assert all("source_chunks" not in row["metadata"] for row in data["chunks"])
+    assert [row["text"] for row in data["chunks"]][0].startswith("[")
+
+
+def test_template_rejects_bool_overlap_explicit_excess_overlap_and_reserved_keys_safely(catalog):
+    """Saved nulls, reserved kwargs, invalid saved LLM steps, and explicit overlap >= max_size behave cleanly."""
+    client, save = catalog
+    save(
+        chunking={
+            "method": "words",
+            "config": {"max_size": 4, "overlap": None, "template": "ignored-reserved", "text": "ignored-reserved"},
+        }
+    )
+    ok = client.post(APPLY, json={"template_name": NAME, "text": TEXT})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["metadata"]["applied_options"]["overlap"] == 3
+
+    too_big = client.post(APPLY, json={"template_name": NAME, "text": TEXT, "override_options": {"overlap": 4}})
+    assert too_big.status_code == 400
+
+    bool_size = client.post(APPLY, json={"template_name": NAME, "text": TEXT, "override_options": {"max_size": True}})
+    assert bool_size.status_code == 400
+
+
+def test_saved_invalid_llm_step_options_return_422_and_non_words_template_allows_equal_pair(catalog, no_fallback):
+    client, save = catalog
+    save(
+        chunking={
+            "method": "words",
+            "config": {"max_size": 10, "overlap": 0, "llm_options_for_internal_steps": {"max_tokens_per_step": -5}},
+        }
+    )
+    bad = client.post("/chunk_text", json={"text_content": TEXT, "options": {"template_name": NAME}})
+    assert bad.status_code == 422
+    assert "LLM step" in bad.json()["detail"]
+
+    # Non-words template with omitted request method must not fail pre-template 'words' overlap validation.
+    client.app.dependency_overrides[chunking.try_get_media_db_for_user]().create_chunking_template(
+        name="xml-tpl",
+        template_json=json.dumps({"chunking": {"method": "xml", "config": {"max_size": 2, "overlap": 0}}}),
+        user_id="1",
+    )
+    xml_resp = client.post(
+        "/chunk_text",
+        json={"text_content": "<root><a>one</a><b>two</b></root>", "options": {"template_name": "xml-tpl", "max_size": 2, "overlap": 2}},
+    )
+    assert xml_resp.status_code == 200, xml_resp.text
+    xml_body = xml_resp.json()
+    assert xml_body["applied_options"]["method"] == "xml"
+    assert xml_body["chunks"]
 
 
 @given(

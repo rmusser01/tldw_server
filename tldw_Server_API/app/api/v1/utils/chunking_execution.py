@@ -181,23 +181,19 @@ def prepare_saved_template(
     operation = next(stage.operations[0] for stage in template.stages if stage.name == "chunk")
     step_options: dict[str, object] = {}
     for layer in (operation.get("config") or {}, operation.get("params") or {}, operation, overrides):
-        engine = layer.get("proposition_engine")
-        if engine is None:
-            engine = layer.get("engine")
-        if engine is not None:
-            options["proposition_engine"] = engine
         steps = layer.get("llm_options_for_internal_steps")
         if steps is None:
             continue
         if not isinstance(steps, dict):
             raise HTTPException(status_code=422, detail="Invalid chunking LLM step options.")
-        if layer is overrides:
-            try:
-                suggestions = LLMOptionsForChunkerInternalSteps.model_validate(steps)
-            except ValueError:
-                raise HTTPException(status_code=422, detail="Invalid chunking LLM step options.") from None
-            steps = suggestions.model_dump(exclude_unset=True)
-        step_options.update(steps)
+        try:
+            suggestions = LLMOptionsForChunkerInternalSteps.model_validate(steps)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid chunking LLM step options.") from None
+        validated = suggestions.model_dump(exclude_unset=True)
+        if layer is not overrides and isinstance(steps.get("provider"), str) and steps["provider"].strip():
+            validated["provider"] = steps["provider"]
+        step_options.update(validated)
     options.pop("engine", None)
     if "llm_options_for_internal_steps" in options:
         options["llm_options_for_internal_steps"] = step_options
@@ -236,8 +232,11 @@ async def execute_saved_template(
     """Run a resolved template using the authenticated provider lifetime shared by both routes."""
     from tldw_Server_API.app.core.Chunking.templates import TemplateProcessor
 
+    call_options = {k: v for k, v in options.items() if k not in {"text", "template"}}
     if not uses_chunking_provider(options):
-        return await asyncio.to_thread(TemplateProcessor().process_template, text=text, template=template, **options)
+        return await asyncio.to_thread(
+            TemplateProcessor().process_template, text=text, template=template, **call_options
+        )
     server_config = await asyncio.to_thread(_byok_helpers.load_server_config_snapshot)
     if not server_config:
         raise HTTPException(
@@ -280,7 +279,7 @@ async def execute_saved_template(
 
         async def process_and_mark():
             chunks = await await_bounded_sync_call(
-                lambda: processor.process_template(text=text, template=template, **options),
+                lambda: processor.process_template(text=text, template=template, **call_options),
                 pool=_bounded_daemon.SYNC_ADAPTER_CALL_POOL,
                 exhaustion_message=CHUNKING_SYNC_CAPACITY_MESSAGE,
             )

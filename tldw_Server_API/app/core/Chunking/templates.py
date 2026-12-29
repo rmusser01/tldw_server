@@ -98,6 +98,21 @@ class ChunkingTemplate:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+_OPTION_ALIASES: tuple[tuple[str, str], ...] = (
+    ("json_chunkable_data_key", "chunkable_key"),
+    ("semantic_similarity_threshold", "similarity_threshold"),
+    ("tokenizer_name_or_path", "tokenizer_name"),
+    ("proposition_min_proposition_length", "min_proposition_length"),
+    ("proposition_aggressiveness", "aggressiveness"),
+    ("proposition_engine", "engine"),
+    ("proposition_prompt_profile", "prompt_profile"),
+)
+_WINDOW_OVERLAP_METHODS = frozenset(
+    {"words", "sentences", "tokens", "paragraphs", "propositions", "json", "json_list", "fixed_size"}
+)
+_RESERVED_TEMPLATE_KWARGS = frozenset({"text", "template"})
+
+
 def resolve_chunk_options(
     operation: dict[str, Any],
     overrides: dict[str, Any],
@@ -106,38 +121,46 @@ def resolve_chunk_options(
     defaults: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Apply explicit request values last, including zero and False."""
-    explicit = {k: v for k, v in overrides.items() if v is not None}
-    options = {
-        "method": method,
-        "max_size": 400,
-        **(defaults or {}),
-        **(operation.get("config") or {}),
-        **(operation.get("params") or {}),
-        **{k: v for k, v in operation.items() if k not in {"config", "params"}},
-        **explicit,
-    }
+    layers = [
+        {
+            k: v
+            for k, v in (layer or {}).items()
+            if v is not None and k not in _RESERVED_TEMPLATE_KWARGS
+        }
+        for layer in (
+            defaults,
+            operation.get("config"),
+            operation.get("params"),
+            {k: v for k, v in operation.items() if k not in {"config", "params"}},
+            overrides,
+        )
+    ]
+    explicit = layers[-1]
+    options: dict[str, Any] = {"method": method, "max_size": 400}
+    # Synchronize public and strategy-native aliases per layer so later layers always win.
+    for layer in layers:
+        options.update(layer)
+        for public, native in _OPTION_ALIASES:
+            if public in layer:
+                options[public] = options[native] = layer[public]
+            elif native in layer:
+                options[public] = options[native] = layer[native]
+    raw_max = options["max_size"]
+    raw_overlap = options.get("overlap", 50)
+    if isinstance(raw_max, bool) or isinstance(raw_overlap, bool):
+        raise ValueError("Invalid template size or overlap")
     # Preserve the chunker's clamp when the default overlap exceeds a small window.
-    maximum = options["max_size"] = int(options["max_size"])
-    overlap = int(options.get("overlap", 50))
+    maximum = options["max_size"] = int(raw_max)
+    overlap = int(raw_overlap)
     if maximum <= 0 or overlap < 0:
         raise ValueError("Invalid template size or overlap")
     if "overlap" not in options or ("max_size" in explicit and "overlap" not in explicit):
         overlap = min(overlap, maximum - 1)
+    elif options.get("method") in _WINDOW_OVERLAP_METHODS and overlap >= maximum:
+        raise ValueError(
+            f"Overlap ({overlap}) must be less than max_size ({maximum}) for method '{options.get('method')}'."
+        )
     options["overlap"] = overlap
-    # A saved strategy-native alias must not shadow its public request spelling.
-    for public, native in (
-        ("json_chunkable_data_key", "chunkable_key"),
-        ("semantic_similarity_threshold", "similarity_threshold"),
-        ("tokenizer_name_or_path", "tokenizer_name"),
-        ("proposition_min_proposition_length", "min_proposition_length"),
-        ("proposition_aggressiveness", "aggressiveness"),
-        ("proposition_engine", "engine"),
-        ("proposition_prompt_profile", "prompt_profile"),
-    ):
-        if public in explicit and native in options:
-            options[native] = options[public]
-        elif native in explicit and public in options:
-            options[public] = options[native]
     options["hierarchical"] = _coerce_bool_option(
         options.get("hierarchical"), default=bool(options.get("hierarchical_template"))
     )
@@ -148,9 +171,18 @@ def _transformed_chunk(text: str, inputs: list[dict[str, Any]]) -> dict[str, Any
     """Keep original, ordered source metadata without claiming a contiguous output span."""
     if len(inputs) == 1 and text == inputs[0]["text"]:
         return inputs[0]
-    # Rolling summaries map to source sentences even after one-to-one formatting.
-    if any("start_index" in row["metadata"] for row in inputs):
-        return {"text": text, "metadata": inputs[0]["metadata"] if len(inputs) == 1 else {"offsets_valid": False}}
+    if all(not row["metadata"] for row in inputs):
+        return {"text": text, "metadata": {}}
+    is_hierarchical = any(
+        key in row["metadata"]
+        for row in inputs
+        for key in ("ancestry_titles", "section_path", "start_offset", "end_offset", "source_chunks")
+    )
+    if not is_hierarchical:
+        # Rolling summaries map to source sentences even after one-to-one formatting.
+        if len(inputs) == 1 and "start_index" in inputs[0]["metadata"]:
+            return {"text": text, "metadata": inputs[0]["metadata"]}
+        return {"text": text, "metadata": {"offsets_valid": False}}
     sources = {}
     for row in inputs:
         metadata = row["metadata"]
