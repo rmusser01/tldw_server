@@ -621,6 +621,35 @@ describe("ExternalServersTab", () => {
       expect(targetNames()).toEqual(["SECOND_TOKEN"])
       expect(addButton()).toBeEnabled()
     })
+
+    it("clears a failed load's error when another server is selected", async () => {
+      const first = delayTemplate()
+      await renderWithTwoServers()
+      await first.reject()
+      expect(screen.getByText("Failed to load external server auth template.")).toBeTruthy()
+
+      selectServer("docs-second")
+      expect(screen.queryByText("Failed to load external server auth template.")).toBeNull()
+    })
+
+    it("does not let a save reply replace the mappings on screen", async () => {
+      const first = delayTemplate()
+      const second = delayTemplate()
+      let finishSave!: (value: Template) => void
+      mocks.updateExternalServerAuthTemplate.mockReturnValueOnce(
+        new Promise<Template>((resolve) => { finishSave = resolve })
+      )
+      await renderWithTwoServers()
+      await first.resolve(template("FIRST_TOKEN"))
+      fireEvent.click(saveButton())
+      selectServer("docs-second")
+      await second.resolve(template("SECOND_TOKEN"))
+      fireEvent.click(addButton())
+
+      await act(async () => finishSave(template("FIRST_TOKEN")))
+      expect(await screen.findByText("Auth template updated")).toBeTruthy()
+      expect(targetNames()).toEqual(["SECOND_TOKEN", ""])
+    })
   })
 
   it("creates, edits, and deletes managed servers and credential slots", async () => {

@@ -69,6 +69,8 @@ const AUTH_TEMPLATE_TARGET_BY_TRANSPORT: Record<string, "header" | "env"> = {
   stdio: "env"
 }
 
+const AUTH_TEMPLATE_LOAD_ERROR = "Failed to load external server auth template."
+
 const normalizeAuthTemplateMapping = (
   mapping: Partial<McpHubExternalServerAuthTemplateMapping>,
   fallbackTargetType: "header" | "env"
@@ -545,6 +547,7 @@ export const ExternalServersTab = ({
 
     const loadAuthTemplate = async () => {
       setAuthTemplateMappings([])
+      setErrorMessage((current) => current === AUTH_TEMPLATE_LOAD_ERROR ? null : current)
       if (!activeManagedServer || !activeAuthTemplateTarget) {
         setAuthTemplateLoading(false)
         return
@@ -562,7 +565,7 @@ export const ExternalServersTab = ({
         setAuthTemplateMappings(nextMappings)
       } catch {
         if (cancelled) return
-        setErrorMessage("Failed to load external server auth template.")
+        setErrorMessage(AUTH_TEMPLATE_LOAD_ERROR)
       } finally {
         if (!cancelled) {
           setAuthTemplateLoading(false)
@@ -1190,17 +1193,14 @@ export const ExternalServersTab = ({
     setErrorMessage(null)
     setSuccessMessage(null)
     try {
-      const template = await updateExternalServerAuthTemplate(serverId, {
+      // Ignore the reply: it repeats what was sent, and the mappings on screen may be newer
+      // or belong to another server by now.
+      await updateExternalServerAuthTemplate(serverId, {
         mode: "template",
         mappings: authTemplateMappings.map((mapping) =>
           normalizeAuthTemplateMapping(mapping, activeAuthTemplateTarget)
         )
       })
-      setAuthTemplateMappings(
-        (template.mappings || []).map((mapping) =>
-          normalizeAuthTemplateMapping(mapping, activeAuthTemplateTarget)
-        )
-      )
       await loadServers()
       setSuccessMessage("Auth template updated")
     } catch {
