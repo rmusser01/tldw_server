@@ -5,6 +5,7 @@ Infrastructure startup helpers extracted from the application lifespan.
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -167,26 +168,56 @@ def _is_insufficient_privilege(exc: BaseException) -> bool:
     return False
 
 
+_SAFE_PG_IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
 def _assert_pg_rls_policies_present(backend: Any, install_error: BaseException) -> None:
     """Fail startup unless tenant isolation is already installed on the tables.
 
     Used when the application role cannot install policies itself. Confirms the
-    owner did so during migration, rather than assuming it.
+    owner did so during migration, rather than assuming it, across the full
+    ``build_chacha_rls_sql()`` table set.
     """
+    from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import (
+        CHACHA_RLS_MEDIA_OPTIONAL_TABLES,
+        get_chacha_rls_table_policies,
+    )
+
+    expected_policies = get_chacha_rls_table_policies()
+    if not expected_policies:
+        raise RuntimeError(
+            "Could not resolve expected PostgreSQL row-level security policies. "
+            "Refusing to start without confirmed tenant isolation."
+        ) from install_error
+
+    case_branches: list[str] = []
+    table_literals: list[str] = []
+    for table_name, policy_name in sorted(expected_policies.items()):
+        if not (
+            _SAFE_PG_IDENTIFIER_RE.match(table_name)
+            and _SAFE_PG_IDENTIFIER_RE.match(policy_name)
+        ):
+            raise RuntimeError(
+                f"Invalid PostgreSQL RLS identifier ({table_name!r}, {policy_name!r})."
+            ) from install_error
+        case_branches.append(f"WHEN '{table_name}' THEN '{policy_name}'")
+        table_literals.append(f"'{table_name}'")
+
+    case_sql = " ".join(case_branches)
+    tables_sql = ", ".join(table_literals)
+    query = (
+        "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "  # nosec B608
+        f"       COUNT(p.polname) FILTER (WHERE p.polname = CASE c.relname {case_sql} END) AS policy_count "
+        "FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "LEFT JOIN pg_policy p ON p.polrelid = c.oid "
+        "WHERE n.nspname = current_schema() AND c.relkind = 'r' "
+        f"  AND c.relname IN ({tables_sql}) "
+        "GROUP BY c.relname, c.relrowsecurity, c.relforcerowsecurity"
+    )
+
     try:
-        result = backend.execute(
-            "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, "
-            "       COUNT(p.polname) FILTER (WHERE p.polname = CASE "
-            "WHEN c.relname = 'character_cards' THEN 'chars_tenant_isolation' "
-            "ELSE c.relname || '_tenant_isolation' END) AS policy_count "
-            "FROM pg_class c "
-            "JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "LEFT JOIN pg_policy p ON p.polrelid = c.oid "
-            "WHERE n.nspname = current_schema() AND c.relkind = 'r' "
-            "  AND c.relname IN ('notes', 'character_cards', 'conversations', "
-            "'messages', 'chacha_keywords', 'keyword_collections', 'sync_log') "
-            "GROUP BY c.relname, c.relrowsecurity, c.relforcerowsecurity"
-        )
+        result = backend.execute(query)
         rows = list(result.rows or []) if result is not None else []
     except Exception as exc:  # noqa: BLE001 - unverifiable isolation is fatal
         raise RuntimeError(
@@ -202,11 +233,9 @@ def _assert_pg_rls_policies_present(backend: Any, install_error: BaseException) 
             "migrations as the table owner before starting the application."
         ) from install_error
 
-    required_tables = {
-        "notes", "character_cards", "conversations", "messages",
-        "chacha_keywords", "keyword_collections", "sync_log",
-    }
-    missing = required_tables - {str(row.get("relname")) for row in rows}
+    required_tables = set(expected_policies) - CHACHA_RLS_MEDIA_OPTIONAL_TABLES
+    present_tables = {str(row.get("relname")) for row in rows}
+    missing = required_tables - present_tables
     unprotected = sorted(missing) + [
         str(row.get("relname"))
         for row in rows

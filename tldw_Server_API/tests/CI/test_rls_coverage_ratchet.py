@@ -83,6 +83,18 @@ def test_workspace_startup_receipts_are_covered_without_baseline_exemption(repor
     assert table not in load_exemptions(DEFAULT_EXEMPTIONS)
 
 
+def test_study_keyword_and_suggestion_tables_are_counted_as_rls_covered(report):
+    """flashcard_keywords, suggestion_snapshots, and suggestion_generation_links have enforced RLS."""
+    baseline = load_baseline(BASELINE)
+    exemptions = load_exemptions(DEFAULT_EXEMPTIONS)
+    for table in ("flashcard_keywords", "suggestion_snapshots", "suggestion_generation_links"):
+        assert table in report.policy_tables
+        assert table not in baseline
+        assert table not in exemptions
+    for owned_table in ("suggestion_snapshots", "suggestion_generation_links"):
+        assert owned_table in report.owned_tables
+
+
 def test_baseline_only_lists_tables_the_scan_still_finds():
     """A stale baseline entry hides a table that was renamed or dropped."""
     current = scan_source([APP_ROOT])

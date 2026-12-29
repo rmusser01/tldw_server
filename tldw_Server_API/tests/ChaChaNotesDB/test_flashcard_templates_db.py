@@ -131,9 +131,10 @@ def test_flashcard_template_queries_use_postgres_safe_deleted_clause(monkeypatch
         assert db.flashcard_store.get_flashcard_template(17) is None
 
         assert all("deleted = ?" in query for query, _params in captured)
-        assert captured[0][1] == (False,)
-        assert captured[1][1] == (False, 100, 0)
-        assert captured[2][1] == (17, False)
+        assert all("client_id = ?" in query for query, _params in captured)
+        assert captured[0][1] == (False, db.client_id)
+        assert captured[1][1] == (False, db.client_id, 100, 0)
+        assert captured[2][1] == (17, db.client_id, False)
         assert not any("deleted = 0" in query or "deleted = 1" in query for query, _params in captured)
 
 
