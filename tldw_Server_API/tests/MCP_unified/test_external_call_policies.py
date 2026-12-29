@@ -232,7 +232,8 @@ async def test_cancelled_recovery_probe_leaves_next_probe_available(monkeypatch,
     now.seconds += 7
     with pytest.raises(asyncio.CancelledError):
         await runtime.execute_virtual_tool("ext.docs.put", args)
-    assert (await runtime.list_servers())[0]["telemetry"]["circuit_state"] == "half_open"
+    half_open_status = (await runtime.list_servers())[0]
+    assert (half_open_status["status"], half_open_status["telemetry"]["circuit_state"]) == ("degraded", "half_open")
     assert (await runtime.execute_virtual_tool("ext.docs.put", args))["content"] == "ok"
     assert upstream.call_tool.await_count == 3
 
@@ -342,3 +343,69 @@ async def test_queued_call_does_not_switch_to_replacement_after_backoff(monkeypa
         await queued
     candidate.call_tool.assert_not_awaited()
     live.call_tool.assert_not_awaited()
+
+
+async def test_shutdown_during_retry_backoff_aborts_immediately_and_disposes_once(monkeypatch):
+    upstream = adapter()
+    upstream.connect.side_effect = ConnectionError("down")
+    entered = asyncio.Event()
+    never = asyncio.Event()
+
+    async def slow_pause(delay):
+        entered.set()
+        await never.wait()
+
+    monkeypatch.setattr(asyncio, "sleep", slow_pause)
+    runtime = manager(monkeypatch, [config(attempts=5, pause=30.0)], {"docs": upstream})
+    init = asyncio.create_task(runtime.initialize())
+    await asyncio.wait_for(entered.wait(), 1)
+    shutdown = asyncio.create_task(runtime.shutdown())
+    await asyncio.wait_for(asyncio.gather(init, shutdown), 2)
+    assert not runtime.initialized
+    assert upstream.connect.await_count == 1
+    upstream.list_tools.assert_not_awaited()
+    upstream.close.assert_awaited_once()
+
+
+async def test_upstream_tool_error_policy_denial_and_credential_broker_breaker_invariants(monkeypatch, now):
+    upstream = adapter()
+    cfg = config(threshold=1)
+    runtime = manager(monkeypatch, [cfg], {"docs": upstream})
+    broker_should_fail = False
+
+    def broker(**kwargs):
+        if broker_should_fail:
+            raise RuntimeError("vault unavailable")
+        return None
+
+    runtime.with_credential_broker(broker)
+    await runtime.initialize()
+
+    # Policy denial (unconfirmed write) must not trip the circuit breaker.
+    with pytest.raises(PermissionError):
+        await runtime.execute_virtual_tool("ext.docs.put", {})
+    assert (await runtime.list_servers())[0]["telemetry"]["circuit_state"] == "closed"
+
+    # Credential broker error must not trip the circuit breaker.
+    broker_should_fail = True
+    with pytest.raises(RuntimeError, match="vault unavailable"):
+        await runtime.execute_virtual_tool("ext.docs.put", {"__confirm_write": True})
+    assert (await runtime.list_servers())[0]["telemetry"]["circuit_state"] == "closed"
+    broker_should_fail = False
+
+    # Open the circuit via transport failure, advance past recovery timeout into half-open,
+    # then verify a valid upstream tool error (is_error=True) closes the breaker cleanly.
+    upstream.call_tool.side_effect = [
+        TimeoutError(),
+        ExternalToolCallResult(content="bad input", is_error=True),
+    ]
+    with pytest.raises(TimeoutError):
+        await runtime.execute_virtual_tool("ext.docs.put", {"__confirm_write": True})
+    assert (await runtime.list_servers())[0]["telemetry"]["circuit_state"] == "open"
+    now.seconds += 7
+    half_open = (await runtime.list_servers())[0]
+    assert (half_open["status"], half_open["telemetry"]["circuit_state"]) == ("degraded", "half_open")
+    result = await runtime.execute_virtual_tool("ext.docs.put", {"__confirm_write": True})
+    assert result["is_error"] is True
+    recovered = (await runtime.list_servers())[0]
+    assert (recovered["status"], recovered["telemetry"]["circuit_state"]) == ("healthy", "closed")

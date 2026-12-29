@@ -58,7 +58,41 @@ def _is_transient(error: Exception) -> bool:
     return isinstance(cause, OSError) and cause.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH}
 
 
-async def _retry_safe(server: ExternalMCPServerConfig, operation: Callable[[], Awaitable[_T]]) -> _T:
+async def _sleep_or_stop(delay: float, stopping: asyncio.Event | None) -> bool:
+    """Sleep for ``delay`` seconds unless ``stopping`` fires first. Returns True if stopped."""
+    if stopping is not None and stopping.is_set():
+        return True
+    if stopping is None:
+        await asyncio.sleep(delay)
+        return False
+    sleep_task = asyncio.create_task(asyncio.sleep(delay))
+    stop_task = asyncio.create_task(stopping.wait())
+    try:
+        done, pending = await asyncio.wait(
+            {sleep_task, stop_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        if sleep_task in done:
+            await sleep_task
+        return stopping.is_set()
+    except BaseException:
+        for task in (sleep_task, stop_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(sleep_task, stop_task, return_exceptions=True)
+        raise
+
+
+async def _retry_safe(
+    server: ExternalMCPServerConfig,
+    operation: Callable[[], Awaitable[_T]],
+    *,
+    stopping: asyncio.Event | None = None,
+) -> _T:
     """Retry a replay-safe stage only, with the initial request counted as attempt one."""
     attempts = 0
     while True:
@@ -68,7 +102,8 @@ async def _retry_safe(server: ExternalMCPServerConfig, operation: Callable[[], A
         except Exception as exc:
             if attempts >= server.retries.max_attempts or not _is_transient(exc):
                 raise
-            await asyncio.sleep(server.retries.backoff_seconds)
+            if await _sleep_or_stop(server.retries.backoff_seconds, stopping):
+                raise
 
 
 @contextmanager
@@ -177,6 +212,7 @@ class ExternalServerManager:
         self._startup_lock = asyncio.Lock()
         self._closing: set[asyncio.Task[None]] = set()
         self._shutdown_task: asyncio.Task[None] | None = None
+        self._stopping = asyncio.Event()
         self._credential_broker: (
             Callable[..., Awaitable[BrokeredExternalCredential | None] | BrokeredExternalCredential | None] | None
         ) = None
@@ -235,6 +271,7 @@ class ExternalServerManager:
                 # Invalidate snapshots requested while the manager was stopped.
                 self._access = {}
                 self._shutdown_task = None
+                self._stopping = asyncio.Event()
             try:
                 await self._initialize()
             except (Exception, asyncio.CancelledError):
@@ -279,6 +316,7 @@ class ExternalServerManager:
         """Stop admission immediately and drain independently, even if a waiter cancels."""
         if self._shutdown_task is None:
             self._initialized = False
+            self._stopping.set()
             self._virtual_tools.clear()
             self._shutdown_task = asyncio.create_task(self._drain())
         await asyncio.shield(self._shutdown_task)
@@ -522,7 +560,7 @@ class ExternalServerManager:
             if telemetry["circuit_state"] == "open":
                 status = "unhealthy"
             elif connected and discovery_ok:
-                status = "healthy"
+                status = "degraded" if telemetry["circuit_state"] == "half_open" else "healthy"
             elif connected or discovery_ok:
                 status = "degraded"
             else:
@@ -696,10 +734,17 @@ class ExternalServerManager:
     ) -> dict[str, VirtualExternalTool]:
         """Retry each safe stage independently without publishing a partial catalog."""
         if connect:
-            await _retry_safe(server, lambda: self._connect_adapter(server.id, adapter))
+            await _retry_safe(
+                server,
+                lambda: self._connect_adapter(server.id, adapter),
+                stopping=self._stopping,
+            )
+            if self._shutdown_task is not None or self._stopping.is_set():
+                return {}
         return await _retry_safe(
             server,
             lambda: self._discover_server_tools(server_id=server.id, server_cfg=server, adapter=adapter),
+            stopping=self._stopping,
         )
 
     async def _refresh_server_tools(self, server_id: str, *, connect: bool = False) -> bool:
@@ -782,6 +827,7 @@ class ExternalServerManager:
         self._discovery_errors.pop(server_id, None)
         self._telemetry.pop(server_id, None)
         self._circuits.pop(server_id, None)
+        self._candidates.pop(server_id, None)
         if adapter is not None:
             await self._dispose_adapter(server_id, adapter, published=True)
 
