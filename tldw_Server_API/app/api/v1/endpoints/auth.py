@@ -264,6 +264,14 @@ def _get_admin_module_ensure_sqlite_authnz_ready_if_test_mode():
     return admin_mod._ensure_sqlite_authnz_ready_if_test_mode
 
 
+def _maybe_raise_authnz_busy(exc: BaseException) -> None:
+    """Map transient AuthNZ lock/pool-exhaustion errors to HTTP 503 with Retry-After."""
+    if isinstance(exc, (DatabaseLockError, ConnectionPoolExhaustedError, DatabaseConcurrencyConflict)):
+        raise _authnz_busy_http_exception(
+            get_authnz_transaction_policy().busy_retry_after_seconds
+        ) from exc
+
+
 def _get_federation_state_repo(session_manager: SessionManager) -> FederationStateRepo:
     return FederationStateRepo(session_manager=session_manager)
 
@@ -2107,7 +2115,6 @@ async def login(
         with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
             _finalize_login_diag(request, response)
         return result
-
     except HTTPException:
         log_counter("auth_login_http_error")
         log_histogram("auth_login_duration", time.perf_counter() - start_time)
@@ -2118,7 +2125,8 @@ async def login(
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         ) from None
-    except _AUTH_NONCRITICAL_EXCEPTIONS:
+    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+        _maybe_raise_authnz_busy(exc)
         logger.exception("Login error")
         log_counter("auth_login_unexpected_error")
         log_histogram("auth_login_duration", time.perf_counter() - start_time)
@@ -3991,6 +3999,7 @@ async def mfa_login(
         log_histogram("auth_login_duration", time.perf_counter() - start_time)
         raise
     except _AUTH_NONCRITICAL_EXCEPTIONS as e:
+        _maybe_raise_authnz_busy(e)
         logger.error(f"MFA login error: {e}")
         log_counter("auth_mfa_login_unexpected_error")
         log_histogram("auth_login_duration", time.perf_counter() - start_time)

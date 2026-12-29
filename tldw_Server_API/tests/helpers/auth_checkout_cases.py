@@ -49,7 +49,7 @@ class AuthCheckoutCases:
             yield client
 
     @pytest.mark.parametrize("prefix", ["", "/v2"])
-    async def test_profile(self, client, prefix):
+    async def test_profile(self, client, checkout_pool, actor, prefix):
         response = await asyncio.wait_for(
             client.patch(
                 f"{prefix}/users/me/profile",
@@ -59,6 +59,22 @@ class AuthCheckoutCases:
         )
         assert response.status_code == 200, response.text
         assert response.json()["applied"] == ["preferences.ui.theme"]
+
+        new_email = f"updated-{prefix.strip('/') or 'v1'}@example.com"
+        email_resp = await asyncio.wait_for(
+            client.patch(
+                f"{prefix}/users/me/profile",
+                json={
+                    "updates": [{"key": "identity.email", "value": new_email}],
+                    "current_password": PASSWORD,
+                },
+            ),
+            timeout=8,
+        )
+        assert email_resp.status_code == 200, email_resp.text
+        assert email_resp.json()["applied"] == ["identity.email"]
+        row = await checkout_pool.fetchone("SELECT email FROM users WHERE id = ?", actor.user_id)
+        assert row["email"] == new_email
 
     async def test_password(self, client, checkout_pool, actor):
         new_password = "Modified@Pass#2026!"
@@ -73,11 +89,19 @@ class AuthCheckoutCases:
         row = await checkout_pool.fetchone("SELECT password_hash FROM users WHERE id = ?", actor.user_id)
         assert PasswordService().verify_password(new_password, row["password_hash"])[0]
 
-    async def test_concurrent_redemptions(self, app, client, checkout_pool, actor, monkeypatch):
+    async def test_concurrent_redemptions(self, app, client, checkout_pool, actor, monkeypatch, tmp_path):
+        from tldw_Server_API.app.core.Audit.unified_audit_service import UnifiedAuditService
+        from tldw_Server_API.app.services import org_invite_service as org_invite_service_mod
+
         service = OrgInviteService(db_pool=checkout_pool)
-        audit = AsyncMock()
-        monkeypatch.setattr(org_invites, "get_or_create_audit_service_for_user_id", AsyncMock(return_value=audit))
-        monkeypatch.setattr(org_invites._org_invite_service, "get_invite_service", AsyncMock(return_value=service))
+        logged_events: list[dict] = []
+
+        async def _record_event(self, **kwargs):
+            logged_events.append(kwargs)
+
+        monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
+        monkeypatch.setattr(UnifiedAuditService, "log_event", _record_event)
+        monkeypatch.setattr(org_invite_service_mod, "get_invite_service", AsyncMock(return_value=service))
         org = await AuthnzOrgsTeamsRepo(checkout_pool).create_organization(name="Checkout")
 
         async def invite(domain):
@@ -122,21 +146,28 @@ class AuthCheckoutCases:
         unavailable = await redeem(valid)
         assert unavailable.status_code == 404
         assert unavailable.json()["detail"] == "User not found"
-        audit.log_event.assert_awaited_once()
-        assert audit.log_event.await_args.kwargs["action"] == "org_invite.redeem"
+        redeem_events = [e for e in logged_events if e.get("action") == "org_invite.redeem"]
+        assert len(redeem_events) == 1
 
     @pytest.mark.parametrize("method", ["password", "mfa", "federation"])
-    async def test_session(self, method, app, client, checkout_pool, actor, monkeypatch):
+    async def test_session(self, method, app, client, checkout_pool, actor, monkeypatch, tmp_path):
         import pyotp
 
+        from tldw_Server_API.app.core.Audit.unified_audit_service import UnifiedAuditService
         from tldw_Server_API.app.core.AuthNZ import mfa_service
         from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 
         sessions = SessionManager(db_pool=checkout_pool)
         await sessions.initialize()
         app.dependency_overrides[auth.get_session_manager_dep] = lambda: sessions
-        monkeypatch.setattr(auth, "get_or_create_audit_service_for_user_id", AsyncMock())
-        monkeypatch.setattr(auth, "_reserve_auth_rg_requests", AsyncMock(return_value=(True, 0)))
+        app.state.rg_governor = SimpleNamespace(
+            reserve=AsyncMock(return_value=(SimpleNamespace(allowed=True, retry_after=None), None)),
+            commit=AsyncMock(),
+        )
+        app.state.rg_policy_loader = SimpleNamespace(get_policy=lambda _: {"requests": {"rpm": 100}})
+        monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
+        monkeypatch.setattr(UnifiedAuditService, "log_event", AsyncMock())
+        monkeypatch.setattr(UnifiedAuditService, "log_login", AsyncMock())
         monkeypatch.setattr(mfa_service, "_mfa_service", None)
         monkeypatch.setenv("TOTP_ENCRYPTION_KEY", "")
         try:
@@ -190,22 +221,33 @@ class AuthCheckoutCases:
     @staticmethod
     def _configure_provider(app, pool, actor, monkeypatch):
         from tldw_Server_API.app.api.v1.API_Deps import federation_deps
+        from tldw_Server_API.app.core.AuthNZ.federation.oidc_service import OIDCFederationService
+        from tldw_Server_API.app.core.AuthNZ.federation.state_repo import FederationStateRepo
+        from tldw_Server_API.app.core.AuthNZ.repos.identity_provider_repo import IdentityProviderRepo
 
-        state = AsyncMock()
-        state.consume_state.return_value = {
-            "provider_id": 1,
-            "code_verifier": "test",
-            "redirect_uri": "https://test/auth/federation/local/callback",
-        }
-        providers = AsyncMock()
-        providers.get_provider.return_value = {"slug": "local", "enabled": True}
-        oidc = AsyncMock()
-        oidc.exchange_authorization_code.return_value = {"sub": "test"}
         provision = AsyncMock(db_pool=pool)
         provision.resolve_user_for_login.return_value = {"id": actor.user_id, "username": actor.username}
-        app.dependency_overrides[auth.get_federation_provisioning_service_dep] = lambda: provision
+        app.dependency_overrides[federation_deps.get_federation_provisioning_service_dep] = lambda: provision
         config = SimpleNamespace(AUTH_FEDERATION_ENABLED=True, enterprise_federation_supported=True)
         monkeypatch.setattr(federation_deps, "get_settings", lambda: config)
-        monkeypatch.setattr(auth, "_get_federation_state_repo", lambda _: state)
-        monkeypatch.setattr(auth, "get_identity_provider_repo_dep", AsyncMock(return_value=providers))
-        monkeypatch.setattr(auth, "get_oidc_federation_service_dep", lambda: oidc)
+        monkeypatch.setattr(
+            FederationStateRepo,
+            "consume_state",
+            AsyncMock(
+                return_value={
+                    "provider_id": 1,
+                    "code_verifier": "test",
+                    "redirect_uri": "https://test/auth/federation/local/callback",
+                }
+            ),
+        )
+        monkeypatch.setattr(
+            IdentityProviderRepo,
+            "get_provider",
+            AsyncMock(return_value={"slug": "local", "enabled": True}),
+        )
+        monkeypatch.setattr(
+            OIDCFederationService,
+            "exchange_authorization_code",
+            AsyncMock(return_value={"sub": "test"}),
+        )

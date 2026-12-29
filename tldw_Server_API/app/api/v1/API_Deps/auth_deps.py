@@ -285,6 +285,33 @@ def _activate_scope_context(
         )
 
 
+class _LoginPoolProxy:
+    """Delegate per-statement DatabasePool calls while tracking whether any write started."""
+
+    def __init__(self, db_pool: DatabasePool) -> None:
+        self._pool = db_pool
+        self.write_attempted = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._pool, name)
+
+    async def execute(self, *args: Any, **kwargs: Any) -> Any:
+        self.write_attempted = True
+        return await self._pool.execute(*args, **kwargs)
+
+    def transaction(self, *args: Any, **kwargs: Any) -> Any:
+        self.write_attempted = True
+        return self._pool.transaction(*args, **kwargs)
+
+    def acquire(self, *args: Any, **kwargs: Any) -> Any:
+        self.write_attempted = True
+        return self._pool.acquire(*args, **kwargs)
+
+    def acquire_statement_autocommit(self, *args: Any, **kwargs: Any) -> Any:
+        self.write_attempted = True
+        return self._pool.acquire_statement_autocommit(*args, **kwargs)
+
+
 def login_statements(db_pool: DatabasePool) -> AbstractAsyncContextManager[Any]:
     """Keep the checkout free between calls to independent session and audit services.
 
@@ -292,22 +319,27 @@ def login_statements(db_pool: DatabasePool) -> AbstractAsyncContextManager[Any]:
     compound writes open their own transaction. SQLite needs true autocommit
     so a rehash never holds the writer across another service (ADR-104).
     """
-    if getattr(db_pool, "pool", None) is not None:
-        return nullcontext(db_pool)
+    if getattr(db_pool, "pool", None) is not None or (
+        isinstance(db_pool, DatabasePool) and db_pool._should_use_postgres()
+    ):
+        return nullcontext(_LoginPoolProxy(db_pool))
     return db_pool.acquire_statement_autocommit()
 
 
 async def get_login_db_connection() -> AsyncGenerator[Any, None]:
     """Provide statement-autocommit access for login, refresh and standalone reads."""
     connection_entered = False
+    proxy: _LoginPoolProxy | None = None
     try:
         db_pool = await get_db_pool()
         async with login_statements(db_pool) as conn:
             connection_entered = True
+            if isinstance(conn, _LoginPoolProxy):
+                proxy = conn
             yield conn
     except (DatabaseLockError, ConnectionPoolExhaustedError) as exc:
-        # Only acquisition failure guarantees that the request has not written.
-        if connection_entered:
+        # Only pre-write acquisition failure guarantees that the request has not written.
+        if connection_entered and (proxy is None or proxy.write_attempted):
             raise
         raise _authnz_busy_http_exception(
             get_authnz_transaction_policy().busy_retry_after_seconds

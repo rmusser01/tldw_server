@@ -227,7 +227,11 @@ async def fetch_profile_write_user(db: Any, user_id: int) -> dict[str, Any] | No
         "SELECT id, username, email, is_active, is_verified FROM users WHERE id = $1",
         user_id,
     )
-    return dict(row) if row is not None else None
+    if row is None:
+        return None
+    if isinstance(row, (tuple, list)):
+        return dict(zip(("id", "username", "email", "is_active", "is_verified"), row))
+    return dict(row)
 
 
 async def fetch_active_user_by_id(db, user_id: int) -> dict[str, Any] | None:

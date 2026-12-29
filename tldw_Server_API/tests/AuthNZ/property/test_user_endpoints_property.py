@@ -150,8 +150,14 @@ class TestUserEndpointsProperty:
 
         mock_conn = AsyncMock()
         mock_conn.fetchval = AsyncMock(return_value=test_user_copy["password_hash"])
-        # The account-lock read (PostgreSQL branch): the row is not locked.
-        mock_conn.fetchrow = AsyncMock(return_value={"security_locked_at": None, "credentials_valid_after": None})
+        # Eligibility and account-lock reads share the caller's request transaction.
+        mock_conn.fetchrow = AsyncMock(
+            side_effect=[
+                {key: test_user_copy[key] for key in ("id", "username", "email", "is_active", "is_verified")},
+                {"security_locked_at": None, "credentials_valid_after": None},
+            ]
+        )
+        mock_conn.fetch = AsyncMock(return_value=[])
         mock_conn.execute = AsyncMock()
         mock_conn.commit = AsyncMock()
 
@@ -159,15 +165,20 @@ class TestUserEndpointsProperty:
         mock_db_pool.transaction.return_value.__aexit__.return_value = None
 
         from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+            get_auth_principal,
             get_current_active_user,
             get_db_transaction,
             get_password_service_dep,
         )
+        from tldw_Server_API.app.api.v1.endpoints import users as users_endpoint
 
         async def mock_get_current_active_user():
             return test_user_copy
 
         app.dependency_overrides[get_current_active_user] = mock_get_current_active_user
+        app.dependency_overrides[get_auth_principal] = lambda: users_endpoint.AuthPrincipal(
+            kind="user", user_id=test_user_copy["id"], username=test_user_copy["username"]
+        )
 
         async def mock_get_db_transaction():
             yield mock_conn
