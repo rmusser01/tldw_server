@@ -409,6 +409,11 @@ async def test_notes_erasure_removes_older_attachment_files_only_for_subject(old
     assert await service._erase_notes(7) == 0
 
 
+def _in_attachment_folder(path, options):
+    """Whether rmtree is removing this file: by open folder on POSIX, by full path on Windows."""
+    return options.get("dir_fd") is not None or "notes_attachments" in str(path)
+
+
 async def test_interrupted_attachment_erasure_is_finished_by_the_next_attempt(older_note_files, monkeypatch):
     repo = MagicMock()
     repo.erasure_guard.return_value = nullcontext()
@@ -422,12 +427,12 @@ async def test_interrupted_attachment_erasure_is_finished_by_the_next_attempt(ol
     unlink = os.unlink
     removed = []
 
-    def fail_after_one_file(path, *, dir_fd=None):
-        if dir_fd is not None and removed:
-            raise PermissionError("private file name")
-        unlink(path, dir_fd=dir_fd)
-        if dir_fd is not None:
+    def fail_after_one_file(path, **options):
+        if _in_attachment_folder(path, options):
+            if removed:
+                raise PermissionError("private file name")
             removed.append(path)
+        unlink(path, **options)
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "unlink", fail_after_one_file)
@@ -440,16 +445,36 @@ async def test_interrupted_attachment_erasure_is_finished_by_the_next_attempt(ol
     assert _files(older_note_files[8])
 
 
-async def test_erasure_continues_when_a_save_removes_the_same_files(older_note_files, monkeypatch):
+async def test_attachment_erasure_continues_when_note_folders_vanish(older_note_files, monkeypatch):
     unlink = os.unlink
+    vanished = []
 
-    def another_cleanup_was_faster(path, *, dir_fd=None):
-        unlink(path, dir_fd=dir_fd)
-        if dir_fd is not None:
-            raise FileNotFoundError("private file name")
+    def another_cleanup_was_faster(path, **options):
+        if _in_attachment_folder(path, options) and not vanished:
+            for note_dir in list(older_note_files[7].iterdir()):
+                vanished.append(note_dir)
+                for file in list(note_dir.iterdir()):
+                    unlink(file)
+                note_dir.rmdir()
+        unlink(path, **options)
 
     monkeypatch.setattr(os, "unlink", another_cleanup_was_faster)
     assert await service._erase_notes(7) == 1
 
+    assert len(vanished) == 2
     assert not older_note_files[7].exists()
     assert len(_files(older_note_files[8])) == 5
+
+
+async def test_attachment_erasure_fails_when_the_folder_is_a_broken_link(tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    (tmp_path / "7").mkdir()
+    link = tmp_path / "7" / "notes_attachments"
+    try:
+        link.symlink_to(tmp_path / "unmounted", target_is_directory=True)
+    except OSError:
+        pytest.skip("this system does not allow symbolic links")
+
+    with pytest.raises(OSError):
+        service._erase_older_note_files(7)
+    assert link.is_symlink()

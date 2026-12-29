@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 from functools import partial
@@ -577,9 +578,10 @@ def _notes_content_backend_is_postgres() -> bool:
 def _erase_older_note_files(user_id: int) -> None:
     """Remove the attachment folder beside the user's Notes database, on either content backend."""
 
-    def skip_vanished(_function: Any, _path: Any, exc: BaseException) -> None:
+    def skip_vanished(_function: Any, path: Any, exc: BaseException) -> None:
         # There may be no folder, and a save that finds its note deleted can remove the same files.
-        if not isinstance(exc, FileNotFoundError):
+        # A broken link also reports a missing file, but it still exists.
+        if not isinstance(exc, FileNotFoundError) or os.path.lexists(path):
             raise exc
 
     try:
