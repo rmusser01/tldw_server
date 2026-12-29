@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.Metrics import increment_counter
 from tldw_Server_API.app.core.Security import egress as egress_policy
 from tldw_Server_API.app.core.Web_Scraping.filters import RobotsFilter
 
+from .policy.async_egress import evaluate_egress
 from .runtime.controls import ParentStop
 
 _Mode = Literal["compat", "strict"]
@@ -178,7 +179,7 @@ async def decide_web_outbound_policy(
 ) -> WebOutboundPolicyDecision:
     """Evaluate egress plus optional robots policy for async scrape callers."""
     mode = "strict" if credential_free else get_web_outbound_policy_mode(config)
-    raw = evaluate_url_policy(url)
+    raw = await evaluate_egress(evaluate_url_policy, url)
     if not getattr(raw, "allowed", False):
         return _decision(
             False,
@@ -188,8 +189,12 @@ async def decide_web_outbound_policy(
             source=source,
         )
 
+    # Keep the approved addresses bound to this target only. Dispatch and
+    # redirect checks still evaluate their own destination independently.
+    addresses = tuple(getattr(raw, "resolved_ips", ()) or ())
+    details = {"resolved_ips": addresses} if addresses else None
     if not respect_robots:
-        return _decision(True, mode=mode, reason="robots_skipped", stage=stage, source=source)
+        return _decision(True, mode=mode, reason="robots_skipped", stage=stage, source=source, details=details)
 
     robots_filter = robots_filter or (
         RobotsFilter(user_agent=user_agent or "*", credential_free=True)
@@ -200,6 +205,7 @@ async def decide_web_outbound_policy(
             url,
             skip_egress_check=True,
             fail_open=(mode != "strict"),
+            **({"resolved_ips": addresses} if addresses else {}),
         )
     except (ConnectionError, OSError, TimeoutError) as exc:  # pragma: no cover - defensive guard
         logger.bind(
@@ -215,6 +221,7 @@ async def decide_web_outbound_policy(
             True,
             mode=mode,
             reason="robots_unreachable_allowed",
+            details=details,
             stage=stage,
             source=source,
         )
@@ -238,9 +245,16 @@ async def decide_web_outbound_policy(
 
     if robots_result.status == "unreachable":
         reason = "robots_unreachable" if mode == "strict" else "robots_unreachable_allowed"
-        return _decision(robots_result.allowed, mode=mode, reason=reason, stage=stage, source=source)
+        return _decision(
+            robots_result.allowed,
+            mode=mode,
+            reason=reason,
+            stage=stage,
+            source=source,
+            details=details if robots_result.allowed else None,
+        )
 
     if not robots_result.allowed:
         return _decision(False, mode=mode, reason="robots_disallowed", stage=stage, source=source)
 
-    return _decision(True, mode=mode, reason="allowed", stage=stage, source=source)
+    return _decision(True, mode=mode, reason="allowed", stage=stage, source=source, details=details)

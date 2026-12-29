@@ -309,6 +309,15 @@ def test_recipient_models_forbid_extras_and_enforce_projection_bounds() -> None:
         )
 
 
+def test_recipient_source_takes_a_stored_date_without_a_zone_as_utc() -> None:
+    """PostgreSQL returns workspace_sources.added_at without a zone, and the response needs one."""
+    source = {"id": "source-a", "title": "Evidence", "added_at": datetime(2026, 8, 20, 18)}
+
+    model = sharing._recipient_source_model(source, {})
+
+    assert model.added_at == datetime(2026, 8, 20, 18, tzinfo=timezone.utc)
+
+
 def test_recipient_models_reject_invalid_timestamps_and_non_finite_scores() -> None:
     with pytest.raises(ValidationError):
         SharedWorkspaceSource(

@@ -86,7 +86,12 @@ class SQLitePolicyGrantStore:
             connect_args={"timeout": timeout_seconds, "check_same_thread": False},
             future=True,
         )
-        self._metadata.create_all(self._engine)
+        try:
+            self._metadata.create_all(self._engine)
+        except BaseException:
+            # Construction failed before a caller could take ownership of this engine.
+            self.close()
+            raise
 
     def create_grant(
         self,
