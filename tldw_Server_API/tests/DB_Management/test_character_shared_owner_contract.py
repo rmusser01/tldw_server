@@ -423,3 +423,157 @@ async def test_real_cold_dependency_bootstrap_list_and_factory_share_owner(reque
         cache.clear()
         if backend is not None:
             backend.get_pool().close_all()
+
+
+def _fill_catalog(db, count: int) -> None:
+    """Create many case variants in one statement, without bypassing sync or FTS triggers."""
+    with db.transaction() as conn:
+        conn.execute(
+            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < ?) "
+            "INSERT INTO character_cards (name, tags, client_id) "
+            "SELECT 'Middle ' || CAST(n AS TEXT), ?, ? FROM seq",
+            (count, '["SOURCE"]', db.client_id),
+        )
+
+
+def _catalog_pages(db, monkeypatch):
+    """Capture page sizes, selected columns and portrait transfer at the storage boundary."""
+    execute = db.execute_query
+    pages = []
+
+    def traced(sql, *args, **kwargs):
+        cursor = execute(sql, *args, **kwargs)
+        if "from character_cards" not in sql.lower() or "limit" not in sql.lower():
+            return cursor
+
+        def fetchall():
+            rows = cursor.fetchall()
+            if rows:
+                pages.append((len(rows), set(rows[0].keys()), sum(len(dict(r).get("image") or b"") for r in rows)))
+            return rows
+
+        return SimpleNamespace(fetchall=fetchall)
+
+    monkeypatch.setattr(db, "execute_query", traced)
+    return pages
+
+
+def test_catalog_exact_tags_page_across_old_window(owners, monkeypatch):
+    import base64
+    import json
+
+    db = owners.first
+    owners.second.add_character_card({"name": "Foreign", "tags": ["source"]})
+    owners.second.close_connection()
+    first = db.add_character_card({"name": "A", "tags": ["source", "literal%_"]})
+    deleted = db.add_character_card({"name": "B", "tags": ["source"]})
+    db.soft_delete_character_card(deleted, expected_version=1)
+    db.add_character_card({"name": "C", "tags": ["literalXY"]})
+    db.add_character_card({"name": "D", "tags": "[malformed"})
+    _fill_catalog(db, 1001)
+    legacy = db.add_character_card({"name": "Y", "tags": json.dumps(json.dumps(["escaped"]))})
+    last = db.add_character_card({"name": "Z", "tags": ["source", "literal%_", "late"], "image": b"portrait"})
+    db.close_connection()
+    pages = _catalog_pages(db, monkeypatch)
+    with _client(db, monkeypatch) as client:
+
+        def search(**params):
+            response = client.get("/api/v1/characters/filter", params=params)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        hits = search(tags=["source", "literal%_", "source"], match_all=True, offset=1, limit=1)
+        assert [c["id"] for c in hits] == [last]
+        assert hits[0]["image_base64"] == base64.b64encode(b"portrait").decode()
+        assert [c["id"] for c in search(tags=["absent", "literal%_"])] == [first, last]
+        assert [c["id"] for c in search(tags=["late"])] == [last]
+        assert [c["id"] for c in search(tags=["escaped"])] == [legacy]
+        assert [c["id"] for c in search(limit=1)] == [first]
+    assert [size for size, fields, _ in pages if "image" in fields] == [1, 2, 1, 1, 1]
+
+
+def test_catalog_bulk_merge_uses_bounded_rows_and_reports_conflicts(owners, monkeypatch):
+    db = owners.first
+    foreign = owners.second.add_character_card({"name": "Foreign", "tags": ["source"]})
+    owners.second.close_connection()
+    first = db.add_character_card({"name": "A", "tags": ["source", "target", "keep"]})
+    deleted = db.add_character_card({"name": "Deleted", "tags": ["source"]})
+    db.soft_delete_character_card(deleted, expected_version=1)
+    _fill_catalog(db, 10001)
+    conflict = db.add_character_card({"name": "Y", "tags": ["source"]})
+    last = db.add_character_card({"name": "Z", "tags": "source", "image": b"portrait"})
+    db.close_connection()
+    update = db.character_store.update_character_card
+    seen = []
+
+    def checked(card_id, changes, *, expected_version):
+        seen.append((card_id, expected_version))
+        if card_id == conflict:
+            raise ConflictError("stale version", entity="character_cards", entity_id=conflict)
+        return update(card_id, changes, expected_version=expected_version)
+
+    monkeypatch.setattr(db.character_store, "update_character_card", checked)
+    pages = _catalog_pages(db, monkeypatch)
+    with _client(db, monkeypatch) as client:
+        response = client.post(
+            "/api/v1/characters/tags/operations",
+            json={"operation": "merge", "source_tag": "source", "target_tag": "target"},
+        )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert (result["matched_count"], result["updated_count"], result["failed_count"]) == (3, 2, 1)
+    assert result["updated_character_ids"] == [first, last]
+    assert result["failed_character_ids"] == [conflict]
+    assert seen == [(first, 1), (conflict, 1), (last, 1)]
+    assert pages and all(n <= 512 and keys == {"id", "tags", "version"} for n, keys, _ in pages)
+    assert db.get_character_card_by_id(first)["tags"] == ["target", "keep"]
+    assert db.get_character_card_by_id(last)["tags"] == ["target"]
+    assert owners.second.get_character_card_by_id(foreign)["tags"] == ["source"]
+
+
+def test_catalog_query_reads_portrait_only_when_requested(owners, monkeypatch):
+    import base64
+
+    db = owners.first
+    portrait = b"p" * (512 * 1024)
+    for name, image in (("A", None), ("B", b""), ("C", portrait), ("D", portrait)):
+        db.add_character_card(
+            {"name": name, "image": image, "creator": "Artist", "tags": ["art"], "extensions": {"version": 1}}
+        )
+    db.close_connection()
+    pages = _catalog_pages(db, monkeypatch)
+    with _client(db, monkeypatch) as client:
+        light = client.get("/api/v1/characters/query", params={"creator": "Artist"})
+        full = client.get("/api/v1/characters/query", params={"creator": "Artist", "include_image_base64": True})
+    assert light.status_code == full.status_code == 200
+    expected = full.json()
+    assert [row["name"] for row in expected["items"]] == list("ABCD")
+    assert [row["image_present"] for row in expected["items"]] == [False, False, True, True]
+    for row in expected["items"]:
+        assert row["image_base64"] == (base64.b64encode(portrait).decode() if row["image_present"] else None)
+        row["image_base64"] = None
+    assert light.json() == expected
+    assert expected["total"] == 4
+    assert [byte_count for _, _, byte_count in pages] == [0, len(portrait) * 2]
+    assert "image" not in pages[0][1]
+
+
+@pytest.mark.postgres
+def test_catalog_pre16_postgres_guard_allows_escaped_tags(pg_database_config, tmp_path, monkeypatch):
+    """Exercise the legacy JSON syntax on the real server even if it also supports IS JSON."""
+    import json
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(tmp_path / "cards.db", client_id="1", backend=backend)
+    try:
+        tags = ['quoted "name"', "path\\folder", "日本語", "punctuation%_"]
+        db.add_character_card({"name": "Broken", "tags": "[not json]"})
+        expected = db.add_character_card({"name": "Good", "tags": tags})
+        legacy = db.add_character_card({"name": "Legacy", "tags": json.dumps(json.dumps(tags))})
+        info = db.get_connection()._connection.info
+        monkeypatch.setattr(type(info), "server_version", property(lambda self: 150000))
+        results = db.list_character_cards(tags=tags, match_all=True)
+        assert [card["id"] for card in results] == [expected, legacy]
+    finally:
+        db.close_all_connections()
+        backend.get_pool().close_all()

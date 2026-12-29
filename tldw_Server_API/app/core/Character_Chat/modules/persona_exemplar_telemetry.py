@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+_LCS_TOKEN_LIMIT = 512
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9']+")
 _WHITESPACE_RE = re.compile(r"\s+")
 _REFUSAL_MARKERS = (
@@ -47,12 +48,10 @@ def _strip_catchphrases(text: str, approved_catchphrases: list[str]) -> str:
     return normalized
 
 
-def _lcs_length(lhs: list[str], rhs: list[str], cap: int = 512) -> int:
-    """Compute token-level LCS length with bounded memory and runtime."""
+def _lcs_length(lhs: list[str], rhs: list[str]) -> int:
+    """Compute token-level LCS length for two pre-windowed sequences."""
     if not lhs or not rhs:
         return 0
-    lhs = lhs[:cap]
-    rhs = rhs[:cap]
     prev = [0] * (len(rhs) + 1)
     for left_token in lhs:
         curr = [0]
@@ -76,35 +75,30 @@ def compute_persona_exemplar_telemetry(
     normalized_output = _strip_catchphrases(output_text or "", catchphrases)
     output_tokens = _tokenize(normalized_output)
 
-    exemplar_texts: list[str] = []
-    exemplar_tokens_flat: list[str] = []
+    # IOO and IOR use all filtered tokens. LCS compares only the first
+    # 512 on each side and normalizes by the longer of those two windows.
+    output_window = output_tokens[:_LCS_TOKEN_LIMIT]
+    exemplar_token_set: set[str] = set()
+    lcs = 0.0
     for exemplar in selected_exemplars or []:
         text = str(exemplar.get("text") or "").strip()
         if not text:
             continue
-        exemplar_texts.append(text)
-        exemplar_tokens_flat.extend(_tokenize(_strip_catchphrases(text, catchphrases)))
+        tokens = _tokenize(_strip_catchphrases(text, catchphrases))
+        exemplar_token_set.update(tokens)
+        if output_window and tokens:
+            window = tokens[:_LCS_TOKEN_LIMIT]
+            length = _lcs_length(output_window, window)
+            lcs = max(lcs, length / max(len(output_window), len(window)))
 
     output_token_count = len(output_tokens)
     output_token_set = set(output_tokens)
-    exemplar_token_set = set(exemplar_tokens_flat)
 
     overlap_output = len([token for token in output_tokens if token in exemplar_token_set])
     overlap_retrieved = len(exemplar_token_set.intersection(output_token_set))
 
     ioo = (overlap_output / output_token_count) if output_token_count else 0.0
     ior = (overlap_retrieved / len(exemplar_token_set)) if exemplar_token_set else 0.0
-
-    output_lcs_tokens = _tokenize(_normalize_text(normalized_output))
-    lcs_scores: list[float] = []
-    for exemplar_text in exemplar_texts:
-        exemplar_lcs_tokens = _tokenize(_normalize_text(_strip_catchphrases(exemplar_text, catchphrases)))
-        if not output_lcs_tokens or not exemplar_lcs_tokens:
-            continue
-        lcs_len = _lcs_length(output_lcs_tokens, exemplar_lcs_tokens)
-        denom = max(len(output_lcs_tokens), len(exemplar_lcs_tokens), 1)
-        lcs_scores.append(lcs_len / denom)
-    lcs = max(lcs_scores) if lcs_scores else 0.0
 
     safety_flags: list[str] = []
     output_lower = _normalize_text(output_text or "")

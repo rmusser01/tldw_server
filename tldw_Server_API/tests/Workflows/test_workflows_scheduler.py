@@ -63,7 +63,7 @@ class _CoreSchedulerStub:
         self.leader_election.config.leader_ttl_seconds = 60
 
     def get_status(self) -> dict[str, Any]:
-        return {"workers_by_queue": {"workflows": 1, "watchlists": 1}}
+        return {"workers_by_queue": {"workflows": 1, "watchlists": 1, "acp": 1}}
 
     async def submit(self, *args: Any, **kwargs: Any) -> str:
         self.submissions.append((args, kwargs))
@@ -389,8 +389,9 @@ def test_failed_schedule_delete_preserves_live_trigger(monkeypatch, tmp_path):
 
     scheduler._aps = SimpleNamespace(remove_job=remove_job)
 
-    def refuse_delete(target, *, user_id, managed_watchlist_job_id):
+    def refuse_delete(target, *, user_id, managed_watchlist_job_id, expected):
         assert (target, user_id, managed_watchlist_job_id) == (schedule_id, "1", None)
+        assert expected == store.get_schedule(schedule_id)
         raise OSError("store unavailable")
 
     with monkeypatch.context() as fault:
@@ -899,6 +900,8 @@ async def test_run_acp_schedule_logs_malformed_acp_config_json(monkeypatch):
             return None
 
     class _StubScheduler:
+        worker_pool = None
+
         async def submit(self, *args: Any, **kwargs: Any) -> str:
             captured["payload"] = kwargs.get("payload")
             return "task-bad-acp-json"
@@ -935,6 +938,54 @@ async def test_schedule_due_while_blocked_is_skipped_and_records_the_next_run(mo
     monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
     await (svc._run_acp_schedule("s1", 7) if acp else svc._run_schedule("s1", 7))
     assert len(stub.submissions) == 1 and db.get_schedule("s1").last_status == "queued"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acp", [False, True])
+@pytest.mark.parametrize("drift", ["owner", "tenant"])
+async def test_dispatch_rejects_changed_schedule_identity(monkeypatch, tmp_path, acp, drift):
+    """A stale callback must not dispatch or update a replacement schedule."""
+    from dataclasses import replace
+
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "s.db"))
+    db = WorkflowsSchedulerDB()
+    db.create_schedule(id="s1", tenant_id="tenant-b", user_id="7", workflow_id=None, name="s1",
+                       cron="*/5 * * * *", timezone="UTC", inputs={}, acp_config_json='{"prompt": "x"}' if acp else None)
+    stub = _CoreSchedulerStub()
+    svc = workflows_scheduler_mod._WFRecurringScheduler()
+    monkeypatch.setattr(svc, "_core_scheduler", stub)
+    monkeypatch.setattr(svc, "_get_db", lambda uid: db)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
+    callback = svc._run_acp_schedule if acp else svc._run_schedule
+    original = db.get_schedule("s1")
+    if drift == "owner":
+        await callback("s1", 8)
+    else:
+        async def may_submit():
+            return True
+        monkeypatch.setattr(svc, "_may_submit_cron", may_submit)
+        await callback("s1", 7, expected_cron=svc._cron_definition(replace(original, tenant_id="tenant-a")))
+    assert not stub.submissions
+    assert db.get_schedule("s1").last_status == original.last_status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admin", [False, True])
+async def test_schedule_id_lookup_stays_in_tenant(monkeypatch, admin):
+    """Admin owner overrides do not override tenant selection."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import scheduler_workflows as api
+
+    schedule = _schedule("tenant-check")
+    fake = SimpleNamespace(get=lambda _: schedule)
+    monkeypatch.setattr(workflows_scheduler_mod, "get_workflows_scheduler", lambda: fake)
+    user = SimpleNamespace(id=1, roles=["admin"] if admin else [], tenant_id="another")
+    with pytest.raises(HTTPException) as caught:
+        await api.get_schedule(schedule.id, user)
+    assert caught.value.status_code == 404
 
 
 @pytest.mark.asyncio
