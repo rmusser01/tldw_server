@@ -605,17 +605,48 @@ def test_extreme_retention_dates_do_not_stop_pruning(historical_backend, future:
     assert db.count_user_notifications() == 1
 
 
-def test_delayed_preference_write_keeps_newer_timestamp(historical_backend, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An earlier request can reach the UPSERT after a later one has committed."""
+@pytest.mark.parametrize(
+    ("early", "late"),
+    [
+        ("2026-01-01T00:00:00+00:00", "2026-01-01T00:00:01+00:00"),
+        ("2026-01-01T00:00:01+00:00", "2026-01-01T00:00:01.500000+00:00"),
+        ("2026-01-01T00:00:01Z", "2026-01-01T00:00:01.500000+00:00"),
+        ("2026-01-01T02:00:00+02:00", "2026-01-01T01:00:00+00:00"),
+    ],
+)
+def test_delayed_preference_write_keeps_newer_timestamp(
+    historical_backend,
+    monkeypatch: pytest.MonkeyPatch,
+    early: str,
+    late: str,
+) -> None:
+    """Preference updated_at compares UTC instants in both forward and delayed write orders."""
     from tldw_Server_API.app.core.DB_Management import Collections_DB
 
-    db = CollectionsDatabase.from_backend("alice", historical_backend)
-    early = "2026-01-01T00:00:00+00:00"
-    late = "2026-01-01T00:00:01+00:00"
+    # Delayed earlier write must not move updated_at backwards.
+    delayed_db = CollectionsDatabase.from_backend("alice", historical_backend)
     monkeypatch.setattr(Collections_DB, "_utcnow_iso", lambda: late)
-    db.update_notification_preferences(reminder_enabled=False)
+    delayed_db.update_notification_preferences(reminder_enabled=False)
     monkeypatch.setattr(Collections_DB, "_utcnow_iso", lambda: early)
-    result = db.update_notification_preferences(job_completed_enabled=False)
+    delayed_result = delayed_db.update_notification_preferences(job_completed_enabled=False)
 
-    assert (result.reminder_enabled, result.job_completed_enabled, result.updated_at) == (False, False, late)
-    assert db.get_notification_preferences() == result
+    assert (delayed_result.reminder_enabled, delayed_result.job_completed_enabled, delayed_result.updated_at) == (
+        False,
+        False,
+        late,
+    )
+    assert delayed_db.get_notification_preferences() == delayed_result
+
+    # Sequential later write must advance updated_at even across Z/offset/microsecond formats.
+    forward_db = CollectionsDatabase.from_backend("bob", historical_backend)
+    monkeypatch.setattr(Collections_DB, "_utcnow_iso", lambda: early)
+    forward_db.update_notification_preferences(reminder_enabled=False)
+    monkeypatch.setattr(Collections_DB, "_utcnow_iso", lambda: late)
+    forward_result = forward_db.update_notification_preferences(job_completed_enabled=False)
+
+    assert (forward_result.reminder_enabled, forward_result.job_completed_enabled, forward_result.updated_at) == (
+        False,
+        False,
+        late,
+    )
+    assert forward_db.get_notification_preferences() == forward_result

@@ -10478,6 +10478,8 @@ class CollectionsDatabase:
         # Keep parsing mixed legacy timestamps in UTC. A fixed upper ID prevents
         # concurrent deliveries from extending this sweep indefinitely.
         last_id = self.get_user_notifications_latest_id(include_archived=True)
+        if last_id <= 0:
+            return 0, 0
         after_id = None
         page_size = 250
         archived = deleted = 0
@@ -10512,7 +10514,7 @@ class CollectionsDatabase:
                             archive_ids = [i for i in archive_ids if i in unchanged]
                             delete_ids = [i for i in delete_ids if i in unchanged]
                         # Reserve bindings for the owner and archive timestamp.
-                        batch_size = min(page_size, conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 2)
+                        batch_size = max(1, min(page_size, conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 2))
                     for start in range(0, len(archive_ids), batch_size):
                         batch = archive_ids[start : start + batch_size]
                         placeholders = ",".join("?" for _ in batch)
@@ -10638,9 +10640,15 @@ class CollectionsDatabase:
         # The conflict branch must not overwrite a concurrent edit to another flag.
         # The UTC timestamp is sampled before the write lock. A delayed patch
         # may update its own flags, but must not move the row timestamp back.
+        newer_stored = (
+            "CAST(notification_preferences.updated_at AS TIMESTAMPTZ) > CAST(excluded.updated_at AS TIMESTAMPTZ)"
+            if postgres
+            else "COALESCE(tldw_utc_timestamp(notification_preferences.updated_at), notification_preferences.updated_at) "
+            "> COALESCE(tldw_utc_timestamp(excluded.updated_at), excluded.updated_at)"
+        )
         assignments = ", ".join(
             [
-                "updated_at = CASE WHEN notification_preferences.updated_at > excluded.updated_at "
+                f"updated_at = CASE WHEN {newer_stored} "
                 "THEN notification_preferences.updated_at ELSE excluded.updated_at END",
                 *(f"{column} = excluded.{column}" for column in columns[2:]),
             ]

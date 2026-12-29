@@ -409,3 +409,21 @@ def test_notification_prune_rechecks_reused_sqlite_ids(collections_db, monkeypat
     row = db.get_user_notification(old.id)
     assert row.title == "New"
     assert row.archived_at == ("2026-01-01T00:00:00+00:00" if archived else None)
+
+
+def test_notification_prune_skips_page_scan_for_empty_inbox(
+    collections_db: CollectionsDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty inbox exits after reading the latest ID without scanning pages."""
+    queries: list[str] = []
+    execute = collections_db.backend.execute
+
+    def record(query: str, *args, **kwargs):
+        queries.append(query)
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(collections_db.backend, "execute", record)
+    assert collections_db.prune_user_notifications(now_iso="2026-01-01") == (0, 0)
+    assert len(queries) == 1
+    assert not any(query.startswith("SELECT id, kind, created_at") for query in queries)
