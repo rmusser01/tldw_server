@@ -47,6 +47,7 @@ and this project adheres to Some kind of Versioning
 
 ### Fixed
 
+- **Permanently deleting a note while a Web Clipper save or an attachment upload is still writing its files no longer leaves those files on disk.** The save answers 409 and the upload 404 (TASK-18652).
 - **Windows server startup with workspace terminals.** Registering workspace routes no longer requires Unix-only PTY modules. Host terminals remain POSIX-only and report an unsupported-platform error on Windows, even when enabled (TASK-16146).
 - **Admin configuration edits reject bare carriage returns.** Import and section update reject those values without changing the INI file or its rollback snapshot; normal multiline values still work (TASK-16182).
 - **On PostgreSQL two administrators who change each other's role, reset each other's password, require MFA of each other or deactivate each other at the same moment no longer deadlock (one request answered 500)** (TASK-16076).
