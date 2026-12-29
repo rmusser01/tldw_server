@@ -291,12 +291,15 @@ export const classifySourceHealth = (
   // The server pauses a feed after repeated failures; that needs the user, unlike one they switched off.
   if (normalized.startsWith("paused")) return "degraded"
   if (!source.active) return "inactive"
-  if (asFiniteNumber(source.consec_errors, 0) > 0) return "degraded"
+  const consecErrors = asFiniteNumber(source.consec_errors, 0)
+  if (consecErrors > 0) return "degraded"
+  if (normalized.startsWith("not modified") || normalized.startsWith("304") || normalized === "deferred") {
+    return "healthy"
+  }
   const deferUntilMs = parseEpochMs(source.defer_until)
   if (deferUntilMs != null && deferUntilMs > nowMs) return "degraded"
   if (!normalized) return "unknown"
   if (normalized.startsWith("error") || normalized.startsWith("partial")) return "degraded"
-  if (normalized.startsWith("not modified")) return "healthy"
   if (HEALTHY_SOURCE_STATUSES.has(normalized)) return "healthy"
   if (DEGRADED_SOURCE_STATUSES.has(normalized)) return "degraded"
   return "unknown"

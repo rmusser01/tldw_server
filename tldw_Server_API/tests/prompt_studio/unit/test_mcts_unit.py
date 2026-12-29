@@ -7,7 +7,7 @@ from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptSt
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.mcts_optimizer import MCTSOptimizer
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import MetricType
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.prompt_quality import PromptQualityScorer
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner as StudioTestRunner
 
 
 @pytest.fixture
@@ -78,7 +78,7 @@ def test_uct_selection_behavior():
 @pytest.mark.asyncio
 async def test_node_dedup_by_score_bins(monkeypatch, temp_ps_db):
     prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db)
-    mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
     mcts._counters = {}
 
     # Force candidate proposals to two items mapped into same score bin
@@ -112,8 +112,8 @@ async def test_node_dedup_by_score_bins(monkeypatch, temp_ps_db):
 @pytest.mark.asyncio
 async def test_token_budget_cutoff(monkeypatch, temp_ps_db):
     prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db)
-    mcts_low = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
-    mcts_high = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
+    mcts_low = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
+    mcts_high = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
 
     from types import SimpleNamespace
 
@@ -135,7 +135,7 @@ async def test_token_budget_cutoff(monkeypatch, temp_ps_db):
     # Evaluator: constant score
     async def fake_eval(*args, **kwargs):
         return {"success": True, "scores": {"aggregate_score": 0.1}}
-    monkeypatch.setattr(TestRunner, "run_single_test", fake_eval)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", fake_eval)
 
     low_budget = 40
     high_budget = 1_000
@@ -174,7 +174,7 @@ async def test_token_budget_cutoff(monkeypatch, temp_ps_db):
 @pytest.mark.asyncio
 async def test_early_stop_no_improve(monkeypatch, temp_ps_db):
     prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db)
-    mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
 
     # Single segment, constant candidates and constant evaluation equals baseline
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg1"])  # type: ignore[attr-defined]
@@ -202,7 +202,7 @@ async def test_cancellation_state_read_failure_stops_before_next_provider_dispat
     temp_ps_db,
 ):
     prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db, n_tests=1)
-    mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
     provider_dispatches = 0
 
     async def fake_evaluate_prompt(*_args, **_kwargs):
@@ -237,7 +237,7 @@ async def test_cancellation_state_read_failure_stops_before_next_provider_dispat
 @pytest.mark.asyncio
 async def test_scorer_model_parameter_applies_to_runtime(monkeypatch, temp_ps_db):
     prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db)
-    mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
     seen: dict[str, str] = {}
 
     async def capture_scorer_call(**kwargs):
@@ -292,7 +292,7 @@ async def test_feedback_knobs_change_refinement_behavior(monkeypatch, temp_ps_db
     monkeypatch.setattr(MCTSOptimizer, "_evaluate_prompt", fake_eval_prompt, raising=True)
 
     async def _run_once(*, feedback_enabled: bool, feedback_max_retries: int):
-        mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
+        mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
         mcts._refiner_cls = _FakeRefiner
         monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
         monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])
@@ -347,7 +347,7 @@ async def test_mcts_error_metrics_emit_all_required_labels(monkeypatch, temp_ps_
         status="running",
     )
 
-    mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
 
     async def _fake_props(system_so_far, segment_text, k, **_kwargs):
@@ -377,7 +377,7 @@ async def test_mcts_error_metrics_emit_all_required_labels(monkeypatch, temp_ps_
 
     monkeypatch.setattr(mcts, "_propose_candidates", _fake_props, raising=True)
     monkeypatch.setattr(mcts.scorer, "score_prompt_async", _fake_score_prompt_async, raising=True)
-    monkeypatch.setattr(TestRunner, "run_single_test", _timeout_run_single_test, raising=True)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", _timeout_run_single_test, raising=True)
     monkeypatch.setattr(mcts_module.prompt_studio_metrics, "record_mcts_error", _capture_mcts_error, raising=True)
 
     result = await mcts.optimize(

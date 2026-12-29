@@ -97,7 +97,7 @@ def test_add_source_success(connectors_client, monkeypatch):
     client, headers = connectors_client
 
     # Patch the service call used by the endpoint to avoid DB work
-    async def _fake_create_source(db, *, account_id, provider, remote_id, type_, path, options, enabled=True):
+    async def _fake_create_source(db, *, user_id, account_id, provider, remote_id, type_, path, options, enabled=True):
         return {
             "id": 101,
             "account_id": account_id,
@@ -141,7 +141,7 @@ def test_add_onedrive_source_provisions_webhook_subscription(connectors_client, 
     subscribe_calls: list[dict] = []
     sync_state_updates: list[dict] = []
 
-    async def _fake_create_source(db, *, account_id, provider, remote_id, type_, path, options, enabled=True):
+    async def _fake_create_source(db, *, user_id, account_id, provider, remote_id, type_, path, options, enabled=True):
         return {
             "id": 501,
             "account_id": account_id,
@@ -229,7 +229,7 @@ def test_add_drive_source_provisions_webhook_subscription_and_cursor(connectors_
     subscribe_calls: list[dict] = []
     sync_state_updates: list[dict] = []
 
-    async def _fake_create_source(db, *, account_id, provider, remote_id, type_, path, options, enabled=True):
+    async def _fake_create_source(db, *, user_id, account_id, provider, remote_id, type_, path, options, enabled=True):
         return {
             "id": 601,
             "account_id": account_id,
@@ -1087,7 +1087,7 @@ def test_add_zotero_source_accepts_collection_type(connectors_client, monkeypatc
 
     import tldw_Server_API.app.api.v1.endpoints.connectors as ep
 
-    async def _fake_create_source(db, *, account_id, provider, remote_id, type_, path, options, enabled=True):
+    async def _fake_create_source(db, *, user_id, account_id, provider, remote_id, type_, path, options, enabled=True):
         return {
             "id": 202,
             "account_id": account_id,
@@ -1372,7 +1372,7 @@ def test_trigger_source_sync_endpoint_queues_job(connectors_client, monkeypatch)
     async def _fake_get_source_sync_state(db, *, source_id):
         return {}
 
-    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import"):
+    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import", max_jobs_per_day=0):
         queued_requests.append(
             {
                 "user_id": user_id,
@@ -1423,7 +1423,7 @@ def test_trigger_source_sync_endpoint_falls_back_to_import_for_non_file_provider
     async def _fake_get_source_sync_state(db, *, source_id):
         return {}
 
-    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import"):
+    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import", max_jobs_per_day=0):
         queued_requests.append(
             {
                 "user_id": user_id,
@@ -1471,7 +1471,7 @@ def test_trigger_source_sync_endpoint_uses_repair_rescan_when_source_requires_it
     async def _fake_get_source_sync_state(db, *, source_id):
         return {"needs_full_rescan": True}
 
-    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import"):
+    async def _fake_create_import_job(user_id, source_id, *, request_id=None, job_type="import", max_jobs_per_day=0):
         queued_requests.append(
             {
                 "user_id": user_id,
