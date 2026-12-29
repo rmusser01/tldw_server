@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha import sqlite_schema
 from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 from tldw_Server_API.app.core.DB_Management.chacha.message_store import MessageStore
@@ -1345,3 +1346,71 @@ def test_message_fts_normalization_does_not_commit_caller_pending_work(db):
         connection.rollback()
     assert instance.get_message_by_id(message_id) == before
     assert [row["id"] for row in instance.search_messages_by_content("pendingterm")] == [message_id]
+
+
+@pytest.mark.parametrize("engine", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def test_legacy_sync_projections_survive_lookup_upgrade(engine, tmp_path, request, monkeypatch):
+    """Find metadata-only, exact and conflict IDs in deterministic order after upgrade."""
+    backend = (
+        DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        if engine == "postgres"
+        else None
+    )
+    path = tmp_path / "legacy.db"
+    stable = "MiX%_💬"
+    suffix = stable + "__sync_conflict__copy"
+    with monkeypatch.context() as legacy:
+        legacy.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 103)
+        legacy.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 109)
+        old = CharactersRAGDB(path, client_id="8373", backend=backend)
+        try:
+            conversation = old.add_conversation({"title": "Legacy", "character_id": None})
+            for index, key in enumerate([suffix, "alias", stable, stable.lower(), "MiXX1💬__sync_conflict__bad"]):
+                old.add_message(
+                    {
+                        "conversation_id": conversation,
+                        "id": key,
+                        "sender": "user",
+                        "content": key,
+                        "timestamp": f"2026-01-01T00:00:0{index}+00:00",
+                    }
+                )
+            for key in ("alias", suffix):
+                assert old.add_message_metadata(
+                    key, extra={"sync_v2": {"stable_message_id": stable, "payload_hash": key}}
+                )
+            old.execute_query(
+                "INSERT INTO message_metadata(message_id, extra_json) VALUES (?, ?)",
+                (stable.lower(), "{malformed"),
+                commit=True,
+            )
+        finally:
+            old.close_all_connections()
+    if backend:
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    database = CharactersRAGDB(path, client_id="8373", backend=backend)
+    try:
+
+        def ids(**kwargs):
+            return [r["id"] for r in database.get_messages_by_sync_stable_id(stable, **kwargs)]
+
+        assert ids() == [suffix, "alias", stable]
+        assert ids(owner_client_id="9234") == []
+        database.tombstone_message_from_sync(
+            stable_message_id=stable, sync_client_id="8373", object_hash="alias", object_revision=2
+        )
+        assert ids() == []
+        assert ids(include_deleted=True) == [suffix, "alias", stable]
+    finally:
+        database.close_all_connections()
+        if backend:
+            backend.get_pool().close_all()
+
+
+def test_metadata_healing_restores_sync_index(db):
+    """The documented table recreation must keep subsequent Sync lookups indexed."""
+    database = db["db"]
+    database.execute_query("DROP TABLE message_metadata", commit=True)
+    assert database.get_message_metadata("missing") is None
+    names = {row["name"] for row in database.execute_query("PRAGMA index_list(message_metadata)").fetchall()}
+    assert "idx_message_metadata_sync_stable" in names

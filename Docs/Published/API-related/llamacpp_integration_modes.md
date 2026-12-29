@@ -61,6 +61,10 @@ The managed plane now stores durable llama.cpp runtime profiles. A profile is a 
 
 Profile state is persisted in `llamacpp_profiles.json` next to the active tldw config file resolved by setup configuration. Treat this as a server-owned file: use the Admin UI or `/api/v1/llamacpp/profiles*` endpoints instead of editing it while the API server is running.
 
+Use `POST /api/v1/llamacpp/profiles` to create a profile. Omit `profile_id` for a generated ID. Reusing an existing ID returns HTTP 409 and leaves the original definition intact. To change selected fields, send them to `PUT /api/v1/llamacpp/profiles/{profile_id}`.
+
+Server processes sharing a profile file coordinate writes through a sibling lock file. Leave that file in place. If concurrent edits keep changing the same profile and an update returns HTTP 409, reload it before retrying.
+
 The legacy one-server API remains a compatibility wrapper around the reserved `default` profile:
 
 - `POST /api/v1/llamacpp/start_server`

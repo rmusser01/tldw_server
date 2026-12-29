@@ -19,6 +19,7 @@ Exposes:
 from __future__ import annotations
 
 import asyncio
+import codecs
 import errno
 import fnmatch
 import hashlib
@@ -28,8 +29,9 @@ import stat as stat_module
 import tempfile
 from contextlib import suppress
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import pathspec
 from loguru import logger
@@ -86,6 +88,11 @@ _VERBATIM_ARGS: dict[str, frozenset[str]] = {
     "fs.write_text": frozenset({"content"}),
     "notebook.edit_cell": frozenset({"source"}),
 }
+
+
+_DEFAULT_READ_SCAN_MAX_BYTES = 10_000_000
+# Match str.splitlines() boundaries without allocating skipped lines.
+_UTF8_LINE_BREAK = re.compile(rb"\r\n|[\r\n\v\f\x1c-\x1e]|\xc2\x85|\xe2\x80[\xa8\xa9]")
 
 
 class FilesystemModule(BaseModule):
@@ -680,12 +687,14 @@ class FilesystemModule(BaseModule):
                     self._setting_positive_int("read_default_max_bytes", self._max_read_bytes()),
                     maximum=self._setting_positive_int("read_max_bytes", self._max_read_bytes()),
                 ),
+                scan_max_bytes=self._setting_positive_int("read_scan_max_bytes", _DEFAULT_READ_SCAN_MAX_BYTES),
                 hash_max_file_bytes=self._setting_positive_int("read_hash_max_file_bytes", 5_000_000),
                 include_line_numbers=bool(args.get("include_line_numbers", False)),
             )
             result = {"path": rel_path, **read_result}
             if (
                 bool(args.get("include_receipt", True))
+                and result["start_line"] == 1
                 and not result.get("truncated")
                 and isinstance(result.get("sha256"), str)
                 and self._read_receipts.enabled
@@ -3163,6 +3172,58 @@ class FilesystemModule(BaseModule):
             raise ValueError("write_read_receipt_mismatch")
 
     @staticmethod
+    def _locate_read_window(
+        handle: BinaryIO,
+        *,
+        file_size: int,
+        start_line: int,
+        scan_max_bytes: int,
+    ) -> tuple[int | None, int, set[bytes]]:
+        """Return the offset (None on scan exhaustion), skipped count and observed line endings."""
+        endings: set[bytes] = set()
+        if start_line == 1:
+            return 0, 0, endings
+
+        offset = skipped = last_break = 0
+        limit = min(file_size, scan_max_bytes)
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        while skipped < start_line - 1 and offset < limit:
+            # Look ahead for CRLF and multibyte separators crossing the block
+            # boundary. Consume only complete separators within the scan limit.
+            size = min(64 * 1024, limit - offset)
+            block = handle.read(min(size + 2, limit - offset + 1))
+            if not block:
+                break
+            consumed = min(size, len(block))
+            for match in _UTF8_LINE_BREAK.finditer(block):
+                if match.start() >= size or offset + match.end() > limit:
+                    break
+                skipped += 1
+                endings.add(match.group())
+                last_break = offset + match.end()
+                if skipped == start_line - 1:
+                    consumed = match.end()
+                    break
+                consumed = max(consumed, match.end())
+
+            prefix = block[:consumed]
+            if b"\x00" in prefix:
+                raise ValueError("binary content is not supported by fs.read")
+            offset += consumed
+            try:
+                decoder.decode(prefix, final=offset == file_size)
+            except UnicodeDecodeError as exc:
+                raise ValueError("binary content is not supported by fs.read") from exc
+            handle.seek(offset)
+
+        if skipped < start_line - 1:
+            if offset < file_size:
+                return None, skipped, endings
+            # An unterminated final line still counts when the request is past EOF.
+            skipped += int(last_break < offset)
+        return offset, skipped, endings
+
+    @staticmethod
     def _read_file(
         target: Path,
         *,
@@ -3171,6 +3232,7 @@ class FilesystemModule(BaseModule):
         max_bytes: int,
         hash_max_file_bytes: int,
         include_line_numbers: bool,
+        scan_max_bytes: int = _DEFAULT_READ_SCAN_MAX_BYTES,
     ) -> dict[str, Any]:
         if target.is_symlink():
             raise ValueError(f"path is not a regular file: {target}")
@@ -3180,33 +3242,33 @@ class FilesystemModule(BaseModule):
             raise ValueError(f"path is not a file: {target}")
 
         file_size = target.stat(follow_symlinks=False).st_size
-        can_hash = file_size <= hash_max_file_bytes
-        if can_hash:
-            payload = target.read_bytes()
-            output_payload = payload[:max_bytes]
-        else:
-            with target.open("rb") as handle:
-                output_payload = handle.read(max_bytes)
-            payload = output_payload
-        if b"\x00" in payload:
-            raise ValueError("binary content is not supported by fs.read")
-
-        byte_truncated = file_size > len(output_payload)
-        if can_hash:
+        payload = target.read_bytes() if file_size <= hash_max_file_bytes else None
+        line_count_total = None
+        if payload is not None:
+            if b"\x00" in payload:
+                raise ValueError("binary content is not supported by fs.read")
             full_text = FilesystemModule._decode_utf8_text(payload, allow_prefix=False)
-        else:
-            full_text = None
+            line_count_total = len(full_text.splitlines())
+
+        # Use the same bytes for the window and hash. Large files need only
+        # bounded scan blocks and the requested response buffer.
+        source = BytesIO(payload) if payload is not None else target.open("rb")
+        with source as handle:
+            offset, skipped, endings = FilesystemModule._locate_read_window(
+                handle, file_size=file_size, start_line=start_line, scan_max_bytes=scan_max_bytes
+            )
+            output_payload = handle.read(max_bytes) if offset is not None else b""
+
+        if b"\x00" in output_payload:
+            raise ValueError("binary content is not supported by fs.read")
+        byte_truncated = offset is not None and offset + len(output_payload) < file_size
         text = FilesystemModule._decode_utf8_text(output_payload, allow_prefix=byte_truncated)
-        newline_style = FilesystemModule._detect_newline_style(output_payload)
+        newline_style = FilesystemModule._detect_newline_style(output_payload, endings)
         all_lines = text.splitlines(keepends=True)
-        line_count_total = (
-            len((full_text if full_text is not None else text).splitlines())
-            if full_text is not None or not byte_truncated
-            else None
-        )
-        start_index = max(0, start_line - 1)
-        selected_lines = all_lines[start_index : start_index + max_lines]
-        line_truncated = start_index + max_lines < len(all_lines)
+        if line_count_total is None and offset is not None and not byte_truncated:
+            line_count_total = skipped + len(all_lines)
+        selected_lines = all_lines[:max_lines]
+        line_truncated = max_lines < len(all_lines)
         selected_content = "".join(selected_lines)
         content = (
             FilesystemModule._numbered_lines(selected_lines, start_line) if include_line_numbers else selected_content
@@ -3221,13 +3283,15 @@ class FilesystemModule(BaseModule):
             "bytes_read": len(selected_content.encode("utf-8")),
             "bytes_total": file_size,
             "newline_style": newline_style,
-            "truncated": bool(byte_truncated or line_truncated),
+            "truncated": offset is None or byte_truncated or line_truncated,
         }
-        if byte_truncated:
+        if offset is None:
+            result["truncation_reason"] = "read_scan_max_bytes"
+        elif byte_truncated:
             result["truncation_reason"] = "max_bytes"
         elif line_truncated:
             result["truncation_reason"] = "max_lines"
-        if can_hash:
+        if payload is not None:
             result["sha256"] = hashlib.sha256(payload).hexdigest()
         else:
             result["hash_omitted_reason"] = "hash_omitted_file_too_large"
@@ -3247,12 +3311,13 @@ class FilesystemModule(BaseModule):
         return "".join(f"{line_number}\t{line}" for line_number, line in enumerate(lines, start=start_line))
 
     @staticmethod
-    def _detect_newline_style(payload: bytes) -> str:
-        crlf = payload.count(b"\r\n")
+    def _detect_newline_style(payload: bytes, skipped_endings: set[bytes]) -> str:
+        """Include the scanned prefix when the window itself has no newline."""
+        crlf = b"\r\n" in skipped_endings or b"\r\n" in payload
         without_crlf = payload.replace(b"\r\n", b"")
-        lf = without_crlf.count(b"\n")
-        cr = without_crlf.count(b"\r")
-        styles = sum(1 for count in (crlf, lf, cr) if count > 0)
+        lf = b"\n" in skipped_endings or b"\n" in without_crlf
+        cr = b"\r" in skipped_endings or b"\r" in without_crlf
+        styles = sum((crlf, lf, cr))
         if styles > 1:
             return "mixed"
         if crlf:
