@@ -82,6 +82,7 @@ async def test_security_summary_does_not_count_started_as_failure(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.filterwarnings("error:The default date adapter:DeprecationWarning")
 async def test_daily_stats_bucket_uses_utc_date(tmp_path):
     db_path = tmp_path / "audit.db"
     service = UnifiedAuditService(
