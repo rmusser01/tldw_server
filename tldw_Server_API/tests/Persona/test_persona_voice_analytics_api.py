@@ -5,12 +5,12 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
 )
 from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
+from tldw_Server_API.app.api.v1.schemas.persona import PersonaVoiceAnalyticsResponse
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     User,
     get_request_user,
@@ -19,16 +19,15 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha import persona_state_store
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.api.v1.schemas.persona import PersonaVoiceAnalyticsResponse
-from tldw_Server_API.app.core.VoiceAssistant import db_helpers as voice_db
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.core.VoiceAssistant import (
     IntentParser,
     VoiceCommandRegistry,
     VoiceCommandRouter,
     VoiceSessionManager,
 )
+from tldw_Server_API.app.core.VoiceAssistant import db_helpers as voice_db
 from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionResult, ActionType, VoiceSessionContext
-
 
 pytestmark = pytest.mark.unit
 
@@ -97,7 +96,7 @@ def _create_router(monkeypatch: pytest.MonkeyPatch) -> VoiceCommandRouter:
             response_text="Executed tool",
         )
 
-    async def mock_execute_llm_chat(intent, session):
+    async def mock_execute_llm_chat(intent, session, *, persona_id=None):
         return ActionResult(
             success=True,
             action_type=ActionType.LLM_CHAT,

@@ -14,6 +14,11 @@ from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicAlert
 from tldw_Server_API.app.core.Monitoring.notification_service import NotificationService
 
 
+@pytest.fixture(autouse=True)
+def _digest_database(tmp_path, monkeypatch):
+    monkeypatch.setenv("MONITORING_ALERTS_DB", str(tmp_path / "alerts.db"))
+
+
 def _retry_error(message: str) -> RetryError:
     attempt = Future(3)
     attempt.set_exception(RuntimeError(message))
@@ -356,7 +361,8 @@ def test_notification_send_webhook_invokes_fetch(monkeypatch):
         calls["client_timeout"] = timeout
         return _FakeClient()
 
-    def _fake_fetch(method, url, client, headers, json, timeout=None):
+    def _fake_fetch(method, url, client, headers, json, timeout=None, sensitive_observability=False):
+        calls["sensitive"] = sensitive_observability
 
         calls["method"] = method
         calls["url"] = url
@@ -371,6 +377,7 @@ def test_notification_send_webhook_invokes_fetch(monkeypatch):
 
     assert calls["url"] == "https://example.com/hook"
     assert calls["method"] == "POST"
+    assert calls["sensitive"] is True
 
 
 def test_send_webhook_safe_swallows_retry_exhaustion(monkeypatch):
@@ -380,7 +387,7 @@ def test_send_webhook_safe_swallows_retry_exhaustion(monkeypatch):
     monkeypatch.setattr(
         svc,
         "_send_webhook",
-        lambda payload: (_ for _ in ()).throw(_retry_error(private_detail)),
+        lambda payload, generation: (_ for _ in ()).throw(_retry_error(private_detail)),
     )
 
     try:
@@ -401,7 +408,7 @@ def test_send_webhook_safe_sanitizes_runtime_failure_log(monkeypatch):
     monkeypatch.setattr(
         svc,
         "_send_webhook",
-        lambda payload: (_ for _ in ()).throw(RuntimeError(private_detail)),
+        lambda payload, generation: (_ for _ in ()).throw(RuntimeError(private_detail)),
     )
 
     try:

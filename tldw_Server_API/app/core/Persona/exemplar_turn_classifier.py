@@ -65,7 +65,6 @@ _TOOL_TOKENS = {
     "web",
 }
 _HEATED_TOKENS = {
-    "answer",
     "furious",
     "idiot",
     "liar",
