@@ -200,7 +200,7 @@ async def test_mounted_edits_use_actual_owner_without_blocking_provider(storage,
 
     def provider(**kwargs):
         started.set()
-        assert release.wait(5)
+        assert release.wait(30)
         return [[0.0, 1.0]]
 
     monkeypatch.setattr(chroma, "create_embeddings_batch", provider)
@@ -246,11 +246,12 @@ async def test_cancelled_delivery_cannot_publish_after_newer_edit(storage, monke
 
     _, db, media, cid, uuid = storage
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    released = []
 
     def embed(*, texts, **kwargs):
         if texts == ["delayed"]:
             started.set()
-            assert release.wait(5)
+            released.append(release.wait(30))
         return [[1.0, 0.0]]
 
     original = repair.deliver
@@ -275,6 +276,7 @@ async def test_cancelled_delivery_cannot_publish_after_newer_edit(storage, monke
     finally:
         release.set()
     assert await asyncio.to_thread(finished.wait, 10)
+    assert released == [True]  # The old edit really tried to publish after the new one.
     assert indexed() == {claim_embedding_id(media, 0, "latest")}
 
 
