@@ -167,9 +167,9 @@ async def test_concurrent_credential_endpoints_replace_stale_server_aliases_at_t
                 url: str,
                 *,
                 headers: dict[str, str],
-                json: dict[str, Any],
+                content: bytes,
             ) -> httpx.Response:
-                del json
+                del content
                 return record(url, headers, self.timeout)
 
         monkeypatch.setattr(
