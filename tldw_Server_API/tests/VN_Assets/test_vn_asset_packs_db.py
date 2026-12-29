@@ -2331,11 +2331,14 @@ def test_matrix_batches_reads_in_creation_order(
     conn = chacha_db.get_connection()
     conn.set_trace_callback(statements.append)
     try:
-        slots = repo.create_slots_for_matrix(pack_id=pack["id"], slot_specs=specs)
+        # The 501-slot case needs a second batch, which the default pack limit would reject.
+        slots = repo.create_slots_for_matrix(pack_id=pack["id"], slot_specs=specs, item_limit=size)
     finally:
         conn.set_trace_callback(None)
     reads = [s for s in statements if s.lstrip().upper().startswith("SELECT") and "vn_asset_slots" in s]
-    assert len(reads) == 2 * batches
+    capacity_reads = [s for s in reads if "SUM(variant_count)" in s]
+    assert len(capacity_reads) == (1 if specs else 0)
+    assert len(reads) - len(capacity_reads) == 2 * batches
     expected = [s["slot_key"] for s in specs[1:] + specs[:1]]
     assert [s["slot_key"] for s in slots] == expected
     if slots:
