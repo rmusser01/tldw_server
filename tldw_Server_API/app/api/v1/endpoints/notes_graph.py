@@ -493,11 +493,15 @@ def _normalize_edge_id(raw_id: Optional[str]) -> str:
 
 
 _require_graph_read = RequirePermission(NOTES_GRAPH_READ)
+_require_graph_scope = TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")
+_require_neighbor_rate_limit = rbac_rate_limit("notes.graph.read")
 
 
-def _can_use_heavy_graph_limits(principal: AuthPrincipal) -> bool:
+def _can_use_heavy_graph_limits(principal: AuthPrincipal | None) -> bool:
     """Use the same verified claims as other Notes graph capabilities."""
-    return principal_has_admin_bypass_claims(principal) or NOTES_GRAPH_ADMIN in principal.permissions
+    return principal_has_admin_bypass_claims(principal) or NOTES_GRAPH_ADMIN in (
+        getattr(principal, "permissions", None) or ()
+    )
 
 
 def _check_graph_budget(req: NoteGraphRequest, principal: AuthPrincipal, *, focused: bool) -> None:
@@ -515,7 +519,7 @@ def _check_graph_budget(req: NoteGraphRequest, principal: AuthPrincipal, *, focu
         requested = getattr(req, name)
         if requested is not None and requested > ceiling:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"error_code": "limits_exceeded", "field": name, "limit": ceiling},
             )
 
@@ -523,17 +527,27 @@ def _check_graph_budget(req: NoteGraphRequest, principal: AuthPrincipal, *, focu
 async def _graph_query(
     req: Annotated[NoteGraphRequest, Query()],
     principal: AuthPrincipal = Depends(_require_graph_read),
+    _scope: None = Depends(_require_graph_scope),
+    _rate_limit: None = Depends(_enforce_graph_request_rate_limit),
+    _time_range: None = Depends(_refuse_nested_time_range),
 ) -> NoteGraphRequest:
-    """Authorize the validated query before resolving the graph store."""
-    _check_graph_budget(req, principal, focused=req.center_note_id is not None)
+    """Authorize and validate the query before resolving the graph store."""
+    if req.center_note_id is not None:
+        req.center_note_id = _normalize_note_id(req.center_note_id)
+    _check_graph_budget(req, principal, focused=bool(req.center_note_id))
     return req
 
 
 async def _neighbor_query(
+    note_id: str,
     req: NoteGraphRequest = Depends(),
     principal: AuthPrincipal = Depends(_require_graph_read),
+    _scope: None = Depends(_require_graph_scope),
+    _rate_limit: None = Depends(_require_neighbor_rate_limit),
+    _time_range: None = Depends(_refuse_nested_time_range),
 ) -> NoteGraphRequest:
     """Neighbor budgets are always focused, regardless of the query parameters."""
+    req.center_note_id = _normalize_note_id(note_id)
     _check_graph_budget(req, principal, focused=True)
     return req
 
@@ -589,7 +603,7 @@ async def get_notes_graph(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     _: None = Depends(_enforce_graph_request_rate_limit),
     principal: AuthPrincipal = Depends(_require_graph_read),
-    ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+    ___: None = Depends(_require_graph_scope),
     ____: None = Depends(_refuse_nested_time_range),
 ):
     """Return a bounded subgraph of notes, tags, and sources."""
@@ -761,9 +775,9 @@ async def get_note_neighbors(
     req: NoteGraphRequest = Depends(_neighbor_query),
     current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
-    _: None = Depends(rbac_rate_limit("notes.graph.read")),
+    _: None = Depends(_require_neighbor_rate_limit),
     principal: AuthPrincipal = Depends(_require_graph_read),
-    ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+    ___: None = Depends(_require_graph_scope),
     ____: None = Depends(_refuse_nested_time_range),
 ):
     """Return a radius=1 ego network for the given note."""

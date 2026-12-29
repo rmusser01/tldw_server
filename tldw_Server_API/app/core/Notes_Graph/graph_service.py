@@ -652,7 +652,7 @@ class NoteGraphService:
         bfs_max_nodes = min(eff_max_nodes, note_cap)
         if window_note_limit is not None:
             bfs_max_nodes = min(bfs_max_nodes, window_note_limit)
-        filtered_library = req.center_note_id is None and (
+        filtered_library = not req.center_note_id and (
             req.tag or req.source or window_note_limit is not None
         )
         note_ids, manual_edges, truncated, truncated_by, cursor_info = self._bfs_expand(
@@ -916,7 +916,7 @@ class NoteGraphService:
         default_max_degree = MAX_DEGREE()
 
         heavy_allowed = bool(req.allow_heavy and self._allow_heavy_limits)
-        ceilings = graph_query_ceilings(focused=req.center_note_id is not None, heavy=heavy_allowed)
+        ceilings = graph_query_ceilings(focused=bool(req.center_note_id), heavy=heavy_allowed)
 
         requested_max_nodes = req.max_nodes if req.max_nodes is not None else default_max_nodes
         requested_max_edges = req.max_edges if req.max_edges is not None else default_max_edges

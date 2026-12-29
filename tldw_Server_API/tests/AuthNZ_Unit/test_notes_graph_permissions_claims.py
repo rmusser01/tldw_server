@@ -525,12 +525,15 @@ def test_graph_configured_boundary_precedes_dataset_and_projection_reads(
         calls.append("db")
         return await db_factory()
 
-    def dataset(**kwargs):
+    def authority(*, user_id: str, dataset_id: str | None):
         calls.append("dataset")
-        return "legacy:1"
+        return None
 
     app.dependency_overrides[notes_graph_mod.get_chacha_db_for_user] = open_db
-    monkeypatch.setattr(notes_graph_mod, "_graph_dataset_key", dataset)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.notes_link_coordinator.resolve_notes_link_dataset_authority",
+        authority,
+    )
     with TestClient(app) as client:
         response = client.get("/api/v1/notes" + path, params={field: 11, "radius": 2})
         assert response.status_code == 422
@@ -566,3 +569,56 @@ def test_library_budget_is_not_available_to_focused_routes(monkeypatch: pytest.M
             response = client.get("/api/v1/notes" + endpoint, params=query)
             assert response.status_code == 422
             assert response.json()["detail"]["limit"] == 600
+
+
+@pytest.mark.parametrize("path", ["/graph", "/n-1/neighbors"])
+@pytest.mark.parametrize("max_nodes", [10, 9999])
+def test_graph_token_scope_guard_precedes_budget_and_storage(path: str, max_nodes: int) -> None:
+    """Wrong token scope must 403 before budget checks leak limits or open storage."""
+    principal = _make_principal(permissions=[NOTES_GRAPH_READ])
+    app = _build_app_with_overrides(principal, user_permissions=[])
+    opened: list[bool] = []
+    db_factory = app.dependency_overrides[notes_graph_mod.get_chacha_db_for_user]
+
+    async def open_db():
+        opened.append(True)
+        return await db_factory()
+
+    async def reject_scope() -> None:
+        raise HTTPException(status_code=403, detail="Forbidden: invalid token scope")
+
+    app.dependency_overrides[notes_graph_mod.get_chacha_db_for_user] = open_db
+    app.dependency_overrides[notes_graph_mod._require_graph_scope] = reject_scope
+    with TestClient(app) as client:
+        response = client.get("/api/v1/notes" + path, params={"max_nodes": max_nodes})
+    assert response.status_code == 403, response.text
+    assert opened == []
+
+
+@pytest.mark.parametrize(
+    ("path", "params"),
+    [
+        ("/graph", {"center_note_id": "", "tag": "ml", "max_nodes": 100}),
+        ("/graph", {"center_note_id": "   ", "max_nodes": 100}),
+        ("/graph", {"center_note_id": "bad:id", "max_nodes": 100}),
+        ("/bad:id/neighbors", {"max_nodes": 100}),
+    ],
+)
+def test_graph_blank_or_malformed_note_id_rejects_before_opening_storage(
+    path: str, params: dict[str, Any]
+) -> None:
+    """Blank or malformed note IDs must 400 before budget checks or DB opens."""
+    principal = _make_principal(permissions=[NOTES_GRAPH_READ])
+    app = _build_app_with_overrides(principal, user_permissions=[])
+    opened: list[bool] = []
+    db_factory = app.dependency_overrides[notes_graph_mod.get_chacha_db_for_user]
+
+    async def open_db():
+        opened.append(True)
+        return await db_factory()
+
+    app.dependency_overrides[notes_graph_mod.get_chacha_db_for_user] = open_db
+    with TestClient(app) as client:
+        response = client.get("/api/v1/notes" + path, params=params)
+    assert response.status_code == 400, response.text
+    assert opened == []
