@@ -220,11 +220,15 @@ it("offers compact note rows only in the workspace trial and retains the active 
     const row = screen.getByText("Keep this preview").closest<HTMLElement>('[role="listitem"]')!
     const toggle = screen.getByRole("button", { name: "Compact rows" })
     expect(row).toHaveClass("py-2")
+    const rowButtons = within(row).getByRole("button", { name: /^Copy note link/ }).parentElement
+    expect(rowButtons).toHaveClass("flex-col")
     toggle.focus()
     fireEvent.click(toggle)
     expect(toggle).toHaveFocus()
     expect(toggle).toHaveAttribute("aria-pressed", "true")
     expect(row).toHaveClass("py-1", "bg-primary/10")
+    // Stacked, pin and copy are taller than the row's text.
+    expect(rowButtons).not.toHaveClass("flex-col")
     expect(within(row).getByText("Keep this preview")).toBeVisible()
     fireEvent.click(toggle)
     expect(row).toHaveClass("py-2")

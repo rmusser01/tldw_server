@@ -744,7 +744,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         }}
                       />
                     </label>
-                    <div className="flex shrink-0 flex-col items-center gap-1">
+                    <div className={`flex shrink-0 items-center gap-1 ${density.compact ? '' : 'flex-col'}`}>
                     <button
                       type="button"
                       aria-label={
