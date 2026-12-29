@@ -1,18 +1,16 @@
 const REDACTED = "[redacted]"
 const MAX_DEPTH = 32
 const MAX_TEXT_LENGTH = 64 * 1024
-const CREDENTIAL_FIELDS = new Set([
-  "token",
-  "accesstoken",
-  "refreshtoken",
-  "mfatoken",
-  "sessiontoken",
-  "password",
-  "newpassword",
-  "currentpassword",
-  "apikey",
-  "apibearer"
-])
+// Sentry copies request URLs, headers and navigation breadcrumbs into events.
+const CREDENTIAL_NAME = "(?:(?:access|refresh|id|mfa|session)[_-]?)?token|(?:(?:new|old|current)[_-]?)?password|(?:x[_-]?)?api[_-]?key|api[_-]?bearer|authorization|(?:set[_-]?)?cookie"
+const CREDENTIAL_FIELD = new RegExp(`(?:^|\\W)(?:${CREDENTIAL_NAME})$`, "i")
+// `name=value`, `name: value` and `"name":"value"` in text; an unclosed quote runs to the end.
+const CREDENTIAL_VALUE = new RegExp(
+  `(\\b(?:${CREDENTIAL_NAME})"?\\s*[=:]\\s*)(?:"(?:\\\\.|[^"\\\\])*"?|'(?:\\\\.|[^'\\\\])*'?|(?:bearer\\s+|basic\\s+)?[^&#"\\s]*)`,
+  "gi"
+)
+// Share links and callbacks carry their credential as a path segment.
+const SHARE_PATH = /(\/(?:api\/v1\/(?:sharing\/public|chats?\/shared\/conversations|audio-studio\/media-tickets|websub\/callback\/[^/?#\s]+)|knowledge\/shared)\/)[^/?#\s"']+/gi
 
 // Forms encode spaces before transmission. Free-form diagnostics can also
 // contain an explicit credential assignment or a quoted JSON field.
@@ -22,7 +20,12 @@ const INLINE_ASSIGNMENT = /(\b([a-z]\w*)\s*=\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\
 const INLINE_JSON_FIELD = /("([a-z]\w*)"\s*:\s*)"(?:\\.|[^"\\])*"/gi
 
 const isCredentialField = (key: unknown): boolean =>
-  typeof key === "string" && CREDENTIAL_FIELDS.has(key.toLowerCase().replaceAll("_", ""))
+  typeof key === "string" && CREDENTIAL_FIELD.test(key.replaceAll("_", ""))
+
+const scrubLiterals = (text: string): string =>
+  text.replace(SHARE_PATH, `$1${REDACTED}`).replace(CREDENTIAL_VALUE, (match, prefix: string) =>
+    prefix + (match[prefix.length] === '"' ? JSON.stringify(REDACTED) : REDACTED)
+  )
 
 const isPlainObject = (value: object): boolean => {
   const proto = Object.getPrototypeOf(value)
@@ -61,19 +64,19 @@ export function scrubTokens<T>(value: T): T {
         return parsed === sanitized ? item : JSON.stringify(sanitized)
       }
     }
-    if (FORM_BODY.test(text)) return item.replace(text, () => scrubForm(text, depth))
+    if (FORM_BODY.test(text)) return item.replace(text, () => scrubLiterals(scrubForm(text, depth)))
     if (/%3d/i.test(text)) {
       try {
         const decoded = decodeURIComponent(text)
         if (FORM_BODY.test(decoded)) {
-          const sanitized = scrubForm(decoded, depth)
+          const sanitized = scrubLiterals(scrubForm(decoded, depth))
           if (sanitized !== decoded) return item.replace(text, () => encodeURIComponent(sanitized))
         }
       } catch {
         // Literal percent characters can occur in diagnostic text.
       }
     }
-    return item
+    return scrubLiterals(item)
       .replace(LINK_PARAMETERS, (_, delimiter: string, parameters: string) =>
         delimiter + scrubForm(parameters, depth))
       .replace(INLINE_ASSIGNMENT, (match, prefix: string, key: string) =>

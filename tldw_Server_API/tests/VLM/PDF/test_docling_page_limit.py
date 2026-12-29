@@ -59,10 +59,12 @@ class _LegacyConverter(_RecordingConverter):
 
 
 def _backend(converter):
-    backend = DoclingVLMBackend()
-    backend._converter = converter
-    backend._loaded = True
-    return backend
+    class RecordingBackend(DoclingVLMBackend):
+        @staticmethod
+        def _load_converter():
+            return converter
+
+    return RecordingBackend()
 
 
 def _ingest(monkeypatch, path, converter, limit):

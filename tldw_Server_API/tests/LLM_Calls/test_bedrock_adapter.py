@@ -1,4 +1,4 @@
-import os
+import json
 
 import pytest
 
@@ -48,16 +48,16 @@ class _FakeClient:
     def __exit__(self, exc_type, exc, tb):
         return False
 
-    def post(self, url, *, headers=None, json=None):
+    def post(self, url, *, headers=None, content):
         self.last_url = url
         self.last_headers = dict(headers or {})
-        self.last_json = json
+        self.last_json = json.loads(content)
         return self._post_resp or _FakeResp(status_code=200, json_obj={"ok": True})
 
-    def stream(self, method, url, *, headers=None, json=None):
+    def stream(self, method, url, *, headers=None, content):
         self.last_url = url
         self.last_headers = dict(headers or {})
-        self.last_json = json
+        self.last_json = json.loads(content)
         return _FakeResp(status_code=200, lines=self._stream_lines)
 
 
