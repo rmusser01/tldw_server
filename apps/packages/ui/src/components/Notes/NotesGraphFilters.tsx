@@ -95,11 +95,11 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
         })}
       </label>
       {linkedOnly && (
-        <label className="flex min-w-0 flex-col gap-1 text-label text-text">
+        <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-muted">
           {t("option:notesSearch.graphMinimumConnections", { defaultValue: "Minimum connections" })}
           <select
             aria-describedby={minimumConnections > 1 ? connectionsHintId : undefined}
-            className="h-8 border border-border bg-bg px-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            className={`${toolbar.field} border border-border bg-bg pl-2 text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
             value={minimumConnections}
             onChange={(event) => onMinimumConnectionsChange(Number(event.target.value))}>
             {[1, 2, 3, 5, 10].map((minimum) => (

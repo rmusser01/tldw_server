@@ -303,10 +303,15 @@ describe("NotesGraphWorkspace list picks and filters (NL-11)", () => {
     expect(filters).toHaveAttribute("aria-expanded", "false")
     fireEvent.click(filters)
     const linked = screen.getByRole("checkbox", { name: "Linked notes only" })
-    for (const control of [filters, screen.getByRole("combobox", { name: "Tag" }), linked.closest("label")]) {
+    fireEvent.click(linked)
+    for (const control of [
+      filters,
+      screen.getByRole("combobox", { name: "Tag" }),
+      linked.closest("label"),
+      screen.getByRole("combobox", { name: "Minimum connections" })
+    ]) {
       expect(control).toHaveClass("text-control", "min-h-11", "sm:min-h-8", "[@media(pointer:coarse)]:min-h-11")
     }
-    fireEvent.click(linked)
 
     expect(screen.getByRole("button", { name: "Filters, 1 on" })).toHaveAttribute("aria-expanded", "true")
   })
