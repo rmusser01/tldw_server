@@ -11,6 +11,7 @@ import json
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any, ClassVar, ParamSpec, TypeVar, cast
 
 from pydantic import BaseModel
@@ -39,6 +40,7 @@ from mcp_unified.interfaces.storage import (
     CredentialGrantAlreadyExistsError,
     ExternalRegistryStoreUnavailableError,
     ExternalServerAlreadyExistsError,
+    GatewayPatchConflictError,
 )
 from mcp_unified.profiles.models import MCPProfile
 from mcp_unified.profiles.store import ProfileAlreadyExistsError
@@ -82,11 +84,18 @@ class SQLiteMCPStore:
             db_path.parent.mkdir(parents=True, exist_ok=True)
             self.path = str(db_path)
 
+        # StaticPool shares one SQLite connection between worker threads.
+        self._connection_lock = Lock() if self.path == ":memory:" else None
         self._metadata = MetaData()
         self._tables = self._build_tables(self._metadata)
         self._engine = self._create_engine()
-        event.listen(self._engine, "connect", self._enable_foreign_keys)
-        self._initialize_schema()
+        try:
+            event.listen(self._engine, "connect", self._enable_foreign_keys)
+            self._initialize_schema()
+        except BaseException:
+            # Construction failed before a caller could take ownership of this engine.
+            self.close()
+            raise
 
     def close(self) -> None:
         """Dispose the underlying database engine."""
@@ -107,9 +116,11 @@ class SQLiteMCPStore:
     async def upsert_profile(
         self,
         profile: MCPProfile | Mapping[str, Any],
+        *,
+        expected: MCPProfile | None = None,
     ) -> MCPProfile:
         """Store a profile document and return the persisted model."""
-        return await self._run_db(self._upsert_profile_sync, profile)
+        return await self._run_db(self._upsert_profile_sync, profile, expected=expected)
 
     async def create_profile(
         self,
@@ -209,9 +220,14 @@ class SQLiteMCPStore:
             external_server_id=external_server_id,
         )
 
-    async def upsert_grant(self, grant: CredentialGrant) -> CredentialGrant:
+    async def upsert_grant(
+        self,
+        grant: CredentialGrant,
+        *,
+        expected: CredentialGrant | None = None,
+    ) -> CredentialGrant:
         """Store a credential grant and return the persisted model."""
-        return await self._run_db(self._upsert_grant_sync, grant)
+        return await self._run_db(self._upsert_grant_sync, grant, expected=expected)
 
     async def create_grant(self, grant: CredentialGrant) -> CredentialGrant:
         """Create a credential grant only when its id is absent."""
@@ -250,9 +266,11 @@ class SQLiteMCPStore:
     async def update_server(
         self,
         server: ExternalServerDefinition,
+        *,
+        expected: ExternalServerDefinition | None = None,
     ) -> ExternalServerDefinition | None:
         """Update an existing external server definition without creating it."""
-        return await self._run_external_registry_db(self._update_server_sync, server)
+        return await self._run_external_registry_db(self._update_server_sync, server, expected=expected)
 
     async def create_server(
         self,
@@ -292,7 +310,15 @@ class SQLiteMCPStore:
         *args: ParamsT.args,
         **kwargs: ParamsT.kwargs,
     ) -> ReturnT:
-        return await asyncio.to_thread(operation, *args, **kwargs)
+        lock = self._connection_lock
+        if lock is None:
+            return await asyncio.to_thread(operation, *args, **kwargs)
+
+        def run_on_shared_connection() -> ReturnT:
+            with lock:
+                return operation(*args, **kwargs)
+
+        return await asyncio.to_thread(run_on_shared_connection)
 
     async def _run_external_registry_db(
         self,
@@ -324,6 +350,8 @@ class SQLiteMCPStore:
     def _upsert_profile_sync(
         self,
         profile: MCPProfile | Mapping[str, Any],
+        *,
+        expected: MCPProfile | None = None,
     ) -> MCPProfile:
         validated = self._validate_profile(profile)
         payload = self._dump_model(validated)
@@ -336,6 +364,7 @@ class SQLiteMCPStore:
                 "payload": payload,
             },
             update_columns=("enabled", "updated_at", "payload"),
+            expected=expected,
         )
         return self._load_model(payload, MCPProfile)
 
@@ -532,7 +561,12 @@ class SQLiteMCPStore:
         )
         return [self._load_model(row["payload"], CredentialGrant) for row in rows]
 
-    def _upsert_grant_sync(self, grant: CredentialGrant) -> CredentialGrant:
+    def _upsert_grant_sync(
+        self,
+        grant: CredentialGrant,
+        *,
+        expected: CredentialGrant | None = None,
+    ) -> CredentialGrant:
         payload = self._dump_model(grant)
         self._upsert_row(
             "mcp_credential_grants",
@@ -544,6 +578,7 @@ class SQLiteMCPStore:
                 "updated_at": grant.updated_at.isoformat(),
                 "payload": payload,
             },
+            expected=expected,
             update_columns=(
                 "profile_id",
                 "external_server_id",
@@ -611,22 +646,22 @@ class SQLiteMCPStore:
     def _update_server_sync(
         self,
         server: ExternalServerDefinition,
+        *,
+        expected: ExternalServerDefinition | None = None,
     ) -> ExternalServerDefinition | None:
         payload = self._dump_model(server)
-        table = self._table("mcp_external_servers")
-        statement = (
-            table.update()
-            .where(table.c.id == server.id)
-            .values(
-                enabled=int(server.enabled),
-                transport=server.transport,
-                updated_at=server.updated_at.isoformat(),
-                payload=payload,
-            )
+        changed = self._update_row(
+            "mcp_external_servers",
+            server.id,
+            {
+                "enabled": int(server.enabled),
+                "transport": server.transport,
+                "updated_at": server.updated_at.isoformat(),
+                "payload": payload,
+            },
+            expected=expected,
         )
-        with self._engine.begin() as connection:
-            result = connection.execute(statement)
-        if not result.rowcount:
+        if not changed:
             return None
         return self._load_model(payload, ExternalServerDefinition)
 
@@ -766,7 +801,16 @@ class SQLiteMCPStore:
         values: Mapping[str, Any],
         *,
         update_columns: tuple[str, ...],
+        expected: BaseModel | None = None,
     ) -> None:
+        if expected is not None:
+            self._update_row(
+                table_name,
+                values["id"],
+                {key: values[key] for key in update_columns},
+                expected=expected,
+            )
+            return
         table = self._table(table_name)
         statement = sqlite_insert(table).values(**values)
         connection_values = {
@@ -780,6 +824,37 @@ class SQLiteMCPStore:
                     set_=connection_values,
                 )
             )
+
+    def _update_row(
+        self,
+        table_name: str,
+        item_id: str,
+        values: Mapping[str, Any],
+        *,
+        expected: BaseModel | None,
+    ) -> bool:
+        """Conditionally replace a document without ever inserting a missing row."""
+        table = self._table(table_name)
+        statement = table.update().where(table.c.id == item_id).values(**values)
+        if expected is not None:
+            # Older rows can omit default fields. Compare typed documents, then
+            # guard the actual UPDATE with the exact persisted JSON, including
+            # changes made between this read and the write by another process.
+            with self._engine.connect() as connection:
+                payload = connection.scalar(select(table.c.payload).where(table.c.id == item_id))
+            if payload is None:
+                raise GatewayPatchConflictError(item_id)
+            expected_payload = self._dump_model(expected)
+            if payload != expected_payload and (
+                self._dump_model(self._load_model(payload, type(expected))) != expected_payload
+            ):
+                raise GatewayPatchConflictError(item_id)
+            statement = statement.where(table.c.payload == payload)
+        with self._engine.begin() as connection:
+            result = connection.execute(statement)
+            if expected is not None and result.rowcount != 1:
+                raise GatewayPatchConflictError(item_id)
+            return bool(result.rowcount == 1)
 
     def _insert_row(self, table_name: str, values: Mapping[str, Any]) -> None:
         table = self._table(table_name)

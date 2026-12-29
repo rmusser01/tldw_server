@@ -48,6 +48,9 @@ describe("scrubTokens", () => {
       query_string: [["token", "[redacted]"], ["x", "1"]],
       url: "/auth/magic-link?Token=[redacted]&TOKEN=[redacted]"
     })
+    expect(scrubTokens('{"access_token":"keep","accessToken":"keep"}')).toBe(
+      '{"access_token":"[redacted]","accessToken":"[redacted]"}'
+    )
   })
 
   it("redacts credential fields within nested serialized JSON", () => {
@@ -55,7 +58,7 @@ describe("scrubTokens", () => {
       { access_token: "synthetic-access", note: "Check the token: pending" }
     ]) })
     expect(scrubTokens(body)).toBe(JSON.stringify({ details: JSON.stringify([
-      { access_token: "[redacted]", note: "Check the token: pending" }
+      { access_token: "[redacted]", note: "Check the token: [redacted]" }
     ]) }))
   })
 
@@ -80,11 +83,7 @@ describe("scrubTokens", () => {
   })
 
   it("keeps ordinary diagnostics and fields with similar names", () => {
-    for (const note of [
-      "Check the token: pending",
-      "access_token_type=Bearer",
-      ' "Check the token: pending" '
-    ]) {
+    for (const note of ["Check the token", "access_token_type=Bearer", ' "Check the token" ', "token_count: 4"]) {
       expect(scrubTokens(note)).toBe(note)
     }
   })
@@ -107,6 +106,48 @@ describe("scrubTokens", () => {
   it("omits an oversized serialized diagnostic", () => {
     const body = JSON.stringify({ token: "synthetic-link", details: "x".repeat(100_000) })
     expect(scrubTokens(body).length).toBe("[redacted]".length)
+  })
+
+  it("redacts credentials in URLs, headers and request bodies while preserving counters", () => {
+    expect(scrubTokens({
+      url: "/api/v1/sharing/public/fixture/verify?access_token=fixture",
+      headers: { Authorization: "Bearer fixture", "X-API-Key": "fixture", Cookie: "fixture" },
+      data: [["refreshToken", "fixture"], ["token_count", 20]],
+      message: "Authorization: Bearer fixture"
+    })).toEqual({
+      url: "/api/v1/sharing/public/[redacted]/verify?access_token=[redacted]",
+      headers: { Authorization: "[redacted]", "X-API-Key": "[redacted]", Cookie: "[redacted]" },
+      data: [["refreshToken", "[redacted]"], ["token_count", 20]],
+      message: "Authorization: [redacted]"
+    })
+  })
+
+  it("redacts text written as `name: value`, since headers use that form", () => {
+    expect(scrubTokens("Check the token: pending")).toBe("Check the token: [redacted]")
+    expect(scrubTokens(' "Check the token: pending" ')).toBe('"Check the token: [redacted]"')
+  })
+
+  it("leaves no secret in any credential spelling, quoting or container", () => {
+    const names = ["token", "access_token", "refresh-token", "idToken", "mfa_token", "session_token", "password",
+      "new_password", "oldPassword", "current_password", "api_key", "X-API-Key", "api_bearer", "Authorization",
+      "Cookie", "Set-Cookie", "x-csrf-token"]
+    for (const name of names) {
+      for (const text of [
+        `${name}=s3cret`, `${name}: s3cret`, `${name}=Bearer s3cret`, `sent ${name}="a s3cret"`, `sent ${name}='a s3cret'`,
+        `sent {"${name}":"s3cret`, `/page?x=1&${name}=s3cret#end`, `x=1&${name}=s3cret`,
+        `next=${encodeURIComponent(`/login?${name}=s3cret`)}`, encodeURIComponent(`${name}=s3cret`),
+        JSON.stringify({ body: JSON.stringify({ [name]: "s3cret" }) })
+      ]) {
+        expect(scrubTokens(text), text).not.toContain("s3cret")
+      }
+      expect(JSON.stringify(scrubTokens([{ [name]: "s3cret" }, [name, "s3cret"]])), name).not.toContain("s3cret")
+    }
+    for (const path of ["/knowledge/shared/", "/api/v1/sharing/public/", "/api/v1/chats/shared/conversations/",
+      "/api/v1/audio-studio/media-tickets/", "/api/v1/websub/callback/7/"]) {
+      for (const text of [`${path}s3cret?x=1`, `next=${encodeURIComponent(`${path}s3cret`)}`, JSON.stringify({ url: `${path}s3cret` })]) {
+        expect(scrubTokens(text), text).not.toContain("s3cret")
+      }
+    }
   })
 
   it.each([

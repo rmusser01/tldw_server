@@ -335,13 +335,12 @@ def test_fingerprinting_does_not_mutate_presence_or_generate_metadata():
     assert request.model_dump(mode="json", exclude_unset=True) == _payload()
 
 
-VALID_UNICODE = st.text(alphabet=st.characters(blacklist_categories=("Cs",), blacklist_characters="\x00"), max_size=48)
+VALID_UNICODE = st.text(alphabet=st.characters(exclude_categories=("Cs",), exclude_characters="\x00"), max_size=48)
 
 
-@settings(max_examples=100, derandomize=True, database=None)
-@given(text=VALID_UNICODE, data=st.data())
-def test_canonical_hash_is_independent_of_valid_unicode_input_key_order(text, data):
-    payload = _payload(
+def _unicode_payload(text: str) -> dict[str, Any]:
+    """Use the same keys for the permutation strategy and every example."""
+    return _payload(
         workspace_id="w" + text,
         title=text,
         topic_label=text,
@@ -350,7 +349,12 @@ def test_canonical_hash_is_independent_of_valid_unicode_input_key_order(text, da
         external_ref=None,
         state=" RESOLVED ",
     )
-    keys = data.draw(st.permutations(tuple(payload)))
+
+
+@settings(max_examples=100, derandomize=True, database=None)
+@given(text=VALID_UNICODE, keys=st.permutations(tuple(_unicode_payload(""))))
+def test_canonical_hash_is_independent_of_valid_unicode_input_key_order(text: str, keys: list[str]) -> None:
+    payload = _unicode_payload(text)
     fingerprint = _startup_module().startup_request_fingerprint
     assert fingerprint(_request({key: payload[key] for key in keys})) == fingerprint(_request(payload))
 
