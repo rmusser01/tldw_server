@@ -7,7 +7,6 @@ import pytest
 
 import tldw_Server_API.app.core.Metrics.telemetry as telemetry_module
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -118,7 +117,6 @@ def test_named_lookups_stay_dummy_safe_after_runtime_reset(monkeypatch):
 
     manager = object.__new__(telemetry_module.TelemetryManager)
     manager.config = type("Cfg", (), {"sdk_disabled": False, "service_version": "1.0.0"})()
-    manager._pending_views = []
     manager._reset_runtime_state()
 
     tracer = manager.get_tracer("named.tracer")

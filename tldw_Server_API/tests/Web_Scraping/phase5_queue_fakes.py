@@ -19,6 +19,11 @@ def page(**article):
     )
 
 
+def timed_out_page(error="", **article):
+    """Simulate the enhanced scraper's typed timeout, including empty messages."""
+    return page(error=error, error_code="extraction_timeout", extraction_successful=False, **article)
+
+
 @dataclass
 class Attempt:
     payload: object
