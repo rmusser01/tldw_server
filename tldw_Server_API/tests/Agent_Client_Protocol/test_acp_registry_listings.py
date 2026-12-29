@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,16 +14,22 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as endpoints
 from tldw_Server_API.app.core.Agent_Client_Protocol import agent_registry as registry
+from tldw_Server_API.app.core.Agent_Client_Protocol import config as acp_config
+from tldw_Server_API.app.core.Agent_Client_Protocol import runner_client
+from tldw_Server_API.app.services import admin_acp_sessions_service
 from tldw_Server_API.app.services.admin_acp_sessions_service import SessionRecord
+
+pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
-def client() -> TestClient:
+def client() -> Iterator[TestClient]:
     """Exercise the ACP HTTP contracts without launching a runner."""
     app = FastAPI()
     app.include_router(endpoints.router)
     app.dependency_overrides[endpoints.get_request_user] = lambda: SimpleNamespace(id=7)
-    return TestClient(app)
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 @pytest.fixture
@@ -58,7 +65,6 @@ def test_agent_list_reads_registry_and_classifies_once(
     monkeypatch.setattr(catalog, "_maybe_reload", reload_check)
     classify = Mock(wraps=registry.classify_agent_entrypoint)
     monkeypatch.setattr(registry, "classify_agent_entrypoint", classify)
-    monkeypatch.setattr(endpoints, "classify_agent_entrypoint", classify)
     which = Mock(return_value=None)
     monkeypatch.setattr(registry.shutil, "which", which)
     response = client.get("/acp/agents")
@@ -85,24 +91,30 @@ def test_sessions_share_one_stable_index_without_probes(
     """A concurrent update must not split a page between old and new metadata."""
     records = [SessionRecord(session_id=str(i), user_id=7, agent_type=f"agent-{i % 100}") for i in range(1000)]
     store = SimpleNamespace(list_sessions=AsyncMock(return_value=(records, len(records))))
-    monkeypatch.setattr(endpoints, "get_acp_session_store", AsyncMock(return_value=store))
-    monkeypatch.setattr(endpoints, "_acp_enforce_control_rate_limit", lambda **kwargs: None)
+    monkeypatch.setattr(admin_acp_sessions_service, "_store", store)
+    monkeypatch.setenv("ACP_CONTROL_RATE_LIMIT_PER_MINUTE", "10000")
 
-    async def presence(*, session_id: str, user_id: int) -> tuple[bool, bool]:
+    async def verify_access(session_id: str, user_id: int) -> bool:
         if session_id == "1":
             catalog.update_agent("agent-0", adapter_version="v2")
-        return False, False
+        return False
 
-    monkeypatch.setattr(endpoints, "_session_runtime_presence", presence)
+    monkeypatch.setattr(
+        runner_client,
+        "get_existing_runner_client",
+        lambda: SimpleNamespace(verify_session_access=verify_access),
+    )
     reload_check = Mock(wraps=catalog._maybe_reload)
     monkeypatch.setattr(catalog, "_maybe_reload", reload_check)
     classify = Mock(wraps=registry.classify_agent_entrypoint)
     monkeypatch.setattr(registry, "classify_agent_entrypoint", classify)
+    which = Mock(return_value=None)
+    monkeypatch.setattr(registry.shutil, "which", which)
     response = client.get("/acp/sessions?limit=1000")
     assert response.status_code == 200
     rows = response.json()["sessions"]
     assert len(rows) == 1000
-    assert (reload_check.call_count, classify.call_count) == (1, 0)
+    assert (reload_check.call_count, classify.call_count, which.call_count) == (1, 0, 0)
     assert {s["workspace_context"]["adapter_version"] for s in rows[::100]} == {"v1"}
     assert client.get("/acp/sessions?limit=1000").json()["sessions"][0]["workspace_context"]["adapter_version"] == "v2"
 
@@ -137,8 +149,12 @@ def test_empty_catalog_uses_runner_then_static_fallback(
     path.write_text("agents: []")
     empty = registry.AgentRegistry(str(path))
     monkeypatch.setattr(registry, "get_agent_registry", lambda: empty)
-    runner = SimpleNamespace(list_agents=AsyncMock(return_value={"agents": [{"type": "fake", "name": "Runner"}]}))
-    monkeypatch.setattr(endpoints, "get_runner_client", AsyncMock(return_value=runner))
+    runner = SimpleNamespace(
+        is_running=True,
+        list_agents=AsyncMock(return_value={"agents": [{"type": "fake", "name": "Runner"}]}),
+    )
+    monkeypatch.setattr(acp_config, "load_acp_sandbox_config", lambda: None)
+    monkeypatch.setattr(runner_client, "_runner_client", runner)
     assert client.get("/acp/agents").json()["default_agent"] == "fake"
     runner.list_agents.side_effect = RuntimeError("offline")
     assert client.get("/acp/agents").json()["default_agent"] == "claude_code"
@@ -170,9 +186,9 @@ def test_session_registry_failure_keeps_the_page_usable(client: TestClient, monk
     """A registry failure should drop optional enrichment once, leaving session data intact."""
     records = [SessionRecord(session_id=str(i), user_id=7, agent_type="example", workspace_id="ws") for i in range(2)]
     store = SimpleNamespace(list_sessions=AsyncMock(return_value=(records, len(records))))
-    monkeypatch.setattr(endpoints, "get_acp_session_store", AsyncMock(return_value=store))
-    monkeypatch.setattr(endpoints, "_acp_enforce_control_rate_limit", lambda **kwargs: None)
-    monkeypatch.setattr(endpoints, "_session_runtime_presence", AsyncMock(return_value=(False, False)))
+    monkeypatch.setattr(admin_acp_sessions_service, "_store", store)
+    monkeypatch.setenv("ACP_CONTROL_RATE_LIMIT_PER_MINUTE", "10000")
+    monkeypatch.setattr(runner_client, "get_existing_runner_client", lambda: None)
     lookup = Mock(side_effect=OSError("registry offline"))
     monkeypatch.setattr(registry, "get_agent_registry", lookup)
     response = client.get("/acp/sessions")

@@ -700,7 +700,10 @@ def _session_registry_index() -> dict[str, AgentRegistryEntry]:
 
         entries, _ = get_agent_registry().listing_snapshot()
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("Unable to load ACP session registry context: {}", _bounded_acp_context_error(exc))
+        logger.warning(
+            "Unable to load ACP session registry context: {}",
+            _bounded_acp_context_error(exc) or exc.__class__.__name__,
+        )
         return {}
     by_type: dict[str, AgentRegistryEntry] = {}
     for entry in entries:
