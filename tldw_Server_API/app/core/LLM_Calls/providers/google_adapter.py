@@ -28,7 +28,6 @@ from tldw_Server_API.app.core.LLM_Calls.sse import (
     is_done_line,
     normalize_provider_line,
     sse_data,
-    sse_done,
 )
 from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
 from tldw_Server_API.app.core.Utils.coercion import env_bool
@@ -238,7 +237,7 @@ class GoogleAdapter(ChatProvider):
                 role = "user"
             content = m.get("content")
             parts: list[dict[str, Any]] = []
-            if isinstance(content, str):
+            if isinstance(content, str) and content:
                 parts.append({"text": content})
             elif isinstance(content, list):
                 for part in content:
@@ -433,16 +432,42 @@ class GoogleAdapter(ChatProvider):
         return payload
 
     @staticmethod
+    def _candidate_index(cand: Any, position: int) -> int:
+        """Return a valid non-negative candidate index or fall back to its list position."""
+        idx = cand.get("index") if isinstance(cand, dict) else None
+        return idx if type(idx) is int and idx >= 0 else position
+
+    @staticmethod
     def _finish_reason(reason: str | None) -> str | None:
         """Map known Gemini reasons consistently for streamed and complete choices."""
-        return {"STOP": "stop", "MAX_TOKENS": "length"}.get(str(reason).upper(), reason)
+        if reason is None:
+            return None
+        normalized = str(reason).strip().upper()
+        if not normalized or normalized == "FINISH_REASON_UNSPECIFIED":
+            return None
+        if normalized == "STOP":
+            return "stop"
+        if normalized == "MAX_TOKENS":
+            return "length"
+        if normalized in {
+            "SAFETY",
+            "RECITATION",
+            "LANGUAGE",
+            "BLOCKLIST",
+            "PROHIBITED_CONTENT",
+            "SPII",
+            "IMAGE_SAFETY",
+        }:
+            return "content_filter"
+        return reason
 
     @staticmethod
     def _normalize_to_openai_shape(data: dict[str, Any]) -> dict[str, Any]:
         try:
             cands = data.get("candidates") or []
             choices: list[dict[str, Any]] = []
-            for idx, cand in enumerate(cands):
+            for position, cand in enumerate(cands):
+                idx = GoogleAdapter._candidate_index(cand, position)
                 content = (cand or {}).get("content") or {}
                 parts = content.get("parts") or []
                 text_accum = ""
@@ -550,9 +575,7 @@ class GoogleAdapter(ChatProvider):
         for position, cand in enumerate(cands):
             if not isinstance(cand, dict):
                 continue
-            idx = cand.get("index")
-            if type(idx) is not int or idx < 0:
-                idx = position
+            idx = GoogleAdapter._candidate_index(cand, position)
             parts = (cand.get("content") or {}).get("parts") or []
             finish = cand.get("finishReason")
             for part_position, part in enumerate(parts):
@@ -719,7 +742,7 @@ class GoogleAdapter(ChatProvider):
                         if is_done_line(line):
                             # A proxy's [DONE] ends the stream: the usage chunk, then [DONE], once (TASK-13952).
                             yield from self._usage_chunk(tool_state)
-                            yield sse_done()
+                            yield from finalize_stream(response=resp)
                             return
                         stripped = line.strip()
                         if stripped.startswith("data:"):

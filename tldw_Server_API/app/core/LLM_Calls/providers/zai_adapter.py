@@ -116,11 +116,14 @@ def _zai_request(
     # Validate the effective choice after explicit fields take precedence over extras.
     choice = payload.get("tool_choice")
     if choice is not None:
-        if not payload.get("tools") and choice in ("none", "auto"):
+        normalized_choice = choice.strip().lower() if isinstance(choice, str) else choice
+        if not payload.get("tools") and normalized_choice in ("none", "auto"):
             # The registry normalizes auto without tools to none. Neither needs a wire field.
             payload.pop("tool_choice")
-        elif choice != "auto":
+        elif normalized_choice != "auto":
             raise ChatBadRequestError(provider="zai", message="Z.AI supports only tool_choice='auto' with tools.")
+        elif isinstance(choice, str):
+            payload["tool_choice"] = "auto"
     payload_metadata = _sanitize_payload_for_logging(payload)
     logging.debug(f"Z.AI request metadata: {payload_metadata}")
     configured_timeout = _safe_cast(zai_config.get("api_timeout"), float, 90.0)

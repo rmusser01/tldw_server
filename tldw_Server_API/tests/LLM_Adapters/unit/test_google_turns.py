@@ -9,6 +9,8 @@ import pytest
 
 from tldw_Server_API.app.core.LLM_Calls.providers import google_adapter as google
 
+pytestmark = pytest.mark.unit
+
 _REQUEST = {"model": "gemini-2.5-flash", "api_key": "test", "messages": [{"role": "user", "content": "Check both"}]}
 _FIRST = {"functionCall": {"name": "forecast", "args": {"cities": ["Paris", "Rome"]}}, "thoughtSignature": "opaque"}
 _SECOND = {"functionCall": {"name": "clock", "args": {"zone": "UTC"}}}
@@ -87,6 +89,39 @@ def test_preparsed_arguments_survive_replay() -> None:
     call = {"id": "custom-id", "function": {"name": "clock", "arguments": {"zone": "UTC"}}}
     history = [{"role": "assistant", "content": None, "tool_calls": [call]}]
     assert google.GoogleAdapter._to_gemini_contents(history) == [{"role": "model", "parts": [_SECOND]}]
+
+
+def test_call_only_assistant_turn_with_empty_string_content_omits_blank_text_part() -> None:
+    """Streamed call-only assistant turns with content='' must not prepend an empty text part before functionCall."""
+    call = {
+        "id": "call_0",
+        "type": "function",
+        "function": {"name": "forecast", "arguments": '{"cities":["Paris","Rome"]}'},
+        "extra_content": {"google": {"thought_signature": "opaque"}},
+    }
+    history = [{"role": "assistant", "content": "", "tool_calls": [call]}]
+    assert google.GoogleAdapter._to_gemini_contents(history) == [{"role": "model", "parts": [_FIRST]}]
+
+
+@pytest.mark.parametrize(
+    ("raw_reason", "expected"),
+    [
+        (None, None),
+        ("FINISH_REASON_UNSPECIFIED", None),
+        ("STOP", "stop"),
+        ("MAX_TOKENS", "length"),
+        ("SAFETY", "content_filter"),
+        ("RECITATION", "content_filter"),
+        ("LANGUAGE", "content_filter"),
+        ("BLOCKLIST", "content_filter"),
+        ("PROHIBITED_CONTENT", "content_filter"),
+        ("SPII", "content_filter"),
+        ("IMAGE_SAFETY", "content_filter"),
+        ("OTHER", "OTHER"),
+    ],
+)
+def test_finish_reason_normalization(raw_reason: str | None, expected: str | None) -> None:
+    assert google.GoogleAdapter._finish_reason(raw_reason) == expected
 
 
 @pytest.mark.parametrize("use_array", [False, True])

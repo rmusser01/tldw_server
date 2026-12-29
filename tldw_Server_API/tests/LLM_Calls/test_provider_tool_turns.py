@@ -62,7 +62,13 @@ def test_moonshot_keeps_call_only_turn_and_matching_result(transport: Mock, stre
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
-    "options", [{}, {"tool_choice": "auto"}, {"tool_choice": "auto", "extra_body": {"tool_choice": "none"}}]
+    "options",
+    [
+        {},
+        {"tool_choice": "auto"},
+        {"tool_choice": " AUTO "},
+        {"tool_choice": "auto", "extra_body": {"tool_choice": "none"}},
+    ],
 )
 def test_zai_respects_automatic_or_missing_choice(transport: Mock, stream: bool, options: dict[str, Any]) -> None:
     _send("zai", stream, model="glm-4.5", messages=[{"role": "user", "content": "Search"}], **options)
@@ -93,7 +99,7 @@ def test_zai_rejects_incompatible_choice_before_dispatch(
     transport.assert_not_called()
 
 
-@pytest.mark.parametrize("choice", ["auto", "none"])
+@pytest.mark.parametrize("choice", ["auto", "none", " AUTO ", " NONE "])
 def test_zai_no_tools_still_accepts_default_and_disabled_choices(transport: Mock, choice: str) -> None:
     perform_chat_api_call(
         api_provider="zai",
