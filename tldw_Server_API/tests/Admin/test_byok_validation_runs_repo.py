@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.app.core.exceptions import ByokValidationActiveRunError
+
 
 @pytest.mark.asyncio
 async def test_byok_validation_runs_repo_sqlite_roundtrip(tmp_path, monkeypatch, fresh_services) -> None:
@@ -164,7 +166,7 @@ async def test_byok_validation_runs_repo_sqlite_enforces_single_active_run(
 
     assert await repo.has_active_run() is True
 
-    with pytest.raises(Exception):
+    with pytest.raises(ByokValidationActiveRunError):
         await repo.create_run(
             org_id=84,
             provider="anthropic",

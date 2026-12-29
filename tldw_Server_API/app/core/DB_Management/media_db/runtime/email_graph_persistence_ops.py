@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from contextlib import suppress
 from email.utils import getaddresses
+from itertools import batched
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -15,6 +17,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import 
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
+
+# The widest row has seven fields, keeping each statement under 999 SQLite binds.
+_RELATION_BATCH_SIZE = 100
 
 
 def _resolve_email_tenant_id(self, tenant_id: str | None = None) -> str:
@@ -31,6 +36,83 @@ def _resolve_email_tenant_id(self, tenant_id: str | None = None) -> str:
         if scope.user_id is not None:
             return f"user:{int(scope.user_id)}"
     return str(self.client_id)
+
+
+def _upsert_relation_ids(
+    db: Any,
+    conn: Any,
+    tenant_id: str,
+    entries: Iterable[tuple[str, str | None]],
+    *,
+    participants: bool,
+) -> dict[str, int]:
+    """Resolve canonical keys on the graph connection, independent of row return order."""
+    if participants:
+        upsert = (
+            "INSERT INTO email_participants (tenant_id, email_normalized, display_name) VALUES {values} "
+            "ON CONFLICT(tenant_id, email_normalized) "
+            "DO UPDATE SET display_name = COALESCE(EXCLUDED.display_name, email_participants.display_name)"
+        )
+        returning = " RETURNING id, email_normalized AS relation_key"
+        lookup = (
+            "SELECT id, email_normalized AS relation_key FROM email_participants "
+            "WHERE tenant_id = ? AND email_normalized IN ({keys})"
+        )
+    else:
+        upsert = (
+            "INSERT INTO email_labels (tenant_id, label_key, label_name) VALUES {values} "
+            "ON CONFLICT(tenant_id, label_key) "
+            "DO UPDATE SET label_name = EXCLUDED.label_name, updated_at = CURRENT_TIMESTAMP"
+        )
+        returning = " RETURNING id, label_key AS relation_key"
+        lookup = "SELECT id, label_key AS relation_key FROM email_labels WHERE tenant_id = ? AND label_key IN ({keys})"
+
+    ids: dict[str, int] = {}
+    for batch in batched(entries, _RELATION_BATCH_SIZE):
+        statement = upsert.format(values=", ".join(["(?, ?, ?)"] * len(batch)))
+        params = tuple(value for key, name in batch for value in (tenant_id, key, name))
+        if db.backend_type == BackendType.POSTGRESQL:
+            rows = db._fetchall_with_connection(conn, statement + returning, params)
+        else:
+            db._execute_with_connection(conn, statement, params)
+            rows = db._fetchall_with_connection(
+                conn,
+                lookup.format(keys=", ".join(["?"] * len(batch))),
+                (tenant_id, *(key for key, _ in batch)),
+            )
+        ids.update((row["relation_key"], int(row["id"])) for row in rows)
+        if any(key not in ids for key, _ in batch):
+            raise DatabaseError("Failed to resolve email relation after upsert.")
+    return ids
+
+
+def _insert_relation_rows(db: Any, conn: Any, statement: str, rows: Iterable[tuple[Any, ...]]) -> None:
+    """Insert joins and attachments with one parameterized multi-row statement per batch."""
+    for batch in batched(rows, _RELATION_BATCH_SIZE):
+        group = "(" + ", ".join(["?"] * len(batch[0])) + ")"
+        db._execute_with_connection(
+            conn,
+            statement.format(values=", ".join([group] * len(batch))),
+            tuple(value for row in batch for value in row),
+        )
+
+
+def _attachment_row(email_message_id: int, attachment: dict[str, Any]) -> tuple[Any, ...]:
+    """Normalize an attachment for insertion without deduplicating files."""
+    filename = str(attachment.get("filename") or attachment.get("name") or "").strip() or None
+    content_type = str(attachment.get("content_type") or "").strip() or None
+    size_bytes_raw = attachment.get("size_bytes")
+    if size_bytes_raw is None:
+        size_bytes_raw = attachment.get("size")
+    with suppress(_MEDIA_NONCRITICAL_EXCEPTIONS):
+        size_bytes_raw = int(size_bytes_raw) if size_bytes_raw is not None else None
+    if isinstance(size_bytes_raw, bool):
+        size_bytes_raw = None
+    size_bytes = size_bytes_raw if isinstance(size_bytes_raw, int) else None
+    content_id = str(attachment.get("content_id") or "").strip() or None
+    disposition = str(attachment.get("disposition") or "").strip() or None
+    extracted_text_available = bool(attachment.get("extracted_text_available") or attachment.get("text_extracted"))
+    return (email_message_id, filename, content_type, size_bytes, content_id, disposition, extracted_text_available)
 
 
 def upsert_email_message_graph(
@@ -99,8 +181,7 @@ def upsert_email_message_graph(
     label_text = ", ".join(normalized_labels) if normalized_labels else None
     has_attachments = bool(attachments)
     raw_metadata_json = json.dumps(metadata_map, ensure_ascii=False) if metadata_map else None
-    # The optional SQL suffix is a backend-selected literal; all message values
-    # remain bound parameters in the four statements below.
+    # Only the backend selects the SQL suffix. All message values remain bound.
     returning_id = " RETURNING id" if self.backend_type == BackendType.POSTGRESQL else ""
 
     with self.transaction() as conn:
@@ -301,6 +382,10 @@ def upsert_email_message_graph(
                 (email_message_id,),
             )
 
+        # PostgreSQL cannot update one conflict target twice in a single insert.
+        # Preserve the last nonempty name across roles and every distinct role link.
+        names: dict[str, str | None] = {}
+        roles: dict[tuple[str, str], None] = {}
         for role_name, value in (
             ("from", resolved_from),
             ("to", resolved_to),
@@ -314,110 +399,35 @@ def upsert_email_message_graph(
                 normalized_addr = self._normalize_email_address(email_addr)
                 if not normalized_addr:
                     continue
-                display = str(display_name or "").strip() or None
-                participant_cursor = self._execute_with_connection(
-                    conn,
-                    (
-                        "INSERT INTO email_participants (tenant_id, email_normalized, display_name) "  # nosec B608
-                        "VALUES (?, ?, ?) "
-                        "ON CONFLICT(tenant_id, email_normalized) "
-                        "DO UPDATE SET display_name = COALESCE(EXCLUDED.display_name, email_participants.display_name)"
-                        + returning_id
-                    ),
-                    (resolved_tenant, normalized_addr, display),
-                )
-                participant_row = participant_cursor.fetchone() if returning_id else self._fetchone_with_connection(
-                    conn,
-                    (
-                        "SELECT id FROM email_participants "
-                        "WHERE tenant_id = ? AND email_normalized = ? LIMIT 1"
-                    ),
-                    (resolved_tenant, normalized_addr),
-                )
-                if participant_row:
-                    self._execute_with_connection(
-                        conn,
-                        (
-                            "INSERT INTO email_message_participants "
-                            "(email_message_id, participant_id, role) "
-                            "VALUES (?, ?, ?) ON CONFLICT DO NOTHING"
-                        ),
-                        (
-                            email_message_id,
-                            int(participant_row["id"]),
-                            role_name,
-                        ),
-                    )
+                names[normalized_addr] = str(display_name or "").strip() or names.get(normalized_addr)
+                roles[normalized_addr, role_name] = None
 
-        for label_name in normalized_labels:
-            label_key = str(label_name).strip().lower()
-            if not label_key:
-                continue
-            label_cursor = self._execute_with_connection(
-                conn,
-                (
-                    "INSERT INTO email_labels (tenant_id, label_key, label_name) "  # nosec B608
-                    "VALUES (?, ?, ?) "
-                    "ON CONFLICT(tenant_id, label_key) "
-                    "DO UPDATE SET label_name = EXCLUDED.label_name, updated_at = CURRENT_TIMESTAMP" + returning_id
-                ),
-                (resolved_tenant, label_key, label_name),
-            )
-            label_row = label_cursor.fetchone() if returning_id else self._fetchone_with_connection(
-                conn,
-                (
-                    "SELECT id FROM email_labels "
-                    "WHERE tenant_id = ? AND label_key = ? LIMIT 1"
-                ),
-                (resolved_tenant, label_key),
-            )
-            if label_row:
-                self._execute_with_connection(
-                    conn,
-                    (
-                        "INSERT INTO email_message_labels (email_message_id, label_id) "
-                        "VALUES (?, ?) ON CONFLICT DO NOTHING"
-                    ),
-                    (email_message_id, int(label_row["id"])),
-                )
+        participant_ids = _upsert_relation_ids(self, conn, resolved_tenant, names.items(), participants=True)
+        _insert_relation_rows(
+            self,
+            conn,
+            "INSERT INTO email_message_participants (email_message_id, participant_id, role) "
+            "VALUES {values} ON CONFLICT DO NOTHING",
+            ((email_message_id, participant_ids[address], role) for address, role in roles),
+        )
 
-        for attachment in attachments:
-            filename = str(
-                attachment.get("filename") or attachment.get("name") or ""
-            ).strip() or None
-            content_type = str(attachment.get("content_type") or "").strip() or None
-            size_bytes_raw = attachment.get("size_bytes")
-            if size_bytes_raw is None:
-                size_bytes_raw = attachment.get("size")
-            with suppress(_MEDIA_NONCRITICAL_EXCEPTIONS):
-                size_bytes_raw = int(size_bytes_raw) if size_bytes_raw is not None else None
-            if isinstance(size_bytes_raw, bool):
-                size_bytes_raw = None
-            size_bytes = size_bytes_raw if isinstance(size_bytes_raw, int) else None
-            content_id = str(attachment.get("content_id") or "").strip() or None
-            disposition = str(attachment.get("disposition") or "").strip() or None
-            extracted_text_available = bool(
-                attachment.get("extracted_text_available")
-                or attachment.get("text_extracted")
-            )
-            self._execute_with_connection(
-                conn,
-                (
-                    "INSERT INTO email_attachments ("
-                    "email_message_id, filename, content_type, size_bytes, "
-                    "content_id, disposition, extracted_text_available"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?)"
-                ),
-                (
-                    email_message_id,
-                    filename,
-                    content_type,
-                    size_bytes,
-                    content_id,
-                    disposition,
-                    bool(extracted_text_available),
-                ),
-            )
+        # _collect_email_labels already keeps the first spelling of each key.
+        label_ids = _upsert_relation_ids(
+            self, conn, resolved_tenant, ((name.lower(), name) for name in normalized_labels), participants=False
+        )
+        _insert_relation_rows(
+            self,
+            conn,
+            "INSERT INTO email_message_labels (email_message_id, label_id) VALUES {values} ON CONFLICT DO NOTHING",
+            ((email_message_id, label_id) for label_id in label_ids.values()),
+        )
+        _insert_relation_rows(
+            self,
+            conn,
+            "INSERT INTO email_attachments (email_message_id, filename, content_type, size_bytes, "
+            "content_id, disposition, extracted_text_available) VALUES {values}",
+            (_attachment_row(email_message_id, attachment) for attachment in attachments),
+        )
 
         return {
             "email_message_id": email_message_id,

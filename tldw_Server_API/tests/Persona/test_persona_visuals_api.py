@@ -2461,7 +2461,7 @@ def test_import_commit_status_is_scoped(persona_db: CharactersRAGDB, tmp_path: P
                 "status": "completed",
                 "stage": "completed",
                 "pack_id": imported_pack["id"],
-                "progress": {"asset_count": 1},
+                "progress": {"asset_count": 1, "_import_receipt": {"id_maps": {"assets": {"old": "new"}}}},
             },
             owner_user_id="1",
         )
