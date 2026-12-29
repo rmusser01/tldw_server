@@ -63,6 +63,13 @@ def provide_notifications_abtest_worker_specs(
             factory=lambda _context, stop_event: _run_jobs_notifications_bridge_worker_service(stop_event),
         ),
         stop_event_worker_spec(
+            name="evaluation_run_recovery_task",
+            worker_service=_recover_evaluation_runs,
+            category="evaluations",
+            phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+            enabled=lambda context: not context.test_mode and context.route_enabled("evaluations"),
+        ),
+        stop_event_worker_spec(
             name="evals_abtest_jobs_task",
             worker_service=_run_embeddings_abtest_jobs_worker_service,
             category="jobs",
@@ -70,6 +77,13 @@ def provide_notifications_abtest_worker_specs(
             enabled=_evals_abtest_jobs_spec_enabled,
         ),
     )
+
+
+async def _recover_evaluation_runs(stop_event: asyncio.Event) -> None:
+    """Core API evaluations remain in-process even with a Jobs sidecar (ADR-135)."""
+    from tldw_Server_API.app.core.Evaluations.run_recovery import run_recovery_worker
+
+    await run_recovery_worker(stop_event)
 
 
 def _jobs_notifications_bridge_spec_enabled(context: WorkerLifecycleContext) -> bool:

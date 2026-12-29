@@ -6,10 +6,11 @@ from functools import partial
 from typing import Any
 
 import anyio
-from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.evaluation_creation import Creation, EvaluationCreateRepository
 from tldw_Server_API.app.core.Evaluations import unified_evaluation_service as service_module
+
+from .run_recovery import dispatch_run, execution_request
 
 
 async def create_resource(
@@ -43,6 +44,7 @@ async def create_resource(
         if admit_run is None:
             raise ValueError("Run admission is required")
         credentials = await admit_run(evaluation)
+        repo.dispatch_request = execution_request(data["dataset_override"], webhook_user_id, credentials, data["config"])
 
     async def audit(entity_id):
         if entity == "run":
@@ -66,37 +68,9 @@ async def create_resource(
         if evaluation is None:
             raise ValueError("Run dispatch requires an evaluation")
         run_id = creation.row["id"]
-        config = {
-            "eval_type": evaluation["eval_type"],
-            "eval_spec": evaluation["eval_spec"],
-            "dataset_id": evaluation.get("dataset_id"),
-            "dataset_override": data["dataset_override"],
-            "config": data["config"],
-            "webhook_url": data["webhook_url"],
-            "created_by": owner,
-            "provider_credentials": credentials,
-        }
 
         async def execute():
-            try:
-                await service.notify_run_started(
-                    run_id,
-                    data["eval_id"],
-                    evaluation,
-                    data["target_model"],
-                    data["webhook_url"],
-                    webhook_user_id,
-                    owner,
-                )
-            except service_module._UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-                logger.warning("Failed to send evaluation run start notification")
-            await service._run_evaluation_async(
-                run_id=run_id,
-                eval_id=data["eval_id"],
-                eval_config=config,
-                created_by=owner,
-                webhook_user_id=webhook_user_id,
-            )
+            await dispatch_run(service, run_id, credentials, data["config"] or {})
 
         await _handoff(repo, run_id, execute)
     return creation

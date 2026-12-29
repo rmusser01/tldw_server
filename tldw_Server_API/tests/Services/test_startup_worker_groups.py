@@ -123,6 +123,7 @@ def test_collect_startup_worker_specs_accepts_real_provider_graph() -> None:
         "data_tables_jobs_task",
         "embeddings_compactor_task",
         "ephemeral_cleanup_task",
+        "evaluation_run_recovery_task",
         "evals_abtest_jobs_task",
         "files_export_gc_task",
         "files_jobs_task",
