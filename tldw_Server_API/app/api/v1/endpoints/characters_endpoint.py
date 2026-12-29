@@ -387,8 +387,7 @@ def _convert_db_char_to_response_model(
             response_data['image_present'] = True
     else:
         response_data['image_base64'] = None
-        response_data['image_present'] = bool(
-            response_data.get('image') and isinstance(response_data.get('image'), bytes))
+        response_data['image_present'] = bool(response_data.get("image_present", False))
     if response_data.get("updated_at") is None:
         response_data["updated_at"] = response_data.get("last_modified")
     if response_data.get("last_modified") is None:
@@ -891,19 +890,13 @@ async def import_character_endpoint(
             character=_convert_db_char_to_response_model(imported_char, backend_type=db.backend_type)
         )
     except ConflictError as e:  # Character with same name already exists
-        # The library function might return the ID of the existing char if we want that behavior.
-        # For now, let's assume ConflictError means it tried to add but failed.
-        # If import_and_save_character_from_file returns existing ID on conflict, API status code could be 200.
-        # The current lib function returns the existing ID on conflict.
-        logger.warning(f"Conflict during import: {e}")
-        # Try to retrieve the conflicting character if the error message provides enough info or if the lib returned an ID
-        # This part needs careful alignment with how `import_and_save_character_from_file` signals "already exists"
-        # If it returns the existing ID, then the initial `char_id` would be that.
+        # Preflight conflicts carry the existing ID. A concurrent insert can supply the name instead.
+        logger.warning("Conflict during import: {}", e)
         conflict_response = _build_conflict_import_response(e, db)
         if conflict_response:
             return JSONResponse(
                 status_code=status.HTTP_200_OK,
-                content=conflict_response.model_dump()
+                content=conflict_response.model_dump(mode="json"),
             )
 
         raise map_db_error_to_http(e) from e
@@ -978,6 +971,7 @@ async def query_characters(
     try:
         offset = (page - 1) * page_size
         raw_cards, total = db.query_character_cards(
+            include_image=include_image_base64,
             query=query,
             tags=tags,
             match_all_tags=match_all_tags,
@@ -1106,42 +1100,8 @@ async def filter_characters_by_tags(
         List of characters matching the tag criteria
     """
     try:
-        # If no tags specified, return all characters
-        if not tags:
-            results = db.list_character_cards(limit=limit, offset=offset)
-            return [_convert_db_char_to_response_model(char, backend_type=db.backend_type) for char in results]
-
-        # Get all characters (we'll filter in memory for now)
-        all_characters = db.list_character_cards(limit=1000, offset=0)
-
-        filtered = []
-        for char in all_characters:
-            char_tags = char.get('tags', [])
-            if isinstance(char_tags, str):
-                import json
-                try:
-                    char_tags = json.loads(char_tags)
-                except _CHARACTERS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Failed to decode character tags JSON; skipping tags. error={e}")
-                    char_tags = []
-
-            if not char_tags:
-                continue
-
-            # Check tag matching
-            if match_all:
-                # All specified tags must be present
-                if all(tag in char_tags for tag in tags):
-                    filtered.append(char)
-            else:
-                # Any specified tag must be present
-                if any(tag in char_tags for tag in tags):
-                    filtered.append(char)
-
-        # Apply pagination
-        paginated = filtered[offset:offset+limit]
-
-        return [_convert_db_char_to_response_model(char, backend_type=db.backend_type) for char in paginated]
+        results = db.list_character_cards(limit=limit, offset=offset, tags=tags, match_all=match_all)
+        return [_convert_db_char_to_response_model(char, backend_type=db.backend_type) for char in results]
 
     except _CHARACTERS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Error filtering characters by tags: {e}", exc_info=True)

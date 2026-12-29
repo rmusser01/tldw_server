@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from "react-router-dom"
 import FeatureEmptyState from "@/components/Common/FeatureEmptyState"
 import { PageShell } from "@/components/Common/PageShell"
 import { useConnectionUxState } from "@/hooks/useConnectionState"
+import { useRouteTransitionStore } from "@/store/route-transition"
 import { buildFirstRunOnboardingRoute } from "@/utils/onboarding-route-intent"
 
 type WorkspaceConnectionGateProps = {
@@ -53,9 +54,19 @@ export const WorkspaceConnectionGate: React.FC<
   const location = useLocation()
   const { uxState, hasCompletedFirstRun } = useConnectionUxState()
 
-  const openSettings = () => navigate("/settings/tldw")
-  const openDiagnostics = () => navigate("/settings/health")
-  const finishSetup = () => navigate(buildFirstRunOnboardingRoute(location))
+  const openSettings = () => {
+    useRouteTransitionStore.getState().start("/settings/tldw")
+    navigate("/settings/tldw")
+  }
+  const openDiagnostics = () => {
+    useRouteTransitionStore.getState().start("/settings/health")
+    navigate("/settings/health")
+  }
+  const finishSetup = () => {
+    const target = buildFirstRunOnboardingRoute(location)
+    useRouteTransitionStore.getState().start(target)
+    navigate(target)
+  }
 
   if (uxState === "demo_mode") {
     return renderDemo ? <>{renderDemo()}</> : <>{children}</>

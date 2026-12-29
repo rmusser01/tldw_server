@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import sys
+from importlib.machinery import PathFinder
+from importlib.util import find_spec
+
 from .base import VLMBackend
 
 _BACKEND_NONCRITICAL_EXCEPTIONS = (
@@ -52,9 +56,24 @@ def get_backend(name: str | None = None) -> VLMBackend | None:
     return None
 
 
+def _module_installed(module: str) -> bool:
+    if module in sys.modules:
+        return sys.modules[module] is not None
+    # find_spec on a dotted name imports the parent package. Walk its
+    # search locations instead so listing cannot run provider startup code.
+    package, *children = module.split(".")
+    spec = find_spec(package)
+    for child in children:
+        if spec is None or spec.submodule_search_locations is None:
+            return False
+        package = f"{package}.{child}"
+        spec = PathFinder.find_spec(package, spec.submodule_search_locations)
+    return spec is not None
+
+
 def list_backends() -> dict[str, dict[str, bool]]:
     """
-    Return a lightweight summary of available backends.
+    Report installed providers. Selection still verifies their runtime imports.
     {
       "hf_table_transformer": {"available": true}
     }
@@ -64,7 +83,10 @@ def list_backends() -> dict[str, dict[str, bool]]:
     for k, cls in mapping.items():
         ok = False
         try:
-            ok = bool(cls.available())
+            if cls.provider_modules:
+                ok = all(_module_installed(module) for module in cls.provider_modules)
+            else:
+                ok = bool(cls.available())
         except _BACKEND_NONCRITICAL_EXCEPTIONS:
             ok = False
         out[k] = {"available": ok}

@@ -27,16 +27,20 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import e
 # PostgreSQL can drop that order key for a plain equality and read the
 # global version_number index instead. Wrap the deleted comparison so
 # SQLite can use the media/version key before ANALYZE.
-LATEST_SOURCE_METADATA = """
-(
-    SELECT dv.safe_metadata
+_LATEST_SOURCE_VERSION = """
     FROM DocumentVersions dv
     WHERE dv.media_id BETWEEN m.id AND m.id
       AND COALESCE(dv.deleted = 0, FALSE)
     ORDER BY dv.media_id DESC, dv.version_number DESC, dv.id DESC
     LIMIT 1
-) AS safe_metadata
 """
+LATEST_SOURCE_METADATA = f"(SELECT dv.safe_metadata {_LATEST_SOURCE_VERSION}) AS safe_metadata"  # nosec B608
+# Keep both fields on one indexed lookup. PostgreSQL can otherwise hash the
+# full version table for a join on a correlated ID. SQLite uses the rowid.
+LATEST_SOURCE_JOIN_SQLITE = f"LEFT JOIN DocumentVersions latest ON latest.id = (SELECT dv.id {_LATEST_SOURCE_VERSION})"  # nosec B608
+LATEST_SOURCE_JOIN_POSTGRES = (
+    f"LEFT JOIN LATERAL (SELECT dv.safe_metadata, dv.analysis_content {_LATEST_SOURCE_VERSION}) latest ON TRUE"  # nosec B608
+)
 
 
 class DocumentVersionsRepository:
