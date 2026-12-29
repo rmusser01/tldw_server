@@ -232,7 +232,7 @@ async def submit_explicit_feedback(
         chunk_ids=chunk_ids,
     )
 
-    store = UserFeedbackStore(db)
+    store = _analytics_system.UserFeedbackStore(db)
     try:
         reserved, existing = await _reserve_idempotency_record(
             store, dedupe_key, issues, payload.user_notes, owner_id=user_key

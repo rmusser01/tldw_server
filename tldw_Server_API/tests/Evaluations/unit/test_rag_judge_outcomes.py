@@ -125,18 +125,19 @@ async def test_negative_embedding_cosine_is_a_bounded_observation(monkeypatch):
 
 @pytest.mark.parametrize(("with_valid", "with_answer"), [(True, True), (False, True), (False, False)])
 async def test_rag_endpoint_serializes_ordered_context_evidence(monkeypatch, tmp_path, with_valid, with_answer):
+    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
     from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as api
     from tldw_Server_API.app.core.Evaluations import unified_evaluation_service as services
     from tldw_Server_API.app.core.Evaluations import user_rate_limiter
 
     runtime = AsyncMock()
     handle = SimpleNamespace(api_key=None, app_config={}, provider="openai")
-    monkeypatch.setattr(api, "enforce_llm_quota", AsyncMock())
+    monkeypatch.setattr(usage_quota_deps, "enforce_llm_quota", AsyncMock())
     monkeypatch.setattr(api, "_estimate_tokens_from_texts", Mock(return_value=1))
     monkeypatch.setattr(
         api, "_resolve_and_validate_eval_provider", AsyncMock(return_value=("openai", "judge", handle, runtime))
     )
-    monkeypatch.setattr(api, "_get_webhook_manager_for_user", lambda _: AsyncMock())
+    monkeypatch.setenv("EVALUATIONS_TEST_DB_PATH", str(tmp_path / "webhooks.db"))
     limiter = AsyncMock()
     limiter.check_rate_limit.return_value = True, {}
     monkeypatch.setattr(user_rate_limiter, "get_user_rate_limiter_for_user", lambda _: limiter)

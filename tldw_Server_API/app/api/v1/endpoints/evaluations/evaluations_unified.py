@@ -21,8 +21,8 @@ from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_auth_principal, rbac_rate_limit
-from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota
 
 # Import unified schemas
 from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
@@ -1008,7 +1008,7 @@ async def evaluate_geval(
     try:
         # Usage quotas (LLM usage accounting spec §4a), before the rate limiter reserves anything. An
         # over-limit user whose judge provider runs on their own key is let through unmarked (TASK-13956).
-        await enforce_llm_quota(current_user.id, provider=_eval_provider_name(request.api_name))
+        await usage_quota_deps.enforce_llm_quota(current_user.id, provider=_eval_provider_name(request.api_name))
         # Per-user usage limits
         limiter = _user_rate_limiter.get_user_rate_limiter_for_user(current_user.id)
         tokens_est = _estimate_tokens_from_texts(
@@ -1198,7 +1198,7 @@ async def evaluate_rag(
     try:
         # Usage quotas (LLM usage accounting spec §4a), before the rate limiter reserves anything. An
         # over-limit user whose judge provider runs on their own key is let through unmarked (TASK-13956).
-        await enforce_llm_quota(current_user.id, provider=_eval_provider_name(request.api_name))
+        await usage_quota_deps.enforce_llm_quota(current_user.id, provider=_eval_provider_name(request.api_name))
         # Per-user usage limits
         limiter = _user_rate_limiter.get_user_rate_limiter_for_user(current_user.id)
         tokens_est = _estimate_tokens_from_texts(
@@ -1384,7 +1384,7 @@ async def evaluate_response_quality(
     try:
         # Usage quotas (LLM usage accounting spec §4a), before the rate limiter reserves anything. An
         # over-limit user whose judge provider runs on their own key is let through unmarked (TASK-13956).
-        await enforce_llm_quota(current_user.id, provider=_eval_provider_name(request.api_name))
+        await usage_quota_deps.enforce_llm_quota(current_user.id, provider=_eval_provider_name(request.api_name))
         # Per-user usage limits
         limiter = _user_rate_limiter.get_user_rate_limiter_for_user(current_user.id)
         tokens_est = _estimate_tokens_from_texts(
@@ -1656,7 +1656,7 @@ async def batch_evaluate(
         service = _unified_evaluation_service.get_unified_evaluation_service_for_user(current_user.id)
         if request.evaluation_type in {"geval", "rag", "response_quality"}:
             # Usage quotas (§4a): admitted past a limit only when every item's provider is the user's own key.
-            await enforce_llm_quota(current_user.id, provider=_batch_eval_providers(request.items))
+            await usage_quota_deps.enforce_llm_quota(current_user.id, provider=_batch_eval_providers(request.items))
         if request.evaluation_type in {"geval", "rag", "response_quality"}:
             credential_runtime = _build_eval_credential_runtime(
                 current_user=current_user,

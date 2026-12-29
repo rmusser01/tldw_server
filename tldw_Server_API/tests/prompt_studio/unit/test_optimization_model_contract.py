@@ -265,7 +265,7 @@ def _capture_jobs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         return {"id": 800 + len(captured), "status": "queued"}
 
     monkeypatch.setattr(
-        optimization_endpoint.PromptStudioJobsAdapter,
+        PromptStudioJobsAdapter,
         "create_job",
         _create_job,
         raising=True,
