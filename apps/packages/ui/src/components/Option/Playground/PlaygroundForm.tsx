@@ -156,7 +156,11 @@ import {
   WatchlistChatHandoffBanner,
   useWatchlistChatHandoff,
 } from "./WatchlistChatHandoffBanner";
-import { commitRolePlayScene, SceneActivationError } from "./role-play-scene-commit";
+import {
+  commitRolePlayScene,
+  SceneActivationError,
+  type SceneSaveProgress,
+} from "./role-play-scene-commit";
 import {
   shouldEnableOptionalResource,
   useChatSurfaceCoordinatorStore,
@@ -3079,12 +3083,9 @@ export const PlaygroundForm = ({
     originalScene: ActorSceneRead | null
     originalAccount: ActorSettingsTarget["account"]
     settingsOperation: ModelSettingsOperation
-    destination: {
-      historyId: string | null
-      serverChatId: string | null
+    destination: SceneSaveProgress & {
       isCurrent: () => boolean
       sceneTarget: ActorSettingsTarget | null
-      expectedRecord: ActorSceneRead["originalRecord"] | undefined
     }
     settingsAccepted: boolean
   } | null>(null)
@@ -3256,7 +3257,7 @@ export const PlaygroundForm = ({
       if (!isCurrent()) return false
       if (error instanceof Error && error.message === "actor_settings_changed" && proposal.destination.savedScene) {
         delete proposal.destination.savedScene
-        proposal.originalScene = undefined
+        proposal.originalScene = null
         setStartupTemplatePreview(null)
       }
       notificationApi.error({
