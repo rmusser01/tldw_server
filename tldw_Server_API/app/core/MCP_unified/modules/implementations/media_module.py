@@ -1728,13 +1728,14 @@ class MediaModule(BaseModule):
                 raise ValueError("Summarization requires a configured default provider")
             options["api_name"] = provider
 
+        raw_rid = getattr(context, "request_id", None)
         receipt = await asyncio.to_thread(
             self._queue_media_job,
             owner=str(int(owner)),
             url=url,
             options=options,
             priority={"high": 1, "normal": 5, "low": 9}[priority],
-            request_id=getattr(context, "request_id", None),
+            request_id=None if raw_rid is None else str(raw_rid),
         )
         return {**receipt, "url": url, "title": title, "process_type": process_type}
 
@@ -2233,21 +2234,49 @@ class MediaModule(BaseModule):
             if "permanent" in arguments and not isinstance(arguments.get("permanent"), bool):
                 raise ValueError("permanent must be a boolean")
 
-    @staticmethod
+    _jobs_manager_cache: OrderedDict[tuple[str, str], Any] = OrderedDict()
+    _jobs_manager_lock: threading.Lock = threading.Lock()
+    _MAX_CACHED_JOBS_MANAGERS: int = 4
+
+    @classmethod
+    def _get_media_jobs_manager(cls) -> Any:
+        """Return a cached JobManager for the configured backend outside any per-user RLS scope."""
+        from ....config_sections.jobs import jobs_backend_cache_key
+        from ....Jobs.manager import JobManager
+
+        db_url, db_path = jobs_backend_cache_key()
+        cache_key = (db_url, db_path)
+        with cls._jobs_manager_lock:
+            cached = cls._jobs_manager_cache.get(cache_key)
+            if cached is not None:
+                cls._jobs_manager_cache.move_to_end(cache_key)
+                return cached
+            if db_url:
+                backend = "postgres" if db_url.startswith("postgres") else None
+                manager = JobManager(backend=backend, db_url=db_url)
+            elif db_path:
+                manager = JobManager(db_path=Path(db_path))
+            else:
+                manager = JobManager()
+            cls._jobs_manager_cache[cache_key] = manager
+            while len(cls._jobs_manager_cache) > cls._MAX_CACHED_JOBS_MANAGERS:
+                cls._jobs_manager_cache.popitem(last=False)
+            return manager
+
+    @classmethod
     def _queue_media_job(
-        *, owner: str, url: str, options: dict[str, Any], priority: int, request_id: str | None
+        cls, *, owner: str, url: str, options: dict[str, Any], priority: int, request_id: str | None
     ) -> dict[str, Any]:
         """Use the primary media worker for stable, owner-scoped idempotency across retries."""
+        from ....config_sections.jobs import media_ingest_jobs_queue
+        from ....exceptions import BadRequestError
         from ....Jobs.manager import JobManager
+        from ....Utils.jobs_operation_contracts import OperationOutcome
 
         identity = json.dumps([owner, url, options, priority], sort_keys=True).encode()
         key = "mcp-media:" + hashlib.sha256(identity).hexdigest()
         batch_id = str(uuid.uuid4())
-        queue = (
-            (os.getenv("MEDIA_INGEST_JOBS_QUEUE") or "").strip()
-            or (os.getenv("MEDIA_INGEST_JOBS_DEFAULT_QUEUE") or "").strip()
-            or "default"
-        )
+        queue = media_ingest_jobs_queue()
         payload = {
             "batch_id": batch_id,
             "media_type": "video",
@@ -2258,8 +2287,9 @@ class MediaModule(BaseModule):
             "idempotency_key": key,
         }
         try:
+            manager = cls._get_media_jobs_manager()
             with JobManager.scoped_rls_context(is_admin=False, domain_allowlist="media_ingest", owner_user_id=owner):
-                admission = JobManager().admit_job(
+                admission = manager.admit_job(
                     domain="media_ingest",
                     queue=queue,
                     job_type="media_ingest_item",
@@ -2270,10 +2300,14 @@ class MediaModule(BaseModule):
                     idempotency_key=key,
                     request_id=request_id,
                 )
+        except BadRequestError:
+            raise ValueError("Media ingestion concurrency or quota limit reached") from None
         except Exception as exc:  # noqa: BLE001 - driver errors may contain sensitive connection or source details.
             logger.error("Media ingestion admission failed ({})", type(exc).__name__)
             raise RuntimeError("Media ingestion queue unavailable") from None
 
+        if admission.outcome == OperationOutcome.ADMISSION_REJECTED:
+            raise ValueError("Media ingestion concurrency or quota limit reached")
         row = admission.row
         if not row or str(row.get("owner_user_id")) != owner:
             raise RuntimeError("Media ingestion queue did not accept this request")

@@ -6,6 +6,7 @@ import asyncio
 import wave
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 
@@ -28,44 +29,22 @@ SOURCE = "https://example.com/lecture"
 @pytest.fixture(autouse=True)
 def isolated_ingest(monkeypatch, tmp_path):
     """Use a fresh shared file for all producers, consumers and status readers."""
+    MediaModule._jobs_manager_cache.clear()
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "media"))
     monkeypatch.setenv("MEDIA_INGEST_JOBS_DEFAULT_QUEUE", "low")
     monkeypatch.delenv("MEDIA_INGEST_JOBS_QUEUE", raising=False)
     monkeypatch.setattr(MediaModule, "_validate_url", lambda self, url: url == SOURCE)
+    yield
+    MediaModule._jobs_manager_cache.clear()
 
 
-async def submit(owner: str = "47", **options):
-    """Submit from an independent MCP module and authenticated request."""
-    mod = MediaModule(ModuleConfig(name="media"))
-    await mod.on_initialize()
-    try:
-        return await mod.execute_tool(
-            "ingest_media", {"url": SOURCE, **options}, RequestContext(request_id="submit-" + owner, user_id=owner)
-        )
-    finally:
-        await mod.on_shutdown()
-        mod.db.close_connection()
-
-
-async def test_ingest_media_worker_resumes_after_producer_exit(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints.media.ingest_jobs import get_media_ingest_job
+@pytest.fixture
+def fake_video_providers(monkeypatch):
+    """Stub external download, egress, and transcription boundaries for worker execution."""
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Video import Video_DL_Ingestion_Lib as video
     from tldw_Server_API.app.core.Security import egress
-    from tldw_Server_API.app.services.media_ingest_jobs_worker import run_media_ingest_jobs_worker
-
-    options = {"title": "Lecture", "tags": ["science", "lecture"], "priority": "high"}
-    receipt = await submit(**options)
-    assert receipt["status"] == "queued" and receipt["duplicate"] is False  # nosec B101
-    replay = await submit(**options)
-    assert replay["duplicate"] is True and replay["job_id"] == receipt["job_id"]  # nosec B101
-
-    reader = JobManager()
-    [queued] = reader.list_jobs(domain="media_ingest")
-    assert queued["owner_user_id"] == "47" and queued["priority"] < 5  # nosec B101
-    assert queued["id"] == receipt["job_id"] and queued["uuid"] == receipt["job_uuid"]  # nosec B101
-    assert queued["queue"] == "low"  # nosec B101
 
     def download(*, download_path: str, **kwargs):
         path = Path(download_path) / "lecture.wav"
@@ -85,6 +64,37 @@ async def test_ingest_media_worker_resumes_after_producer_exit(monkeypatch):
     monkeypatch.setattr(
         video, "perform_transcription", lambda **_: (None, [{"Time_Start": 0, "Time_End": 1, "Text": "Neutron stars"}])
     )
+
+
+async def submit(owner: str = "47", *, request_id: object = None, **options):
+    """Submit from an independent MCP module and authenticated request."""
+    mod = MediaModule(ModuleConfig(name="media"))
+    await mod.on_initialize()
+    try:
+        rid = ("submit-" + owner) if request_id is None else request_id
+        return await mod.execute_tool(
+            "ingest_media", {"url": SOURCE, **options}, RequestContext(request_id=rid, user_id=owner)
+        )
+    finally:
+        await mod.on_shutdown()
+        mod.db.close_connection()
+
+
+async def test_ingest_media_worker_resumes_after_producer_exit(fake_video_providers):
+    from tldw_Server_API.app.api.v1.endpoints.media.ingest_jobs import get_media_ingest_job
+    from tldw_Server_API.app.services.media_ingest_jobs_worker import run_media_ingest_jobs_worker
+
+    options = {"title": "Lecture", "tags": ["science", "lecture"], "priority": "high"}
+    receipt = await submit(**options)
+    assert receipt["status"] == "queued" and receipt["duplicate"] is False  # nosec B101
+    replay = await submit(**options)
+    assert replay["duplicate"] is True and replay["job_id"] == receipt["job_id"]  # nosec B101
+
+    reader = JobManager()
+    [queued] = reader.list_jobs(domain="media_ingest")
+    assert queued["owner_user_id"] == "47" and queued["priority"] < 5  # nosec B101
+    assert queued["id"] == receipt["job_id"] and queued["uuid"] == receipt["job_uuid"]  # nosec B101
+    assert queued["queue"] == "low"  # nosec B101
 
     stop = asyncio.Event()
     worker = asyncio.create_task(run_media_ingest_jobs_worker(stop))
@@ -173,3 +183,51 @@ async def test_ingest_media_priority_and_failed_replay(monkeypatch):
     assert replay["job_id"] == urgent["job_id"]  # nosec B101
     assert manager.acquire_next_job(**claim)["id"] == normal["job_id"]  # nosec B101
     assert manager.acquire_next_job(**claim)["id"] == low["job_id"]  # nosec B101
+
+
+async def test_ingest_media_stringifies_integer_request_id_and_surfaces_quota_errors(monkeypatch):
+    """Integer JSON-RPC request IDs coerce to strings and quota rejections raise ValueError."""
+    receipt = await submit(request_id=0)
+    assert receipt["status"] == "queued"  # nosec B101
+    assert JobManager().get_job(receipt["job_id"])["request_id"] == "0"  # nosec B101
+
+    monkeypatch.setenv("JOBS_QUOTA_MAX_QUEUED", "1")
+    with pytest.raises(ValueError, match="quota"):
+        await submit(title="second-over-quota")
+
+
+@pytest.fixture
+def postgres_rls_jobs_env(pg_restricted_backend, monkeypatch):
+    """Point MCP media admission at pg_restricted_backend with FORCE RLS enabled."""
+    config = pg_restricted_backend.config
+    dsn = "postgresql://{}:{}@{}:{}/{}".format(
+        quote(config.pg_user, safe=""),
+        quote(config.pg_password, safe=""),
+        config.pg_host,
+        config.pg_port,
+        config.pg_database,
+    )
+    MediaModule._jobs_manager_cache.clear()
+    monkeypatch.setenv("JOBS_DB_URL", dsn)
+    monkeypatch.delenv("JOBS_DB_PATH", raising=False)
+    monkeypatch.setenv("JOBS_PG_RLS_ENABLE", "1")
+    monkeypatch.delenv("JOBS_PG_RLS_ROLE", raising=False)
+    monkeypatch.delenv("JOBS_PG_SKIP_SCHEMA_INIT", raising=False)
+    return dsn
+
+
+@pytest.mark.postgres
+@pytest.mark.owner_isolation
+async def test_ingest_media_postgres_rls_owner_isolation(postgres_rls_jobs_env):
+    """Distinct MCP owners admit and replay only their own rows under PostgreSQL FORCE RLS."""
+    _ = postgres_rls_jobs_env
+    first = await submit("11", title="Owner 11")
+    second = await submit("22", title="Owner 22")
+    assert first["job_id"] != second["job_id"]  # nosec B101
+    assert (await submit("11", title="Owner 11"))["job_id"] == first["job_id"]  # nosec B101
+    assert (await submit("22", title="Owner 22"))["job_id"] == second["job_id"]  # nosec B101
+
+    manager = MediaModule._get_media_jobs_manager()
+    with JobManager.scoped_rls_context(is_admin=False, domain_allowlist="media_ingest", owner_user_id="11"):
+        rows_11 = manager.list_jobs(domain="media_ingest")
+    assert [row["id"] for row in rows_11] == [first["job_id"]]  # nosec B101
