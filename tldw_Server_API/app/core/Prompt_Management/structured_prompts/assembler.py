@@ -98,6 +98,9 @@ def consumed_variables(definition: PromptDefinition) -> set[str]:
 
 def resolve_consumed_inputs(definition: PromptDefinition, inputs: Mapping[str, str], max_length: int) -> dict[str, str]:
     """Resolve enabled placeholders and bound expansion before allocating the rendered text."""
+    validation_issues = validate_prompt_definition(definition)
+    if validation_issues:
+        raise StructuredPromptAssemblyError("invalid_prompt_definition", validation_issues[0].message)
     names = consumed_variables(definition)
     values = {var.name: str(_resolve_variable(var, inputs)) for var in definition.variables if var.name in names}
     for block in definition.blocks:

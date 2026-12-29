@@ -460,7 +460,7 @@ def library_client(tmp_path) -> Iterator[TestClient]:
         with TestClient(app) as client:
             yield client
     finally:
-        database.close_connection()
+        database.close_all_connections()
 
 
 def test_template_variables_only_extract_ordered_double_brace_names(library_client):

@@ -13,6 +13,11 @@ from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_pro
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_schemas import ExecutePromptSimpleRequest
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.prompt_executor import PromptExecutor
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner as StudioTestRunner
+from tldw_Server_API.app.core.Prompt_Management.structured_prompts import (
+    PromptDefinition,
+    StructuredPromptAssemblyError,
+)
+from tldw_Server_API.app.core.Prompt_Management.structured_prompts.assembler import resolve_consumed_inputs
 
 pytestmark = pytest.mark.integration
 TEMPLATE = "Source:\n{{source}}\n\nWho directs Rowan Observatory? Give full name only."
@@ -180,3 +185,49 @@ def test_low_level_partial_legacy_renderer_keeps_exact_existing_behavior():
         {"user_prompt": "$id $idea {id} {{id}} <id> {i-d}"}, None, {"id": "42"},
     )
     assert result == "42 $idea 42 42 42 {i-d}"  # nosec B101 - pytest behavior assertion
+
+
+def test_strict_structured_execution_accepts_legacy_string_schema_version():
+    legacy_definition = {**structured_definition(), "schema_version": "1"}
+    prompt = {
+        "prompt_format": "structured",
+        "prompt_schema_version": 1,
+        "prompt_definition": legacy_definition,
+    }
+    assert PromptExecutor.consumed_fields(prompt) == {"source"}  # nosec B101 - pytest behavior assertion
+    built = PromptExecutor._build_prompt_request(prompt, None, {"source": SOURCE}, strict=True)
+    assert built["consumed_inputs"] == {"source": SOURCE}  # nosec B101 - pytest behavior assertion
+    assert built["messages"] == [{"role": "user", "content": f"Source {SOURCE}"}]  # nosec B101 - pytest behavior assertion
+
+
+def test_strict_structured_execution_rejects_undeclared_placeholder_with_structured_error():
+    bad_definition = {
+        "schema_version": 1,
+        "format": "structured",
+        "variables": [{"name": "source", "required": True}],
+        "blocks": [
+            {
+                "id": "source",
+                "name": "Source",
+                "role": "user",
+                "order": 10,
+                "content": "Source {{source}} {{undeclared}}",
+                "is_template": True,
+            }
+        ],
+    }
+    prompt = {
+        "prompt_format": "structured",
+        "prompt_schema_version": 1,
+        "prompt_definition": bad_definition,
+    }
+    with pytest.raises(StructuredPromptAssemblyError) as executor_error:
+        PromptExecutor._build_prompt_request(prompt, None, {"source": SOURCE}, strict=True)
+    assert executor_error.value.code == "invalid_prompt_definition"  # nosec B101 - pytest behavior assertion
+    assert "undeclared" in str(executor_error.value)  # nosec B101 - pytest behavior assertion
+
+    parsed = PromptDefinition.model_validate(bad_definition)
+    with pytest.raises(StructuredPromptAssemblyError) as resolver_error:
+        resolve_consumed_inputs(parsed, {"source": SOURCE}, PromptExecutor.MAX_TOTAL_PROMPT_LENGTH)
+    assert resolver_error.value.code == "invalid_prompt_definition"  # nosec B101 - pytest behavior assertion
+    assert "undeclared" in str(resolver_error.value)  # nosec B101 - pytest behavior assertion
