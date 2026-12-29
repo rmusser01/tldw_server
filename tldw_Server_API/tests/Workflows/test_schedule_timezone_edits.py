@@ -1,10 +1,12 @@
 """Mounted schedule edits and their persisted APScheduler fire times on both backends."""
 
 from datetime import UTC, datetime
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from apscheduler.events import EVENT_JOB_ADDED, EVENT_JOB_MODIFIED, EVENT_JOB_REMOVED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 
@@ -191,3 +193,113 @@ async def test_edited_disabled_schedule_has_no_due_time_until_enabled(service, s
     job = svc._aps.get_job(sid)
     assert str(job.trigger.timezone) == "Asia/Kathmandu"  # nosec B101
     assert datetime.fromisoformat(reader.get_schedule(sid).next_run_at) == job.next_run_time  # nosec B101
+
+
+def _seed_timer(reader, sid, *, acp=False, watchlist=False):
+    reader.create_schedule(
+        id=sid, tenant_id="default", user_id="1", name=sid, workflow_id=None, cron="0 9 * * *", timezone="UTC",
+        inputs={"watchlist_job_id": 7} if watchlist else {}, acp_config_json='{"prompt": "summarize"}' if acp else None,
+    )
+
+
+async def test_recurring_rescan_preserves_mixed_pending_jobs_and_targets_changes(service, monkeypatch):
+    svc, reader = service
+    for sid in ("workflow", "acp", "watchlist", "disabled", "deleted"):
+        _seed_timer(reader, sid, acp=sid in {"acp", "disabled"}, watchlist=sid == "watchlist")
+    await svc._rescan_once()
+    jobs = {job.id: (job, job.next_run_time) for job in svc._aps.get_jobs()}
+    assert set(jobs) == {"workflow", "acp", "watchlist", "disabled", "deleted"}
+    writes = Mock(wraps=svc._get_db(1).update_schedule)
+    monkeypatch.setattr(svc._get_db(1), "update_schedule", writes)
+    events = []
+    svc._aps.add_listener(events.append, EVENT_JOB_ADDED | EVENT_JOB_MODIFIED | EVENT_JOB_REMOVED)
+    await svc._rescan_once()
+    writes.assert_not_called()
+    assert not events
+    for sid, (job, due) in jobs.items():
+        assert svc._aps.get_job(sid) is job and job.next_run_time == due
+
+    reader.update_schedule("disabled", {"enabled": False})
+    reader.delete_schedule("deleted")
+    api_worker = workflows_scheduler._WFRecurringScheduler()
+    api_worker._db = reader
+    assert api_worker.update("workflow", {"cron": "0 15 * * *"})
+    reader.update_schedule("acp", {"misfire_grace_sec": 500})
+    _seed_timer(reader, "new", acp=True)
+    await svc._rescan_once()
+    assert sorted(event.job_id for event in events) == ["acp", "deleted", "disabled", "new", "workflow"]
+    assert svc._aps.get_job("workflow").next_run_time.hour == 15
+    assert svc._aps.get_job("acp").misfire_grace_time == 500
+    assert svc._aps.get_job("new").func == svc._run_acp_schedule
+    assert svc._aps.get_job("watchlist") is jobs["watchlist"][0]
+
+
+@pytest.fixture
+async def jittered_timers(service, monkeypatch):
+    """Register real APScheduler jobs with a reproducible 45-second delay."""
+    svc, reader = service
+    monkeypatch.setenv("WATCHLISTS_SCHEDULER_JITTER_SEC", "90")
+    monkeypatch.setattr("apscheduler.triggers.base.random.uniform", lambda low, high: high / 2)
+    _seed_timer(reader, "watchlist", watchlist=True)
+    _seed_timer(reader, "workflow")
+    await svc._rescan_once()
+    job = svc._aps.get_job("watchlist")
+    ordinary = svc._aps.get_job("workflow")
+    return svc, reader, job, ordinary
+
+
+async def test_watchlist_trigger_jitters_only_watchlists_until_opt_out(jittered_timers, monkeypatch):
+    svc, reader, job, ordinary = jittered_timers
+    assert job.trigger.jitter == 90
+    assert ordinary.trigger.jitter is None
+    assert datetime.fromisoformat(reader.get_schedule("watchlist").next_run_at) == job.next_run_time
+    instant = datetime(2030, 1, 1, 8, tzinfo=UTC)
+    previous = None
+    for day in (1, 2, 3):
+        nominal = datetime(2030, 1, day, 9, tzinfo=UTC)
+        actual = job.trigger.get_next_fire_time(previous, instant)
+        assert 0 < (actual - nominal).total_seconds() <= 90
+        assert ordinary.trigger.get_next_fire_time(None, instant) == nominal
+        previous = instant = actual
+
+    monkeypatch.setenv("WATCHLISTS_SCHEDULER_JITTER_SEC", "0")
+    await svc._rescan_once()
+    replacement = svc._aps.get_job("watchlist")
+    assert replacement.trigger.jitter is None
+    assert replacement.trigger.get_next_fire_time(None, instant) == datetime(2030, 1, 4, 9, tzinfo=UTC)
+    assert reader.get_schedule("watchlist").jitter_sec == 0
+    assert datetime.fromisoformat(reader.get_schedule("watchlist").next_run_at) == replacement.next_run_time
+
+
+@pytest.mark.parametrize("status", ["skipped_owner_blocked", "skipped_offline"])
+async def test_skipped_watchlist_reports_registered_fire_time(jittered_timers, monkeypatch, status):
+    svc, reader, job, _ = jittered_timers
+    reader.update_schedule("watchlist", {"require_online": True})
+
+    async def blocked(user_id):
+        assert user_id == 1
+        return status == "skipped_owner_blocked"
+
+    class OfflineSessions:
+        async def get_active_sessions(self, user_id, *, strict):
+            assert strict is True
+            assert user_id == 1
+            return []
+
+    async def offline_sessions():
+        assert status == "skipped_offline"
+        return OfflineSessions()
+
+    monkeypatch.setattr(workflows_scheduler.blocked_owners, "owner_blocked_async", blocked)
+    monkeypatch.setattr(workflows_scheduler, "get_session_manager", offline_sessions)
+    await svc._run_schedule("watchlist", 1)
+    saved = reader.get_schedule("watchlist")
+    assert saved.last_status == status
+    assert datetime.fromisoformat(saved.next_run_at) == job.next_run_time
+
+
+async def test_direct_run_can_estimate_next_fire_without_a_scheduler(service):
+    _, reader = service
+    _seed_timer(reader, "direct")
+    due = datetime.fromisoformat(workflows_scheduler._next_run_iso(reader.get_schedule("direct")))
+    assert (due.hour, due.minute, due.second) == (9, 0, 0)

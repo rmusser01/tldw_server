@@ -6,10 +6,15 @@ import type {
   VNAssetBulkReviewRequest,
   VNAssetItem,
   VNAssetReviewStatus,
+  VNAssetSlot,
 } from '@web/types/vn-assets';
 
 export interface ReviewBoardProps {
   items: VNAssetItem[];
+  spriteSlotIds?: number[];
+  depthSlots?: VNAssetSlot[];
+  onCutout?: (item: VNAssetItem) => Promise<boolean>;
+  onDepth?: (item: VNAssetItem, depth: { slotId: number; file: File }) => Promise<boolean>;
   reviewBusy?: boolean;
   suspended?: boolean;
   onBulkReview?: (request: VNAssetBulkReviewRequest) => boolean | void | Promise<boolean | void>;
@@ -83,7 +88,7 @@ function AssetPreview({ item, load, onRetry }: {
 }
 
 export default function ReviewBoard({
-  items, reviewBusy = false, suspended = false, onBulkReview, onSetPreferred, onLoadPreview,
+  items, spriteSlotIds = [], depthSlots = [], onCutout, onDepth, reviewBusy = false, suspended = false, onBulkReview, onSetPreferred, onLoadPreview,
 }: ReviewBoardProps) {
   const filterId = useId();
   const filterRef = useRef<HTMLSelectElement>(null);
@@ -141,7 +146,7 @@ export default function ReviewBoard({
   };
 
   const saveReview = async (
-    persist: () => boolean | void | Promise<boolean | void>, onSaved?: () => void,
+    persist: () => boolean | void | Promise<boolean | void>, onSaved?: () => void, message = 'Review saved.',
   ) => {
     if (busy || saving.current) return;
     saving.current = true;
@@ -150,7 +155,7 @@ export default function ReviewBoard({
     try {
       if (await persist() === false) return;
       onSaved?.();
-      setFeedback({ error: false, text: 'Review saved.' });
+      setFeedback({ error: false, text: message });
     } catch (error) {
       setFeedback({ error: true, text: error instanceof Error ? error.message : 'Could not save review. Try again.' });
     } finally {
@@ -309,6 +314,32 @@ export default function ReviewBoard({
                     </Button>
                   ) : !item.generated_file_id && <span className="text-xs text-text-muted">Preview unavailable</span>}
                 </div>
+                {item.trim_status === 'processed' && <Badge variant="neutral">Cutout</Badge>}
+                {onCutout && item.generated_file_id && spriteSlotIds.includes(item.slot_id)
+                  && item.review_status !== 'hidden' && item.trim_status !== 'processed' && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                    <Button type="button" variant="ghost" size="sm" disabled={busy}
+                      onClick={() => void saveReview(() => onCutout(item), () => setFilter('draft'),
+                        'Cutout saved as a draft. Preview it before approval.')}>
+                      Create cutout
+                    </Button>
+                    Removes a flat background or trims transparent edges.
+                  </div>
+                )}
+                {item.review_status === 'approved' && onDepth && depthSlots
+                  .filter((slot) => slot.depends_on_slot_id === item.slot_id)
+                  .map((slot) => (
+                    <label key={slot.id} className="mt-3 block text-xs text-text-muted">
+                      Upload depth for {slot.slot_key} (white is near, same size as background)
+                      <input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
+                        className="mt-1 block w-full" onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          event.target.value = '';
+                          if (file) void saveReview(() => onDepth(item, { slotId: slot.id, file }),
+                            () => setFilter('draft'), 'Depth map saved as a draft. Preview it before approval.');
+                        }} />
+                    </label>
+                  ))}
                 {previewOpen && onLoadPreview && (
                   <div className="mt-2 flex aspect-[4/3] max-h-80 items-center justify-center overflow-hidden rounded-md bg-surface2 p-2 text-sm text-text-muted">
                     <AssetPreview key={item.generated_file_id} item={item} load={onLoadPreview}

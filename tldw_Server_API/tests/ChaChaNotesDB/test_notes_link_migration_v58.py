@@ -39,7 +39,7 @@ def test_graph_update_triggers_name_only_graph_relevant_columns() -> None:
 
     postgres_connection = object()
     postgres_schema._notes_graph_schema_postgres(
-        ChaChaContext(_RecordingDatabase()),  # type: ignore[arg-type]
+        ChaChaContext(_RecordingDatabase()),
         postgres_connection,
     )
     postgres_sql = " ".join(" ".join(query.split()) for query in postgres_statements)

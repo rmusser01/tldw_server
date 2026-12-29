@@ -101,13 +101,13 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
             "Configure context window size"
           )}
         >
-          <span>{fallbackConversationLabel}</span>
+          <span className="text-caption">{fallbackConversationLabel}</span>
         </button>
       )
     }
     return (
-      <div className="inline-flex items-center gap-1.5 text-[11px] text-text-muted">
-        <span>{fallbackConversationLabel}</span>
+      <div className="inline-flex items-center gap-1.5 text-caption text-text-muted">
+        <span className="text-caption">{fallbackConversationLabel}</span>
       </div>
     )
   }
@@ -125,7 +125,7 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
           />
         </div>
         {/* Phones show the bar only, so the bottom bar fits 390px; the name and tooltip carry the numbers. */}
-        <span className={`hidden text-xs sm:inline sm:text-[10px] font-medium ${textColor}`}>
+        <span className={`hidden text-caption sm:inline font-medium ${textColor}`}>
           {fallbackConversationLabel}
         </span>
       </>
@@ -165,11 +165,11 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
             style={{ width: `${percentage}%` }}
           />
         </div>
-        <span className={`text-xs font-medium ${textColor}`}>
+        <span className={`text-caption font-medium ${textColor}`}>
           {percentage}% {t("playground:tokens.used", "used")}
         </span>
       </div>
-      <div className="text-[10px] text-text-muted">
+      <div className="text-caption text-text-muted">
         {t("playground:tokens.thisMessage", "This message")}: ~{formatNumber(draftTokens)}
       </div>
     </>

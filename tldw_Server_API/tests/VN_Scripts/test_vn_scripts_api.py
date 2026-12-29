@@ -3,37 +3,39 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from contextlib import contextmanager
+from threading import Event, get_ident
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.vn_scripts import (
-    _resolve_accessible_audio_refs,
-    router as vn_scripts_router,
-)
 from tldw_Server_API.app.api.v1.endpoints.vn_capabilities import router as vn_capabilities_router
+from tldw_Server_API.app.api.v1.endpoints.vn_scripts import _resolve_accessible_audio_refs
+from tldw_Server_API.app.api.v1.endpoints.vn_scripts import router as vn_scripts_router
 from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
     VNAssetPackCreate,
     VNAssetReviewRequest,
     VNAssetSlotCreate,
 )
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import (
     LOCAL_DEFAULT_POLICY_DEFINITION,
     STORY_DEFAULT_GENERATION_DEFINITION,
-    VNProfileSnapshotRepository,
     VNPolicyProfileStore,
+    VNProfileSnapshotRepository,
 )
+from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
+from tldw_Server_API.app.core.VN_Scripts import service as script_service
 from tldw_Server_API.app.core.VN_Scripts.templates import list_template_catalog
 
 pytestmark = pytest.mark.integration
@@ -70,11 +72,11 @@ def authnz_pool(tmp_path) -> Iterator[DatabasePool]:
 
 
 @pytest.fixture
-def client(
+def scripts_app(
     chacha_dbs: dict[int, CharactersRAGDB],
     current_user: dict[str, Any],
     authnz_pool: DatabasePool,
-) -> Iterator[TestClient]:
+) -> FastAPI:
     app = FastAPI()
     app.include_router(vn_capabilities_router, prefix="/api/v1/vn")
     app.include_router(vn_scripts_router, prefix="/api/v1/vn")
@@ -92,7 +94,12 @@ def client(
     app.dependency_overrides[get_chacha_db_for_user] = override_chacha_db
     app.dependency_overrides[get_db_pool] = override_db_pool
 
-    with TestClient(app) as test_client:
+    return app
+
+
+@pytest.fixture
+def client(scripts_app: FastAPI) -> Iterator[TestClient]:
+    with TestClient(scripts_app) as test_client:
         yield test_client
 
 
@@ -543,37 +550,29 @@ def test_snippet_apply_stale_revision_conflicts_before_anchor_validation(
 
 
 @pytest.fixture
-def script_selects(
-    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
-) -> list[str]:
-    """Trace the VN reads on the connection used by each HTTP request."""
-    from collections.abc import AsyncIterator
-
+def script_selects(chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Trace VN reads on each thread-local connection acquired for this test database."""
     statements: list[str] = []
     db = chacha_dbs[42]
+    get_connection = db.get_connection
 
     def record(sql: str) -> None:
         normalized = " ".join(sql.lower().split())
         if normalized.startswith("select ") and ("vn_scripts" in normalized or "vn_script_drafts" in normalized):
             statements.append(normalized)
 
-    async def traced_db() -> AsyncIterator[CharactersRAGDB]:
-        connection = db.get_connection()
+    def traced_connection() -> Any:
+        connection = get_connection()
         connection.set_trace_callback(record)
-        try:
-            yield db
-        finally:
-            connection.set_trace_callback(None)
+        return connection
 
-    monkeypatch.setitem(client.app.dependency_overrides, get_chacha_db_for_user, traced_db)
+    monkeypatch.setattr(db, "get_connection", traced_connection)
     return statements
 
 
 def test_metadata_page_uses_two_reads_without_draft_data(
     client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], script_selects: list[str]
 ) -> None:
-    from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
-
     db = chacha_dbs[42]
     repo = VNScriptsRepository.initialized(db)
     fields = {
@@ -936,10 +935,17 @@ def test_version_playtest_endpoint_uses_published_snapshot(
 ) -> None:
     asset_pack_id, slot_key = _create_asset_pack(chacha_dbs[42])
     script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    draft = _program(asset_pack_id, slot_key=slot_key)
+    draft["labels"] = {
+        "start": [{"op": "jump", "target": "middle"}],
+        "middle": [{"op": "jump", "target": "ending"}],
+        "ending": draft["labels"]["start"],
+    }
     client.put(
         f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft",
-        json={"if_revision": 0, "draft": _program(asset_pack_id, slot_key=slot_key)},
+        json={"if_revision": 0, "draft": draft},
     )
+    draft_response = client.post(f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft/playtest", json={})
     publish_response = client.post(
         f"/api/v1/vn/vn-scripts/scripts/{script_id}/publish",
         json={
@@ -963,6 +969,13 @@ def test_version_playtest_endpoint_uses_published_snapshot(
     assert payload["version_id"] == version_id
     assert payload["validation_context_source"] == "published_version_snapshot"
     assert payload["runtime_ready"] is True
+    assert draft_response.status_code == 200
+    for report in (draft_response.json(), payload):
+        assert report["visited_labels"] == ["ending", "middle", "start"]
+        assert report["unvisited_labels"] == []
+        assert report["summary"]["visited_label_count"] == 3
+        assert report["summary"]["unvisited_label_count"] == 0
+        assert report["summary"]["execution_segments"] == 1
 
 
 def test_graph_preview_malformed_supplied_draft_shape_returns_vn_error(
@@ -1618,6 +1631,118 @@ def test_draft_and_publish_use_custom_authnz_profile_versions(
     assert generation_snapshot["profile_version"] == 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "operation", "method", "suffix"),
+    [
+        (VNScriptsRepository, "list_scripts", "GET", ""),
+        (VNScriptsRepository, "get_script", "GET", "/{script_id}/draft/graph"),
+        (script_service, "build_script_authoring_graph", "GET", "/{script_id}/draft/graph"),
+        (script_service, "build_script_playtest", "POST", "/{script_id}/draft/playtest"),
+    ],
+)
+async def test_authoring_keeps_heartbeat_responsive(
+    scripts_app: FastAPI,
+    chacha_dbs: dict[int, CharactersRAGDB],
+    monkeypatch: pytest.MonkeyPatch,
+    target: Any,
+    operation: str,
+    method: str,
+    suffix: str,
+) -> None:
+    """A heartbeat must finish while an owned script read or traversal is paused."""
+    db = chacha_dbs[42]
+    asset, _ = _create_asset_pack(db)
+    script = script_service.VNScriptService(db, owner_user_id=42).create_script(
+        title="Archive Door", primary_asset_pack_id=asset, initial_draft=_program(asset)
+    )
+    loop = asyncio.get_running_loop()
+    loop_thread = get_ident()
+    entered = asyncio.Event()
+    release = Event()
+    original = getattr(target, operation)
+
+    def paused(*args: Any, **kwargs: Any) -> Any:
+        loop.call_soon_threadsafe(entered.set)
+        assert get_ident() != loop_thread, f"{operation} blocked the API event loop"
+        assert release.wait(10)
+        return original(*args, **kwargs)
+
+    @scripts_app.get("/heartbeat")
+    async def heartbeat() -> bool:
+        return True
+
+    monkeypatch.setattr(target, operation, paused)
+    async with AsyncClient(transport=ASGITransport(app=scripts_app), base_url="http://test") as api:
+        url = "/api/v1/vn/vn-scripts/scripts" + suffix.format(script_id=script["id"])
+        pending = asyncio.create_task(api.request(method, url, json={} if method == "POST" else None))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=10)
+            response = await asyncio.wait_for(api.get("/heartbeat"), timeout=5)
+            assert response.json() is True
+        finally:
+            release.set()
+            result = await pending
+        assert result.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_cancelled_save_finishes_only_the_owners_sqlite_transaction(
+    scripts_app: FastAPI,
+    chacha_dbs: dict[int, CharactersRAGDB],
+    current_user: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancellation during a write leaves a complete revision and no lingering lock."""
+    db = chacha_dbs[42]
+    asset, _ = _create_asset_pack(db)
+    script = script_service.VNScriptService(db, owner_user_id=42).create_script(
+        title="Archive Door", primary_asset_pack_id=asset
+    )
+    url = f"/api/v1/vn/vn-scripts/scripts/{script['id']}/draft"
+    payload = {"draft": _program(asset), "if_revision": 0}
+    loop = asyncio.get_running_loop()
+    main_connection = db.get_connection()
+    writing, committed = asyncio.Event(), asyncio.Event()
+    release = Event()
+    transaction = db.transaction
+
+    @contextmanager
+    def pause_before_commit(**kwargs: Any) -> Iterator[Any]:
+        with transaction(**kwargs) as conn:
+            before = conn.total_changes
+            yield conn
+            if conn.total_changes == before or release.is_set():
+                return
+            loop.call_soon_threadsafe(writing.set)
+            assert conn is not main_connection and conn.in_transaction
+            assert release.wait(10)
+        assert not conn.in_transaction
+        loop.call_soon_threadsafe(committed.set)
+
+    monkeypatch.setattr(db, "transaction", pause_before_commit)
+    async with AsyncClient(transport=ASGITransport(app=scripts_app), base_url="http://test") as api:
+        pending = asyncio.create_task(api.put(url, json=payload))
+        try:
+            await asyncio.wait_for(writing.wait(), timeout=10)
+            pending.cancel()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        await asyncio.wait_for(committed.wait(), timeout=10)
+        current_user["id"] = 7
+        assert (await api.get(url)).status_code == 404
+        current_user["id"] = 42
+        saved = (await api.get(url)).json()
+        assert saved["revision"] == 1 and saved["draft"] == payload["draft"]
+        stale = await api.put(url, json=payload)
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["details"]["reason"] == "draft_revision_conflict"
+        updated = await api.put(url, json={**payload, "if_revision": 1})
+        assert updated.json()["revision"] == 2
+
+
 def test_script_crud_delete_and_owner_scoping(
     client: TestClient,
     chacha_dbs: dict[int, CharactersRAGDB],
@@ -1709,13 +1834,29 @@ def test_saved_validation_refreshes_only_the_current_revision(
     assert current["revision"] == saved["revision"] and current["diagnostics"] == response.json()
 
 
+def _pause_first_saved_validation(
+    monkeypatch: pytest.MonkeyPatch, expected: dict[str, Any],
+) -> tuple[Event, Event]:
+    """Hold the first loaded snapshot before validation while another request updates it."""
+    loaded, resume = Event(), Event()
+    validate = script_service.VNScriptService.validate_loaded_draft
+
+    def pause_after_snapshot(service, script, draft=None, **kwargs):
+        if not loaded.is_set():
+            assert draft is None and script["draft"]["draft"] == expected
+            loaded.set()
+            assert resume.wait(10)
+        return validate(service, script, draft, **kwargs)
+
+    monkeypatch.setattr(script_service.VNScriptService, "validate_loaded_draft", pause_after_snapshot)
+    return loaded, resume
+
+
 @pytest.mark.parametrize("change", ["save", "delete"])
 def test_saved_validation_interleaved_with_another_request(
     client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], current_user: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch, change: str,
 ) -> None:
-    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
-
     asset, _ = _create_asset_pack(chacha_dbs[42])
     script_id = _create_script(client, asset_pack_id=asset)
     script_url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
@@ -1725,16 +1866,7 @@ def test_saved_validation_interleaved_with_another_request(
     current_user["id"] = 7
     assert client.post(url + "/validate", json={}).status_code == 404
     current_user["id"] = 42
-    loaded, resume = Event(), Event()
-    resolve = vn_scripts._resolve_accessible_audio_refs
-
-    async def pause_after_snapshot(program, **kwargs):
-        if program == original:
-            loaded.set()
-            assert await asyncio.to_thread(resume.wait, 10)
-        return await resolve(program, **kwargs)
-
-    monkeypatch.setattr(vn_scripts, "_resolve_accessible_audio_refs", pause_after_snapshot)
+    loaded, resume = _pause_first_saved_validation(monkeypatch, original)
     with ThreadPoolExecutor(max_workers=1) as worker:
         validation = worker.submit(client.post, url + "/validate", json={})
         try:
@@ -1760,8 +1892,6 @@ def test_saved_validation_interleaved_with_another_request(
 
 @pytest.mark.parametrize("field", ["primary_asset_pack_id", "generation_profiles", "policy_profile_id", "content_rating", "title"])
 def test_saved_validation_checks_concurrent_script_metadata(client, chacha_dbs, monkeypatch, field):
-    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
-
     db = chacha_dbs[42]
     asset, _ = _create_asset_pack(db)
     script_id = _create_script(client, asset_pack_id=asset)
@@ -1782,16 +1912,7 @@ def test_saved_validation_checks_concurrent_script_metadata(client, chacha_dbs, 
             "title": "Renamed",
         }[field]
 
-    loaded, resume = Event(), Event()
-    resolve = vn_scripts._resolve_accessible_audio_refs
-
-    async def pause_first_read(program, **kwargs):
-        if not loaded.is_set():
-            loaded.set()
-            assert await asyncio.to_thread(resume.wait, 10)
-        return await resolve(program, **kwargs)
-
-    monkeypatch.setattr(vn_scripts, "_resolve_accessible_audio_refs", pause_first_read)
+    loaded, resume = _pause_first_saved_validation(monkeypatch, _program(asset))
     with ThreadPoolExecutor(max_workers=1) as worker:
         pending = worker.submit(client.post, draft_url + "/validate", json={})
         try:

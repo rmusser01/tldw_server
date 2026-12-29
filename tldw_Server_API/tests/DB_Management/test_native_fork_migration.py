@@ -205,7 +205,12 @@ def test_colliding_native_lineage_preserves_receipts_or_rolls_back(
         if partial:
             with pytest.raises(CharactersRAGDBError, match="Incomplete native fork schema"):
                 CharactersRAGDB(**kwargs)
-            assert old.execute_query("SELECT version FROM db_schema_version").fetchone()["version"] == original_version
+            assert (
+                old.execute_query(
+                    "SELECT version FROM db_schema_version WHERE schema_name = ?", (CharactersRAGDB._SCHEMA_NAME,)
+                ).fetchone()["version"]
+                == original_version
+            )
             assert dict(old.execute_query("SELECT * FROM native_chat_operations").fetchone()) == receipt
         else:
             for _ in range(2):
@@ -223,8 +228,11 @@ def test_colliding_native_lineage_preserves_receipts_or_rolls_back(
                         "native_creation_operation_id", "native_bundle_json",
                     )) == ("native-fork-v1", "native_fork_v1", "operation", '{"preserved":true}')
                     assert child["assistant_startup_json"] is None
-                    assert upgraded.execute_query("SELECT version FROM db_schema_version").fetchone()["version"] == (
-                        CharactersRAGDB._POSTGRES_SCHEMA_VERSION if backend_name == "postgres"
+                    assert upgraded.execute_query(
+                        "SELECT version FROM db_schema_version WHERE schema_name = ?", (CharactersRAGDB._SCHEMA_NAME,)
+                    ).fetchone()["version"] == (
+                        CharactersRAGDB._POSTGRES_SCHEMA_VERSION
+                        if backend_name == "postgres"
                         else CharactersRAGDB._CURRENT_SCHEMA_VERSION
                     )
                 finally:

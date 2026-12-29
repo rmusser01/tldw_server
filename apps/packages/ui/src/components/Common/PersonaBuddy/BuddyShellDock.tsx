@@ -1,4 +1,6 @@
 import React from "react"
+import { ShellCharacterLayer } from "./ShellCharacterLayer"
+import type { ShellCharacterBinding } from "./shellCharacterBinding"
 import { GuideArtwork } from "./GuideArtwork"
 import { AvatarPat } from "./AvatarPat"
 import { useGuideSlot } from "./guide-slot"
@@ -28,6 +30,8 @@ import {
 import type { PersonaVisualRenderError, PersonaVisualVideoPresentation } from "./personaVisualTypes"
 
 type BuddyShellDockProps = {
+  characterBinding?: ShellCharacterBinding | null
+  characterBusy?: boolean
   buddySummary: PersonaBuddySummary
   personaId?: string | null
   isOpen: boolean
@@ -69,10 +73,12 @@ type BuddyShellDockProps = {
   ambientPreferenceMessage?: string | null
   onGlobalAmbientModeChange?: (mode: PersonaAmbientMode) => void
   onPersonaAmbientModeChange?: (mode: PersonaAmbientMode | null) => void
-  dockRef: React.RefObject<HTMLDivElement | null>
+  dockRef: React.Ref<HTMLDivElement>
 }
 
 export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
+  characterBinding,
+  characterBusy = false,
   buddySummary,
   personaId = null,
   isOpen,
@@ -225,7 +231,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
           >
             <div
               data-testid="persona-buddy-visual-wrapper"
-              className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-surface2 transition-transform duration-150"
+              className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-surface2 transition-transform duration-150"
               style={{
                 transform: `${visualFacing === "left" ? "scaleX(-1)" : "scaleX(1)"} ${nudgeActive ? "translateX(4px)" : "translateX(0)"}`
               }}
@@ -247,6 +253,16 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
                 onFailure={onVisualFailure}
                 onComplete={onVisualComplete}
               />
+              {characterBinding && (
+                <ShellCharacterLayer
+                  binding={characterBinding}
+                  pack={visualPack}
+                  reducedMotion={reducedMotion}
+                  busy={characterBusy || !!slot || isOpen || !!liveStatusLabel ||
+                    liveControl?.feedback?.status === "pending" ||
+                    visualState !== "idle" || companionPhase !== "idle"}
+                />
+              )}
             </div>
           </AvatarPat>
         ) : (

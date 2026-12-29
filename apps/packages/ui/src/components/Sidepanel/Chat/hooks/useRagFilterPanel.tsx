@@ -182,7 +182,7 @@ export function useRagFilterPanel(deps: UseRagFilterPanelDeps) {
         }}
       />
       {options?.helper && (
-        <span className="text-[11px] text-text-muted">{options.helper}</span>
+        <span className="text-caption text-text-muted">{options.helper}</span>
       )}
     </div>
   )
@@ -202,7 +202,7 @@ export function useRagFilterPanel(deps: UseRagFilterPanelDeps) {
         onChange={(e) => onChange(e.target.value)}
       />
       {options?.helper && (
-        <span className="text-[11px] text-text-muted">{options.helper}</span>
+        <span className="text-caption text-text-muted">{options.helper}</span>
       )}
     </div>
   )
@@ -222,7 +222,7 @@ export function useRagFilterPanel(deps: UseRagFilterPanelDeps) {
         options={options}
         aria-label={label}
       />
-      {helper && <span className="text-[11px] text-text-muted">{helper}</span>}
+      {helper && <span className="text-caption text-text-muted">{helper}</span>}
     </div>
   )
 
@@ -242,7 +242,7 @@ export function useRagFilterPanel(deps: UseRagFilterPanelDeps) {
         options={options}
         aria-label={label}
       />
-      {helper && <span className="text-[11px] text-text-muted">{helper}</span>}
+      {helper && <span className="text-caption text-text-muted">{helper}</span>}
     </div>
   )
 

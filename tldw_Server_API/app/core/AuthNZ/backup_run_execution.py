@@ -48,12 +48,12 @@ async def backup_execution_guard(pool: DatabasePool, schedule_id: str) -> AsyncI
     # from a schedule ID. One file serves every occurrence of the schedule.
     digest = hashlib.sha256(key.encode()).hexdigest()
     db_path = pool._sqlite_fs_path
-    memory = not db_path or db_path == ":memory:"
-    lock_path = (
-        f"file:backup-schedule-{digest}?mode=memory&cache=shared"
-        if memory
-        else str(Path(db_path).with_name(f".{Path(db_path).name}.backup-{digest}.lock"))
-    )
+    if not db_path or db_path == ":memory:":
+        memory = True
+        lock_path = f"file:backup-schedule-{digest}?mode=memory&cache=shared"
+    else:
+        memory = False
+        lock_path = str(Path(db_path).with_name(f".{Path(db_path).name}.backup-{digest}.lock"))
     async with aiosqlite.connect(lock_path, uri=memory, timeout=0) as guard:
         while True:
             try:

@@ -57,7 +57,7 @@ def test_guardian_overlay_enables_when_global_off_and_surface_off(monkeypatch, t
     svc = _service(monkeypatch, tmp_path, enabled=True, **{f"surface.{SURFACE}": False})
 
     class Engine:
-        def build_moderation_policy_overlay(self, _uid, base, chat_type=None):  # noqa: ANN001, ANN202
+        def build_moderation_policy_overlay(self, _uid, base, chat_type=None):  # noqa: ANN001, ANN202 - Test double accepts the policy supplied by the caller.
             return ModerationPolicy(enabled=True, input_action=base.input_action)
 
     proxy = GuardianModerationProxy(svc, Engine(), "child1")
@@ -94,7 +94,7 @@ def test_surface_is_a_required_keyword():
         assert param.kind is inspect.Parameter.KEYWORD_ONLY
         assert param.default is inspect.Parameter.empty
     with pytest.raises(TypeError):
-        ModerationService.get_effective_policy(object(), "u")  # type: ignore[call-arg]
+        ModerationService.get_effective_policy(object(), "u")  # type: ignore[call-arg]  # Deliberately omit the required surface keyword.
 
 
 class _Parser:
@@ -107,7 +107,7 @@ class _Parser:
     def options(self, section: str) -> list[str]:
         return list(self._o)
 
-    def get(self, section, option, *, fallback):  # noqa: ANN001, ANN201
+    def get(self, section, option, *, fallback):  # noqa: ANN001, ANN201 - The parser stub returns the supplied fallback unchanged.
         return self._o.get(option, fallback)
 
 

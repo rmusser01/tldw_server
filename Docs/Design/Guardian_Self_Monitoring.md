@@ -116,28 +116,32 @@ Self-monitoring rules add awareness features beyond blocking:
 - **cooldown_minutes** — prevents impulsive disabling (must wait N minutes before deactivation)
 - **bypass_protection** — controls how a rule can be deactivated, with four modes:
   - `none` — disable immediately with no restrictions
-  - `cooldown` — must wait `cooldown_minutes` after rule creation before deactivation is allowed
-  - `confirmation` — generates a one-time token; user must call `POST /rules/{id}/confirm-deactivation` with the token to complete deactivation
-  - `partner_approval` — generates a one-time token; the designated `bypass_partner_user_id` must call `POST /rules/{id}/approve-deactivation` with the token to authorize deactivation
+  - `cooldown` — wait `cooldown_minutes` after requesting deactivation, then call `POST /rules/{id}/deactivate` again to disable the rule
+  - `confirmation` — the owner submits the one-time token to `POST /rules/{id}/confirm-deactivation`
+  - `partner_approval` — a different user designated by `bypass_partner_user_id` submits the one-time token to `POST /rules/{id}/approve-deactivation`
 - **crisis_resources_enabled** — shows crisis helpline information when triggered
+
+Request a token with `POST /rules/{id}/deactivate`. Submit the latest `confirmation_token` as the JSON field `token`. Each request replaces the previous token. Approving once disables the rule and consumes the token in the owner's database. For older partner tokens without an owner hint, include `owner_user_id` in the approval body.
+
+While protection is active, owners can edit metadata such as the name or context note. To disable or delete a rule, change its matching or actions, or modify protection settings, complete the configured consent step or wait for the requested cooldown to expire. The server checks the saved rule before applying any part of a combined edit. A blocked edit or deletion returns HTTP 400. If another write changes the rule during the operation, reload it after HTTP 409 before retrying.
 
 ### Dedup Logic
 
-Controlled by `notification_frequency`:
-- `every_message` — always fires
-- `once_per_conversation` — one alert per rule per conversation_id
-- `once_per_session` — one alert per rule per session_id
-- `once_per_day` — one alert per rule per 24h window
+Each notification frequency applies to one user's rule.
 
-Implemented via `has_recent_alert()` in GuardianDB.
+- `every_message` records each eligible match.
+- `once_per_conversation` records the first eligible match in each identified conversation.
+- `once_per_session` records the first eligible match in each identified session.
+- `once_per_day` records the first eligible match in a rolling 24-hour window.
+
+A repeated match within that interval produces no additional alert or notification. A block or redaction still applies on every eligible message. A notify-only repeat passes through. Redaction replaces only the original text matched by rules whose effective action is `redact`. A block takes precedence.
 
 ### Escalation System
 
-Two independent thresholds per rule:
-1. **Session threshold** — if alerts in current session exceed N, escalate action
-2. **Window threshold** — if alerts in rolling N-day window exceed M, escalate action
+Only a newly recorded alert advances the counters. Guardian decides the action and records the alert in one transaction. Repeated matches evaluate the current action using the existing counts.
 
-Escalated action replaces base action (e.g., `notify` -> `redact` -> `block`).
+1. The session threshold applies when the count reaches the configured number. A change to a new identified session starts its count at one on the first recorded alert.
+2. The rolling-window threshold uses that user's stored alerts for the rule in the configured number of days, including the current admitted alert. If both thresholds apply, the window action takes precedence.
 
 ### Crisis Resources
 

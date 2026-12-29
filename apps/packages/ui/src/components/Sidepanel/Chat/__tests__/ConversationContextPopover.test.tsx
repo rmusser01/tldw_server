@@ -1,30 +1,34 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import { ConversationContextPopover } from "../ConversationContextPopover"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { ConversationContextComposition } from "@/types/conversation-context"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback || _key
+    t: (key: string, fallback?: string | { defaultValue?: string }) =>
+      typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key
   })
 }))
 
-vi.mock("antd", async () => {
-  const ReactModule = await vi.importActual<typeof import("react")>("react")
-
+vi.mock("antd", () => {
   return {
     Popover: ({
       children,
-      content
+      content,
+      open,
+      onOpenChange
     }: {
-      children: React.ReactNode
+      children: React.ReactElement<{ onClick: () => void }>
       content: React.ReactNode
+      open: boolean
+      onOpenChange: (open: boolean) => void
     }) => (
       <div>
-        {children}
+        {React.cloneElement(children, { onClick: () => onOpenChange(!open) })}
         <div data-testid="conversation-context-popover-content">{content}</div>
       </div>
     ),
@@ -177,13 +181,13 @@ describe("ConversationContextPopover", () => {
 
     expect(
       screen.getByTestId("conversation-context-trigger")
-    ).toBeInTheDocument()
+    ).toHaveClass("text-body")
     expect(screen.getByTestId("mock-character-select")).toHaveTextContent(
       "Character slot 42"
     )
   })
 
-  it("shows worldbook and dictionary diagnostics from the client composition", () => {
+  it("shows worldbook and dictionary diagnostics with shared type roles", () => {
     render(
       <ConversationContextPopover
         chatId="chat-1"
@@ -194,18 +198,28 @@ describe("ConversationContextPopover", () => {
       />
     )
 
-    const content = screen.getByTestId("conversation-context-popover-content")
-    expect(within(content).getAllByText("Worldbooks").length).toBeGreaterThan(0)
-    expect(
-      within(content).getByText("1 matched / 2 configured")
-    ).toBeInTheDocument()
-    expect(within(content).getAllByText("Dictionaries").length).toBeGreaterThan(
-      0
+    const content = within(
+      screen.getByTestId("conversation-context-popover-content")
     )
+    expect(content.getByText("Conversation context")).toHaveClass("text-body")
+    expect(content.getByText("Character")).toHaveClass("text-body")
+    expect(content.getAllByText("Worldbooks").length).toBeGreaterThan(0)
     expect(
-      within(content).getByText("1 processed in preview / 1 configured")
+      content.getByText("1 matched / 2 configured").closest(".text-caption")
     ).toBeInTheDocument()
-    expect(within(content).getByText("Echo Vault lore.")).toBeInTheDocument()
+    expect(content.getAllByText("Dictionaries").length).toBeGreaterThan(0)
+    expect(
+      content
+        .getByText("1 processed in preview / 1 configured")
+        .closest(".text-caption")
+    ).toBeInTheDocument()
+    expect(content.getByText("Preview")).toHaveClass("text-label")
+    expect(
+      content.getByText("Echo Vault lore.").closest(".text-caption")
+    ).toBeInTheDocument()
+    expect(
+      content.getByText("Character inherited").closest(".text-caption")
+    ).toBeInTheDocument()
   })
 
   it("does not infer absent inherited lore from an empty client preview", () => {
@@ -235,7 +249,9 @@ describe("ConversationContextPopover", () => {
 
     const trigger = screen.getByTestId("conversation-context-trigger")
     expect(trigger).toHaveAttribute("aria-disabled", "false")
-    expect(screen.getByText("No optional context")).toBeInTheDocument()
+    expect(
+      screen.getByText("No optional context").closest(".text-caption")
+    ).toBeInTheDocument()
   })
 
   it("keeps the trigger size stable between loading and ready states", () => {
@@ -343,5 +359,89 @@ describe("ConversationContextPopover", () => {
     expect(screen.getByLabelText("Aliases")).toBeDisabled()
     fireEvent.click(screen.getByLabelText("Lore Atlas"))
     expect(saveSelection).not.toHaveBeenCalled()
+  })
+
+  it("explains when the account cannot load context options", async () => {
+    vi.mocked(tldwClient.listWorldBooks).mockRejectedValueOnce(
+      Object.assign(new Error("GET /api/v1/worldbooks"), { status: 403 })
+    )
+    render(
+      <ConversationContextPopover
+        chatId="chat-1"
+        selectedCharacterId={null}
+        setSelectedCharacterId={vi.fn()}
+        compositionStatus="ready"
+      />
+    )
+
+    fireEvent.click(screen.getByTestId("conversation-context-trigger"))
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load context options. Your account does not have permission for this action."
+    )
+    expect(screen.queryByText("GET /api/v1/worldbooks")).not.toBeInTheDocument()
+  })
+
+  it("keeps the pending save and confirmed selection through a rerender of the same chat", async () => {
+    let rejectSave!: (error: Error) => void
+    const saveSelection = vi.fn(() => new Promise<void>((_resolve, reject) => {
+      rejectSave = reject
+    }))
+    const retrySelection = vi.fn(async () => undefined)
+    const props = {
+      chatId: "chat-1",
+      selectedCharacterId: null,
+      setSelectedCharacterId: vi.fn(),
+      composition: buildBlankComposition(),
+      compositionStatus: "ready" as const,
+      worldBookOptions: [{ id: 3, name: "Echo Vault" }, { id: 5, name: "Lore Atlas" }],
+      dictionaryOptions: []
+    }
+    const { rerender } = render(
+      <ConversationContextPopover {...props} saveSelection={saveSelection} />
+    )
+
+    const option = screen.getByLabelText("Lore Atlas")
+    fireEvent.click(option)
+    rerender(<ConversationContextPopover {...props} saveSelection={retrySelection} />)
+    expect(option).toBeDisabled()
+    await act(async () => { rejectSave(new Error("context_settings_write_unconfirmed")) })
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not confirm the context changes. Check the selected options before trying again."
+    )
+    expect(screen.getByLabelText("Echo Vault")).toBeChecked()
+    expect(option).not.toBeChecked()
+    expect(screen.queryByText("context_settings_write_unconfirmed")).not.toBeInTheDocument()
+
+    fireEvent.click(option)
+    await waitFor(() => expect(option).toBeEnabled())
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(retrySelection).toHaveBeenCalledOnce()
+  })
+
+  it("keeps the next chat clear of a late failure from an earlier selection", async () => {
+    let rejectSave!: (error: Error) => void
+    const saveSelection = vi.fn(() => new Promise<void>((_resolve, reject) => {
+      rejectSave = reject
+    }))
+    const props = {
+      selectedCharacterId: null,
+      setSelectedCharacterId: vi.fn(),
+      compositionStatus: "ready" as const,
+      saveSelection,
+      worldBookOptions: [{ id: 5, name: "Lore Atlas" }],
+      dictionaryOptions: []
+    }
+    const { rerender } = render(<ConversationContextPopover {...props} chatId="chat-1" />)
+
+    fireEvent.click(screen.getByLabelText("Lore Atlas"))
+    expect(saveSelection).toHaveBeenCalledOnce()
+    rerender(<ConversationContextPopover {...props} chatId="chat-2" />)
+    await act(async () => { rejectSave(new Error("retired_context_save_failure")) })
+
+    expect(screen.getByLabelText("Lore Atlas")).toBeEnabled()
+    expect(screen.queryByText("retired_context_save_failure")).not.toBeInTheDocument()
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 })

@@ -48,7 +48,7 @@ async def run_reading_import_jobs_worker() -> None:
             if not more or staged is None:
                 staged = staged_reading_imports()
             more = await asyncio.to_thread(reclaim_settled_reading_imports, jm, staged)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- isolate reconciliation faults so the import worker keeps processing jobs
             more = False
             staged = None
             logger.bind(error_type=type(exc).__name__).warning("Reading import reconciliation pass failed")
@@ -79,11 +79,10 @@ async def run_reading_import_jobs_worker() -> None:
 
 async def main() -> None:
     """Load the provider-override store, then take jobs: LLM claims calls refuse until it is loaded (TASK-15581)."""
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
     from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
-    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
-
-    register_moderation_gateway_hooks()
+    await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
     async with standalone_llm_provider_overrides():
         await run_reading_import_jobs_worker()
 

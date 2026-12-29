@@ -19,18 +19,13 @@ export class ChatPage {
     lastAssistantText: string
   } | null = null
 
-  // The message body also carries data-message-role. Count only its outer
-  // message, while keeping the legacy selectors for clients without a wrapper.
+  // Count outer rows in the chat log, not role-marked descendants.
   private allMessages(): Locator {
-    return this.page.locator(
-      ":is(article[aria-label*='message'], [data-role], [data-message-role], .message):not([data-testid='chat-message'] *)"
-    )
+    return this.messageList.getByTestId("chat-message")
   }
 
   private assistantMessages(): Locator {
-    return this.page.locator(
-      ":is(article[aria-label*='Assistant message'], [data-role='assistant'], [data-message-role='assistant'], .assistant-message):not([data-testid='chat-message'] *)"
-    )
+    return this.messageList.locator('[data-testid="chat-message"][data-role="assistant"]')
   }
 
   private normalizeMessageText(text: string): string {
@@ -42,7 +37,11 @@ export class ChatPage {
   }
 
   private async getMessageBodyText(message: Locator): Promise<string> {
-    const contentCandidates = message.locator(
+    // Speaker headings label the article for assistive technology. Only the
+    // message body belongs in the transcript, including its own Markdown headings.
+    const body = message.locator('[data-message-body="true"]').first()
+    const content = (await body.count()) > 0 ? body : message
+    const contentCandidates = content.locator(
       "p, pre, li, blockquote, h1, h2, h3, h4, h5, h6"
     )
     const candidateTexts = (await contentCandidates.allTextContents().catch(() => []))
@@ -53,7 +52,7 @@ export class ChatPage {
       return candidateTexts.join("\n")
     }
 
-    return (((await message.textContent().catch(() => "")) || "")
+    return (((await content.textContent().catch(() => "")) || "")
       .split(/\n+/)
       .map((text) => this.normalizeMessageText(text))
       .filter((text) => Boolean(text) && !this.isMessageChrome(text))
@@ -513,16 +512,7 @@ export class ChatPage {
 
     for (let i = 0; i < count; i++) {
       const el = messageElements.nth(i)
-      const ariaLabel = (await el.getAttribute("aria-label")) || ""
-      const role =
-        /assistant message/i.test(ariaLabel)
-          ? "assistant"
-          : /user message/i.test(ariaLabel)
-            ? "user"
-            : ((await el.getAttribute("data-role")) ||
-              (await el.getAttribute("data-message-role")) ||
-        "unknown"
-            )
+      const role = (await el.getAttribute("data-role")) ?? "unknown"
       const content = await this.getMessageBodyText(el)
       messages.push({ role, content })
     }

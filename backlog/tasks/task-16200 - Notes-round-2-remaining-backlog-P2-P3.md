@@ -89,6 +89,7 @@ ADR check: per item.
     - Pager and page-size select overflowed the sidebar at 1024, 1280 and 1440 before; none do now.
     - Trash showed 8 view buttons before; now only Notes and Trash.
     - Groups present: Scope, View, Go to.
+PR https://github.com/rmusser01/tldw_server/pull/5479 supersedes the earlier singular page label per the owner decision. Kept Reading List for the tab and actions. The public English header and untranslated beta notice still showed Collections. Both new regressions failed before the correction and all six page tests passed afterward. Shared UI suites against 1c962ff70f0 had 29 failures in 1,521 cases. After correction 1,497 passed and 26 failed in 1,523, all 26 matched baseline. Changed-source ESLint and copy checks passed. No new ADR needed for wording within the existing locale structure.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

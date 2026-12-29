@@ -15,15 +15,20 @@ from jinja2 import TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
+from tldw_Server_API.app.core.Collections.output_files import resolve_output_path_for_user
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     normalize_output_storage_filename,
 )
-from tldw_Server_API.app.core.exceptions import InvalidStoragePathError, LLMPolicyRefusal, LLMQuotaExceededError
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
-from tldw_Server_API.app.core.Utils.path_utils import safe_join
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
+from tldw_Server_API.app.core.exceptions import (
+    InvalidStoragePathError,
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    StorageUnavailableError,
+)
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 _OUTPUT_TEMPLATE_ENV = SandboxedEnvironment(autoescape=True, enable_async=False)
 _OUTPUT_TEMPLATE_ENV.filters["markdown_link"] = lambda text, url: f"[{text}]({url})" if url else text
@@ -39,7 +44,8 @@ _OUTPUTS_DB_FALLBACK_EXCEPTIONS = (
     ValueError,
 )
 _OUTPUTS_TEMPLATE_EXCEPTIONS = (
-    KeyError,
+    ArithmeticError,
+    LookupError,
     TemplateError,
     TypeError,
     ValueError,
@@ -72,6 +78,10 @@ def _normalize_template_syntax(template_str: str) -> str:
     return out
 
 
+class OutputTemplateError(ValueError):
+    """The supplied output template could not be compiled or rendered."""
+
+
 def render_output_template(template_str: str, context: dict[str, Any]) -> str:
     """Render output templates with a shared sandbox and normalization."""
     try:
@@ -79,8 +89,7 @@ def render_output_template(template_str: str, context: dict[str, Any]) -> str:
         template = _OUTPUT_TEMPLATE_ENV.from_string(normalized)
         return template.render(**context)
     except _OUTPUTS_TEMPLATE_EXCEPTIONS as exc:
-        logger.error("outputs: template render failed: {}", exc)
-        return template_str
+        raise OutputTemplateError("Template rendering failed") from exc
 
 
 def build_items_context_from_content_items(rows: Iterable[Any]) -> list[dict[str, Any]]:
@@ -148,64 +157,13 @@ def _outputs_dir_for_user(user_id: int) -> PathlibPath:
 
 
 def _resolve_output_path_for_user(user_id: int, path_value: str | PathlibPath) -> PathlibPath:
-    """
-    Resolve a path for a user's output, ensuring it stays within the user's outputs directory.
-
-    The caller may pass either a string or a Path. Regardless of input, this function:
-      * Disallows absolute paths and home-expansion.
-      * Uses only the final path component (filename) to avoid directory traversal.
-      * Resolves the final path under the per-user outputs directory.
-    """
-    base_dir = _outputs_dir_for_user(user_id)
+    """Keep the output service's HTTP error contract for existing callers."""
     try:
-        base_resolved = base_dir.resolve(strict=False)
-    except Exception as e:
-        logger.error(f"outputs: failed to resolve outputs base dir for user {user_id}: {e}")
-        raise HTTPException(status_code=500, detail="storage_unavailable") from e
-
-    # Defense-in-depth: treat path_value as untrusted and reduce to a safe filename under base_dir.
-    # Normalize the candidate to a single relative filename component.
-    candidate = path_value if isinstance(path_value, PathlibPath) else PathlibPath(path_value)
-    if candidate.is_absolute():
-        logger.warning(f"outputs: absolute paths are not allowed for outputs: {candidate}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-    if len(candidate.parts) != 1:
-        logger.warning(f"outputs: nested output paths are not allowed: {candidate}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    # Restrict to the final component to prevent directory traversal such as "../".
-    candidate_name = candidate.name
-    if not candidate_name or candidate_name in (".", ".."):
-        logger.warning(f"outputs: empty output path component from {path_value!r}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    # Reject any path separators to ensure this remains a simple filename.
-    if os.sep in candidate_name or (os.altsep and os.altsep in candidate_name):
-        logger.warning(f"outputs: path separator detected in output filename: {candidate_name!r}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    # Enforce a conservative filename pattern (alphanumeric, underscore, dash, dot).
-    if not re.match(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$", candidate_name):
-        logger.warning(f"outputs: invalid characters in output filename: {candidate_name!r}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    try:
-        resolved_str = safe_join(
-            str(base_resolved),
-            candidate_name,
-            error_factory=lambda _exc: HTTPException(status_code=400, detail="invalid_path"),
-        )
-    except Exception as e:
-        logger.warning(f"outputs: invalid output path {path_value}: {e}")
-        raise HTTPException(status_code=400, detail="invalid_path") from e
-    if resolved_str is None:
-        raise HTTPException(status_code=400, detail="invalid_path")
-    resolved = PathlibPath(resolved_str)
-
-    if not resolved.is_relative_to(base_resolved):
-        logger.warning(f"outputs: output path outside base dir: {resolved}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-    return resolved
+        return resolve_output_path_for_user(user_id, path_value)
+    except InvalidStoragePathError as exc:
+        raise HTTPException(status_code=400, detail="invalid_path") from exc
+    except StorageUnavailableError as exc:
+        raise HTTPException(status_code=500, detail="storage_unavailable") from exc
 
 
 def _sanitize_title_for_filename(title: str) -> str:
@@ -746,18 +704,27 @@ def group_items(
     return result
 
 
+def group_watchlist_items(
+    items: list[dict[str, Any]], options: dict[str, Any], *, source_name_map: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Apply the same saved grouping settings during initial rendering and deferred enrichment."""
+    return group_items(
+        items,
+        group_by=options.get("group_by", "tag"),
+        multi_tag_mode=options.get("multi_tag_mode", "primary"),
+        custom_rules=options.get("custom_rules"),
+        ungrouped_label=options.get("ungrouped_label", "Uncategorized"),
+        sort_groups_by=options.get("sort_groups_by", "name"),
+        source_name_map=source_name_map,
+    )
+
+
 def build_source_name_map(db: Any, source_ids: list[int]) -> dict[int, str]:
-    """Resolve source IDs to names from the watchlists DB."""
-    name_map: dict[int, str] = {}
+    """Resolve source names in owner-scoped batches, retaining the default label for missing sources."""
     if not source_ids:
-        return name_map
-    for sid in source_ids:
-        try:
-            source = db.get_source(sid)
-            name_map[sid] = getattr(source, "name", None) or f"Source {sid}"
-        except Exception:
-            name_map[sid] = f"Source {sid}"
-    return name_map
+        return {}
+    sources = db.get_sources_by_ids(source_ids)
+    return {sid: getattr(sources.get(sid), "name", None) or f"Source {sid}" for sid in source_ids}
 
 
 # ---------------------------------------------------------------------------

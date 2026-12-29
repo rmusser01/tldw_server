@@ -15,6 +15,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
 import { bgRequest, type BgRequestInit } from '@/services/background-proxy'
 import { useCallerCapabilities } from '@/hooks/useCallerCapabilities'
+import { formatServerRequestErrorToast } from '@/utils/server-error-message'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import type { ServicePromptTargetConfig, TldwConfig } from '@/services/tldw/TldwApiClient'
 import { connectionAuthoritiesMatch, deriveSingleUserApiKeyCredentialScope } from '@/services/chat-surface-scope'
@@ -691,7 +692,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     ]
   )
 
-  /** Remove a queued draft before the next await (loadDetail re-applies queued drafts). */
+  /** Remove a queued draft from both the live queue and its persisted state. */
   const dropOfflineDraftNow = React.useCallback((key: string) => {
     const current = offlineDraftQueueRef.current
     if (!current[key]) return
@@ -751,6 +752,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     [markGeneratedEdit, markManualEdit, setIsDirty, setMonitoringNotice]
   )
 
+  const readContent = React.useCallback(() => contentRef.current, [])
+
   const clearTaskState = React.useCallback(() => {
     setNoteTasks([])
     setTaskReconciliation(null)
@@ -767,12 +770,14 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     let revision = editRevisionRef.current.revision
     const dirtyRevision = dirtyRevisionRef.current
     const isOwnerCurrent = () => authorityEpochRef.current === epoch && authorityScopeRef.current === scope
+    const isSelectionCurrent = () => isOwnerCurrent() && noteSelectionEpochRef.current === selection
     return {
       scope, config,
       get editRevision() { return revision },
       isOwnerCurrent,
-      isEditorCurrent: () => isOwnerCurrent() && noteSelectionEpochRef.current === selection &&
-        editRevisionRef.current.revision === revision && dirtyRevisionRef.current === dirtyRevision,
+      isSelectionCurrent,
+      isEditorCurrent: () => isSelectionCurrent() && editRevisionRef.current.revision === revision &&
+        dirtyRevisionRef.current === dirtyRevision,
       acceptSavedDraft: () => {
         if (isOwnerCurrent() && dirtyRevisionRef.current === dirtyRevision) {
           selection = noteSelectionEpochRef.current
@@ -907,7 +912,13 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     })
   }, [updateRecentNotes])
 
-  const loadDetail = React.useCallback(async (id: string | number, ownedRequest?: NotesOwnedRequestOptions, savedEditRevision?: number): Promise<boolean> => {    if (activeSaveRef.current && ownedRequest?.abortSignal !== activeSaveRef.current.signal) {
+  const loadDetail = React.useCallback(async (
+    id: string | number,
+    ownedRequest?: NotesOwnedRequestOptions,
+    savedEditRevision?: number,
+    discardQueuedDraft = false
+  ): Promise<boolean> => {
+    if (activeSaveRef.current && ownedRequest?.abortSignal !== activeSaveRef.current.signal) {
       activeSaveRef.current.abort()
       activeSaveRef.current = null
       activeSavePromiseRef.current = null
@@ -921,14 +932,16 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     const requestEpoch = authorityEpochRef.current
     const noteEpoch = ++noteSelectionEpochRef.current
     const editRevision = savedEditRevision ?? editRevisionRef.current.revision
+    const dirtyRevision = dirtyRevisionRef.current
     const isCurrent = () => !ownedRequest?.abortSignal.aborted && authorityEpochRef.current === requestEpoch && authorityScopeRef.current === requestAuthorityScope && noteSelectionEpochRef.current === noteEpoch
+    const hasOriginalDraft = () => editRevisionRef.current.revision === editRevision && dirtyRevisionRef.current === dirtyRevision
     if (requestAuthorityScope === null) return false
     pendingSelectionEpochRef.current = String(selectedIdRef.current) !== String(id) ? noteEpoch : null
     clearAssistUndoState()
     setLoadingDetail(true)
     try {
       const d = await bgRequest<any>({ ...ownedRequest, path: noteResourcePath(id) as any, method: 'GET' as any })
-      if (!isCurrent() || editRevisionRef.current.revision !== editRevision) return false
+      if (!isCurrent() || !hasOriginalDraft()) return false
       const loadedTitle = String(d?.title || `Note ${id}`)
       const documentTitle = String(d?.title || '')
       const documentContent = stripKnowledgeNoteProvenance(String(d?.content || ''))
@@ -972,7 +985,9 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       rememberRecentNote(id, loadedTitle)
       let acceptedDocument = { title: documentTitle, content: documentContent, editorKeywords: documentKeywords,
         backlinkConversationId: links.conversation_id, backlinkMessageId: links.message_id }
-      const queuedDraft = offlineDraftQueueRef.current[`note:${String(id)}`]
+      const draftKey = offlineDraftKeyFor(id, newDraftKeyRef.current)
+      if (discardQueuedDraft) dropOfflineDraftNow(draftKey)
+      const queuedDraft = offlineDraftQueueRef.current[draftKey]
       if (queuedDraft) {
         acceptedDocument = applyOfflineDraftToEditor(queuedDraft)
       }
@@ -986,14 +1001,18 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       editRevisionRef.current = { ...acceptedSnapshot, revision: previous.revision + (authoredDraftChanged ? 1 : 0) }
       await refreshTaskStateForNote(id, ownedRequest)
       return isCurrent()
-    } catch {
-      if (isCurrent() && editRevisionRef.current.revision === editRevision) message.error('Failed to load note')
+    } catch (error) {
+      if (isCurrent() && hasOriginalDraft()) {
+        message.error(formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.openNote', {
+          defaultValue: 'Could not open this note.'
+        }), t, 'checkNoteAvailability'))
+      }
       return false
     } finally {
       if (pendingSelectionEpochRef.current === noteEpoch) pendingSelectionEpochRef.current = null
       if (isCurrent()) setLoadingDetail(false)
     }
-  }, [applyOfflineDraftToEditor, assignSelectedVersion, authorityScope, clearAssistUndoState, clearTaskState, dispatchSave, isOnline, message, refreshTaskStateForNote, rememberRecentNote, replaceWysiwygHtml, setAnnounceSavedStatus, setDirtyFlag, setEditorKeywords, setLoadingDetail, setMonitoringNotice, setOriginalMetadata])
+  }, [applyOfflineDraftToEditor, assignSelectedVersion, authorityScope, clearAssistUndoState, clearTaskState, dispatchSave, dropOfflineDraftNow, isOnline, message, refreshTaskStateForNote, rememberRecentNote, replaceWysiwygHtml, setAnnounceSavedStatus, setDirtyFlag, setEditorKeywords, setLoadingDetail, setMonitoringNotice, setOriginalMetadata, t])
 
   const dismissTaskActivity = React.useCallback(async (eventId: string) => {
     const normalizedEventId = String(eventId || '').trim()
@@ -1088,6 +1107,9 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
               'This note was changed in another tab or device. Your edits are still here: keep your version, use theirs, or copy your text.'
           })
         case 'validation':
+          if (failure.status === 400 && failure.message === 'Title is required unless auto_title=true') {
+            return t('option:notesSearch.saveTitleRequired', { defaultValue: 'Add a title to save.' })
+          }
           return [
             t('option:notesSearch.saveRejected', { defaultValue: 'The server did not accept this note.' }),
             failure.message
@@ -1400,6 +1422,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     const hasLocalDraft = isDirtyRef.current || saveStateRef.current.status === 'conflict'
     const shouldCopy = copyCleanDraft || hasLocalDraft
     const local = editRevisionRef.current
+    const dirtyRevision = dirtyRevisionRef.current
     const requestEpoch = authorityEpochRef.current
     const requestAuthorityScope = authorityScope
     const capturedConfig = connectionConfig ? { ...connectionConfig } : null
@@ -1409,7 +1432,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     const isCurrent = () => !controller.signal.aborted && authorityEpochRef.current === requestEpoch &&
       authorityScopeRef.current === requestAuthorityScope && noteSelectionEpochRef.current === selectionEpoch &&
       String(selectedIdRef.current) === String(noteId)
-    const hasOriginalDraft = () => isCurrent() && editRevisionRef.current.revision === local.revision
+    const hasOriginalDraft = () => isCurrent() && editRevisionRef.current.revision === local.revision &&
+      dirtyRevisionRef.current === dirtyRevision
     try {
       let copied = false
       if (shouldCopy) {
@@ -1450,9 +1474,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         headers: { 'X-TLDW-Expected-User-ID': String(user.id) },
         abortSignal: controller.signal
       }
-      dropOfflineDraftNow(offlineDraftKeyFor(noteId, newDraftKeyRef.current))
       selectionEpoch += 1
-      const loaded = await loadDetail(noteId, ownedRequest, local.revision)
+      const loaded = await loadDetail(noteId, ownedRequest, local.revision, true)
       if (!loaded || !isCurrent()) return false
       void refetch()
       if (shouldCopy) {
@@ -1472,9 +1495,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       return false
     } finally {
       if (authorityEpochRef.current === requestEpoch && authorityScopeRef.current === requestAuthorityScope && noteSelectionEpochRef.current === selectionEpoch) setLoadingDetail(false)
+      controller.abort()
       authorityRequestsRef.current.delete(controller)
     }
-  }, [authorityScope, clearAutosaveTimeout, confirmDanger, connectionConfig, dropOfflineDraftNow, loadDetail, message, refetch, setAnnounceSavedStatus, setLoadingDetail, t])
+  }, [authorityScope, clearAutosaveTimeout, confirmDanger, connectionConfig, loadDetail, message, refetch, setAnnounceSavedStatus, setLoadingDetail, t])
 
   const reloadSelectedNoteAfterConflict = takeTheirVersion
 
@@ -1583,17 +1607,19 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         if (!isCurrent()) return
         setTaskConflictNotice(null)
         await loadDetail(selectedId, ownedRequest, operation.editRevision)
-      } catch (error: any) {
+      } catch (error) {
         if (!isCurrent()) return
-        setTaskConflictNotice(
-          t('option:notesSearch.taskConflictNotice', {
-            defaultValue: 'Task changed on the server. Reload the note and try again.'
-          })
-        )
         if (isVersionConflictError(error)) {
+          setTaskConflictNotice(
+            t('option:notesSearch.taskConflictNotice', {
+              defaultValue: 'Task changed on the server. Reload the note and try again.'
+            })
+          )
           handleVersionConflict(selectedId)
         } else {
-          message.error(String(error?.message || '') || 'Task update failed')
+          message.error(formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.updateTask', {
+            defaultValue: 'Could not update the task.'
+          }), t))
         }
       } finally {
         controller.abort()
@@ -1761,6 +1787,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       }
       const baseVersion = expectedVersionOverride ?? selectedVersionRef.current
       const snapshot = editRevisionRef.current
+      const dirtyRevision = dirtyRevisionRef.current
       const saveEpoch = ++saveEpochRef.current
       let savedEditRevision = snapshot.revision
       const hasNewerEdits = () => editRevisionRef.current.revision !== savedEditRevision
@@ -2028,11 +2055,12 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             })
             expectedVersion = toNoteVersion(latest)
           }
+          if (trigger === 'keep-mine' && !replayingUpdate &&
+              (selectedIdRef.current !== noteId || hasNewerEdits() || dirtyRevisionRef.current !== dirtyRevision)) {
+            throw new DOMException('Note edits changed', 'AbortError')
+          }
           if (expectedVersion == null) {
             throw Object.assign(new Error('Missing version; reload and try again'), { status: 428 })
-          }
-          if (trigger === 'keep-mine' && !replayingUpdate && hasNewerEdits()) {
-            throw new DOMException('Note edits changed', 'AbortError')
           }
           const previousSavedTitle = pendingUpdate?.authority === requestEpoch && pendingUpdate.selection === requestNoteEpoch &&
             pendingUpdate.request.path === noteResourcePath(noteId) ? pendingUpdate.previousTitle : (
@@ -2623,8 +2651,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       setTitle(suggested)
       setIsDirty(true)
       setMonitoringNotice(null)
-    } catch (error: any) {
-      message.error(String(error?.message || 'Could not generate title'))
+    } catch (error) {
+      message.error(formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.suggestTitle', {
+        defaultValue: 'Could not suggest a title.'
+      }), t))
     } finally {
       setTitleSuggestionLoading(false)
     }
@@ -2723,8 +2753,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
                 defaultValue: 'Applied expanded outline.'
               })
         )
-      } catch (error: any) {
-        message.error(String(error?.message || 'Assist action failed'))
+      } catch {
+        message.error(t('option:notesSearch.assistFailed', {
+          defaultValue: 'Could not finish the note suggestion. Try again.'
+        }))
       } finally {
         setAssistLoadingAction(null)
       }
@@ -3267,12 +3299,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
 
   /** The comparison authorizes only the version shown. The direct banner action has no comparison. */
   const keepMyVersion = React.useCallback(async (expectedVersion?: number): Promise<boolean> => {
-    if (selectedIdRef.current == null || !saveNoteRef.current) return false
+    if (selectedIdRef.current == null || !saveNoteRef.current || authorityScopeRef.current !== authorityScope) return false
     clearAutosaveTimeout()
     return saveNoteRef.current({ showSuccessMessage: true, trigger: 'keep-mine', expectedVersion })
-  }, [clearAutosaveTimeout])
-
-
+  }, [authorityScope, clearAutosaveTimeout])
 
   /** "Reload" for a newer server copy when there is nothing local to lose. */
   const loadLatestVersion = React.useCallback(async (): Promise<boolean> => {
@@ -3467,6 +3497,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     markGeneratedEdit,
     restoreFocusAfterOverlayClose,
     setContentDirty,
+    readContent,
     resizeEditorTextarea,
     loadDetail,
     refreshTaskStateForNote,

@@ -149,7 +149,8 @@ def test_previous_schema_upgrade_preserves_all_records_and_leaves_roles_unknown(
         assert all("role" not in row for row in before["native_chat_asset_references"])
         old.close_connection()
     expected = before | {
-        "native_chat_asset_references": [row | {"role": None} for row in before["native_chat_asset_references"]]
+        "conversations": [row | {"pinned_at": None, "scope_epoch": 0} for row in before["conversations"]],
+        "native_chat_asset_references": [row | {"role": None} for row in before["native_chat_asset_references"]],
     }
     incarnations = None
     try:
@@ -163,7 +164,9 @@ def test_previous_schema_upgrade_preserves_all_records_and_leaves_roles_unknown(
                     assert observed == incarnations
                 incarnations = observed
                 assert current == expected
-                assert upgraded.execute_query("SELECT version FROM db_schema_version").fetchone()["version"] == (
+                assert upgraded.execute_query(
+                    "SELECT version FROM db_schema_version WHERE schema_name = ?", (CharactersRAGDB._SCHEMA_NAME,)
+                ).fetchone()["version"] == (
                     CharactersRAGDB._POSTGRES_SCHEMA_VERSION
                     if backend_name == "postgres"
                     else CharactersRAGDB._CURRENT_SCHEMA_VERSION
@@ -202,9 +205,9 @@ def test_interrupted_role_upgrade_rolls_back_ddl_version_and_records(
             patch.setattr(steps_module, name, interrupted)
             with pytest.raises(Exception, match="role migration interrupted"):
                 CharactersRAGDB(**kwargs)
-        assert old.execute_query("SELECT version FROM db_schema_version").fetchone()["version"] == (
-            83 if backend_name == "postgres" else 79
-        )
+        assert old.execute_query(
+            "SELECT version FROM db_schema_version WHERE schema_name = ?", (CharactersRAGDB._SCHEMA_NAME,)
+        ).fetchone()["version"] == (83 if backend_name == "postgres" else 79)
         assert snapshot(old) == before
     finally:
         old.close_connection()

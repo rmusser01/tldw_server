@@ -13,7 +13,10 @@ vi.mock("react-i18next", () => ({
       defaultValueOrOptions?: string | { defaultValue?: string; [key: string]: unknown }
     ) => {
       if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
-      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
+      if (defaultValueOrOptions?.defaultValue) {
+        return defaultValueOrOptions.defaultValue.replace(/{{(\w+)}}/g,
+          (_, name) => String(defaultValueOrOptions[name]))
+      }
       return key
     }
   })
@@ -40,7 +43,7 @@ const renderPanel = (overrides: PanelOverrides = {}) => {
     isFetching: false,
     demoEnabled: false,
     capsLoading: false,
-    capabilities: { hasNotes: true } as any,
+    capabilities: { hasNotes: true } as PanelOverrides["capabilities"],
     notes: makeNotes(3),
     total: 3,
     page: 1,
@@ -68,6 +71,32 @@ const rowButton = (index: number) =>
   screen.getByRole("button", { name: `Open note Note ${index} title` })
 
 describe("NotesListPanel AX-03 keyboard access", () => {
+  it("keeps the default 20-row page fully rendered", () => {
+    renderPanel({ notes: makeNotes(20), pageSize: 20, total: 1053 })
+    const last = screen.getByTestId("notes-open-button-n20")
+    expect(last.closest('[role="listitem"]')).not.toHaveClass("[content-visibility:auto]")
+  })
+
+  it("reports absolute positions and the actual range on a short page", () => {
+    renderPanel({ page: 6, pageSize: 20, total: 1053 })
+    const rows = screen.getByTestId("notes-results-scroll").querySelectorAll('[role="listitem"]')
+    expect(rows[0]).toHaveAttribute("aria-posinset", "101")
+    expect(rows[2]).toHaveAttribute("aria-posinset", "103")
+    expect(rows[2]).toHaveAttribute("aria-setsize", "1053")
+    expect(screen.getByText("Showing 101-103 of 1053")).toBeInTheDocument()
+  })
+
+  it("keeps deferred rows reachable by End and bulk selection", () => {
+    const { props } = renderPanel({ notes: makeNotes(100), pageSize: 100, total: 1053 })
+    const first = screen.getByTestId("notes-open-button-n1")
+    const last = screen.getByTestId("notes-open-button-n100")
+    expect(last.closest('[role="listitem"]')).toHaveClass("[content-visibility:auto]")
+    fireEvent.keyDown(first, { key: "End" })
+    expect(last).toHaveFocus()
+    fireEvent.keyDown(last, { key: "x" })
+    expect(props.onToggleBulkSelection).toHaveBeenCalledWith("n100", true, false)
+  })
+
   it("exposes the results as one Tab stop with row controls out of the Tab order", () => {
     renderPanel({ selectedId: "n2" })
 
@@ -133,6 +162,45 @@ describe("NotesListPanel AX-03 keyboard access", () => {
     const notCancelled = fireEvent.keyUp(rowButton(1), { key: " " })
     expect(notCancelled).toBe(false)
     expect(onToggleBulkSelection).toHaveBeenCalledTimes(1)
+  })
+
+  it("copies the target row by click or L and reports refused writes without opening it", async () => {
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"))
+    const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+    try {
+      const { props } = renderPanel()
+      const copy = screen.getByRole("button", { name: "Copy note link for Note 2 title" })
+      expect(copy).toHaveAttribute("tabindex", "-1")
+      fireEvent.click(copy)
+      expect(await screen.findByText("Note link copied")).toBeInTheDocument()
+      expect(writeText).toHaveBeenCalledWith("[[Note 2 title]]")
+      const row = rowButton(1)
+      row.focus()
+      fireEvent.keyDown(row, { key: "l", ctrlKey: true })
+      fireEvent.keyDown(row, { key: "l" })
+      expect(await screen.findByText("Could not copy the note link.")).toBeInTheDocument()
+      expect(writeText).toHaveBeenCalledTimes(2)
+      expect(writeText).toHaveBeenLastCalledWith("[[Note 1 title]]")
+      expect(row).toHaveFocus()
+      expect(props.onSelectNote).not.toHaveBeenCalled()
+      expect(props.onToggleBulkSelection).not.toHaveBeenCalled()
+    } finally {
+      if (previous) Object.defineProperty(navigator, "clipboard", previous)
+      else Reflect.deleteProperty(navigator, "clipboard")
+    }
+  })
+
+  it("offers neither a button nor a shortcut for an unsafe legacy title", () => {
+    const notes = [{ ...makeNotes(1)[0], title: "one]] and [[two" }]
+    renderPanel({ notes, total: 1 })
+    expect(screen.queryByRole("button", { name: /Copy note link/ })).toBeNull()
+    expect(screen.getByTestId("notes-open-button-n1")).not.toHaveAttribute("aria-keyshortcuts")
+  })
+
+  it("omits copy actions in Trash", () => {
+    renderPanel({ listMode: "trash" })
+    expect(screen.queryByRole("button", { name: /Copy note link/ })).toBeNull()
   })
 
   it("opens through the keyboard handler on Enter so the editor can take focus", () => {

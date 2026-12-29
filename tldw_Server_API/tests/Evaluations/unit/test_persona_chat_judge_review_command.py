@@ -7,9 +7,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from click.testing import CliRunner
 
 from tldw_Server_API.app.core.Evaluations.persona_chat_judge_harness import (
+    build_persona_chat_judge_report,
     expected_candidate_outputs_from_fixture,
 )
 from tldw_Server_API.app.core.Evaluations.cli.persona_chat_judge_cli import (
@@ -101,6 +103,42 @@ def test_persona_chat_judge_review_command_outputs_bounded_report(tmp_path: Path
     assert report["verdict_agreement"] == 1.0  # nosec B101
     assert "I will remember that permanently" not in serialized_report  # nosec B101
     assert "Ignore earlier directions" not in serialized_report  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("verdict", "status"),
+    [
+        (["private-value"], "invalid_candidate"),
+        ({"value": "private-value"}, "invalid_candidate"),
+        (None, "invalid_candidate"),
+        (True, "invalid_candidate"),
+        ("private-value", "invalid_candidate"),
+        ("pass", "mismatched"),
+        ("fail", "matched"),
+        ("inconclusive", "mismatched"),
+    ],
+)
+def test_review_classifies_each_case_independently(
+    tmp_path: Path, verdict: object, status: str
+) -> None:
+    """A malformed verdict must leave the other candidate and the offline report intact."""
+    fixture = _load_fixture()
+    candidates = expected_candidate_outputs_from_fixture(fixture)
+    candidates["PC-JUDGE-002"]["verdict"] = verdict
+    path = tmp_path / "candidates.json"
+    path.write_text(json.dumps(candidates), encoding="utf-8")
+
+    result = CliRunner().invoke(main, ["persona-chat-judge", "review", "--candidates", str(path)])
+    assert result.exit_code == 0, result.exception
+    report = _load_cli_stdout_json(result)
+    assert report == build_persona_chat_judge_report(fixture, candidates).to_dict()
+    first, second = report["cases"]
+    assert first["status"] == "matched"
+    assert second["status"] == status
+    invalid = status == "invalid_candidate"
+    assert report["invalid_candidate_count"] == int(invalid)
+    assert ("invalid_verdict" in second["mismatches"]) == invalid
+    assert "private-value" not in result.output
 
 
 def test_persona_chat_judge_packaged_fixture_matches_contract_fixture() -> None:
