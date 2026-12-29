@@ -52,6 +52,8 @@ describe("FlowCheckDiffPanel", () => {
 
     expect(screen.getByText("Accept")).toBeInTheDocument()
     expect(screen.getByText("Reject")).toBeInTheDocument()
+    expect(screen.getByText("-Intro paragraph")).toHaveAttribute("data-diff-line", "removed")
+    expect(screen.getByText("+Improved intro paragraph")).toHaveAttribute("data-diff-line", "added")
 
     fireEvent.click(screen.getByText("Accept"))
     fireEvent.click(screen.getByText("Reject"))
