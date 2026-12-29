@@ -44,6 +44,17 @@ export function SavedRoleplayLorePreview() {
     current: () => boolean
     status: PreviewStatus
   } | null>(null)
+  const requestControllerRef = React.useRef<AbortController | null>(null)
+  const inFlightRef = React.useRef(false)
+
+  React.useEffect(
+    () => () => {
+      requestControllerRef.current?.abort()
+      requestControllerRef.current = null
+      inFlightRef.current = false
+    },
+    []
+  )
 
   if (
     !selection ||
@@ -69,19 +80,34 @@ export function SavedRoleplayLorePreview() {
   const status = !available ? "unknown" : read?.current() ? read.status : null
 
   const check = async () => {
-    if (!available || capture?.status !== "captured") return
+    if (!available || capture?.status !== "captured" || inFlightRef.current) return
     const signal = selection.getSignal()
     const sameView = selection.fence()
+    const controller = new AbortController()
+    const onSelectionAbort = () => controller.abort()
+    if (signal) {
+      if (signal.aborted) controller.abort()
+      else signal.addEventListener("abort", onSelectionAbort, { once: true })
+    }
+    requestControllerRef.current?.abort()
+    requestControllerRef.current = controller
     const current = () =>
       sameView() &&
       !signal?.aborted &&
+      !controller.signal.aborted &&
       selection.getSignal() === signal &&
       selection.getCurrent().owner === owner &&
       selection.getCurrent().capture === capture &&
       owner.validate_lease() &&
       isSavedRoleplayConversation(selection) &&
       useStoreMessageOption.getState().serverChatCharacterId === characterId
-    if (!current()) return
+    if (!current()) {
+      signal?.removeEventListener("abort", onSelectionAbort)
+      if (requestControllerRef.current === controller)
+        requestControllerRef.current = null
+      return
+    }
+    inFlightRef.current = true
     setRead({ current, status: "checking" })
     let outcome: PreviewStatus = "unknown"
     try {
@@ -91,7 +117,7 @@ export function SavedRoleplayLorePreview() {
           { saved_native_lore: true, limit: 1000 },
           {
             requestScope: scope,
-            signal,
+            signal: controller.signal,
             scope: { type: "global" }
           }
         )
@@ -118,6 +144,12 @@ export function SavedRoleplayLorePreview() {
       }
     } catch {
       // Unsupported history and unavailable servers give no evidence of absence.
+    } finally {
+      signal?.removeEventListener("abort", onSelectionAbort)
+      if (requestControllerRef.current === controller) {
+        requestControllerRef.current = null
+        inFlightRef.current = false
+      }
     }
     if (current()) setRead({ current, status: outcome })
   }

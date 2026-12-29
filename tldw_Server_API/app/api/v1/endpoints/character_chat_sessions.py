@@ -6855,38 +6855,54 @@ def _roleplay_stream_response(
                 size += len(raw.encode())
                 if count > _constants.MAX_STREAMING_CHUNKS or size > _constants.MAX_STREAMING_BYTES:
                     raise ValueError("Stream limit exceeded")
-                frame = raw.strip()
-                if not frame or frame.startswith(":"):
-                    continue
-                data = frame.removeprefix("data:").strip()
-                if data == "[DONE]":
-                    # Adapters synthesize this delimiter even on early EOF.
-                    # Only the provider's successful finish authorizes a save.
+                raw_frames = raw.splitlines() if isinstance(chunk, str) else [raw]
+                done = False
+                for line in raw_frames:
+                    frame = line.strip()
+                    if not frame or frame.startswith(":"):
+                        continue
+                    lower_frame = frame.lower()
+                    if lower_frame.startswith("event:"):
+                        if lower_frame.removeprefix("event:").strip() == "error":
+                            raise ValueError("Invalid provider frame")
+                        continue
+                    if lower_frame.startswith(("id:", "retry:")):
+                        continue
+                    data = frame.removeprefix("data:").strip()
+                    if data == "[DONE]":
+                        # Adapters synthesize this delimiter even on early EOF.
+                        # Only the provider's successful finish authorizes a save.
+                        done = True
+                        break
+                    payload = json.loads(data) if isinstance(chunk, str) else chunk
+                    if not isinstance(payload, dict) or normalize_provider_stream_error(payload) is not None:
+                        raise ValueError("Invalid provider frame")
+                    if is_empty_choices_usage_chunk(payload):
+                        continue
+                    choices = payload.get("choices")
+                    if not isinstance(choices, list) or len(choices) != 1 or stopped:
+                        raise ValueError("Expected one assistant response")
+                    choice = choices[0]
+                    raw_delta = choice.get("delta") if isinstance(choice, dict) else None
+                    if not isinstance(choice, dict) or (raw_delta is not None and not isinstance(raw_delta, dict)):
+                        raise ValueError("Invalid provider choice")
+                    delta = raw_delta or {}
+                    if (
+                        choice.get("index") not in (None, 0)
+                        or choice.get("finish_reason") not in (None, "stop")
+                        or delta.get("tool_calls") or delta.get("function_call") or delta.get("refusal")
+                        or delta.get("role") not in (None, "assistant")
+                    ):
+                        raise ValueError("Incomplete assistant response")
+                    stopped = choice.get("finish_reason") == "stop"
+                    text = delta.get("content")
+                    if text is not None and not isinstance(text, str):
+                        raise ValueError("Invalid assistant text")
+                    if text:
+                        pieces.append(text)
+                        yield sse_data({"choices": [{"delta": {"content": text}}]})
+                if done:
                     break
-                payload = json.loads(data) if isinstance(chunk, str) else chunk
-                if not isinstance(payload, dict) or normalize_provider_stream_error(payload) is not None:
-                    raise ValueError("Invalid provider frame")
-                if is_empty_choices_usage_chunk(payload):
-                    continue
-                choices = payload.get("choices")
-                if not isinstance(choices, list) or len(choices) != 1 or stopped:
-                    raise ValueError("Expected one assistant response")
-                choice = choices[0]
-                delta = choice.get("delta") or {}
-                if (
-                    choice.get("index", 0) != 0
-                    or choice.get("finish_reason") not in (None, "stop")
-                    or delta.get("tool_calls") or delta.get("function_call") or delta.get("refusal")
-                    or delta.get("role", "assistant") != "assistant"
-                ):
-                    raise ValueError("Incomplete assistant response")
-                stopped = choice.get("finish_reason") == "stop"
-                text = delta.get("content")
-                if text is not None and not isinstance(text, str):
-                    raise ValueError("Invalid assistant text")
-                if text:
-                    pieces.append(text)
-                    yield sse_data({"choices": [{"delta": {"content": text}}]})
             completion = resolve_character_emote_completion("".join(pieces))
             content = completion.clean_text
             if not stopped or not content.strip() or len(content) > MAX_PERSIST_CONTENT_LENGTH:
@@ -7123,11 +7139,14 @@ async def _complete_roleplay_resume(
                         if http_response is not None:
                             http_response.headers["Idempotency-Replayed"] = "true"
                         return recovered
+                except RoleplayResumeConflictError as conflict_error:
+                    unsaved_reason = conflict_error.code
                 except (BackendDatabaseError, NotFoundError, *_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS) as read_error:
                     raise HTTPException(
                         status_code=503, detail={"saved": None, "code": "persistence_unknown"}
                     ) from read_error
-                unsaved_reason = "persistence_unavailable"
+                else:
+                    unsaved_reason = "persistence_unavailable"
             else:
                 if http_response is not None:
                     http_response.headers["Idempotency-Replayed"] = "true" if replayed else "false"
@@ -9554,6 +9573,18 @@ async def _persist_roleplay_resume_stream(
 
     try:
         prepared = await run_in_threadpool(prepare_roleplay_resume, db, chat_id, generation, owner_client_id=owner)
+    except RoleplayResumeConflictError as exc:
+        code = exc.code
+        if code in {"history_fence_changed", "snapshot_changed", "settings_changed"}:
+            code = "generation_fence_changed"
+        raise HTTPException(status_code=409, detail={"saved": False, "code": code}) from exc
+    except NotFoundError as exc:
+        raise map_db_error_to_http(exc) from exc
+    except (BackendDatabaseError, *_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS) as exc:
+        logger.warning("Protected Resume pre-commit lookup unavailable error_type={}", type(exc).__name__)
+        raise HTTPException(status_code=503, detail={"saved": None, "code": "persistence_unknown"}) from exc
+
+    try:
         if "completed" in prepared:
             receipt, replayed = prepared["completed"], True
             if receipt["assistant_content"] != content:

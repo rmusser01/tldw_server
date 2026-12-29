@@ -1091,6 +1091,9 @@
   "composer_rolePlayScenePartialSaveError": {
     "message": "Setup accepted. The scene save on this device is unconfirmed. Review the saved scene before retrying."
   },
+  "composer_startupTemplateScenePartialSaveError": {
+    "message": "Setup accepted. The scene save on this device is unconfirmed. Reopen the template or open Character & scene to review before retrying."
+  },
   "composer_sceneActivationPending": {
     "message": "Scene saved on this device. Apply again to activate it in this conversation."
   },

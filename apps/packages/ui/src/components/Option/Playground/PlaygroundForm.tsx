@@ -3254,6 +3254,11 @@ export const PlaygroundForm = ({
       return true
     } catch (error) {
       if (!isCurrent()) return false
+      if (error instanceof Error && error.message === "actor_settings_changed" && proposal.destination.savedScene) {
+        delete proposal.destination.savedScene
+        proposal.originalScene = undefined
+        setStartupTemplatePreview(null)
+      }
       notificationApi.error({
         message: t("common:error", "Error"),
         description:
@@ -3261,14 +3266,8 @@ export const PlaygroundForm = ({
           (error instanceof SceneActivationError
             ? t("playground:composer.sceneActivationPending", "Scene saved on this device. Apply again to activate it in this conversation.")
             : proposal.settingsAccepted && proposal.template.rolePlay
-            ? t(
-                "playground:composer.rolePlayScenePartialSaveError",
-                "Setup accepted. The scene save on this device is unconfirmed. Review the saved scene before retrying."
-              )
-            : t(
-                "playground:composer.rolePlayApplyError",
-                "Settings could not be applied. Your draft is still here; retry Apply."
-              ))
+            ? t("playground:composer.startupTemplateScenePartialSaveError", "Setup accepted. The scene save on this device is unconfirmed. Reopen the template or open Character & scene to review before retrying.")
+            : t("playground:composer.rolePlayApplyError", "Settings could not be applied. Your draft is still here; retry Apply."))
       })
       return false
     } finally {

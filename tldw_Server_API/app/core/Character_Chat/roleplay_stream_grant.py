@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.config_sections.auth import jwt_secret_key_env, si
 from tldw_Server_API.app.core.config_sections.precedence import resolve
 
 GRANT_TTL_SECONDS = 300
+GRANT_CLOCK_SKEW_SECONDS = 30
 _AUDIENCE = "tldw.roleplay.resume.persist.v1"
 
 
@@ -29,16 +30,20 @@ def signing_keys() -> tuple[str, ...]:
         return ()
     settings = get_settings()
     reserved = {
-        *SINGLE_USER_API_KEY_PLACEHOLDERS,
-        single_user_api_key_env(),
-        jwt_secret_key_env(),
-        settings.SINGLE_USER_API_KEY,
-        settings.JWT_SECRET_KEY,
-        settings.JWT_SECONDARY_SECRET,
-        settings.JWT_PUBLIC_KEY,
-        settings.JWT_SECONDARY_PUBLIC_KEY,
-        settings.JWT_PRIVATE_KEY,
-        settings.JWT_SECONDARY_PRIVATE_KEY,
+        val.strip()
+        for val in (
+            *SINGLE_USER_API_KEY_PLACEHOLDERS,
+            single_user_api_key_env(),
+            jwt_secret_key_env(),
+            settings.SINGLE_USER_API_KEY,
+            settings.JWT_SECRET_KEY,
+            settings.JWT_SECONDARY_SECRET,
+            settings.JWT_PUBLIC_KEY,
+            settings.JWT_SECONDARY_PUBLIC_KEY,
+            settings.JWT_PRIVATE_KEY,
+            settings.JWT_SECONDARY_PRIVATE_KEY,
+        )
+        if isinstance(val, str) and val.strip()
     }
 
     def valid(key: str) -> bool:
@@ -138,10 +143,19 @@ def verify_grant(
                 key,
                 algorithms=["HS256"],
                 audience=_AUDIENCE,
+                leeway=GRANT_CLOCK_SKEW_SECONDS,
                 options={"require": ["iat", "exp", "binding", "authority", "events"]},
             )
         except jwt.InvalidTokenError:
             continue
-        if hmac.compare_digest(claims["binding"], expected):
-            return claims["authority"], claims["events"]
+        binding = claims.get("binding")
+        authority = claims.get("authority")
+        events = claims.get("events")
+        if (
+            isinstance(binding, str)
+            and isinstance(authority, dict)
+            and isinstance(events, list)
+            and hmac.compare_digest(binding, expected)
+        ):
+            return authority, events
     raise GrantDenied

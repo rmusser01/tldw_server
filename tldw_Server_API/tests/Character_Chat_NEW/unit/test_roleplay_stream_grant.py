@@ -73,7 +73,51 @@ def test_grant_rotation_expiry_and_exact_binding(monkeypatch):
             grants.verify_grant(grant, **{**binding, **change})
     with pytest.raises(grants.GrantDenied):
         grants.verify_grant("bad." + grant, **binding)
-    monkeypatch.setattr(grants, "GRANT_TTL_SECONDS", -1)
+    monkeypatch.setattr(grants, "GRANT_TTL_SECONDS", -(grants.GRANT_CLOCK_SKEW_SECONDS + 1))
     expired = grants.issue_grant(**binding, authority=authority, events=[])
     with pytest.raises(grants.GrantDenied):
         grants.verify_grant(expired, **binding)
+
+
+def test_grant_allows_bounded_clock_skew_rejects_malformed_claims_and_strips_reserved(monkeypatch):
+    """Multi-replica skew within leeway succeeds; malformed JWT claims and whitespace-padded auth secrets fail closed."""
+    key = secrets.token_hex(32)
+    monkeypatch.setenv("ROLEPLAY_RESUME_SIGNING_SECRET", key)
+    monkeypatch.setenv("SINGLE_USER_API_KEY", f" {key} ")
+    assert not grants.signing_keys()
+
+    signing_key = secrets.token_hex(32)
+    monkeypatch.setenv("ROLEPLAY_RESUME_SIGNING_SECRET", signing_key)
+    claim = {"version": 1, "assistant_message_id": "reply", "expected": {"history_version": 3}}
+    binding = {"owner": "1", "chat_id": "original", "generation": claim, "content": "Reply"}
+    authority = {"source_digest": "a", "storage_context_digest": "b"}
+
+    future_now = int(grants.time.time()) + 5
+    skewed = grants.jwt.encode(
+        {
+            "aud": grants._AUDIENCE,
+            "iat": future_now,
+            "exp": future_now + grants.GRANT_TTL_SECONDS,
+            "binding": grants._binding(**binding),
+            "authority": authority,
+            "events": [],
+        },
+        signing_key,
+        algorithm="HS256",
+    )
+    assert grants.verify_grant(skewed, **binding) == (authority, [])
+
+    bad_claim = grants.jwt.encode(
+        {
+            "aud": grants._AUDIENCE,
+            "iat": future_now - 5,
+            "exp": future_now + grants.GRANT_TTL_SECONDS,
+            "binding": 12345,
+            "authority": authority,
+            "events": [],
+        },
+        signing_key,
+        algorithm="HS256",
+    )
+    with pytest.raises(grants.GrantDenied):
+        grants.verify_grant(bad_claim, **binding)

@@ -1018,8 +1018,12 @@ def _resume_stream(resume_api, monkeypatch, terminal="stop"):
         assert kwargs["streaming"] and kwargs["call_policy"].allow_streaming
         assert "Original saved archivist" in str(kwargs["messages_payload"])
         lines = [
-            "data: " + json.dumps({"choices": [{"delta": {"content": piece}}], "persist": "spoof"}) + "\n\n"
-            for piece in ("Emote: joyful\nA ", "reply 🎻 ")
+            "event: message\nid: 1\ndata: "
+            + json.dumps({"choices": [{"index": 0, "delta": {"role": "assistant", "content": "Emote: joyful\nA "}}], "persist": "spoof"})
+            + "\n\n",
+            "data: "
+            + json.dumps({"choices": [{"index": 0, "delta": {"role": None, "content": "reply 🎻 "}}], "persist": "spoof"})
+            + "\n\n",
         ]
         if terminal == "normalized-eof":
             import httpx
@@ -1031,7 +1035,7 @@ def _resume_stream(resume_api, monkeypatch, terminal="stop"):
             return
         yield from lines
         if terminal == "stop":
-            yield 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+            yield 'data: {"choices":[{"index":0,"delta":{"role":null},"finish_reason":"stop"}]}\n\n'
             yield "data: [DONE]\n\n"
         elif terminal:
             yield terminal
@@ -1177,7 +1181,11 @@ def test_protected_stream_denies_receipt_outside_original_authority(resume_api, 
 
     client, db, cid, headers = resume_api
     if failure == "expired":
-        monkeypatch.setattr(roleplay_stream_grant, "GRANT_TTL_SECONDS", -1)
+        monkeypatch.setattr(
+            roleplay_stream_grant,
+            "GRANT_TTL_SECONDS",
+            -(roleplay_stream_grant.GRANT_CLOCK_SKEW_SECONDS + 1),
+        )
     persist = _resume_stream(resume_api, monkeypatch)[-1]["persist"]
     if failure == "other-owner":
         monkeypatch.setitem(client.app.dependency_overrides, get_request_user, lambda: SimpleNamespace(id=2))
@@ -1251,3 +1259,38 @@ def test_nonstream_resume_uncertain_commit_reconciles_original_receipt(resume_ap
     assert response.json()["assistant_content"] == "The light is burning."
     assert db.count_messages_for_conversation(cid) == 4
     assert provider.call_count == 1
+
+
+def test_nonstream_confirmed_rollback_with_concurrent_fence_change_returns_unsaved_reply(resume_api, monkeypatch):
+    """A rolled-back commit followed by a concurrent fence mutation must preserve the generated text as saved=False."""
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+        lambda **kwargs: "Preserved answer after rollback.",
+    )
+    store = db.conversation_resume_store
+
+    def fail_then_mutate(*args, **kwargs):
+        db.upsert_conversation_settings(cid, store.get_roleplay_resume_state(cid)["settings"])
+        raise ConnectionError("transient commit rollback")
+
+    monkeypatch.setattr(store, "commit_roleplay_resume_generation", fail_then_mutate)
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["saved"] is False
+    assert payload["assistant_content"] == "Preserved answer after rollback."
+    assert payload["tldw_roleplay_resume_v1"]["unsaved_reason"] == "settings_changed"
+    assert db.count_messages_for_conversation(cid) == 3
+
+
+def test_protected_stream_persist_returns_404_when_conversation_deleted_before_persist(resume_api, monkeypatch):
+    """Deleting a conversation before /completions/persist is a definitive 404, not 503 persistence_unknown."""
+    client, db, cid, headers = resume_api
+    persist = _resume_stream(resume_api, monkeypatch)[-1]["persist"]
+    db.soft_delete_conversation(cid, db.get_conversation_by_id(cid)["version"])
+    response = client.post(f"/api/v1/chats/{cid}/completions/persist", headers=headers, json=persist)
+    assert response.status_code == 404, response.text
+    assert "not found" in str(response.json().get("detail", "")).lower()
+    assert db.count_messages_for_conversation(cid) == 0
