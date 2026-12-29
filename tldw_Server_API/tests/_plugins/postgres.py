@@ -59,6 +59,32 @@ def _tcp_reachable(host: str, port: int, timeout: float = 1.5) -> bool:
         return False
 
 
+def start_postgres_container(
+    docker_bin: str, port: int, user: str, password: str, default_db: str = "postgres"
+) -> None:
+    """Reuse the named test server even if a worker's readiness probe failed."""
+    container = os.getenv("TLDW_TEST_PG_CONTAINER_NAME", "tldw_postgres_test")
+    # Both callers resolve Docker with shutil.which and use argument lists without a shell.
+    started = subprocess.run(  # nosec B603
+        [docker_bin, "start", "--", container], check=False, capture_output=True
+    )
+    if started.returncode == 0:
+        return
+
+    # A concurrent creator may win the name. Both callers check readiness afterwards.
+    image = os.getenv("TLDW_TEST_PG_IMAGE", "postgres:18")
+    subprocess.run(  # nosec B603
+        [
+            docker_bin, "run", "-d", "--name", container,
+            "-e", "POSTGRES_USER", "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_DB",
+            "-p", f"{port}:5432", "--", image,
+        ],
+        env=dict(os.environ, POSTGRES_USER=user, POSTGRES_PASSWORD=password, POSTGRES_DB=default_db),
+        check=False,
+        capture_output=True,
+    )
+
+
 def _ensure_postgres_available(host: str, port: int, user: str, password: str, *, require_pg: bool) -> bool:
     """Try to connect; if not available and local, attempt to start docker, then retry.
 
@@ -79,26 +105,9 @@ def _ensure_postgres_available(host: str, port: int, user: str, password: str, *
     if not docker_bin:
         return False
 
-    image = os.getenv("TLDW_TEST_PG_IMAGE", "postgres:18")
-    container = os.getenv("TLDW_TEST_PG_CONTAINER_NAME", "tldw_postgres_test")
-
-    # Stop and remove an existing container with same name (best‑effort)
     try:
-        subprocess.run([docker_bin, "rm", "-f", container], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        _ = None
-
-    envs = [
-        "-e", f"POSTGRES_USER={user}",
-        "-e", f"POSTGRES_PASSWORD={password}",
-        "-e", "POSTGRES_DB=postgres",
-    ]
-    ports = ["-p", f"{port}:5432"]
-
-    run_cmd = [docker_bin, "run", "-d", "--name", container, *envs, *ports, image]
-    try:
-        subprocess.run(run_cmd, check=False, capture_output=True, text=True)
-    except Exception:
+        start_postgres_container(docker_bin, port, user, password)
+    except OSError:
         return False
 
     # Wait up to ~30 seconds for readiness

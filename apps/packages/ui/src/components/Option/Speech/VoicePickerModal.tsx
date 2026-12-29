@@ -471,7 +471,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
 
       {isLoading && (
         <div className="flex justify-center py-8">
-          <Spin tip="Loading voices..." />
+          <Spin description="Loading voices..." />
         </div>
       )}
 
