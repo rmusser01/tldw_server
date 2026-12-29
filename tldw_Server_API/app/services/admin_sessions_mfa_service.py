@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import HTTPException
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.org_deps import ROLE_HIERARCHY
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     AdminPrivilegedActionRequest,
     unwrap_optional_secret,
@@ -14,10 +15,12 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditEventCategory,
     AuditEventType,
 )
+from tldw_Server_API.app.core.AuthNZ import database
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, SessionError
 from tldw_Server_API.app.core.AuthNZ.mfa_service import get_mfa_service
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.services import admin_scope_service
 from tldw_Server_API.app.services.admin_audit_service import (
@@ -171,6 +174,25 @@ async def revoke_all_user_sessions(
     except _ADMIN_SESSIONS_NONCRITICAL_EXCEPTIONS:
         logger.error("Failed to revoke all sessions")
         raise HTTPException(status_code=500, detail="Failed to revoke sessions") from None
+
+
+async def get_bulk_mfa_status(principal: AuthPrincipal, user_ids: list[int]) -> dict[int, bool]:
+    """Apply the same read scope as enforce_admin_user_scope(require_hierarchy=False)."""
+    platform_admin = admin_scope_service.is_platform_admin(principal)
+    if not platform_admin and principal.user_id is None:
+        return {}
+
+    team_roles = tuple(
+        role
+        for role, rank in ROLE_HIERARCHY.items()
+        if rank >= admin_scope_service.REQUIRED_TEAM_ADMIN_RANK
+    )
+    repo = AuthnzMfaRepo(await database.get_db_pool())
+    return await repo.get_admin_mfa_statuses(
+        user_ids,
+        scope_user_id=None if platform_admin else principal.user_id,
+        team_roles=team_roles,
+    )
 
 
 async def get_user_mfa_status(

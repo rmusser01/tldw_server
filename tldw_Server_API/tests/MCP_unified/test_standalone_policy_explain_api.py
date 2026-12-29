@@ -232,7 +232,13 @@ def test_profile_tool_preview_route_applies_rate_limit(
             "/mcp/profiles/backend-engineer/tool-preview",
             json={},
         )
+        explain_response = client.post(
+            "/mcp/policy/explain",
+            json={"profile_id": "backend-engineer", "tool_name": "fs.read", "arguments": {}},
+        )
 
+    assert explain_response.status_code == 429
+    assert explain_response.json() == second_response.json()
     assert first_response.status_code == 200
     assert second_response.status_code == 429
     assert second_response.json() == {

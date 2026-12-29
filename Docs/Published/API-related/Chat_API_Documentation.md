@@ -49,6 +49,17 @@ connectors are off and `"unavailable"` when they are on. Both targets currently
 lack an outbound exporter. A successful save still returns the local note and
 optional flashcard IDs, with `export_job_id` set to null.
 
+### Knowledge QA share links
+
+`POST /api/v1/chat/conversations/{id}/share-links` signs a view link before saving it.
+If signing material is unavailable, creation returns 503 and leaves the conversation
+settings unchanged. Retry after the signing service recovers.
+
+`GET /api/v1/chat/shared/conversations/{token}` returns 400 for malformed links,
+403 for a signature mismatch or revoked link, 404 for an unregistered link,
+410 for an expired link and 503 when the verification key is unavailable.
+Both routes also accept the `/api/v1/chats` prefix.
+
 ## Auth + Rate Limits
 - Single-user: `X-API-KEY: <key>`
 - Multi-user: `Authorization: Bearer <JWT>`
@@ -93,6 +104,7 @@ Key fields:
   - Requirements:
     - `conversation_id` is required when `tldw_continuation` is present.
     - `conversation_id` must reference an existing conversation.
+    - The history limit controls how many turns enter the prompt. Chat checks the full chain of active parents, including parents outside that window. A cycle or a parent from another conversation returns `409`. A missing or deleted parent ends the chain. A missing or deleted anchor returns `404`.
   - Persistence behavior:
     - When `save_to_db=true`, the generated assistant message is saved with `parent_message_id=<from_message_id>`.
     - `assistant_prefill` is context-only and is not saved as a separate message turn.
