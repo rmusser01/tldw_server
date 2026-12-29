@@ -1,18 +1,14 @@
 from __future__ import annotations
 
-import hashlib
-import hmac
 import ipaddress
-import json
 import math
 import os
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qsl, quote, quote_plus, urlparse
+from urllib.parse import quote, quote_plus, urlparse
 
 from loguru import logger
 
@@ -27,6 +23,11 @@ from tldw_Server_API.app.core.custom_openai_providers import (
 )
 from tldw_Server_API.app.core.exceptions import TokenizerUnavailable
 from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
+from tldw_Server_API.app.core.LLM_Calls.bedrock_signing import (
+    BedrockSigV4Credentials,
+    build_sigv4_headers,
+    encode_bedrock_json,
+)
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import encode_provider_model_path
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
@@ -184,13 +185,6 @@ class TokenizerResolution:
         if self.error:
             payload["error"] = self.error
         return payload
-
-
-@dataclass(frozen=True)
-class BedrockSigV4Credentials:
-    access_key_id: str
-    secret_access_key: str
-    session_token: str | None = None
 
 
 class ProviderNativeTokenizerHTTPAdapter:
@@ -586,6 +580,10 @@ class BedrockCountOnlyHTTPAdapter(_HTTPJSONAdapterBase):
         return _is_local_or_private_host(host)
 
     def _request_json(self, paths: tuple[str, ...], payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            body = encode_bedrock_json(payload)
+        except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+            raise TokenizerUnavailable("Provider tokenizer endpoint unavailable") from exc
         last_error: Exception | None = None
         for path in paths:
             url = f"{self.base_url}{path}"
@@ -599,14 +597,14 @@ class BedrockCountOnlyHTTPAdapter(_HTTPJSONAdapterBase):
                     if credentials is None:
                         raise TokenizerUnavailable("Bedrock SigV4 credentials are not configured")
                     self.aws_credentials = credentials
-                    signed_headers = _build_bedrock_sigv4_headers(
+                    signed_headers = build_sigv4_headers(
                         url=url,
-                        payload=payload,
-                        region=self.region,
+                        payload=body,
+                        region=self.region or _infer_bedrock_region_from_base_url(url) or "us-west-2",
                         credentials=credentials,
                     )
                     headers.update(signed_headers)
-                response = _http_post(url=url, payload=payload, headers=headers, timeout=self.timeout_seconds)
+                response = _http_post(url=url, payload=body, headers=headers, timeout=self.timeout_seconds)
             except Exception as exc:
                 last_error = exc
                 continue
@@ -669,7 +667,9 @@ def strict_token_counting_enabled(default: bool = False) -> bool:
     return _truthy(env_val)
 
 
-def _http_post(*, url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
+def _http_post(
+    *, url: str, payload: dict[str, Any] | bytes, headers: dict[str, str], timeout: float
+) -> Any:
     try:
         from tldw_Server_API.app.core.http_client import fetch
     except Exception as exc:
@@ -678,10 +678,11 @@ def _http_post(*, url: str, payload: dict[str, Any], headers: dict[str, str], ti
     # (Authorization / x-api-key); following a cross-origin redirect would
     # resend the secrets to the redirect target. Provider tokenizer APIs
     # never legitimately redirect.
+    body: dict[str, Any] = {"content": payload} if isinstance(payload, bytes) else {"json": payload}
     return fetch(
         method="POST",
         url=url,
-        json=payload,
+        **body,
         headers=headers,
         timeout=timeout,
         allow_redirects=False,
@@ -756,111 +757,6 @@ def _is_bedrock_runtime_base_url(url: str) -> bool:
     if "bedrock-runtime" not in host:
         return False
     return host.endswith(".amazonaws.com") or host.endswith(".amazonaws.com.cn")
-
-
-def _sigv4_hash_hex(payload: str) -> str:
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def _sigv4_hmac(key: bytes, value: str) -> bytes:
-    return hmac.new(key, value.encode("utf-8"), hashlib.sha256).digest()
-
-
-def _canonical_query_string(raw_query: str) -> str:
-    if not raw_query:
-        return ""
-    pairs = parse_qsl(raw_query, keep_blank_values=True)
-    encoded: list[tuple[str, str]] = []
-    for key, value in pairs:
-        encoded.append(
-            (
-                quote(str(key), safe="-_.~"),
-                quote(str(value), safe="-_.~"),
-            )
-        )
-    encoded.sort()
-    return "&".join(f"{key}={value}" for key, value in encoded)
-
-
-def _canonical_header_value(value: Any) -> str:
-    return " ".join(str(value or "").strip().split())
-
-
-def _build_bedrock_sigv4_headers(
-    *,
-    url: str,
-    payload: dict[str, Any],
-    region: str | None,
-    credentials: BedrockSigV4Credentials,
-) -> dict[str, str]:
-    parsed = urlparse(str(url or "").strip())
-    host = str(parsed.netloc or "").strip()
-    if not host:
-        raise TokenizerUnavailable("Bedrock SigV4 signing requires an absolute URL")
-    canonical_uri = quote(str(parsed.path or "/"), safe="/-_.~%")
-    canonical_query = _canonical_query_string(str(parsed.query or ""))
-    payload_json = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
-    payload_hash = _sigv4_hash_hex(payload_json)
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    date_stamp = timestamp[:8]
-    signing_region = (
-        str(region or "").strip()
-        or _infer_bedrock_region_from_base_url(url)
-        or "us-west-2"
-    )
-    canonical_headers_map = {
-        "content-type": "application/json",
-        "host": host,
-        "x-amz-content-sha256": payload_hash,
-        "x-amz-date": timestamp,
-    }
-    if credentials.session_token:
-        canonical_headers_map["x-amz-security-token"] = credentials.session_token
-    signed_header_keys = sorted(canonical_headers_map.keys())
-    canonical_headers = "".join(
-        f"{key}:{_canonical_header_value(canonical_headers_map[key])}\n"
-        for key in signed_header_keys
-    )
-    signed_headers = ";".join(signed_header_keys)
-    canonical_request = "\n".join(
-        (
-            "POST",
-            canonical_uri,
-            canonical_query,
-            canonical_headers,
-            signed_headers,
-            payload_hash,
-        )
-    )
-    credential_scope = f"{date_stamp}/{signing_region}/bedrock/aws4_request"
-    string_to_sign = "\n".join(
-        (
-            "AWS4-HMAC-SHA256",
-            timestamp,
-            credential_scope,
-            hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
-        )
-    )
-    signing_key = _sigv4_hmac(("AWS4" + credentials.secret_access_key).encode("utf-8"), date_stamp)
-    signing_key = _sigv4_hmac(signing_key, signing_region)
-    signing_key = _sigv4_hmac(signing_key, "bedrock")
-    signing_key = _sigv4_hmac(signing_key, "aws4_request")
-    signature = hmac.new(signing_key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
-    authorization = (
-        "AWS4-HMAC-SHA256 "
-        f"Credential={credentials.access_key_id}/{credential_scope}, "
-        f"SignedHeaders={signed_headers}, "
-        f"Signature={signature}"
-    )
-    headers = {
-        "Content-Type": "application/json",
-        "X-Amz-Date": timestamp,
-        "X-Amz-Content-Sha256": payload_hash,
-        "Authorization": authorization,
-    }
-    if credentials.session_token:
-        headers["X-Amz-Security-Token"] = credentials.session_token
-    return headers
 
 
 def _runtime_probe_exact_resolution(

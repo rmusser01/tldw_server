@@ -99,13 +99,16 @@ class QueryPerformance:
 class FeedbackStore:
     """SQLite-based storage for feedback data."""
 
-    def __init__(self, db_path: str = "feedback.db"):
+    def __init__(self, db_path: str = "feedback.db", *, user_id: str):
         """
         Initialize feedback store.
 
         Args:
             db_path: Path to SQLite database
         """
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("Feedback requires a user identity")
+        self.user_id = user_id.strip()
         self.db_path = db_path
         self._init_database()
 
@@ -147,10 +150,12 @@ class FeedbackStore:
         """
         try:
             with sqlite3.connect(self.db_path) as conn:
+                if entry.user_id != self.user_id:
+                    return False
                 data = entry.to_dict()
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO feedback
+                    INSERT INTO feedback
                     (id, query, document_id, user_id, feedback_type, value, timestamp, metadata)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
@@ -186,21 +191,21 @@ class FeedbackStore:
                 cursor = conn.execute(
                     """
                     SELECT * FROM feedback
-                    WHERE query = ? AND feedback_type = ?
+                    WHERE user_id = ? AND query = ? AND feedback_type = ?
                     ORDER BY timestamp DESC
                     LIMIT ?
                     """,
-                    (query, feedback_type.value, limit)
+                    (self.user_id, query, feedback_type.value, limit)
                 )
             else:
                 cursor = conn.execute(
                     """
                     SELECT * FROM feedback
-                    WHERE query = ?
+                    WHERE user_id = ? AND query = ?
                     ORDER BY timestamp DESC
                     LIMIT ?
                     """,
-                    (query, limit)
+                    (self.user_id, query, limit)
                 )
 
             return [dict(row) for row in cursor.fetchall()]
@@ -216,11 +221,11 @@ class FeedbackStore:
             cursor = conn.execute(
                 """
                 SELECT * FROM feedback
-                WHERE document_id = ?
+                WHERE user_id = ? AND document_id = ?
                 ORDER BY timestamp DESC
                 LIMIT ?
                 """,
-                (document_id, limit)
+                (self.user_id, document_id, limit)
             )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -230,7 +235,7 @@ class FeedbackStore:
         unique_ids = list(dict.fromkeys(document_ids))
         # Each arm stops at the historical scoring window using the document/time index.
         lookup = """SELECT * FROM (
-            SELECT document_id, feedback_type, value FROM feedback WHERE document_id = ?
+            SELECT document_id, feedback_type, value FROM feedback WHERE user_id = ? AND document_id = ?
             ORDER BY timestamp DESC, rowid LIMIT 100
         )"""
         with sqlite3.connect(self.db_path) as conn:
@@ -238,7 +243,7 @@ class FeedbackStore:
             for offset in range(0, len(unique_ids), 100):
                 batch = unique_ids[offset:offset + 100]
                 sql = " UNION ALL ".join([lookup] * len(batch))
-                for row in conn.execute(sql, batch):
+                for row in conn.execute(sql, [bound for item in batch for bound in (self.user_id, item)]):
                     entries.setdefault(row["document_id"], []).append(dict(row))
         return entries
 
@@ -249,17 +254,17 @@ class FeedbackStore:
         *,
         include_top_queries: bool = False,
     ) -> dict[str, Any]:
-        """Summarize one inclusive time window, optionally returning its best-rated queries."""
-        conditions = []
-        params = []
+        """Summarize this user's inclusive time window, optionally returning its best-rated queries."""
+        conditions = ["user_id = ?"]
+        params = [self.user_id]
         if start_time:
             conditions.append("timestamp >= ?")
             params.append(start_time.isoformat())
         if end_time:
             conditions.append("timestamp <= ?")
             params.append(end_time.isoformat())
-        window = " WHERE " + " AND ".join(conditions) if conditions else ""
-        # The only fragments are the fixed timestamp predicates above. Dates are bound separately.
+        window = " WHERE " + " AND ".join(conditions)
+        # The only fragments are the fixed predicates above. Values are bound separately.
         scoped = "WITH scoped AS (SELECT * FROM feedback" + window + ") "  # nosec B608
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
@@ -497,10 +502,11 @@ class FeedbackAnalyzer:
                 """
                 SELECT document_id, COUNT(*) as count
                 FROM feedback
+                WHERE user_id = ?
                 GROUP BY document_id
                 HAVING count >= ?
                 """,
-                (min_feedback,)
+                (self.store.user_id, min_feedback,)
             )
 
             poor_performers = []
@@ -518,14 +524,14 @@ class FeedbackAnalyzer:
 class FeedbackSystem:
     """Main feedback system coordinating collection and analysis."""
 
-    def __init__(self, db_path: str = "feedback.db"):
+    def __init__(self, db_path: str = "feedback.db", *, user_id: str):
         """
         Initialize feedback system.
 
         Args:
             db_path: Path to feedback database
         """
-        self.store = FeedbackStore(db_path)
+        self.store = FeedbackStore(db_path, user_id=user_id)
         self.analyzer = FeedbackAnalyzer(self.store)
         self.active_sessions: dict[str, Any] = {}
 
@@ -723,16 +729,9 @@ class FeedbackSystem:
         return documents
 
 
-# Global instance
-_feedback_system: Optional[FeedbackSystem] = None
-
-
-def get_feedback_system(db_path: str = "feedback.db") -> FeedbackSystem:
-    """Get or create global feedback system instance."""
-    global _feedback_system
-    if _feedback_system is None:
-        _feedback_system = FeedbackSystem(db_path)
-    return _feedback_system
+def get_feedback_system(db_path: str = "feedback.db", *, user_id: str) -> FeedbackSystem:
+    """Keep analyzer caches and the selected database local to this caller."""
+    return FeedbackSystem(db_path, user_id=user_id)
 
 
 # Pipeline integration functions
@@ -742,7 +741,10 @@ async def collect_feedback(context: Any, **kwargs) -> Any:
     if not context.config.get("feedback", {}).get("enabled", False):
         return context
 
-    feedback = get_feedback_system()
+    user_id = str(getattr(context, "user_id", None) or "").strip()
+    if not user_id:
+        return context
+    feedback = get_feedback_system(user_id=user_id)
 
     # Check if we have feedback data in context
     if "feedback" in context.metadata:
@@ -752,7 +754,7 @@ async def collect_feedback(context: Any, **kwargs) -> Any:
         await feedback.submit_feedback(
             query=context.query,
             document_id=feedback_data.get("document_id"),
-            user_id=feedback_data.get("user_id", "anonymous"),
+            user_id=user_id,
             feedback_type=FeedbackType(feedback_data.get("type", "click")),
             value=feedback_data.get("value"),
             metadata=feedback_data.get("metadata", {})
@@ -766,7 +768,10 @@ async def apply_feedback_scores(context: Any, **kwargs) -> Any:
     if not context.config.get("feedback", {}).get("reranking", False):
         return context
 
-    feedback = get_feedback_system()
+    user_id = str(getattr(context, "user_id", None) or "").strip()
+    if not user_id:
+        return context
+    feedback = get_feedback_system(user_id=user_id)
 
     # Apply reranking if we have documents
     if hasattr(context, "documents") and context.documents:

@@ -45,7 +45,7 @@ PROTOTYPE_ERROR_RESPONSE_MODELS: dict[int, dict[str, Any]] = {
         "model": PrototypeErrorResponse,
         "description": "Prototype request conflicts with workspace, preview, bootstrap, or promotion state.",
     },
-    status.HTTP_422_UNPROCESSABLE_ENTITY: _PROTOTYPE_VALIDATION_RESPONSE,
+    status.HTTP_422_UNPROCESSABLE_CONTENT: _PROTOTYPE_VALIDATION_RESPONSE,
 }
 
 PROTOTYPE_LINK_ERROR_RESPONSES: dict[int, dict[str, Any]] = {
@@ -57,7 +57,7 @@ PROTOTYPE_LINK_ERROR_RESPONSES: dict[int, dict[str, Any]] = {
         "model": PrototypeErrorResponse,
         "description": "Prototype link is invalid, unavailable, exhausted, or cannot be resumed.",
     },
-    status.HTTP_422_UNPROCESSABLE_ENTITY: _PROTOTYPE_VALIDATION_RESPONSE,
+    status.HTTP_422_UNPROCESSABLE_CONTENT: _PROTOTYPE_VALIDATION_RESPONSE,
     status.HTTP_429_TOO_MANY_REQUESTS: {
         "description": "Prototype link public exchange rate limit exceeded.",
     },

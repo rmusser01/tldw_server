@@ -369,7 +369,8 @@ class NotesModule(BaseModule):
             strict_tool(
                 name="notes.tasks.list",
                 description=(
-                    "List note-backed tasks with reconciliation-aware discovery. "
+                    "List note-backed tasks across permitted notes by creation time then task ID, oldest first. "
+                    "The reconciliation limit controls note discovery independently of task pagination. "
                     "Set reconcile_limit=0 for an explicitly read-only list."
                 ),
                 parameters={
@@ -973,6 +974,36 @@ class NotesModule(BaseModule):
             return await asyncio.to_thread(self._tasks_reconcile_note_sync, context, args, tool_name)
         raise ValueError(f"Unknown tool: {tool_name}")
 
+    def _reconcile_scoped_notes(
+        self,
+        db: CharactersRAGDB,
+        *,
+        note_ids: list[str],
+        limit: int,
+        actor: TaskActor,
+        owner_user_id: str,
+    ) -> dict[str, Any]:
+        """Reconcile a bounded prefix without restricting the task page to that prefix."""
+        selected = note_ids[:limit]
+        processed = 0
+        for note_id in selected:
+            try:
+                self._task_service.ensure_note_reconciled(
+                    db=db, note_id=note_id, actor=actor, owner_user_id=owner_user_id
+                )
+            except ConflictError as exc:
+                # Explicit scopes may outlive a note. Preserve conflicts on live notes.
+                if exc.entity != "notes" or exc.entity_id != note_id or db.get_note_by_id(note_id) is not None:
+                    raise
+                continue
+            processed += 1
+        remaining = len(note_ids) - len(selected)
+        return {
+            "status": "incomplete" if remaining else "clean",
+            "processed_notes": processed,
+            "remaining_stale_notes": remaining,
+        }
+
     def _tasks_list_sync(self, context: Any | None, args: dict[str, Any]) -> dict[str, Any]:
         note_id = args.get("note_id")
         status = args.get("status")
@@ -988,98 +1019,46 @@ class NotesModule(BaseModule):
         db = self._open_db(context)
         try:
             scope = self._task_scope(db, context)
+            scoped_note_ids = None
             if note_id is not None:
                 assert_identifier_in_scope(context, "note_id", note_id, label="Note")
-                if reconcile_limit > 0:
-                    reconciliation = self._task_service.ensure_note_reconciled(
-                        db=db,
-                        note_id=str(note_id),
-                        actor=actor,
-                        owner_user_id=str(getattr(context, "user_id", "")),
-                    )
-                else:
-                    reconciliation = {"status": "clean", "processed_notes": 0, "remaining_stale_notes": 0}
-                tasks = db.list_tasks(
-                    owner_user_id=scope.owner_user_id,
-                    dataset_id=scope.dataset_id,
-                    note_id=str(note_id),
-                    status=status,
-                    projection_status=projection_status,
-                    query=query,
-                    metadata_filters=metadata_filters,
-                    offset=offset,
-                    include_unlinked=include_unlinked,
-                    limit=limit,
-                )
             else:
-                scoped_note_ids = get_explicit_scope_ids(context, "note_id")
-                if scoped_note_ids is None:
-                    if reconcile_limit > 0:
-                        reconciliation = self._task_service.reconcile_stale_notes(
-                            db=db,
-                            limit=reconcile_limit,
-                            actor=actor,
-                            owner_user_id=str(getattr(context, "user_id", "")),
-                        )
-                    else:
-                        reconciliation = {"status": "clean", "processed_notes": 0, "remaining_stale_notes": 0}
-                    tasks = db.list_tasks(
-                        owner_user_id=scope.owner_user_id,
-                        dataset_id=scope.dataset_id,
-                        status=status,
-                        projection_status=projection_status,
-                        query=query,
-                        metadata_filters=metadata_filters,
-                        offset=offset,
-                        include_unlinked=include_unlinked,
-                        limit=limit,
+                allowed = get_explicit_scope_ids(context, "note_id")
+                if allowed is not None:
+                    scoped_note_ids = sorted(allowed)
+
+            reconciliation: Any = {"status": "clean", "processed_notes": 0, "remaining_stale_notes": 0}
+            if reconcile_limit > 0:
+                if note_id is not None:
+                    reconciliation = self._task_service.ensure_note_reconciled(
+                        db=db, note_id=str(note_id), actor=actor, owner_user_id=scope.owner_user_id
+                    )
+                elif scoped_note_ids is None:
+                    reconciliation = self._task_service.reconcile_stale_notes(
+                        db=db, limit=reconcile_limit, actor=actor, owner_user_id=scope.owner_user_id
                     )
                 else:
-                    fetched_tasks = []
-                    processed = 0
-                    skipped_reconciliation = 0
-                    target_fetch = limit + offset
-                    for scoped_note_id in sorted(scoped_note_ids):
-                        if len(fetched_tasks) >= target_fetch:
-                            break
-                        if reconcile_limit > 0:
-                            if processed < reconcile_limit:
-                                self._task_service.ensure_note_reconciled(
-                                    db=db,
-                                    note_id=str(scoped_note_id),
-                                    actor=actor,
-                                    owner_user_id=str(getattr(context, "user_id", "")),
-                                )
-                                processed += 1
-                            else:
-                                skipped_reconciliation += 1
-                        note_offset = 0
-                        while len(fetched_tasks) < target_fetch:
-                            page_limit = min(500, target_fetch - len(fetched_tasks))
-                            batch = db.list_tasks(
-                                owner_user_id=scope.owner_user_id,
-                                dataset_id=scope.dataset_id,
-                                note_id=str(scoped_note_id),
-                                status=status,
-                                projection_status=projection_status,
-                                query=query,
-                                metadata_filters=metadata_filters,
-                                offset=note_offset,
-                                include_unlinked=include_unlinked,
-                                limit=page_limit,
-                            )
-                            if not batch:
-                                break
-                            fetched_tasks.extend(batch)
-                            if len(batch) < page_limit:
-                                break
-                            note_offset += len(batch)
-                    tasks = fetched_tasks[offset:offset + limit]
-                    reconciliation = {
-                        "status": "incomplete" if skipped_reconciliation else "clean",
-                        "processed_notes": processed,
-                        "remaining_stale_notes": skipped_reconciliation,
-                    }
+                    reconciliation = self._reconcile_scoped_notes(
+                        db,
+                        note_ids=scoped_note_ids,
+                        limit=reconcile_limit,
+                        actor=actor,
+                        owner_user_id=scope.owner_user_id,
+                    )
+
+            tasks = db.list_tasks(
+                owner_user_id=scope.owner_user_id,
+                dataset_id=scope.dataset_id,
+                note_id=str(note_id) if note_id is not None else None,
+                note_ids=scoped_note_ids,
+                status=status,
+                projection_status=projection_status,
+                query=query,
+                metadata_filters=metadata_filters,
+                offset=offset,
+                include_unlinked=include_unlinked,
+                limit=limit,
+            )
 
             return {
                 "tasks": [self._task_response(db, task, scope=scope) for task in tasks],
