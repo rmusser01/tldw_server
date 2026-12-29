@@ -117,6 +117,13 @@ const findServerRow = async (name: string) => {
   return row
 }
 
+// Add Mapping is locked until the saved template arrives.
+const clickAddMapping = async (user: ReturnType<typeof userEvent.setup>) => {
+  const button = screen.getByRole("button", { name: /add mapping/i })
+  await waitFor(() => expect(button).toBeEnabled())
+  await user.click(button)
+}
+
 const withClearedDiagnosticEnv = async (fn: () => Promise<void>) => {
   const originalDeploymentMode = process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE
   const originalApiUrl = process.env.NEXT_PUBLIC_API_URL
@@ -375,7 +382,7 @@ describe("ExternalServersTab", () => {
 
     expect((await screen.findAllByText(/no auth template/i)).length).toBeGreaterThan(0)
 
-    await user.click(screen.getByRole("button", { name: /add mapping/i }))
+    await clickAddMapping(user)
     await user.type(screen.getByLabelText(/target name 1/i), "DOCS_TOKEN")
     await user.type(screen.getByLabelText(/prefix 1/i), "Bearer ")
     await user.click(screen.getByRole("button", { name: /save auth template/i }))
@@ -434,7 +441,7 @@ describe("ExternalServersTab", () => {
     render(<ExternalServersTab />)
 
     expect((await screen.findAllByText("Docs Websocket")).length).toBeGreaterThan(0)
-    await user.click(screen.getByRole("button", { name: /add mapping/i }))
+    await clickAddMapping(user)
     await user.type(screen.getByLabelText(/target name 1/i), "X-DOCS-TOKEN")
     await user.type(screen.getByLabelText(/prefix 1/i), "Token ")
     await user.click(screen.getByRole("button", { name: /save auth template/i }))
@@ -495,7 +502,7 @@ describe("ExternalServersTab", () => {
     expect(screen.getByText(/template target: header/i)).toBeTruthy()
     expect(screen.queryByText(/unsupported transport/i)).toBeNull()
 
-    await user.click(screen.getByRole("button", { name: /add mapping/i }))
+    await clickAddMapping(user)
     await user.type(screen.getByLabelText(/target name 1/i), "Authorization")
     await user.type(screen.getByLabelText(/prefix 1/i), "Bearer ")
     await user.click(screen.getByRole("button", { name: /save auth template/i }))
@@ -512,6 +519,107 @@ describe("ExternalServersTab", () => {
           required: true
         }
       ]
+    })
+  })
+
+  describe("while the auth template is loading", () => {
+    type Template = { mode: string; mappings: Array<Record<string, unknown>> }
+    const template = (targetName: string): Template => ({
+      mode: "template",
+      mappings: [
+        {
+          slot_name: "token_readonly",
+          target_type: "env",
+          target_name: targetName,
+          prefix: "",
+          suffix: "",
+          required: true
+        }
+      ]
+    })
+    const delayTemplate = () => {
+      let resolve!: (value: Template) => void
+      let reject!: (reason: Error) => void
+      const pending = new Promise<Template>((yes, no) => { resolve = yes; reject = no })
+      mocks.getExternalServerAuthTemplate.mockReturnValueOnce(pending)
+      return {
+        resolve: (value: Template) => act(async () => resolve(value)),
+        reject: () => act(async () => reject(new Error("template-unavailable")))
+      }
+    }
+    const addButton = () => screen.getByRole("button", { name: /add mapping/i })
+    const saveButton = () => screen.getByRole("button", { name: /save auth template/i })
+    const targetNames = () =>
+      screen.queryAllByLabelText(/^target name \d+$/i).map((input) => (input as HTMLInputElement).value)
+    const selectServer = (id: string) =>
+      fireEvent.change(screen.getByLabelText(/^server$/i), { target: { value: id } })
+    const renderWithTwoServers = async () => {
+      const [first] = await mocks.listExternalServers()
+      mocks.listExternalServers.mockResolvedValue([
+        first,
+        { ...first, id: "docs-second", name: "Docs Second" }
+      ])
+      render(<ExternalServersTab />)
+      await screen.findByLabelText(/^server$/i)
+    }
+
+    it("accepts a new mapping only after the saved ones arrive", async () => {
+      const load = delayTemplate()
+      render(<ExternalServersTab />)
+      await screen.findByLabelText(/^server$/i)
+
+      fireEvent.click(addButton())
+      expect(targetNames()).toEqual([])
+      expect(addButton()).toBeDisabled()
+
+      await load.resolve(template("SAVED_TOKEN"))
+      fireEvent.click(addButton())
+      expect(targetNames()).toEqual(["SAVED_TOKEN", ""])
+    })
+
+    it("leaves the controls usable after a failed load", async () => {
+      const load = delayTemplate()
+      render(<ExternalServersTab />)
+      await screen.findByLabelText(/^server$/i)
+      expect(addButton()).toBeDisabled()
+
+      await load.reject()
+      expect(screen.getByText("Failed to load external server auth template.")).toBeTruthy()
+      fireEvent.click(addButton())
+      fireEvent.change(screen.getByLabelText(/^target name 1$/i), { target: { value: "NEW_TOKEN" } })
+      expect(saveButton()).toBeEnabled()
+    })
+
+    it("hides the previous server's mappings until the next server's arrive", async () => {
+      const first = delayTemplate()
+      const second = delayTemplate()
+      await renderWithTwoServers()
+      await first.resolve(template("FIRST_TOKEN"))
+      expect(targetNames()).toEqual(["FIRST_TOKEN"])
+
+      selectServer("docs-second")
+      expect(targetNames()).toEqual([])
+      expect(addButton()).toBeDisabled()
+      expect(saveButton()).toBeDisabled()
+
+      await second.resolve(template("SECOND_TOKEN"))
+      expect(targetNames()).toEqual(["SECOND_TOKEN"])
+      expect(saveButton()).toBeEnabled()
+    })
+
+    it("keeps waiting for the selected server when the previous server's reply arrives", async () => {
+      const first = delayTemplate()
+      const second = delayTemplate()
+      await renderWithTwoServers()
+      selectServer("docs-second")
+
+      await first.resolve(template("FIRST_TOKEN"))
+      expect(targetNames()).toEqual([])
+      expect(addButton()).toBeDisabled()
+
+      await second.resolve(template("SECOND_TOKEN"))
+      expect(targetNames()).toEqual(["SECOND_TOKEN"])
+      expect(addButton()).toBeEnabled()
     })
   })
 

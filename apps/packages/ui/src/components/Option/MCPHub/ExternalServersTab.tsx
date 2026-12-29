@@ -538,12 +538,14 @@ export const ExternalServersTab = ({
     return () => { credentialTargetRef.current = null }
   }, [activeServerId, activeSlotName])
 
-  useEffect(() => {
+  // A layout effect, so the old mappings are gone and Add Mapping is locked before the user can act:
+  // the reply replaces every mapping.
+  useLayoutEffect(() => {
     let cancelled = false
 
     const loadAuthTemplate = async () => {
+      setAuthTemplateMappings([])
       if (!activeManagedServer || !activeAuthTemplateTarget) {
-        setAuthTemplateMappings([])
         setAuthTemplateLoading(false)
         return
       }
@@ -560,7 +562,6 @@ export const ExternalServersTab = ({
         setAuthTemplateMappings(nextMappings)
       } catch {
         if (cancelled) return
-        setAuthTemplateMappings([])
         setErrorMessage("Failed to load external server auth template.")
       } finally {
         if (!cancelled) {
@@ -1718,7 +1719,12 @@ export const ExternalServersTab = ({
             extra={
               <Button
                 onClick={handleAddAuthTemplateMapping}
-                disabled={activeCredentialState === "not_required" || !activeAuthTemplateTarget || activeSlots.length === 0}
+                disabled={
+                  activeCredentialState === "not_required" ||
+                  !activeAuthTemplateTarget ||
+                  activeSlots.length === 0 ||
+                  authTemplateLoading
+                }
               >
                 Add Mapping
               </Button>
