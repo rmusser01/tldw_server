@@ -1973,6 +1973,33 @@ def test_load_chat_history_yaml_sequence(mock_strftime, db):
     assert messages[1]["content"] == "Hello {{char}}"
 
 
+@pytest.mark.parametrize("empty", [True, False])
+def test_load_chat_history_does_not_enrich_empty_or_incomplete_batches(db, monkeypatch, empty):
+    """A missing write receipt must trigger cleanup before any batch enrichment."""
+    from tldw_Server_API.app.core.Character_Chat.modules import character_chat
+    from tldw_Server_API.app.core.Chat import conversation_enrichment
+
+    char = db.add_character_card({"name": "Batch"})
+    posted = character_chat.post_message_to_conversation
+    scheduled = []
+
+    def drop_second_post(**kwargs):
+        if kwargs["message_content"] == "second":
+            return None
+        return posted(**kwargs)
+
+    monkeypatch.setattr(character_chat, "post_message_to_conversation", drop_second_post)
+    monkeypatch.setattr(conversation_enrichment, "schedule_auto_tagging", lambda db, cid, **kw: scheduled.append(cid))
+    entries = [] if empty else [{"content": "first"}, {"content": "second"}]
+    cid, _ = load_chat_history_from_file_and_save_to_db(db, char, file_content=json.dumps({"messages": entries}))
+    if empty:
+        assert cid and db.count_messages_for_conversation(cid) == 0
+    else:
+        assert cid is None
+        assert db.get_conversations_for_character(char) == []
+    assert scheduled == []
+
+
 def test_load_chat_history_cleanup_on_failure(db):
     char_id = db.add_character_card({"name": "CleanupChar", "first_message": "Hi there"})
     failing_payload = json.dumps(

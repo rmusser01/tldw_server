@@ -42,11 +42,17 @@ async def test_postgres_usage_update_is_conditional(test_db_pool, monkeypatch):
         )
         sql = observe_sql(monkeypatch)
         await repo.touch_last_used(*args, used, "version-a")
-        assert len(sql) == 1 and sql[0].startswith("update ")
+        # The rest of the transaction only binds and clears the owner scope.
+        assert [statement.split()[0] for statement in sql if "app.provider_scope" not in statement] == [
+            "begin;", "update", "commit;"
+        ]
         assert (await read(*args))["last_used_at"] is None
         sql.clear()
         await repo.touch_last_used(*args, used, "version-b")
-        assert len(sql) == 1 and sql[0].startswith("update ")
+        # The rest of the transaction only binds and clears the owner scope.
+        assert [statement.split()[0] for statement in sql if "app.provider_scope" not in statement] == [
+            "begin;", "update", "commit;"
+        ]
         unchanged = await read(*args)
         assert unchanged["last_used_at"] == used
         assert unchanged["updated_at"] == stored["updated_at"]
