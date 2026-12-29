@@ -426,12 +426,13 @@ class ConversationStore:
                         "last_modified": row[3],
                     }
                     settings_json = record.get("settings_json")
-                    if isinstance(settings_json, str):
-                        parsed_settings = json.loads(settings_json) if settings_json else {}
-                    elif isinstance(settings_json, dict):
-                        parsed_settings = settings_json
-                    else:
-                        parsed_settings = {}
+                    parsed_settings = (
+                        json.loads(settings_json)
+                        if isinstance(settings_json, str)
+                        else settings_json
+                    )
+                    if not isinstance(parsed_settings, dict):
+                        raise CharactersRAGDBError("Stored conversation settings must be an object")
                     settings_by_conversation_id[str(record.get("conversation_id"))] = {
                         "settings": parsed_settings,
                         "settings_version": record.get("settings_version"),
@@ -440,7 +441,7 @@ class ConversationStore:
             return settings_by_conversation_id
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(f"get_conversation_settings_for_ids failed: {exc}")
-            return settings_by_conversation_id
+            raise CharactersRAGDBError("Failed to read conversation settings") from exc
 
     def _normalize_conversation_state(self, state: str | None) -> str:
         if state is None:

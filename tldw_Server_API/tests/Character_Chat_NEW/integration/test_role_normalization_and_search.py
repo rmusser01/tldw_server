@@ -357,7 +357,7 @@ async def test_chat_settings_roundtrip_persists_group_scope_fields(monkeypatch):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-@pytest.fixture(params=["sqlite", "postgres"])
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
 def session_api(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple[TestClient, CharactersRAGDB]]:
     """Mount both conversation routes and the session router against the same owned database."""
     from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
@@ -396,13 +396,15 @@ def test_session_page_reads_only_authorized_settings(
                 assert db.upsert_conversation_settings(
                     cid, {**expected[cid], "roleplayPendingGreetingV1": {"private": True}}, conn=conn
                 )
-    other = CharactersRAGDB(db.db_path_str, client_id="2", backend=db.backend)
+    other = CharactersRAGDB(db.db_path_str, client_id="2", owner_user_id="2", backend=db.backend)
     try:
-        other.add_conversation({"title": "Other owner"})
+        other_cid = other.add_conversation({"title": "Other owner"})
+        assert other.upsert_conversation_settings(other_cid, {"authorNote": "Other secret"})
     finally:
         other.close_connection()
     db.workspace_store.upsert_workspace("isolated", "Private workspace")
-    db.add_conversation({"title": "Workspace", "scope_type": "workspace", "workspace_id": "isolated"})
+    ws_cid = db.add_conversation({"title": "Workspace", "scope_type": "workspace", "workspace_id": "isolated"})
+    assert db.upsert_conversation_settings(ws_cid, {"authorNote": "Workspace secret"})
     deleted = db.add_conversation({"title": "Deleted"})
     assert db.upsert_conversation_settings(deleted, {"authorNote": "In trash"})
     db.add_message({"conversation_id": deleted, "sender": "user", "content": "Hidden"})
@@ -441,6 +443,36 @@ def test_session_page_reads_only_authorized_settings(
     assert [(item["id"], item["message_count"], item["settings"]) for item in trash.json()["chats"]] == [
         (deleted, 0, {"authorNote": "In trash"})
     ]
+
+
+@pytest.mark.integration
+def test_session_page_settings_outage_and_corrupt_json_return_500(
+    session_api: tuple[TestClient, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """List settings batch reads fail closed on storage errors or corrupt JSON instead of returning {}."""
+    client, db = session_api
+    cid = db.add_conversation({"title": "Settings failure check"})
+    assert db.upsert_conversation_settings(cid, {"authorNote": "Saved"})
+    execute = db.execute_query
+
+    def fail_settings_select(query: str, params: Any = None, **kwargs: Any) -> Any:
+        if "from conversation_settings" in query.lower():
+            raise CharactersRAGDBError("settings storage unavailable")
+        return execute(query, params, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "execute_query", fail_settings_select)
+        outage = client.get("/api/v1/chats/", params={"include_settings": True})
+        assert outage.status_code == 500, outage.text
+
+    for corrupt in ("", "[]", "invalid json"):
+        with db.transaction() as conn:
+            conn.execute(
+                "UPDATE conversation_settings SET settings_json = ? WHERE conversation_id = ?",
+                (corrupt, cid),
+            )
+        bad = client.get("/api/v1/chats/", params={"include_settings": True})
+        assert bad.status_code == 500, f"Expected 500 for corrupt settings {corrupt!r}, got {bad.status_code}: {bad.text}"
 
 
 @pytest.mark.integration

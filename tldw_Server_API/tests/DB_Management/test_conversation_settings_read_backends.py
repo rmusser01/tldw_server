@@ -68,6 +68,8 @@ def test_corrupt_settings_are_read_failures_not_known_absence(settings_db, store
                      (stored, conversation_id))
     with pytest.raises(CharactersRAGDBError, match="Failed to read conversation settings"):
         settings_db.get_conversation_settings(conversation_id)
+    with pytest.raises(CharactersRAGDBError, match="Failed to read conversation settings"):
+        settings_db.conversation_store.get_conversation_settings_for_ids([conversation_id])
 
 
 def _settings_response(db, conversation_id):

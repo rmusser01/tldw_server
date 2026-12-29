@@ -8498,6 +8498,7 @@ async def update_chat_session(
 
         # The resume query already counts live messages alongside the tail fence.
         updated_conv = db.get_conversation_by_id(chat_id)
+        _verify_chat_ownership(updated_conv, current_user.id, chat_id, scope)
         return _convert_db_conversation_to_response(
             _attach_conversation_assistant_names(
                 db,
@@ -9057,10 +9058,6 @@ async def restore_chat_session(
                 expected_version if expected_version is not None else conversation.get("version", 1),
                 require_already_active=True,
             )
-            try:
-                conversation['message_count'] = db.count_messages_for_conversation(chat_id)
-            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                conversation['message_count'] = 0
             return _convert_db_conversation_to_response(
                 _attach_conversation_assistant_names(
                     db,
@@ -9079,10 +9076,6 @@ async def restore_chat_session(
 
         restored = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(restored, current_user.id, chat_id, scope)
-        try:
-            restored['message_count'] = db.count_messages_for_conversation(chat_id)
-        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-            restored['message_count'] = 0
         return _convert_db_conversation_to_response(
             _attach_conversation_assistant_names(
                 db,
