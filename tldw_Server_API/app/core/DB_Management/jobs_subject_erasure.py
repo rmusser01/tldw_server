@@ -87,7 +87,7 @@ class _Jobs:
 
     def among(self, column: str) -> str:
         """Match a column against one list parameter of any length."""
-        return f"{column} = ANY(?)" if self.postgres else f"{column} IN (SELECT value FROM json_each(?))"
+        return f"{column} = ANY(?)" if self.postgres else f"{column} IN (SELECT value FROM json_each(?))"  # nosec B608
 
     def has(self, table: str) -> bool:
         if self.postgres:
