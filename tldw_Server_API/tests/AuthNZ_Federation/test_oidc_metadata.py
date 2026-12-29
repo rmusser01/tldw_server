@@ -172,7 +172,7 @@ async def test_warm_callback_still_validates_each_token(idp, claim, value):
 async def test_changed_algorithm_policy_is_not_shared_with_warm_configuration(idp):
     await idp.exchange()
     idp.config["allowed_signing_algs"] = ["RS512"]
-    with pytest.raises(ValueError, match="unsupported signing algorithm"):
+    with pytest.raises(ValueError, match="no compatible signing algorithm"):
         await idp.exchange("changed")
     assert len(idp.posts) == 2
 

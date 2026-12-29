@@ -560,12 +560,8 @@ class AuthnzUsersRepo:
         *,
         user_id: int,
         role_name: str,
-    ) -> None:
-        """
-        Ensure the user has the specified role assignment in ``user_roles``.
-
-        No-op when the role does not exist.
-        """
+    ) -> bool:
+        """Return true only if this call inserted the assignment."""
         try:
             async with self.db_pool.transaction() as conn:
                 if self._is_postgres_backend():
@@ -574,13 +570,13 @@ class AuthnzUsersRepo:
                         str(role_name),
                     )
                     if role_id is None:
-                        return
-                    await conn.execute(
+                        return False
+                    inserted = await conn.execute(
                         "INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
                         int(user_id),
                         int(role_id),
                     )
-                    return
+                    return affected_rows(inserted) == 1
 
                 cursor = await conn.execute(
                     "SELECT id FROM roles WHERE name = ?",
@@ -588,12 +584,13 @@ class AuthnzUsersRepo:
                 )
                 row = await cursor.fetchone()
                 if not row:
-                    return
+                    return False
                 role_id = int(row[0])
-                await conn.execute(
+                inserted = await conn.execute(
                     "INSERT OR IGNORE INTO user_roles (user_id, role_id) VALUES (?, ?)",
                     (int(user_id), role_id),
                 )
+                return affected_rows(inserted) == 1
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.error(f"AuthnzUsersRepo.assign_role_if_missing failed: {exc}")
             raise

@@ -228,14 +228,12 @@ class TestBillingEnforcer:
         """Cache invalidation should work for single org."""
         # Populate cache
         enforcer._usage_cache[1] = (UsageSummary(org_id=1), 0)
-        enforcer._limits_cache[1] = ({"api_calls_day": 100}, 0)
         enforcer._usage_cache[2] = (UsageSummary(org_id=2), 0)
 
         # Invalidate for org 1 only
         enforcer.invalidate_cache(org_id=1)
 
         assert 1 not in enforcer._usage_cache
-        assert 1 not in enforcer._limits_cache
         assert 2 in enforcer._usage_cache
 
     def test_cache_invalidation_all_orgs(self, enforcer):
@@ -243,14 +241,12 @@ class TestBillingEnforcer:
         """Cache invalidation should work for all orgs."""
         # Populate cache
         enforcer._usage_cache[1] = (UsageSummary(org_id=1), 0)
-        enforcer._limits_cache[1] = ({"api_calls_day": 100}, 0)
         enforcer._usage_cache[2] = (UsageSummary(org_id=2), 0)
 
         # Invalidate all
         enforcer.invalidate_cache()
 
         assert len(enforcer._usage_cache) == 0
-        assert len(enforcer._limits_cache) == 0
 
     @pytest.mark.asyncio
     async def test_check_limit_unlimited(self, enforcer):
@@ -756,3 +752,14 @@ class TestModuleFunctions:
         assert leaked_secret not in joined
         assert leaked_path not in joined
         assert "rg failed" not in joined
+
+
+@pytest.mark.asyncio
+async def test_expired_limits_are_not_reused_within_usage_cache_ttl() -> None:
+    """A downgrade between checks must take effect on the next request."""
+    enforcer = BillingEnforcer(cache_ttl=60)
+    service = AsyncMock()
+    service.get_org_limits.side_effect = [{"api_calls_day": 900}, {"api_calls_day": 10}]
+    with patch("tldw_Server_API.app.core.Billing.subscription_service.get_subscription_service", return_value=service):
+        assert await enforcer.get_org_limits(1) == {"api_calls_day": 900}
+        assert await enforcer.get_org_limits(1) == {"api_calls_day": 10}

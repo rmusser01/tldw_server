@@ -243,7 +243,7 @@ const LeftSidebarContent: React.FC = () => {
         }))}
         size="small"
         tabBarGutter={8}
-        className="flex-1 min-h-0 [&_.ant-tabs-content]:h-full [&_.ant-tabs-content]:min-h-0 [&_.ant-tabs-content-holder]:flex-1 [&_.ant-tabs-content-holder]:min-h-0 [&_.ant-tabs-tabpane]:h-full [&_.ant-tabs-tabpane]:min-h-0"
+        className="flex-1 min-h-0 [&_.ant-tabs-body]:h-full [&_.ant-tabs-body]:min-h-0 [&_.ant-tabs-body-holder]:flex-1 [&_.ant-tabs-body-holder]:min-h-0 [&_.ant-tabs-content]:h-full [&_.ant-tabs-content]:min-h-0"
         tabBarStyle={{ marginBottom: 0, paddingLeft: 8, paddingRight: 8 }}
       />
     </div>
@@ -332,7 +332,7 @@ const RightPanelContent: React.FC<{
         }))}
         size="small"
         tabBarGutter={8}
-        className="flex-1 min-h-0 [&_.ant-tabs-content]:h-full [&_.ant-tabs-content]:min-h-0 [&_.ant-tabs-content-holder]:flex-1 [&_.ant-tabs-content-holder]:min-h-0 [&_.ant-tabs-tabpane]:h-full [&_.ant-tabs-tabpane]:min-h-0"
+        className="flex-1 min-h-0 [&_.ant-tabs-body]:h-full [&_.ant-tabs-body]:min-h-0 [&_.ant-tabs-body-holder]:flex-1 [&_.ant-tabs-body-holder]:min-h-0 [&_.ant-tabs-content]:h-full [&_.ant-tabs-content]:min-h-0"
         tabBarStyle={{ marginBottom: 0, paddingLeft: 8, paddingRight: 8 }}
       />
     </div>
