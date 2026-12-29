@@ -553,9 +553,22 @@ PDF generation requires Matplotlib and an existing destination directory. Each i
 
 ### WebSocket Real-time Updates
 
+Connect to `/api/v1/prompt-studio/ws` with the same identity used for Prompt Studio.
+API keys require read access. A browser with a valid same-origin single-user session can
+use the session cookie. Both `/ws/{project_id}` and `/ws?project_id={project_id}` check
+project access before accepting the socket.
+
+The base socket receives updates for the caller's own projects. Sending a
+`subscribe` message replaces that subscription with one authorized project.
+Sending `{"type":"subscribe","project_id":null}` returns to the owner's general stream.
+The server acknowledges successful changes with `subscribed`.
+
 ```javascript
-// JavaScript client example
-const ws = new WebSocket('ws://localhost:8000/ws/prompt_studio?client_id=my_client');
+// Example for a signed-in, same-origin browser
+const url = new URL('/api/v1/prompt-studio/ws', location.href);
+url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+const ws = new WebSocket(url);
+ws.onopen = () => ws.send(JSON.stringify({type: 'subscribe', project_id: 123}));
 
 ws.onmessage = (event) => {
     const data = JSON.parse(event.data);
@@ -572,14 +585,12 @@ ws.onmessage = (event) => {
             break;
     }
 };
-
-// Subscribe to specific optimization
-ws.send(JSON.stringify({
-    type: 'subscribe',
-    entity_type: 'optimization',
-    entity_id: 123
-}));
 ```
+
+Private events require a database owner and a verified project. Missing projects,
+ownership mismatches and empty recipient lists produce no messages. System notices
+from `EventBroadcaster` remain owner-scoped. Use the connection manager's explicit
+`broadcast_to_all` only for public notices such as planned maintenance.
 
 ## Best Practices
 

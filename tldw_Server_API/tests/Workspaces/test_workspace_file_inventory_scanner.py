@@ -166,13 +166,13 @@ class _BoundedScandir:
         self.directory = directory
         self.count = 0
 
-    def __enter__(self) -> "_BoundedScandir":
+    def __enter__(self) -> _BoundedScandir:
         return self
 
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         return None
 
-    def __iter__(self) -> "_BoundedScandir":
+    def __iter__(self) -> _BoundedScandir:
         return self
 
     def __next__(self) -> _FakeFileEntry:
@@ -229,7 +229,7 @@ def test_scanner_records_partial_diagnostics_for_directory_listing_failures(
     assert result.diagnostics[0]["code"] == "permission_denied"
     assert result.diagnostics[0]["path_hint"] == "blocked"
     assert "/" not in result.diagnostics[0]["message"]
-    assert not str(tmp_path) in str(result.diagnostics)
+    assert str(tmp_path) not in str(result.diagnostics)
 
 
 def test_scanner_stops_at_file_limit_and_reports_bounded_partial_result(tmp_path: Path) -> None:
@@ -273,3 +273,30 @@ def test_scanner_redacts_absolute_paths_from_diagnostics(tmp_path: Path) -> None
     assert result.coverage_complete is False
     assert result.diagnostics[0]["code"] == "root_not_directory"
     assert str(tmp_path) not in str(result.diagnostics)
+
+
+def test_files_and_symlinks_share_inventory_limit(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "notes.txt").touch()
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "nested.txt").touch()
+    for index in range(3):
+        try:
+            (root / f"link-{index}").symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"symlink creation unsupported: {exc}")
+
+    result = scan_workspace_file_inventory(
+        root,
+        policy=build_inventory_ignore_policy(),
+        bounds=InventoryScanBounds(max_files=2, max_seconds=0),
+    )
+
+    assert len(result.items) == result.counts["total_entries"] == 2
+    assert result.counts["files"] + result.counts["symlinks"] == 2
+    assert result.counts["symlinks"] >= 1
+    assert all("/" not in item["relative_path"] for item in result.items)
+    assert result.coverage_complete is False
+    assert [diagnostic["code"] for diagnostic in result.diagnostics] == ["scan_limit_reached"]

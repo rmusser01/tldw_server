@@ -790,6 +790,14 @@ class ResearchSessionsDB:
             )
         return int(cursor.rowcount)
 
+    @staticmethod
+    def _require_session_owner(conn: sqlite3.Connection, session_id: str, owner_user_id: str) -> None:
+        """Bind research child writes to the owner of the parent session."""
+        if conn.execute(
+            "SELECT 1 FROM research_sessions WHERE id = ? AND owner_user_id = ?", (session_id, str(owner_user_id))
+        ).fetchone() is None:
+            raise KeyError(session_id)
+
     def create_chat_handoff(
         self,
         *,
@@ -800,6 +808,7 @@ class ResearchSessionsDB:
     ) -> ResearchChatHandoffRow:
         now = _utc_now()
         with self._transaction() as conn:
+            self._require_session_owner(conn, session_id, owner_user_id)
             conn.execute(
                 """
                 INSERT INTO research_chat_handoffs (
@@ -830,7 +839,8 @@ class ResearchSessionsDB:
     def get_chat_handoff(self, session_id: str) -> ResearchChatHandoffRow | None:
         with self._transaction() as conn:
             row = conn.execute(
-                "SELECT * FROM research_chat_handoffs WHERE session_id = ?",
+                "SELECT h.* FROM research_chat_handoffs h JOIN research_sessions s "
+                "ON s.id = h.session_id AND s.owner_user_id = h.owner_user_id WHERE h.session_id = ?",
                 (session_id,),
             ).fetchone()
         return self._chat_handoff_from_row(row)
@@ -2002,6 +2012,7 @@ class ResearchSessionsDB:
     ) -> int:
         if check_phase_writer:
             self._assert_phase_writer(conn)
+        self._require_session_owner(conn, session_id, owner_user_id)
         cursor = conn.execute(
             """
             INSERT INTO research_run_events (

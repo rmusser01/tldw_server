@@ -41,6 +41,7 @@ async def shutdown_resource_cleanup(
         in_pytest_for_tts_shutdown=in_pytest_for_tts_shutdown,
         guard_exceptions=startup_guard_exceptions,
     )
+    await _shutdown_vlm_resources(guard_exceptions=startup_guard_exceptions)
     await _shutdown_http_client(
         guard_exceptions=startup_guard_exceptions,
     )
@@ -48,6 +49,9 @@ async def shutdown_resource_cleanup(
         guard_exceptions=startup_guard_exceptions,
     )
     await _shutdown_prompts_resources(
+        guard_exceptions=startup_guard_exceptions,
+    )
+    await _shutdown_prompt_studio_resources(
         guard_exceptions=startup_guard_exceptions,
     )
     await _shutdown_chat_workflows_resources(
@@ -150,6 +154,18 @@ async def _shutdown_tts_resource_manager(
         logger.exception(f"App Shutdown: Error shutting down TTS resource manager: {exc}")
 
 
+async def _shutdown_vlm_resources(
+    *,
+    guard_exceptions: tuple[type[BaseException], ...],
+) -> None:
+    try:
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.VLM.resource_cache import clear_resources
+
+        await asyncio.to_thread(clear_resources)
+    except guard_exceptions as exc:
+        logger.exception(f"App Shutdown: Error releasing VLM resources: {exc}")
+
+
 async def _shutdown_http_client(
     *,
     guard_exceptions: tuple[type[BaseException], ...],
@@ -193,6 +209,21 @@ async def _shutdown_prompts_resources(
         logger.info("App Shutdown: Prompts DB resources cleaned up")
     except guard_exceptions as exc:
         logger.exception(f"App Shutdown: Error shutting down Prompts DB resources: {exc}")
+
+
+async def _shutdown_prompt_studio_resources(
+    *,
+    guard_exceptions: tuple[type[BaseException], ...],
+) -> None:
+    """Retire cached Prompt Studio facades without closing their shared pool."""
+    try:
+        from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
+            shutdown_prompt_studio_deps,
+        )
+
+        shutdown_prompt_studio_deps()
+    except guard_exceptions as exc:
+        logger.warning("Prompt Studio cleanup failed; error_type={}", type(exc).__name__)
 
 
 async def _shutdown_chat_workflows_resources(
