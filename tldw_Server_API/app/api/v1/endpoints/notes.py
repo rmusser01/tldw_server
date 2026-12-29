@@ -221,6 +221,7 @@ from tldw_Server_API.app.core.Notes.trash_purge import (
     purge_sync_service_for_user as _purge_sync_service_for_user,
 )
 from tldw_Server_API.app.core.Notes.trash_purge import purge_trashed_note as _purge_trashed_note
+from tldw_Server_API.app.core.Notes.trash_purge import remove_files_if_note_purged
 from tldw_Server_API.app.core.Notes.wikilink_rename import (
     SaveNoteContent,
     WikilinkRestoreTarget,
@@ -6384,6 +6385,8 @@ async def upload_note_attachment(
             target = await _store_legacy_attachment(
                 file, attachment_dir, safe_file_name, file_name, attachment_max_bytes, dataset_id,
             )
+            if remove_files_if_note_purged(db, user_id=current_user.id, note_id=note_id):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
             logger.info("User {} uploaded attachment '{}' for note '{}'", current_user.id, target.name, note_id)
             return _to_attachment_response(note_id, target)
         payload = await file.read(attachment_max_bytes + 1)

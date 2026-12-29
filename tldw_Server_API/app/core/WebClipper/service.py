@@ -46,6 +46,7 @@ from tldw_Server_API.app.core.Notes.organization_capture import (
     capture_note_upsert,
     stable_note_id,
 )
+from tldw_Server_API.app.core.Notes.trash_purge import remove_files_if_note_purged
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation
 from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import NotesOrganizationPreflightError
@@ -971,14 +972,21 @@ class WebClipperService:
     ) -> list[WebClipperAttachmentRecord]:
         persisted: list[WebClipperAttachmentRecord] = []
         seen_slots: set[str] = set()
-        for attachment in attachments:
-            if attachment.slot in seen_slots:
-                continue
-            seen_slots.add(attachment.slot)
-            try:
-                persisted.append(self._persist_attachment(note_id=note_id, attachment=attachment, max_bytes=max_bytes))
-            except (CharactersRAGDBError, InputError) as exc:
-                warnings.append(f"Attachment '{attachment.slot}' could not be saved: {exc}")
+        try:
+            for attachment in attachments:
+                if attachment.slot in seen_slots:
+                    continue
+                seen_slots.add(attachment.slot)
+                try:
+                    persisted.append(
+                        self._persist_attachment(note_id=note_id, attachment=attachment, max_bytes=max_bytes)
+                    )
+                except (CharactersRAGDBError, InputError) as exc:
+                    warnings.append(f"Attachment '{attachment.slot}' could not be saved: {exc}")
+        finally:
+            # Also after an error: a purge can take a file while it is being written and leave its metadata.
+            if seen_slots and remove_files_if_note_purged(self.db, user_id=self.user_id, note_id=note_id):
+                raise ConflictError("Note was permanently deleted.", entity="notes", entity_id=note_id)  # noqa: TRY003
         return persisted
 
     def _persist_attachment(
