@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any, Callable, Optional
 
 from loguru import logger
@@ -276,7 +276,7 @@ class SSEStream:
         self._closed = True
         self._writable.set()
 
-    async def iter_sse(self) -> AsyncIterator[str]:
+    async def iter_sse(self) -> AsyncGenerator[str, None]:
         """Emit individual SSE lines without recording their contents in diagnostics."""
         try:
             async for line, enq_ts in self._iter_lines():
