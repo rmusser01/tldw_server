@@ -1,4 +1,3 @@
-import io
 import pytest
 
 
@@ -36,6 +35,7 @@ class _StubDoclingBackend:
 async def test_pdf_process_uses_process_pdf_when_available(monkeypatch):
     try:
         import pymupdf
+
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib as pdf_lib
     except Exception as e:
         pytest.skip(f"Dependencies not available: {e}")
@@ -73,7 +73,7 @@ async def test_pdf_process_uses_process_pdf_when_available(monkeypatch):
 
 
 @pytest.mark.parametrize("status, expected", [("success", True), ("partial_success", False), ("failure", False)])
-def test_docling_conversion_status_marks_complete_detections(status, expected, tmp_path):
+def test_docling_conversion_status_marks_complete_detections(status, expected, tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     import pymupdf
@@ -81,13 +81,13 @@ def test_docling_conversion_status_marks_complete_detections(status, expected, t
     from tldw_Server_API.app.core.Ingestion_Media_Processing.VLM.backends.docling_vlm import DoclingVLMBackend
 
     backend = DoclingVLMBackend()
-    backend._loaded = True
-    backend._converter = SimpleNamespace(
+    converter = SimpleNamespace(
         convert=lambda _: SimpleNamespace(
             document=SimpleNamespace(tables=[], export_to_markdown=lambda: ""),
             status=status,
         )
     )
+    monkeypatch.setattr(backend, "_load_converter", lambda: converter)
     path = tmp_path / "test.pdf"
     with pymupdf.open() as doc:
         doc.new_page()
