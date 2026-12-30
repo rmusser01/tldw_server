@@ -28,6 +28,7 @@ Remediate critical and important findings from retroactive review of PR #5143 in
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+PR #6009 review fixes: folded owner loop into _kanban_db_pending tuple (keeps api_deps state at 5/5), handled executor RuntimeError -> 503 with single dispose_late_result helper, guarded cancelled health probe, replaced sleep/except-pass in concurrency tests with deterministic Event gate + contextlib.suppress. Verified 19 concurrency tests passing, guard/ruff/TQT clean.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -38,10 +39,10 @@ Fixed Kanban DB cache eviction for dict and maxsize<=0 caches, cross-event-loop 
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

@@ -9,7 +9,6 @@ import os
 import sqlite3
 import threading
 import time
-import weakref
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Optional
@@ -59,10 +58,7 @@ MAX_CACHED_KANBAN_DB_INSTANCES = int(settings.get("MAX_CACHED_KANBAN_DB_INSTANCE
 _kanban_db_instances: LRUCache = LRUCache(maxsize=MAX_CACHED_KANBAN_DB_INSTANCES)
 _kanban_db_health_checks: dict[str, float] = {}
 _kanban_db_lock = threading.Lock()
-_kanban_db_pending: dict[str, Future[KanbanDB]] = {}
-_kanban_db_pending_loops: weakref.WeakKeyDictionary[Future[KanbanDB], asyncio.AbstractEventLoop] = (
-    weakref.WeakKeyDictionary()
-)
+_kanban_db_pending: dict[str, tuple[Future[KanbanDB], asyncio.AbstractEventLoop]] = {}
 _kanban_db_generation = [0]
 
 # --- Health Tracking ---
@@ -193,11 +189,17 @@ async def _is_instance_healthy(db_instance: KanbanDB) -> bool:
     """Async wrapper for health check."""
     try:
         loop = asyncio.get_running_loop()
+        probe = loop.run_in_executor(_get_kanban_executor(), _health_check_instance, db_instance)
         result = await asyncio.wait_for(
-            loop.run_in_executor(_get_kanban_executor(), _health_check_instance, db_instance),
+            probe,
             timeout=_KANBAN_INSTANCE_HEALTHCHECK_TIMEOUT_SECS,
         )
         return bool(result)
+    except asyncio.CancelledError:
+        current_task = asyncio.current_task()
+        if current_task is not None and current_task.cancelling() > 0:
+            raise
+        return False
     except Exception:
         return False
 
@@ -219,8 +221,8 @@ async def _get_or_init_db_instance(user_id: int) -> KanbanDB:
                 return instance
 
             joined_generation = _kanban_db_generation[0]
-            pending = _kanban_db_pending.get(key)
-            owner_loop = _kanban_db_pending_loops.get(pending) if pending is not None else None
+            entry = _kanban_db_pending.get(key)
+            pending, owner_loop = entry if entry is not None else (None, None)
             if pending is None or pending.done() or (owner_loop is not None and owner_loop.is_closed()):
                 # The process-wide cache can be used from multiple event loops.
                 # Publish a concurrent future before starting any asynchronous work.
@@ -228,17 +230,16 @@ async def _get_or_init_db_instance(user_id: int) -> KanbanDB:
                     _refresh_kanban_db(user_id, key, instance, joined_generation),
                     running_loop,
                 )
-                _kanban_db_pending[key] = pending
-                _kanban_db_pending_loops[pending] = running_loop
+                _kanban_db_pending[key] = (pending, running_loop)
                 owner_loop = running_loop
                 created_pending = True
 
         if created_pending:
             def forget(done: Future[KanbanDB], pending_key: str = key) -> None:
                 with _kanban_db_lock:
-                    if _kanban_db_pending.get(pending_key) is done:
+                    current_entry = _kanban_db_pending.get(pending_key)
+                    if current_entry is not None and current_entry[0] is done:
                         del _kanban_db_pending[pending_key]
-                    _kanban_db_pending_loops.pop(done, None)
 
             pending.add_done_callback(forget)
 
@@ -253,9 +254,9 @@ async def _get_or_init_db_instance(user_id: int) -> KanbanDB:
                 raise
             if pending.cancelled():
                 with _kanban_db_lock:
-                    if _kanban_db_pending.get(key) is pending:
+                    current_entry = _kanban_db_pending.get(key)
+                    if current_entry is not None and current_entry[0] is pending:
                         del _kanban_db_pending[key]
-                    _kanban_db_pending_loops.pop(pending, None)
                     generation_changed = _kanban_db_generation[0] != joined_generation
                 if generation_changed:
                     raise HTTPException(
@@ -311,22 +312,25 @@ async def _refresh_kanban_db(user_id: int, cache_key: str, instance: KanbanDB | 
 
     start = time.perf_counter()
     try:
-        work = _get_kanban_executor().submit(_create_kanban_db, user_id)
+        try:
+            work = _get_kanban_executor().submit(_create_kanban_db, user_id)
+        except RuntimeError:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Kanban database cache closed",
+            ) from None
+
+        def dispose_late_result(done: Future[KanbanDB]) -> None:
+            if not done.cancelled() and done.exception() is None:
+                _close_kanban_db(done.result(), cache_key)
+
         try:
             db_instance = await asyncio.wait_for(asyncio.wrap_future(work), timeout=_KANBAN_INIT_TIMEOUT_SECS)
         except asyncio.TimeoutError:
             # A running constructor cannot be cancelled by the executor.
-            def dispose_late_result(done: Future[KanbanDB]) -> None:
-                if not done.cancelled() and done.exception() is None:
-                    _close_kanban_db(done.result(), cache_key)
-
             work.add_done_callback(dispose_late_result)
             raise
         except asyncio.CancelledError:
-            def dispose_late_result(done: Future[KanbanDB]) -> None:
-                if not done.cancelled() and done.exception() is None:
-                    _close_kanban_db(done.result(), cache_key)
-
             work.add_done_callback(dispose_late_result)
             current_task = asyncio.current_task()
             if work.cancelled() and (current_task is None or current_task.cancelling() == 0):
@@ -420,7 +424,6 @@ def close_all_kanban_db_instances() -> None:
     with _kanban_db_lock:
         _kanban_db_generation[0] += 1
         _kanban_db_pending.clear()
-        _kanban_db_pending_loops.clear()
         cached_items = list(_kanban_db_instances.items())
         logger.info(f"Closing all cached KanbanDB instances ({len(cached_items)})...")
         _kanban_db_instances.clear()
