@@ -99,24 +99,15 @@ class _FakeRepo:
         self.capability_mappings: dict[tuple[str, int | None, str], dict] = {}
         self.governance_packs: dict[tuple[str, str, str, int | None], dict] = {}
 
-    async def list_policy_assignments(
-        self,
-        *,
-        owner_scope_type: str | None = None,
-        owner_scope_id: int | None = None,
-        target_type: str | None = None,
-        target_id: str | None = None,
+    async def list_applicable_policy_assignments(
+        self, *, owner_scopes: list[tuple[str, int | None]], targets: list[tuple[str, str | None]]
     ) -> list[dict]:
-        rows = list(self.assignments)
-        if owner_scope_type is not None:
-            rows = [row for row in rows if row["owner_scope_type"] == owner_scope_type]
-        if owner_scope_id is not None:
-            rows = [row for row in rows if row["owner_scope_id"] == owner_scope_id]
-        if target_type is not None:
-            rows = [row for row in rows if row["target_type"] == target_type]
-        if target_id is not None:
-            rows = [row for row in rows if row["target_id"] == target_id]
-        return rows
+        return [
+            row
+            for row in self.assignments
+            if (row["owner_scope_type"], row["owner_scope_id"]) in owner_scopes
+            and (row["target_type"], row["target_id"]) in targets
+        ]
 
     async def get_permission_profile(self, profile_id: int) -> dict | None:
         return self.profiles.get(profile_id)

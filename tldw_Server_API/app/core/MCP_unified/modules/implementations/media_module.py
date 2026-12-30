@@ -20,7 +20,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import MutableMapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any, Optional
@@ -212,7 +212,7 @@ class MediaModule(BaseModule):
                     self.db.execute_query("CREATE TABLE IF NOT EXISTS _mcp_healthcheck (k TEXT PRIMARY KEY, v TEXT)")
                     self.db.execute_query(
                         "INSERT INTO _mcp_healthcheck(k, v) VALUES (?, ?)",
-                        (probe_key, datetime.utcnow().isoformat()),
+                        (probe_key, datetime.now(timezone.utc).replace(tzinfo=None).isoformat()),
                     )
                     # Cleanup must succeed too; otherwise roll back the probe.
                     self.db.execute_query("DELETE FROM _mcp_healthcheck WHERE k = ?", (probe_key,))
