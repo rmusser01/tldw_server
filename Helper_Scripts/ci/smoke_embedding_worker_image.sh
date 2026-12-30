@@ -24,26 +24,33 @@ run_probe() {
 # Check the packaged defaults before host binds can mask a missing image input.
 run_probe < <(docker image inspect "$image" | jq -r '.[0].Config.Cmd[]')
 
-# Use the deployment's commands and mounts. Only bind the checkout paths expected for this smoke,
-# read-only on the runner, and map the shared data volume names to disposable Docker volumes.
-config=$(docker compose -f Dockerfiles/docker-compose.embeddings.yml config --format json)
+# Use the deployment's commands, start script and mounts, the API's data mounts included. Only bind the checkout paths
+# expected for this smoke, read-only on the runner, and map the shared data volume names to disposable Docker volumes.
+config=$(docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml \
+    config --format json)
 app_data=$(docker volume create)
 chroma_data=""
 trap 'docker volume rm "$app_data" ${chroma_data:+"$chroma_data"} >/dev/null' EXIT
 chroma_data=$(docker volume create)
+# The start script reads what an initialized API leaves in its volume.
+# shellcheck disable=SC2016
+"${run[@]}" --mount "type=volume,source=$app_data,target=/app/Databases" "$image" sh -ec '
+    printf "AUTH_MODE=single_user\nSINGLE_USER_API_KEY=%s\n" "$SINGLE_USER_API_KEY" >/app/Databases/.single-user.env
+    touch /app/Databases/.authnz_initialized_single_user'
 for stage in chunking embedding storage content; do
-    service=$(jq -e --arg name "$stage-workers" '.services[$name]' <<<"$config")
+    service=$(jq -e --arg name "$stage-workers" '.services[$name] | select(.volumes_from == ["app"])' <<<"$config")
     mounts=()
     while IFS=$'\t' read -r kind source target; do
         case "$kind:$source:$target" in
             volume:app-data:/app/Databases) mounts+=(--mount "type=volume,source=$app_data,target=$target") ;;
             volume:chroma-data:/app/Databases/user_databases) mounts+=(--mount "type=volume,source=$chroma_data,target=$target") ;;
-            "bind:$PWD/tldw_Server_API:/app/tldw_Server_API"|"bind:$PWD/tldw_Server_API/Config_Files:/app/Config_Files"|"bind:$PWD/models:/app/Models")
+            "bind:$PWD/tldw_Server_API:/app/tldw_Server_API"|"bind:$PWD/tldw_Server_API/Config_Files:/app/Config_Files"|"bind:$PWD/Dockerfiles/entrypoints:/app/entrypoints"|"bind:$PWD/models:/app/Models")
                 [[ -d "$source" && "$(realpath "$source")" == "$source" ]]
                 mounts+=(--mount "type=bind,source=$source,target=$target,readonly")
                 ;;
             *) echo "Unexpected $stage worker mount: $kind $source -> $target" >&2; exit 1 ;;
         esac
-    done < <(jq -r '.volumes[] | [.type, .source, .target] | @tsv' <<<"$service")
-    run_probe "${mounts[@]}" < <(jq -r '.command[]' <<<"$service")
+    done < <(jq -r --argjson app "$(jq '.services.app.volumes' <<<"$config")" \
+        '($app + .volumes)[] | [.type, .source, .target] | @tsv' <<<"$service")
+    run_probe "${mounts[@]}" < <(jq -r '(.entrypoint + .command)[]' <<<"$service")
 done

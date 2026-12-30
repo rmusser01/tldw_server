@@ -381,7 +381,7 @@ if [ "$AUTH_MODE" = "multi_user" ]; then
 else
   DATABASE_URL="${DATABASE_URL:-sqlite:///./Databases/users.db}"
 fi
-export DATABASE_URL
+export AUTH_MODE DATABASE_URL
 if [ -n "${JOBS_DB_URL:-}" ]; then
   export JOBS_DB_URL
 fi

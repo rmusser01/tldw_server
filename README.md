@@ -915,32 +915,30 @@ docker compose -f Dockerfiles/docker-compose.yml up -d postgres redis
 
 Prometheus + Grafana (embeddings compose, monitoring profile)
 ```bash
-docker compose -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d prometheus grafana
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d prometheus grafana
 ```
 
 All four together
 ```bash
 docker compose -f Dockerfiles/docker-compose.yml up -d postgres redis
-docker compose -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d prometheus grafana
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d prometheus grafana
 ```
 
 Manage and verify
 ```bash
 # Status
-docker compose -f Dockerfiles/docker-compose.yml ps
-docker compose -f Dockerfiles/docker-compose.embeddings.yml ps
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml ps
 
 # Logs
 docker compose -f Dockerfiles/docker-compose.yml logs -f postgres redis
-docker compose -f Dockerfiles/docker-compose.embeddings.yml logs -f prometheus grafana
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml logs -f prometheus grafana
 
 # Stop
 docker compose -f Dockerfiles/docker-compose.yml stop postgres redis
-docker compose -f Dockerfiles/docker-compose.embeddings.yml stop prometheus grafana
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml stop prometheus grafana
 
 # Remove
-docker compose -f Dockerfiles/docker-compose.yml down
-docker compose -f Dockerfiles/docker-compose.embeddings.yml down
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml down
 ```
 
 Ports

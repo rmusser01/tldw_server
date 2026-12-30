@@ -181,44 +181,46 @@ read; the `jobs_worker` does the same. Give these workers the API's `AUTH_MODE` 
 to the API's `users.db`), or they enforce another store's provider and model denials, and the API's real
 `SINGLE_USER_API_KEY` (single-user) or `JWT_SECRET_KEY` (multi-user): AuthNZ settings do not load without it (the
 `change-me` placeholder included), and the worker stops with a message naming these settings. The `chunking` and
-`storage` stages make no provider call and need none of them.
+`storage` stages make no provider call and need no key, but give them the API's `AUTH_MODE` too: in single-user mode
+a job without an owner goes to the fixed single user, in multi-user mode it must fail.
 
 These workers also stop at start when SQLite is in use and no `users.db` exists at that path (AuthNZ would create an
-empty one that denies nothing). With the shipped compose files, run `Dockerfiles/docker-compose.embeddings.yml` next to
-`docker-compose.yml` in the same project: its workers mount the API's `app-data` and `chroma-data` volumes. For an API
-run on the host, mount the repo's `Databases` directory instead. With PostgreSQL (multi-user), set the workers'
-`DATABASE_URL` to `postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB>` and put them on the
-API's network.
+empty one that denies nothing).
 
-**All four stages must share the API's Jobs database.** The API stores each root job there; the workers look it up to
-report progress and results and to tell whether it was cancelled. A worker on another Jobs database still runs the
-queued message, but the job's status never changes.
+**All four stages must share the API's Jobs database, Redis and user files.** The API stores each root job in the Jobs
+database; the workers look it up to report progress and results and to tell whether it was cancelled. A worker on
+another Jobs database still runs the queued message, but the job's status never changes. On PostgreSQL, set
+`JOBS_PG_SKIP_SCHEMA_INIT=true` on the workers: the API creates the Jobs tables, and a worker that repeats this for each
+message can deadlock with another worker's update. An interrupted message is delivered again after
+`EMBEDDINGS_REDIS_RECLAIM_IDLE_MS` (default 5 minutes).
 
-- Single-user: leave `JOBS_DB_URL` unset unless the API has one. Both sides then use `jobs.db` in the shared
-  `app-data` volume.
-- Multi-user: the entrypoint of `Dockerfiles/docker-compose.multi-user-postgres.yml` derives the API's `JOBS_DB_URL`
-  inside its container, so the workers cannot inherit it. Export the same value before starting compose: the first of
-  `TLDW_JOBS_DB_URL_OVERRIDE`, `TLDW_DATABASE_URL_OVERRIDE` and the PostgreSQL URL above that applies. Percent-encode
-  the user, password and database name. `Dockerfiles/docker-compose.embeddings.yml` passes `JOBS_DB_URL` to all four
-  workers; left unset, they fall back to SQLite without an error.
-- PostgreSQL: set `JOBS_PG_SKIP_SCHEMA_INIT=true` on the workers (the compose file does). The API creates the Jobs
-  tables; a worker that repeats this for each message can deadlock with another worker's update. An interrupted message
-  is delivered again after `EMBEDDINGS_REDIS_RECLAIM_IDLE_MS` (default 5 minutes).
+#### With the shipped compose files
 
-The workers must also see the API's user files. The multi-user file keeps `user_databases` inside `app-data`, so delete
-the `chroma-data:/app/Databases/user_databases` line of each worker in `docker-compose.embeddings.yml` before you use
-the command below; that volume would hide the users' media databases. `docker-compose.host-storage.yml` uses bind
-mounts, so give the workers its `../docker-data` mounts instead of the named volumes.
+`Dockerfiles/docker-compose.embeddings.yml` does all of this for its workers. Add it after the file that runs the API:
+
+| API file | Before you start compose |
+| --- | --- |
+| `docker-compose.yml` | nothing |
+| `docker-compose.host-storage.yml` | nothing |
+| `docker-compose.multi-user-postgres.yml` | export `TLDW_ENV_FILE`, as for the API alone |
 
 ```bash
-export TLDW_ENV_FILE="$PWD/tldw_Server_API/Config_Files/.env"
-export AUTH_MODE=multi_user
-export JWT_SECRET_KEY="<the API's>"
-export DATABASE_URL="postgresql://<user>:<password>@postgres:5432/<db>"
-export JOBS_DB_URL="$DATABASE_URL"
+export TLDW_ENV_FILE="$PWD/tldw_Server_API/Config_Files/.env"  # multi-user only
 docker compose -f Dockerfiles/docker-compose.multi-user-postgres.yml \
   -f Dockerfiles/docker-compose.embeddings.yml up -d --build
 ```
+
+The workers take the API's data mounts (`volumes_from`), start once the API is healthy, and resolve its auth mode,
+databases and keys with the API's own start script. The file also points the API at its `redis` service. With
+`docker-compose.yml`, whose API otherwise finds no Redis, this moves the API's rate limits, session cache and token
+revocation cache to Redis too, so its worker processes share one set of limits instead of counting separately.
+
+If one data directory has served both auth modes, the workers follow `AUTH_MODE` in `TLDW_ENV_FILE`, or single-user
+mode when it is unset.
+
+#### Without compose
+
+An API that runs on the host needs its workers on the host too, with the settings above:
 
 ```bash
 export EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
