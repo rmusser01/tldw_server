@@ -157,6 +157,19 @@ _PUBLIC_SEARCH_ERRORS = frozenset({
 })
 
 
+_PROMOTED_STAGE_FIELDS = (
+    "retrieval_metrics",
+    "query_classification",
+    "research_summary",
+    "faithfulness",
+    "verification_report",
+    "suggestions",
+    "images",
+    "videos",
+)
+_DIAGNOSTIC_RESULT_FIELDS = ("security_report", "claims", "factuality")
+
+
 def _public_search_response(result: Any) -> UnifiedRAGResponse:
     """Keep partial results but omit free-form diagnostics from failed stages."""
     mapped = _response_mapping.rag_result_from_unified_search_result(result)
@@ -169,22 +182,25 @@ def _public_search_response(result: Any) -> UnifiedRAGResponse:
         # provenance needed for attribution and trust classification on partial runs.
         mapped.timings = {}
         # The mapper promotes stage metadata to top-level response fields.
-        mapped.retrieval_metrics = None
-        mapped.query_classification = None
-        mapped.research_summary = None
-        mapped.faithfulness = None
-        mapped.verification_report = None
-        mapped.suggestions = None
-        mapped.images = None
-        mapped.videos = None
+        for field_name in _PROMOTED_STAGE_FIELDS:
+            setattr(mapped, field_name, None)
         mapped.reformulated_query = None
         mapped.metadata = {
             key: _sanitize_rag_stream_value(value)
             for key, value in mapped.metadata.items()
             if key in {"source_status", "derived_from_document_ids", "strategy", "web_fallback_used", "web_fallback"}
         }
-    elif isinstance(mapped.metadata, dict):
-        mapped.metadata = _sanitize_rag_stream_value(mapped.metadata)
+    else:
+        if isinstance(mapped.metadata, dict):
+            mapped.metadata = _sanitize_rag_stream_value(mapped.metadata)
+        for field_name in _PROMOTED_STAGE_FIELDS:
+            value = getattr(mapped, field_name, None)
+            if value is not None:
+                setattr(mapped, field_name, _sanitize_rag_stream_value(value))
+    for field_name in _DIAGNOSTIC_RESULT_FIELDS:
+        value = getattr(mapped, field_name, None)
+        if value is not None:
+            setattr(mapped, field_name, _sanitize_rag_stream_value(value))
     return _response_mapping.rag_result_to_response(mapped)
 
 
@@ -1652,8 +1668,10 @@ async def unified_search_endpoint(
     else:
         return response
     finally:
-        await credential_runtime.close()
-        _log_rag_search_request(request_raw, "search", request.query, started, count)
+        try:
+            await credential_runtime.close()
+        finally:
+            _log_rag_search_request(request_raw, "search", request.query, started, count)
 
 
 @router.post(
@@ -1773,10 +1791,7 @@ async def unified_batch_endpoint(
             await enforce_llm_quota(getattr(current_user, "id", None), provider=_rag_llm_providers(resolved_settings))
 
         admission_complete = True
-        logger.info(
-            f"Batch RAG search: {requested_units} queries, "
-            f"user={current_user.username if current_user else 'anonymous'}"
-        )
+        logger.info("Batch RAG search: {} queries", requested_units)
 
         start_time = time.time()
 
@@ -1864,7 +1879,7 @@ async def unified_batch_endpoint(
         )
 
         # Convert results
-        responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
+        responses = [_public_search_response(r) for r in results]
 
         # Count successes and failures
         successful = sum(1 for r in results if not r.errors)
@@ -2036,8 +2051,10 @@ async def simple_search_endpoint(
             detail="Search failed due to an internal error.",
         ))
     finally:
-        await credential_runtime.close()
-        _log_rag_search_request(request, "simple", query, started, count)
+        try:
+            await credential_runtime.close()
+        finally:
+            _log_rag_search_request(request, "simple", query, started, count)
 
 
 @router.post(
@@ -2257,7 +2274,7 @@ async def resume_batch_endpoint(
             **kwargs,
         )
 
-        responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
+        responses = [_public_search_response(r) for r in results]
         successful = sum(1 for r in results if not r.errors)
         failed = len(results) - successful
         total_time = time.time() - start_time
@@ -2557,8 +2574,10 @@ async def advanced_search_endpoint(
             detail="Search failed due to an internal error.",
         ))
     finally:
-        await credential_runtime.close()
-        _log_rag_search_request(request, "advanced", query, started, count)
+        try:
+            await credential_runtime.close()
+        finally:
+            _log_rag_search_request(request, "advanced", query, started, count)
 
 
 @router.get(

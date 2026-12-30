@@ -13,8 +13,11 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps, usage_quota_deps
 from tldw_Server_API.app.api.v1.endpoints import rag_unified as rag
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Monitoring import topic_monitoring_service
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime
 from tldw_Server_API.app.core.RAG.rag_service import agentic_chunker, unified_pipeline
+from tldw_Server_API.app.core.RAG.rag_service import transport as rag_transport
 
 pytestmark = pytest.mark.integration
 
@@ -47,18 +50,17 @@ def search_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
         app.dependency_overrides[dep] = storage
     monkeypatch.setattr(auth_deps, "enforce_rbac_rate_limit", AsyncMock())
     monkeypatch.setattr(usage_quota_deps, "enforce_rag_query_quota", AsyncMock())
-    monkeypatch.setattr(rag, "_log_rag_queries_for_org", AsyncMock())
-    monkeypatch.setattr(rag, "_resolve_kanban_db_path", Mock(return_value=None))
+    monkeypatch.setattr(rag_transport, "log_rag_queries_for_org_context", AsyncMock())
+    monkeypatch.setattr(DatabasePaths, "get_kanban_db_path", Mock(side_effect=RuntimeError("unused")))
     app.state.provider = Mock(return_value=SimpleNamespace(close=AsyncMock()))
-    monkeypatch.setattr(rag, "_build_credential_runtime", app.state.provider)
+    monkeypatch.setattr(provider_credential_runtime, "ProviderCredentialRuntime", app.state.provider)
     app.state.monitor = Mock()
     monkeypatch.setattr(topic_monitoring_service, "get_topic_monitoring_service", lambda: app.state.monitor)
     result = rag.UnifiedSearchResult(query=_QUERY, documents=[])
     app.state.pipeline = AsyncMock(return_value=result)
     monkeypatch.setattr(unified_pipeline, "run_rag_pipeline", app.state.pipeline)
+    monkeypatch.setattr(unified_pipeline, "unified_rag_pipeline", app.state.pipeline)
     monkeypatch.setattr(agentic_chunker, "agentic_rag_pipeline", app.state.pipeline)
-    monkeypatch.setattr(rag, "advanced_search", app.state.pipeline)
-    monkeypatch.setattr(rag, "simple_search", AsyncMock(return_value=[]))
     return app
 
 
@@ -94,6 +96,8 @@ def test_ablation_rejects_before_storage_or_provider(search_app: FastAPI, denied
     with TestClient(search_app) as client:
         response = client.post(f"{_BASE}/ablate", json={"query": _QUERY}, headers=headers)
     assert response.status_code == (412 if denied == "stale_user" else 403)
+    assert response.json().get("detail")
+    assert _QUERY not in response.text
     search_app.state.storage.assert_not_called()
     search_app.state.provider.assert_not_called()
     search_app.state.pipeline.assert_not_awaited()
@@ -231,11 +235,10 @@ def test_search_accepts_dictionary_pipeline_results(search_app: FastAPI) -> None
 
 @pytest.mark.parametrize("route", ["search", "advanced", "simple", "ablate"])
 def test_downstream_http_error_hides_private_detail(
-    search_app: FastAPI, route: str, monkeypatch: pytest.MonkeyPatch
+    search_app: FastAPI, route: str
 ) -> None:
     search_app.dependency_overrides[_search_guard()] = lambda: None
     search_app.state.pipeline.side_effect = HTTPException(502, {"response": _DETAIL})
-    monkeypatch.setattr(rag, "simple_search", search_app.state.pipeline)
     with TestClient(search_app) as client:
         if route in {"search", "ablate"}:
             response = client.post(
@@ -259,8 +262,10 @@ def test_public_search_response_sanitizes_metadata_errors_without_top_level_erro
         metadata={
             "query_rewrite_loop": {
                 "rewrite_attempts": [{"attempt": 1, "error": _DETAIL}],
-            }
+            },
+            "retrieval_metrics": {"error": _DETAIL},
         },
+        security_report={"error": _DETAIL},
     )
     with TestClient(search_app) as client:
         response = client.post(
@@ -269,6 +274,9 @@ def test_public_search_response_sanitizes_metadata_errors_without_top_level_erro
         )
     assert response.status_code == 200
     assert _DETAIL not in response.text
+    body = response.json()
+    assert body["retrieval_metrics"]["error"] != _DETAIL
+    assert body["security_report"]["error"] != _DETAIL
 
 
 @pytest.mark.asyncio
