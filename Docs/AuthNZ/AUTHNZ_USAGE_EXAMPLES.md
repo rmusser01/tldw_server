@@ -234,6 +234,28 @@ print(f"Registration code: {code}")
 # Share this code with users you want to invite
 ```
 
+### Registering from an administrator invitation
+
+An administrator creates a one-time invitation via `POST /api/v1/admin/users/invite`.
+The registration page should read `token` from the emailed link and send it
+as `invitation_token` (or `token`) in the JSON body of `POST /api/v1/auth/register`
+alongside `username`, `email` and `password`. Use the invited email address.
+Do not combine an invitation with `registration_code`.
+
+The invitation supplies the role and satisfies the registration code requirement.
+Registration must still be enabled. Password, duplicate account, email verification
+and single-user restrictions remain in effect. Resending replaces the old link.
+A revoked, expired or already accepted link cannot create an account.
+
+The admin operations store and AuthNZ database must be shared by the workers
+handling these requests. If an abrupt shutdown interrupts database commit after
+the invitation was accepted, check for the account before issuing a fresh
+invitation. The server keeps an uncertain acceptance closed to prevent reuse.
+
+Organization invite redemption is separate. Logs and audit events identify the
+invitation by record ID when available and record the outcome. Keep the code
+in the creation response and redemption request.
+
 ### Using Registration Codes
 
 ```python

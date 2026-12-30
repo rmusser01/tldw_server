@@ -376,6 +376,68 @@ async def test_registration_hash_keeps_event_loop_responsive(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["email", "expired", "revoked", "resent", "mixed", "disabled"])
+async def test_admin_invite_rechecks_registration_rules(tmp_path, monkeypatch, reason) -> None:
+    """A supplied invitation never falls through to unrestricted registration."""
+    from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidRegistrationCodeError, RegistrationDisabledError
+    from tldw_Server_API.app.services import admin_system_ops_service as ops
+
+    monkeypatch.setattr(ops, "_STORE_PATH", tmp_path / "ops.json")
+    service, db_path = _make_service(tmp_path)
+    address = "invited@example.com"
+    invitation = ops.create_invitation(email=address)
+    if reason == "expired":
+        with ops._locked_store(write=True) as store:
+            store["invitations"][0]["expires_at"] = "2000-01-01T00:00:00Z"
+    elif reason == "revoked":
+        ops.revoke_invitation(invitation_id=invitation["id"])
+    elif reason == "resent":
+        ops.resend_invitation(invitation_id=invitation["id"])
+    elif reason == "disabled":
+        service.registration_enabled = False
+    with pytest.raises(RegistrationDisabledError if reason == "disabled" else InvalidRegistrationCodeError):
+        await service.register_user(
+            username="invited",
+            email="other@example.com" if reason == "email" else address,
+            password=address,
+            invitation_token=invitation["token"],
+            registration_code="second-code" if reason == "mixed" else None,
+        )
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_resend_during_registration_rolls_back_stale_user(tmp_path, monkeypatch) -> None:
+    """A resend between validation and commit wins over stale account creation."""
+    from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidRegistrationCodeError
+    from tldw_Server_API.app.services import admin_system_ops_service as ops
+
+    monkeypatch.setattr(ops, "_STORE_PATH", tmp_path / "ops.json")
+    service, db_path = _make_service(tmp_path)
+    service.require_code = True
+    address = "invited@example.com"
+    invitation = ops.create_invitation(email=address)
+    insert_role = service._insert_role_membership
+
+    async def resend_after_insert(*args, **kwargs):
+        await insert_role(*args, **kwargs)
+        ops.resend_invitation(invitation_id=invitation["id"])
+
+    monkeypatch.setattr(service, "_insert_role_membership", resend_after_insert)
+    with pytest.raises(InvalidRegistrationCodeError):
+        await service.register_user(
+            username="invited", email=address, password=address, invitation_token=invitation["token"]
+        )
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+    monkeypatch.setattr(service, "_insert_role_membership", insert_role)
+    token = ops.list_invitations(status="pending")[0]["token"]
+    await service.register_user(username="invited", email=address, password=address, invitation_token=token)
+    assert _role_memberships(db_path, "invited") == ["user"]
+
+
+@pytest.mark.asyncio
 async def test_org_scoped_registration_uses_registration_writer_on_caller_connection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
