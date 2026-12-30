@@ -44,6 +44,11 @@ def _parse_dsn(dsn: str) -> Optional[tuple[str, int, str, str, str]]:
         return None
 
 
+def url_host(host: str) -> str:
+    """Return the host as a URL needs it: an IPv6 address goes in brackets."""
+    return f"[{host}]" if ":" in host else host
+
+
 def get_pg_env() -> PGEnv:
 
     # Prefer Jobs-specific DSNs first, then an explicit test DSN if set
@@ -70,7 +75,7 @@ def get_pg_env() -> PGEnv:
         or "TestPassword123!"
     )
     db = os.getenv("POSTGRES_TEST_DB") or os.getenv("POSTGRES_DB") or os.getenv("TEST_DB_NAME") or "tldw_content"
-    dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{quote(db, safe='')}"
+    dsn = f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{url_host(host)}:{port}/{quote(db, safe='')}"
     return PGEnv(host=host, port=port, user=user, password=password, database=db, dsn=dsn)
 
 

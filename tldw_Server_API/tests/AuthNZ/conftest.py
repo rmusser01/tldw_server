@@ -35,6 +35,7 @@ from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.services.authnz_scheduler import reset_authnz_scheduler
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import reset_token_blacklist
 from tldw_Server_API.app.core.AuthNZ.alerting import reset_security_alert_dispatcher
+from tldw_Server_API.tests.helpers.pg_env import url_host
 
 # Test database configuration
 # Allow a full Postgres DSN to configure tests easily
@@ -75,7 +76,7 @@ def _pg_test_dsn(database: str) -> str:
     """Quote connection components without changing AuthNZ fixture precedence."""
     return (
         f"postgresql://{quote(TEST_DB_USER, safe='')}:{quote(TEST_DB_PASSWORD, safe='')}"
-        f"@{TEST_DB_HOST}:{TEST_DB_PORT}/{quote(database, safe='')}"
+        f"@{url_host(TEST_DB_HOST)}:{TEST_DB_PORT}/{quote(database, safe='')}"
     )
 
 # Import TestClient for isolated environment
@@ -154,7 +155,7 @@ async def _ensure_postgres_available(host: str, port: int, user: str, password: 
     from tldw_Server_API.tests._plugins.postgres import start_postgres_container
 
     try:
-        await asyncio.to_thread(start_postgres_container, docker_bin, port, user, password, default_db)
+        await asyncio.to_thread(start_postgres_container, docker_bin, host, port, user, password, default_db)
     except OSError as exc:
         logger.warning("Could not start test PostgreSQL container ({})", type(exc).__name__)
         return False

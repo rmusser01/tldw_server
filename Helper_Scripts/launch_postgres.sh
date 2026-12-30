@@ -76,7 +76,8 @@ EOF
 wait_for_ready() {
   echo "Waiting for Postgres to become ready..."
   for i in {1..60}; do
-    if docker exec "${PG_CONTAINER}" pg_isready -U "${PG_USER}" >/dev/null 2>&1; then
+    # Over TCP: on first start the image runs a temporary server that listens on its socket only.
+    if docker exec "${PG_CONTAINER}" pg_isready -h 127.0.0.1 -U "${PG_USER}" >/dev/null 2>&1; then
       echo "Postgres is ready."
       return 0
     fi
