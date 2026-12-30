@@ -1677,7 +1677,7 @@ def download_youtube_audio(
             budget = DownloadBudget(MAX_FILE_SIZE)
             metadata_options = {"quiet": True, "noplaylist": True, "playlist_items": "1", "format": "bestaudio/best"}
             with yt_dlp.YoutubeDL(metadata_options) as ydl:
-                info_dict = ydl.extract_info(url, download=False)
+                info_dict = ydl.extract_info(url, download=False) or {}
                 budget.check(selected_size(info_dict) or 0)
                 raw_title = info_dict.get('title') or "youtube_audio"
                 sanitized_title = sanitize_filename(raw_title) or "youtube_audio"

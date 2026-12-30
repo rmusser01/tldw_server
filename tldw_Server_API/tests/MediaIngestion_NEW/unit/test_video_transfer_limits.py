@@ -374,3 +374,45 @@ def test_finished_callback_checks_final_file_even_if_stale_part_remains(tmp_path
     final.write_bytes(b"x" * 11)
     with pytest.raises(ValueError, match="exceeds"):
         budget._progress({"status": "finished", "tmpfilename": str(part), "filename": str(final)})
+
+
+def test_playlist_handles_none_info_and_skips_unusable_playlist_entries(monkeypatch):
+    class NoneExtractor(Stub):
+        def extract_info(self, url, download):
+            return None
+
+    monkeypatch.setattr(video.yt_dlp, "YoutubeDL", NoneExtractor)
+    assert video.parse_and_expand_urls([PLAYLIST + "a"]) == []
+
+    class MixedExtractor(Stub):
+        def extract_info(self, url, download):
+            return {
+                "entries": [
+                    {"url": "//www.youtube.com/shorts/abc?list=a"},
+                    {"url": "https://www.youtube.com/watch?v=%20&list=a"},
+                    {"url": "https://www.youtube.com/watch?v=good1&list=a"},
+                ]
+            }
+
+    monkeypatch.setattr(video.yt_dlp, "YoutubeDL", MixedExtractor)
+    assert video.parse_and_expand_urls([PLAYLIST + "a"]) == [WATCH + "good1"]
+
+
+@pytest.mark.asyncio
+async def test_upload_only_video_batch_over_limit_fails_with_413_before_processing(monkeypatch):
+    from fastapi import HTTPException
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import persistence
+
+    async def _noop() -> None:
+        return None
+
+    monkeypatch.setattr(video, "MAX_VIDEO_INPUTS", 2)
+    with pytest.raises(HTTPException) as err:
+        await persistence._expand_media_urls_or_raise(
+            media_type="video",
+            url_list=[],
+            uploaded_count=3,
+            admit_after_duplicate_check=None,
+            record_upload_bytes=_noop,
+        )
+    assert err.value.status_code == 413

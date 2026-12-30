@@ -506,7 +506,7 @@ def _playlist_entries(
             options["http_headers"] = {"Cookie": header}
     warn_if_yt_dlp_is_stale()
     with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info(url, download=False)
+        info = ydl.extract_info(url, download=False) or {}
         urls: list[str] = []
         count = 0
         for count, entry in enumerate(islice(info.get("entries") or (), remaining + 1), 1):
@@ -519,7 +519,13 @@ def _playlist_entries(
                 # Never hand another playlist reference to per-item ingestion.
                 if youtube_playlist_id(item):
                     ids = parse_qs(urlparse(item).query).get("v")
-                    video_id = ids[0] if ids else classify_playlist_url(item).video_id
+                    if ids:
+                        video_id = ids[0].strip() or None
+                    else:
+                        try:
+                            video_id = classify_playlist_url(item).video_id
+                        except ValueError:
+                            video_id = None
                     if not video_id:
                         continue
                     item = canonical_youtube_video_url(video_id)
@@ -556,7 +562,7 @@ def download_video(
     budget = DownloadBudget(DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES)
     budget.check(selected_size(info_dict) or 0)
     # Keep partial files, fragments and ffmpeg intermediates isolated from uploads.
-    with tempfile.TemporaryDirectory(prefix="tldw-yt-") as stage:
+    with tempfile.TemporaryDirectory(prefix="tldw-yt-", dir=download_dir) as stage:
         return _download_staged_video(
             video_url, download_dir, Path(stage), download_video_flag, use_cookies, cookies, budget
         )
