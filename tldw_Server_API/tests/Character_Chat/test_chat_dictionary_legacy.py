@@ -475,6 +475,26 @@ Description: Test import
         # Should have been called 4 times (1 MAX(sort_order) lookup + 3 inserts)
         assert mock_conn.execute.call_count == 4
 
+    def test_bulk_add_entries_supports_mapping_rows(self, service, mock_db):
+        """PostgreSQL cursors return dict rows; bulk_add_entries must read aliased max_sort_order."""
+        entries = [
+            {"key": "pg1", "content": "r1"},
+            {"key": "pg2", "content": "r2"},
+        ]
+
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_cursor.fetchone.return_value = {"max_sort_order": 5}
+        mock_conn.execute.return_value = mock_cursor
+        mock_db.get_connection.return_value.__enter__.return_value = mock_conn
+        mock_db.get_connection.return_value.__exit__.return_value = None
+
+        result = service.bulk_add_entries(1, entries)
+
+        assert result == 2
+        insert_orders = [call.args[1][-1] for call in mock_conn.execute.call_args_list[1:]]
+        assert insert_orders == [6, 7]
+
     def test_search_entries(self, service, mock_db):
         """Test searching for entries by pattern."""
         # Setup mock connection

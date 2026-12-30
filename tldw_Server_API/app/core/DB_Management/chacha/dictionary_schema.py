@@ -42,7 +42,7 @@ def sqlite_dictionary_upgrade(db: CharactersRAGDB) -> Iterator[Connection | None
             yield None
             return
         yield conn
-        for row in conn.execute("SELECT id FROM chat_dictionaries"):
+        for row in conn.execute("SELECT id FROM chat_dictionaries").fetchall():
             normalize_entry_order(conn, int(row["id"]))
         conn.execute(
             "INSERT INTO db_schema_version(schema_name, version) VALUES (?, ?)",

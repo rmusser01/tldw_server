@@ -3643,10 +3643,17 @@ class ChatDictionaryService:
             added_count = 0
             with self._connection() as conn:
                 max_row = conn.execute(
-                    "SELECT COALESCE(MAX(sort_order), 0) FROM dictionary_entries WHERE dictionary_id = ?",
+                    "SELECT COALESCE(MAX(sort_order), 0) AS max_sort_order "
+                    "FROM dictionary_entries WHERE dictionary_id = ?",
                     (dictionary_id,),
                 ).fetchone()
-                next_sort_order = int(max_row[0] if max_row and max_row[0] is not None else 0) + 1
+                if isinstance(max_row, dict):
+                    max_sort_order = max_row.get("max_sort_order")
+                elif hasattr(max_row, "_mapping"):
+                    max_sort_order = max_row._mapping.get("max_sort_order")
+                else:
+                    max_sort_order = max_row[0] if max_row else 0
+                next_sort_order = int(max_sort_order if max_sort_order is not None else 0) + 1
                 for e in entries:
                     pattern = e.get("pattern") or e.get("key")
                     replacement = e.get("replacement") or e.get("content", "")
