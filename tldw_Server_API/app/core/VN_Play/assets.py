@@ -56,6 +56,18 @@ def resolve_visual_directive(
         item
         for item in _iter_manifest_items(manifest, directive_dict.get("asset_type"))
         if _is_approved_item(item)
+        and (
+            manifest.get("schema_version") != "vn_asset_manifest.v2"
+            or item.get("asset_type") != "sprite"
+            or (
+                item.get("member_key") in ("lead", "guest")
+                and (
+                    directive_dict["member_key"] == item["member_key"]
+                    if "member_key" in directive_dict
+                    else isinstance(directive_dict.get("slot_key"), str) and bool(directive_dict["slot_key"])
+                )
+            )
+        )
         and _matches_slot_key(item, directive_dict)
         and _matches_labels(item, directive_dict)
     ]

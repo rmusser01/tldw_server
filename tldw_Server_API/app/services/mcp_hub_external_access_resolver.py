@@ -8,13 +8,16 @@ from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.managed_secret_refs_repo import (
     ManagedSecretRefsRepo,
 )
-from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import (
+    McpHubRepo,
     parse_managed_secret_ref_id,
+    select_external_server_default_slot,
 )
 from tldw_Server_API.app.core.AuthNZ.secret_backends.registry import (
     get_secret_backend,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
+from tldw_Server_API.app.services.mcp_credential_scope import binding_allowed
 from tldw_Server_API.app.services.mcp_hub_external_auth_service import (
     ManagedExternalAuthBridge,
 )
@@ -68,12 +71,13 @@ class McpHubExternalAccessResolver:
                     server_id = str(binding.get("external_server_id") or "")
                     if not server_id or str(binding.get("binding_mode") or "grant") != "grant":
                         continue
+                    allowed = await binding_allowed(self.repo, binding)
                     await self._apply_binding(
                         states=states,
                         server_id=server_id,
                         slot_name=binding.get("slot_name"),
                         credential_ref=binding.get("credential_ref"),
-                        binding_mode="grant",
+                        binding_mode="grant" if allowed else "disable",
                         granted_by="profile",
                     )
 
@@ -92,7 +96,7 @@ class McpHubExternalAccessResolver:
                     server_id=server_id,
                     slot_name=binding.get("slot_name"),
                     credential_ref=binding.get("credential_ref"),
-                    binding_mode=str(binding.get("binding_mode") or "grant"),
+                    binding_mode="grant" if await binding_allowed(self.repo, binding) else "disable",
                     granted_by="assignment",
                 )
 
@@ -109,23 +113,23 @@ class McpHubExternalAccessResolver:
         granted_by: str,
     ) -> None:
         managed_secret_ref_id = parse_managed_secret_ref_id(credential_ref)
-        server_state = states.setdefault(
-            server_id,
-            {
+        if server_id not in states:
+            states[server_id] = {
                 "granted_by": None,
                 "disabled_by_assignment": False,
                 "managed_ref_id": None,
                 "slots": {},
-            },
-        )
-        slots = await self.repo.list_external_server_credential_slots(server_id=server_id)
+                "inventory": await self.repo.list_external_server_credential_slots(server_id=server_id),
+            }
+        server_state = states[server_id]
+        slots = server_state["inventory"]
         normalized_slot_name = str(slot_name or "").strip().lower()
         target_slot_names: list[str] = []
         if slots:
             if normalized_slot_name:
                 target_slot_names = [normalized_slot_name]
             else:
-                default_slot = await self.repo.get_external_server_default_slot(server_id=server_id)
+                default_slot = select_external_server_default_slot(slots)
                 if default_slot is not None:
                     target_slot_names = [str(default_slot.get("slot_name") or "").strip().lower()]
         if target_slot_names:
@@ -177,8 +181,8 @@ class McpHubExternalAccessResolver:
             server = await self.repo.get_external_server(server_id)
             if not server:
                 continue
-            state = states.get(server_id) or {}
-            slots = await self.repo.list_external_server_credential_slots(server_id=server_id)
+            state = states[server_id]
+            slots = state["inventory"]
             server_source = str(server.get("server_source") or "managed")
             superseded_by = server.get("superseded_by_server_id")
             enabled = bool(server.get("enabled"))
@@ -191,8 +195,10 @@ class McpHubExternalAccessResolver:
                     slot_state = dict(active_slot_states.get(slot_name) or {})
                     granted_by = slot_state.get("granted_by")
                     disabled = bool(slot_state.get("disabled_by_assignment"))
-                    secret_available = bool(slot.get("secret_configured")) or bool(
-                        managed_secret_ref_ready_cache.get(int(slot_state.get("managed_ref_id") or 0), False)
+                    ref_id = slot_state.get("managed_ref_id")
+                    secret_available = (
+                        managed_secret_ref_ready_cache.get(int(ref_id), False)
+                        if ref_id is not None else bool(slot.get("secret_configured"))
                     )
                     runtime_usable = bool(
                         granted_by
@@ -308,8 +314,10 @@ class McpHubExternalAccessResolver:
                 continue
 
             disabled = bool(state.get("disabled_by_assignment"))
-            secret_available = bool(server.get("secret_configured")) or bool(
-                managed_secret_ref_ready_cache.get(int(state.get("managed_ref_id") or 0), False)
+            ref_id = state.get("managed_ref_id")
+            secret_available = (
+                managed_secret_ref_ready_cache.get(int(ref_id), False)
+                if ref_id is not None else bool(server.get("secret_configured"))
             )
             auth = dict(dict(server.get("config") or {}).get("auth") or {})
             requires_secret = str(auth.get("mode") or "none").strip().lower() not in {"", "none"}
@@ -386,19 +394,11 @@ class McpHubExternalAccessResolver:
 
             raw_status = str(ref.get("status") or "").strip().lower()
             expires_at = ref.get("expires_at")
-            expires_at_dt: datetime | None = None
-            if isinstance(expires_at, str) and expires_at.strip():
-                try:
-                    expires_at_dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
-                except ValueError:
-                    expires_at_dt = None
-            elif isinstance(expires_at, datetime):
-                expires_at_dt = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
-
+            expires_at_dt = parse_iso_utc(expires_at)
             if raw_status not in {"active", "enabled", "ready"}:
                 readiness[int(ref_id)] = False
                 continue
-            if expires_at_dt is not None and expires_at_dt <= now:
+            if expires_at is not None and (expires_at_dt is None or expires_at_dt <= now):
                 readiness[int(ref_id)] = False
                 continue
 
@@ -427,5 +427,5 @@ async def get_mcp_hub_external_access_resolver() -> McpHubExternalAccessResolver
     """Resolve the external-access resolver backed by the current AuthNZ database."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     return McpHubExternalAccessResolver(repo=repo)

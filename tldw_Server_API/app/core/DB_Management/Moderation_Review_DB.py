@@ -399,9 +399,11 @@ class ModerationReviewStore:
                 ),
             )
             row = conn.execute(
-                "SELECT * FROM moderation_review_items WHERE idempotency_key = ?",
-                (idempotency_key,),
+                "SELECT * FROM moderation_review_items WHERE idempotency_key = ? AND user_id IS ?",
+                (idempotency_key, payload.get("user_id")),
             ).fetchone()
+            if row is None:
+                raise ValueError("Moderation item conflict")
             item = self._row_to_item(row)
             if cur.rowcount:
                 self._append_audit(

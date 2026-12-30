@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.items_schemas import (
@@ -17,15 +20,14 @@ from tldw_Server_API.app.api.v1.schemas.items_schemas import (
 )
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.legacy_media_items import domain_from_url, iter_media_item_fields
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import ContentItemRow
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
-import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 
 router = APIRouter(prefix="/items", tags=["items"])
 
@@ -62,17 +64,6 @@ def _items_pagination(*, total: int, page: int, size: int) -> PagePaginationMeta
         total=total,
         total_pages=total_pages,
     )
-
-
-def _domain_from_url(url: str | None) -> str:
-    if not url:
-        return ""
-    try:
-        from urllib.parse import urlparse
-
-        return urlparse(url).hostname or ""
-    except _ITEMS_COERCE_EXCEPTIONS:
-        return ""
 
 
 def _resolve_read_at_for_status(collections_db, item_id: int, status: str) -> tuple[str | None, bool]:
@@ -151,7 +142,7 @@ async def list_items(
             pagination=_items_pagination(total=coll_total, page=page, size=size),
         )
 
-    if origin or (status_filter and len(status_filter) > 0) or favorite is not None:
+    if origin or status_filter or favorite is not None or job_id is not None or run_id is not None:
         return ItemsListResponse(
             items=[],
             total=0,
@@ -172,8 +163,10 @@ async def list_items(
             must_not_have_keywords=None,
             sort_by="last_modified_desc",
             media_ids_filter=ids,
+            domain=domain,
             page=page,
             results_per_page=size,
+            include_analysis=True,
             include_trash=False,
             include_deleted=False,
         )
@@ -183,15 +176,8 @@ async def list_items(
         logger.error("items list failed")
         raise HTTPException(status_code=500, detail="items_query_failed") from e
 
-    # Build items and apply optional domain filter in-process
-    items: list[Item] = []
-    for r in rows:
-        item = _media_row_to_item(r, db=db, domain_filter=domain)
-        if item is not None:
-            items.append(item)
-
     return ItemsListResponse(
-        items=items,
+        items=_media_rows_to_items(rows, db=db),
         total=total,
         page=page,
         size=size,
@@ -237,6 +223,7 @@ async def get_item(
             media_ids_filter=[item_id],
             page=1,
             results_per_page=1,
+            include_analysis=True,
             include_trash=False,
             include_deleted=False,
         )
@@ -248,14 +235,11 @@ async def get_item(
 
     if not rows:
         raise HTTPException(status_code=404, detail="item_not_found")
-    item = _media_row_to_item(rows[0], db=db, domain_filter=None)
-    if item is None:
-        raise HTTPException(status_code=404, detail="item_not_found")
-    return item
+    return _media_rows_to_items(rows, db=db)[0]
 
 
 def _content_item_to_schema(row: ContentItemRow) -> Item:
-    domain = row.domain or _domain_from_url(row.url)
+    domain = row.domain or domain_from_url(row.url)
     summary = row.summary
     if not summary:
         metadata = {}
@@ -284,60 +268,12 @@ def _content_item_to_schema(row: ContentItemRow) -> Item:
     )
 
 
-def _media_row_to_item(row, *, db, domain_filter: str | None) -> Item | None:
-    url = row.get("url")
-    dom = _domain_from_url(url)
-    if domain_filter and dom and dom != domain_filter:
-        return None
-    # Fetch tags per item
-    try:
-        from tldw_Server_API.app.core.DB_Management.media_db.api import (
-            fetch_keywords_for_media,
-            get_document_version,
-        )
-
-        tag_list = fetch_keywords_for_media(db=db, media_id=int(row.get("id")))
-    except _ITEMS_NONCRITICAL_EXCEPTIONS:
-        tag_list = []
-
-    # Derive summary/published_at best-effort
-    summary = None
-    published_at = None
-    try:
-        latest = get_document_version(db, media_id=int(row.get("id")), version_number=None, include_content=False)  # type: ignore[name-defined]
-        if isinstance(latest, dict):
-            summary = latest.get("analysis_content") or None
-            sm = latest.get("safe_metadata")
-            if isinstance(sm, str):
-                import json as _json
-
-                try:
-                    sm = _json.loads(sm)
-                except _ITEMS_COERCE_EXCEPTIONS:
-                    sm = None
-            if isinstance(sm, dict):
-                published_at = sm.get("published_at") or sm.get("date")
-    except _ITEMS_NONCRITICAL_EXCEPTIONS:
-        pass
-    if not summary:
-        content = row.get("content") or ""
-        if isinstance(content, str) and content:
-            summary = (content[:500] + "...") if len(content) > 500 else content
-
-    return Item(
-        id=int(row.get("id")),
-        content_item_id=None,
-        media_id=int(row.get("id")),
-        title=row.get("title") or "Untitled",
-        url=url,
-        domain=dom,
-        summary=summary or None,
-        published_at=published_at,
-        status="saved",
-        favorite=False,
-        tags=tag_list,
-        type=row.get("type") or None,
-    )
+def _media_rows_to_items(rows: list[dict[str, Any]], *, db: Any) -> list[Item]:
+    """Add unified-item identity and defaults to the selected media page."""
+    return [
+        Item(**fields, media_id=fields["id"], type=row.get("type") or None)
+        for row, fields in iter_media_item_fields(db, rows)
+    ]
 
 
 @router.post("/bulk", response_model=ItemsBulkResponse, summary="Bulk update content items")

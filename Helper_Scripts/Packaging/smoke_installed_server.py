@@ -24,10 +24,29 @@ REQUIRED_IMPORTS = (
 )
 
 
+def check_slide_styles(files: set[str]) -> None:
+    """Check every registered stylesheet and render a style from the installed package."""
+    from tldw_Server_API.app.core.Slides.visual_style_packs import (
+        list_visual_style_packs,
+        render_pack_custom_css,
+    )
+
+    for pack in list_visual_style_packs():
+        path = f"tldw_Server_API/app/core/Slides/style_packs/{pack.pack_id}.css"
+        if path not in files:
+            raise RuntimeError(f"Missing slide stylesheet in server wheel: {path}")
+    css = render_pack_custom_css(
+        style_id="notebooklm-blueprint", pack_id="technical_grid", token_overrides={"accent": "#123456"}
+    )
+    if '.reveal[data-style-pack="technical_grid"] .slides section' not in css or "--accent: #123456;" not in css:
+        raise RuntimeError("Installed slide style did not render its grid rules and token overrides")
+
+
 def main() -> None:
     """Check installed origins, exclusions, and the schemas used by both services."""
     dist = distribution("tldw-server")
     files = set(map(str, dist.files or ()))
+    check_slide_styles(files)
     excluded = sorted(
         path
         for path in files

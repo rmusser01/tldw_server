@@ -7,6 +7,7 @@ import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import config_info
 from tldw_Server_API.app.core import config as config_mod
+from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
 
 pytestmark = pytest.mark.unit
 
@@ -15,7 +16,7 @@ def _write_minimal_config(path: Path, *, stable_only: bool = True) -> None:
     path.write_text(
         "\n".join(
             [
-                "[Authentication]",
+                "[AuthNZ]",
                 "auth_mode = single_user",
                 "single_user_api_key = test-key",
                 "",
@@ -113,6 +114,8 @@ def test_docs_info_never_exposes_real_api_key(monkeypatch, tmp_path: Path) -> No
     _write_minimal_config(config_path)
 
     monkeypatch.setenv("TLDW_CONFIG_PATH", str(config_path))
+    monkeypatch.setenv("SINGLE_USER_API_KEY", "docs-test-key-for-placeholder-checks")
+    auth_settings.reset_settings()
     config_mod._route_toggle_policy.cache_clear()
 
     safe_config = config_info.load_safe_config()
@@ -360,6 +363,8 @@ def test_docs_info_endpoint_returns_placeholder_api_key(monkeypatch, tmp_path: P
     _write_minimal_config(config_path)
 
     monkeypatch.setenv("TLDW_CONFIG_PATH", str(config_path))
+    monkeypatch.setenv("SINGLE_USER_API_KEY", "docs-test-key-for-placeholder-checks")
+    auth_settings.reset_settings()
     config_mod._route_toggle_policy.cache_clear()
 
     payload = asyncio.run(config_info.get_documentation_config())

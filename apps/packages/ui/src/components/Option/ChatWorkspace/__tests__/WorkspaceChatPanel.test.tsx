@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { WorkspaceChatPanel } from "../WorkspaceChatPanel"
 import type { useMessageOption as useMessageOptionHook } from "@/hooks/useMessageOption"
 import type { StagedWorkspaceSource } from "../types"
 import type { EffectiveWorkspaceAssistantDefault } from "@/types/workspace"
@@ -122,12 +123,6 @@ vi.mock("@/components/Common/Playground/Message", () => ({
     </article>
   )
 }))
-
-let WorkspaceChatPanel: typeof import("../WorkspaceChatPanel").WorkspaceChatPanel
-
-beforeAll(async () => {
-  WorkspaceChatPanel = (await import("../WorkspaceChatPanel")).WorkspaceChatPanel
-})
 
 const staged: StagedWorkspaceSource[] = [
   {
@@ -793,6 +788,17 @@ describe("WorkspaceChatPanel", () => {
     expect(screen.getByRole("textbox")).toHaveValue("Original question")
     expect(clearStaged).not.toHaveBeenCalled()
   })
+
+  it.each(["unsupported_history_action_context", "native_history_persona_unsupported"])(
+    "explains a saved chat refusal (%s) and keeps the draft", async (errorMessage) => {
+      chatHookState.onSubmit.mockResolvedValueOnce({ status: "failed", errorMessage })
+      render(<WorkspaceChatPanel workspaceId="workspace-1" stagedSources={staged} onClearStagedSources={vi.fn()} backendAvailable />)
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "My draft" } })
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent("This saved chat cannot send with the current selection. Clear the assistant in Chat and try again.")
+      expect(screen.getByRole("textbox")).toHaveValue("My draft")
+    }
+  )
 
   it("never adopts an unrelated conversation created after a preflight failure", async () => {
     chatHookState.onSubmit.mockResolvedValueOnce({ status: "failed", errorMessage: "Preflight failed" })
@@ -1577,6 +1583,66 @@ describe("WorkspaceChatPanel", () => {
         hasModelSelected: false
       })
     )
+  })
+
+  it.each(["typed", "staged", "typed-and-staged"] as const)(
+    "blocks %s sends without a model and restores readiness without auto-submit",
+    (kind) => {
+      chatHookState.value.selectedModel = null
+      chatHookState.value.selectedAssistant = null
+      const onClearStagedSources = vi.fn()
+      const onRuntimeStateChange = vi.fn()
+      const props = {
+        workspaceId: "workspace-1",
+        stagedSources: kind === "typed" ? [] : staged,
+        backendAvailable: true,
+        onClearStagedSources,
+        onRuntimeStateChange
+      }
+      const { rerender } = render(<WorkspaceChatPanel {...props} />)
+      const composer = screen.getByRole("textbox", { name: "Chat workspace message" })
+      const draft = kind === "staged" ? "" : "Preserved model-less draft"
+      if (draft) fireEvent.change(composer, { target: { value: draft } })
+
+      expect(composer).toBeEnabled()
+      expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled()
+      if (kind !== "typed") {
+        expect(screen.getByRole("button", { name: "Send with staged context" })).toBeDisabled()
+        expect(screen.getByText("Operator Notes")).toBeInTheDocument()
+      }
+      fireEvent.keyDown(composer, { key: "Enter", ctrlKey: true })
+      fireEvent.submit(composer.closest("form")!)
+      expect(resolveServicePromptScope).not.toHaveBeenCalled()
+      expect(chatHookState.onSubmit).not.toHaveBeenCalled()
+      expect(composer).toHaveValue(draft)
+      expect(onClearStagedSources).not.toHaveBeenCalled()
+
+      chatHookState.value.selectedModel = "tldw:gemma"
+      rerender(<WorkspaceChatPanel {...props} />)
+      expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
+      if (kind !== "typed") {
+        expect(screen.getByRole("button", { name: "Send with staged context" })).toBeEnabled()
+        expect(screen.getByText("Operator Notes")).toBeInTheDocument()
+      }
+      expect(composer).toHaveValue(draft)
+      expect(onClearStagedSources).not.toHaveBeenCalled()
+      expect(resolveServicePromptScope).not.toHaveBeenCalled()
+      expect(chatHookState.onSubmit).not.toHaveBeenCalled()
+      expect(onRuntimeStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
+        hasModelSelected: true,
+        selectedPersonaLabel: null
+      }))
+    }
+  )
+
+  it("keeps explicit Auto server routing selectable without a persona", () => {
+    chatHookState.value.selectedModel = "auto"
+    chatHookState.value.selectedAssistant = null
+    render(<WorkspaceChatPanel workspaceId="workspace-1" stagedSources={staged}
+      backendAvailable onClearStagedSources={vi.fn()} />)
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Send with staged context" })).toBeEnabled()
+    expect(chatHookState.onSubmit).not.toHaveBeenCalled()
   })
 
   it("inherits the available workspace persona default on first submit", async () => {

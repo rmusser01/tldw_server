@@ -115,7 +115,7 @@ def capture_existing_note_head(
     except SyncStoreError as exc:
         # A changed source/competing initial head is reviewable; preserve storage
         # and recovery errors so the ordinary transport can report unavailability.
-        current = note_db.get_note_by_id(note_id, include_deleted=True)
+        current = note_db.note_store.get_note_by_id(note_id, include_deleted=True)
         current_head = service.store.get_current_head(dataset.dataset_id, "notes.note", note_id)
         if (
             current != note
@@ -146,7 +146,7 @@ def _matches_product(db: CharactersRAGDB, row: Mapping[str, Any], head: SyncEnve
         return notes_provenance_bootstrap_matches_source(db, head)
     if deleted:
         return True
-    note = db.get_note_by_id(row["id"])
+    note = db.note_store.get_note_by_id(row["id"])
     if note is None or note["version"] != row["version"]:
         return False
     try:

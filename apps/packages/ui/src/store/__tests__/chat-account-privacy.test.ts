@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest"
 import { useStoreMessageOption } from "@/store/option"
 import { useStoreMessage } from "@/store"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
-import { useStoreChatModelSettings } from "@/store/model"
+import { CHAT_LEVEL_SETTING_KEYS, useStoreChatModelSettings } from "@/store/model"
 import { useSidepanelChatTabsStore } from "@/store/sidepanel-chat-tabs"
 
 const config = (user: string, revision = 1) => ({
@@ -68,6 +68,32 @@ describe("Chat state when its route is unmounted", () => {
 
     expect(sessionStorage.getItem("tldw-h1-playground-reference")).toBe("alice-reference")
     expect(usePlaygroundSessionStore.getState().serverChatId).toBe("alice-chat")
+  })
+
+  it("does not give Alice's set-aside instructions back when Bob's /chat closes", () => {
+    const settings = () => useStoreChatModelSettings.getState()
+    try {
+      settings().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+      window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "logout" } }))
+      settings().setChatLevelKeys([])
+      expect(settings().getEffectiveSettings("llama:two").systemPrompt).toBeUndefined()
+    } finally {
+      settings().setChatLevelKeys([])
+    }
+  })
+
+  it("does not show Bob the instructions Alice typed in /chat", () => {
+    const settings = () => useStoreChatModelSettings.getState()
+    try {
+      settings().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+      settings().updateSettings({ systemPrompt: "ALICE CHAT SECRET" })
+      settings().setChatLevelKeys([])
+      window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "logout" } }))
+      settings().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+      expect(settings().systemPrompt).toBeUndefined()
+    } finally {
+      settings().setChatLevelKeys([])
+    }
   })
 
   it("clears both live surfaces and the recovery selection on logout without a mounted Chat hook", () => {

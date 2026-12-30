@@ -215,7 +215,7 @@ def ensure_manuscript_word_counts(db: CharactersRAGDB) -> None:
             return
         with db.transaction() as conn:
             if not _installed(conn.execute(query, (_SQLITE_MARKER,)).fetchone()):
-                _repair(conn.execute, "?", db._get_current_utc_timestamp_iso(), _SQLITE_MARKER)
+                _repair(conn.execute, "?", db.ctx.utc_now_iso(), _SQLITE_MARKER)
         return
 
     from tldw_Server_API.app.core.DB_Management.chacha.schema_bootstrap import (

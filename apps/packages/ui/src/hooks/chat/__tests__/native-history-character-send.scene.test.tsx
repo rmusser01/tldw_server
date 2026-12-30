@@ -2,6 +2,7 @@ import "./native-plasmo-storage-fixture"
 // @vitest-environment jsdom
 import { mountEmoteSurfaces, visualScope } from "./mounted-emote-surfaces"
 import { subscribeCharacterVisualHost } from "@/services/character-visual-state"
+import { permitVisualStates } from "@/services/visual-state-permission"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { protectedEditRequestSchema } from "@/services/__tests__/history-edit-fixture"
@@ -194,7 +195,8 @@ describe("native admitted reasoning progress", () => {
   const mountAdmitted = async (
     detached = false,
     emote?: "snapshot" | "foreign" | "fresh" | "interrupted" | "partial" | "edited" | "missing-terminal" | "plain",
-    scope: ServicePromptSnapshot["requestScope"] = requestScope
+    scope: ServicePromptSnapshot["requestScope"] = requestScope,
+    visual?: "conflict" | "missing" | "legacy"
   ) => {
     const { memory } = await import("./local-history-fixture")
     for (const table of Object.values(memory)) if (table?.rows) table.rows.clear()
@@ -256,8 +258,8 @@ describe("native admitted reasoning progress", () => {
           ...(emote && emote !== "plain" && row.id === "new-assistant" ? {
             extra_metadata: {
               generation_status: emote === "partial" ? "interrupted" : "complete",
-              mood_label: "sad-smile",
-              emote_events: [{ state: "sad-smile", at_char: 0 }]
+              mood_label: visual ? "joyful" : "sad-smile",
+              emote_events: [{ state: visual ? "joyful" : "sad-smile", at_char: 0 }]
             }
           } : {}),
           images: []
@@ -353,7 +355,8 @@ describe("native admitted reasoning progress", () => {
     const held = new Promise<void>((resolve) => {
       release = resolve
     })
-    io.stream.mockImplementation(async function* (request) {
+    io.stream.mockImplementation(async function* (request, options) {
+      const attempt_id = JSON.parse(options.visualOffer ?? "{}").attempt_id
       const selection = request.tldw_history_selection_v1
       const repeat = request.metadata?.tldw_regenerate_from_message_id || request.metadata?.tldw_continue_from_message_id
       const inputId = repeat ? "old-user" : "new-user"
@@ -377,9 +380,14 @@ describe("native admitted reasoning progress", () => {
           originating_selection_revision: selection.selection_revision
         }
       }
+      if (visual && visual !== "legacy") yield { tldw_visual_mode_v1: { attempt_id, mode: "tool" } }
       if (emote) {
         yield { choices: [{ delta: { content: "Emo" } }] }
-        yield { choices: [{ delta: { content: "te: sad smile\nHello " } }] }
+        yield { choices: [{ delta: { content: visual ? "te: joyful\nHello " : "te: sad smile\nHello " } }] }
+        if (visual === "conflict") {
+          yield { tldw_visual_state_v1: { attempt_id, call_id: "call_1", state: "curious" } }
+          yield { tldw_visual_state_v1: { attempt_id, call_id: "call_1", state: "joyful" } }
+        }
       } else {
         yield { choices: [{ delta: { reasoning_content: "Plan the reply" } }] }
       }
@@ -565,6 +573,174 @@ describe("native admitted reasoning progress", () => {
       } finally {
         mounted.release()
         surfaces?.unmount()
+        unsubscribe()
+        mounted.selection.unmount()
+      }
+    }
+  )
+
+  it.each(["revoke", "replace", "handoff"])(
+    "stops native Roleplay dispatch if sharing changes before send (%s)", async (change) => {
+      const mounted = await mountAdmitted(false, "fresh", visualScope)
+      const previous = useStoreMessageOption.getState()
+      useStoreMessageOption.setState({
+        serverChatAssistantKind: "character", serverChatCharacterId: "12"
+      })
+      const grant = () => permitVisualStates({
+        ownerKey: chatDraftOwnerKey(visualScope), conversationId: "native-reasoning-chat",
+        characterId: "12", isCurrent: () => true
+      }, ["curious"], "gpt-4o-mini")
+      let revoke = grant()
+      let resume!: () => void
+      const held = new Promise<void>((resolve) => { resume = resolve })
+      let sent = false
+      if (change === "handoff") {
+        io.stream.mockImplementationOnce(async function* (_payload, options) {
+          await held
+          options.onDispatch?.()
+          sent = true
+          yield {}
+        })
+      } else io.settings.mockImplementationOnce(async () => {
+        await held
+        return { conversation_id: "native-reasoning-chat", settings: {} }
+      })
+      const pending = sendNativeHistoryCharacter({ ...mounted.params, model: "openai:gpt-4o-mini" })
+        .catch(error => error)
+      try {
+        await waitFor(() => expect(change === "handoff" ? io.stream : io.settings).toHaveBeenCalledOnce())
+        revoke()
+        if (change === "replace") revoke = grant()
+        mounted.release()
+        resume()
+        const result = await pending
+        expect(sent).toBe(false)
+        if (change !== "handoff") expect(io.stream).not.toHaveBeenCalled()
+        expect(result).toMatchObject({ message: "stale_selection" })
+        expect(await mounted.journal()).toHaveLength(0)
+        expect(useStoreMessageOption.getState().messages).toEqual(mounted.originalRows)
+        expect(mounted.params.releaseActivity).toHaveBeenCalledOnce()
+      } finally {
+        resume()
+        mounted.release()
+        revoke()
+        mounted.selection.unmount()
+        useStoreMessageOption.setState({
+          serverChatAssistantKind: previous.serverChatAssistantKind,
+          serverChatCharacterId: previous.serverChatCharacterId
+        })
+      }
+    }
+  )
+
+  it.each(["conflict", "missing", "legacy"] as const)(
+    "keeps tool cues separate from cleaned saved portrait history (%s)", async (mode) => {
+      const mounted = await mountAdmitted(false, "fresh", visualScope, mode)
+      const surfaces = await mountEmoteSurfaces("native-reasoning-chat", "curious")
+      const present = vi.fn()
+      const unsubscribe = subscribeCharacterVisualHost({
+        ownerKey: chatDraftOwnerKey(visualScope),
+        conversationId: "native-reasoning-chat",
+        characterId: "12",
+        shareableStates: () => ["curious", "joyful"],
+        accepts: () => true,
+        present,
+        clear: vi.fn()
+      })
+      const revoke = permitVisualStates({
+        ownerKey: chatDraftOwnerKey(visualScope), conversationId: "native-reasoning-chat",
+        characterId: "12", isCurrent: () => true
+      }, ["curious", "joyful"], "gpt-4o-mini")
+      const pending = sendNativeHistoryCharacter({ ...mounted.params, model: "openai:gpt-4o-mini" })
+      try {
+        await waitFor(() => expect(mounted.entered()).toBe(true))
+        const [body, options] = io.stream.mock.calls[0]
+        expect(options.visualOffer).toBeDefined()
+        expect(JSON.parse(options.visualOffer)).toMatchObject({
+          version: 1, surface: "playground", states: expect.arrayContaining(["curious", "joyful"])
+        })
+        expect(JSON.stringify(body)).not.toContain("curious")
+        const draft = useStoreMessageOption.getState().messages.at(-1)
+        expect(draft?.message).toBe("Hello ")
+        const live = mode === "legacy" ? "joyful" : mode === "conflict" ? "curious" : null
+        await surfaces.expectLive(live)
+        expect(present).not.toHaveBeenCalled()
+        mounted.release()
+        await act(async () => { await pending })
+        expect(useStoreMessageOption.getState().messages.at(-1)).toMatchObject({
+          moodLabel: "joyful", message: "Hello Answer"
+        })
+        if (live) expect(present).toHaveBeenCalledExactlyOnceWith(live, expect.any(Function))
+        else expect(present).not.toHaveBeenCalled()
+        if (mode === "conflict") await surfaces.expectResult("Hello Answer", "joyful")
+      } finally {
+        mounted.release()
+        await act(async () => { await pending })
+        revoke()
+        surfaces.unmount()
+        unsubscribe()
+        mounted.selection.unmount()
+      }
+    }
+  )
+
+  it.each(["interrupted", "partial", "edited", "missing-terminal", "revoked", "unfollowed"] as const)(
+    "drops an admitted visual tool cue on unsafe settlement (%s)", async (condition) => {
+      const mounted = await mountAdmitted(false,
+        condition === "revoked" || condition === "unfollowed" ? "fresh" : condition, requestScope, "conflict")
+      if (condition === "unfollowed") mounted.follow.mockResolvedValueOnce(false)
+      const target = {
+        ownerKey: chatDraftOwnerKey(requestScope), conversationId: "native-reasoning-chat", characterId: "12"
+      }
+      const present = vi.fn()
+      const unsubscribe = subscribeCharacterVisualHost({
+        ...target, shareableStates: () => ["curious"], accepts: () => true, present, clear: vi.fn()
+      })
+      const revoke = permitVisualStates({ ...target, isCurrent: () => true }, ["curious"], "gpt-4o-mini")
+      const pending = sendNativeHistoryCharacter({ ...mounted.params, model: "openai:gpt-4o-mini" })
+      try {
+        await waitFor(() => expect(mounted.entered()).toBe(true))
+        expect(useStoreMessageOption.getState().messages.at(-1)?.liveVisualState).toBe("curious")
+        if (condition === "revoked") {
+          revoke()
+          expect(useStoreMessageOption.getState().messages.at(-1)?.liveVisualState).toBeNull()
+        }
+        mounted.release()
+        await act(async () => { await pending })
+        expect(present).not.toHaveBeenCalled()
+      } finally {
+        mounted.release()
+        revoke()
+        unsubscribe()
+        mounted.selection.unmount()
+      }
+    }
+  )
+
+  it.each(["sidepanel", "workspace", "branch", "changed-model", "snapshot-source"] as const)(
+    "does not send an offer outside its approved native stream (%s)", async (condition) => {
+      const mounted = await mountAdmitted(false, condition === "snapshot-source" ? "snapshot" : "fresh")
+      const target = {
+        ownerKey: chatDraftOwnerKey(requestScope), conversationId: "native-reasoning-chat", characterId: "12"
+      }
+      const unsubscribe = subscribeCharacterVisualHost({
+        ...target, shareableStates: () => ["curious"], accepts: () => true, present: vi.fn(), clear: vi.fn()
+      })
+      const revoke = permitVisualStates({ ...target, isCurrent: () => true }, ["curious"], "gpt-4o-mini")
+      if (condition === "branch") vi.spyOn(mounted.controller, "takeBranchIntent").mockReturnValue(true)
+      const pending = sendNativeHistoryCharacter({
+        ...mounted.params,
+        surface: condition === "sidepanel" ? "sidepanel" : "playground",
+        model: condition === "changed-model" ? "openai:gpt-4o" : "openai:gpt-4o-mini",
+        scope: condition === "workspace" ? { type: "workspace", workspaceId: "work" } : undefined
+      })
+      try {
+        await waitFor(() => expect(mounted.entered()).toBe(true))
+        expect(io.stream.mock.calls[0][1]).not.toHaveProperty("visualOffer")
+      } finally {
+        mounted.release()
+        await act(async () => { await pending })
+        revoke()
         unsubscribe()
         mounted.selection.unmount()
       }

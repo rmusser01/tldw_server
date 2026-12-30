@@ -33,16 +33,16 @@ Keep the same authentication and scope on every request. For workspace chats inc
 
 Do not rewrite the database, run a blanket backfill or weaken capture validation. A stale offset cannot prove the prior text, sender or integrity of other metadata. Mismatched moods, invalid states, unordered cues and unexpected event fields require separate investigation.
 
-[The regression test](../../tldw_Server_API/tests/Chat/unit/test_native_forks_h2_api.py) exercises both recovery paths with versioned store edits and strict API capture and commit. See [ADR-049](../ADR/049-chat-history-selection-ownership.md) and [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md) for ownership and fork guarantees.
+[The regression test](https://github.com/rmusser01/tldw_server/blob/dev/tldw_Server_API/tests/Chat/unit/test_native_forks_h2_api.py) exercises both recovery paths with versioned store edits and strict API capture and commit. See [ADR-049](../ADR/049-chat-history-selection-ownership.md) and [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md) for ownership and fork guarantees.
 
 ## Browser regression
 
-[The Playwright test](../../apps/extension/tests/e2e/buddy-emotes.spec.ts) exercises WebUI and Chrome extension Options against [a loopback fixture](../../tldw_Server_API/tests/Chat/buddy_emote_browser.py). The fixture uses temporary SQLite, one synthetic owner, stub artwork and a deterministic provider. It runs the server's saved Roleplay completion, message edit, history selection and native fork handlers. The separate legacy test above covers previously damaged rows.
+[The Playwright test](https://github.com/rmusser01/tldw_server/blob/dev/apps/extension/tests/e2e/buddy-emotes.spec.ts) exercises WebUI and Chrome extension Options against [a loopback fixture](https://github.com/rmusser01/tldw_server/blob/dev/tldw_Server_API/tests/Chat/buddy_emote_browser.py). The fixture uses temporary SQLite, one synthetic owner, stub artwork and a deterministic provider. It runs the server's saved Roleplay completion, message edit, history selection and native fork handlers. The separate legacy test above covers previously damaged rows.
 
 Use an environment with the backend test dependencies, the app dependencies and Playwright Chromium installed. From the repository root, start the fixture with the Python environment active. Leave the native temporary directory setting intact.
 
 ```sh
-TESTING=true AUTH_MODE=single_user SINGLE_USER_API_KEY=h1-fixture-key \
+TESTING=true AUTH_MODE=single_user SINGLE_USER_API_KEY=h1-fixture-key-test \
   python -m tldw_Server_API.tests.Chat.buddy_emote_browser
 ```
 
@@ -53,7 +53,7 @@ cd apps/tldw-frontend
 NEXT_PUBLIC_API_URL=http://127.0.0.1:18450 ./node_modules/.bin/next dev --webpack -p 18449 -H 127.0.0.1
 ```
 
-Once both servers are ready, build the extension and run both cases in a third terminal. The tests share one attachment, so use one worker. The extension case grants the loopback origin to a temporary copy of the build.
+Once both servers are ready, build the extension and run the browser matrix in a third terminal. The tests share one attachment, so use one worker. The extension case grants the loopback origin to a temporary copy of the build.
 
 ```sh
 cd apps/extension
@@ -63,4 +63,4 @@ CI=1 TLDW_E2E_SKIP_EXTENSION_BUILD=1 TLDW_EMOTE_FIXTURE=1 \
   ./node_modules/.bin/playwright test tests/e2e/buddy-emotes.spec.ts --workers=1
 ```
 
-Require two passes. The reply contains an emoji before its second cue. The test checks the UTF-16 offset, fresh Buddy reaction, retained portrait and stage, and the shortened reply in both source and child. It reads the committed strict fork receipt to identify the copy and watches for replay on reload. Stop the two servers after the run. The fixture deletes its disposable database on normal shutdown.
+Require five passes per surface. The saved Roleplay control covers edit and strict fork. Other scenarios cover the shell link, explicit native streaming with mixed directives, missing and duplicate calls, unlink during the stream and reduced motion. The fixture supplies synthetic reviewed artwork and captures the outgoing provider request without contacting an external model. It enables the optional tool only in the fixture process. The reply contains an emoji before its second cue. The test checks the UTF-16 offset, fresh Buddy reaction, retained portrait and stage, and the shortened reply in both source and child. It reads the committed strict fork receipt to identify the copy and watches for replay on reload. Stop the two servers after the run. The fixture deletes its disposable database on normal shutdown.

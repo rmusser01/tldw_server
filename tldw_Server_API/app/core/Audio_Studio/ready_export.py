@@ -6,10 +6,11 @@ import hashlib
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard, get_args
 
-from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import (
+from tldw_Server_API.app.core.Audio_Studio.contracts import (
     ChangeSectionReady,
+    ReadyAudioArtifactType,
     ReadyAudioProvenance,
     ReadyExportCreate,
     ReadyExportReview,
@@ -91,12 +92,19 @@ def _provenance(project_settings: dict[str, Any], row: AudioStudioReadySection) 
     return "current_take"
 
 
+def _is_ready_artifact_type(value: str) -> TypeGuard[ReadyAudioArtifactType]:
+    return value in get_args(ReadyAudioArtifactType)
+
+
 def build_ready_export_review(
-    collections_db: CollectionsDatabase, project_row_id: int, omitted_section_ids: list[str],
+    collections_db: CollectionsDatabase,
+    project_row_id: int,
+    omitted_section_ids: list[str],
 ) -> ReadyExportReview:
     """Project the review from one ordered snapshot without reading audio files."""
     project, rows = collections_db.get_audio_studio_ready_snapshot(
-        project_row_id, allow_new_project=section_editor_enabled(),
+        project_row_id,
+        allow_new_project=section_editor_enabled(),
     )
     omitted = set(omitted_section_ids)
     if omitted - {row.section.section_id for row in rows}:
@@ -106,9 +114,12 @@ def build_ready_export_review(
 
     settings = _settings(project.settings_json)
     sections = []
-    identity = []
+    included_inputs = []
     for row in rows:
         artifact = row.ready
+        artifact_type = artifact.artifact_type if artifact else None
+        if artifact_type is not None and not _is_ready_artifact_type(artifact_type):
+            raise ValueError("invalid_ready_artifact_type")
         section = ReadyExportSection(
             section_id=row.section.section_id,
             title=row.section.title or row.section.section_id,
@@ -116,29 +127,40 @@ def build_ready_export_review(
             audio_state_version=row.head.audio_state_version,
             edit_id=row.head.edit_revision_id,
             ready_artifact_id=row.head.ready_artifact_id,
-            artifact_type=artifact.artifact_type if artifact else None,
+            artifact_type=artifact_type,
             content_hash=artifact.content_hash.lower() if artifact else None,
             source_revision_id=artifact.source_revision_id if artifact else None,
             provenance=_provenance(settings, row),
             eligible=artifact is not None,
         )
         sections.append(section)
-        entry = {"section_id": section.section_id, "title": section.title, "included": section.included}
         if section.included:
-            entry.update(
-                audio_state_version=section.audio_state_version, edit_id=section.edit_id,
-                artifact_id=section.ready_artifact_id, sha256=section.content_hash,
-                artifact_type=section.artifact_type, source_revision_id=section.source_revision_id,
-                provenance=section.provenance,
+            # A reorder can rewrite every section revision. Compare the included
+            # content in playback order, independent of absolute positions.
+            included_inputs.append(
+                {
+                    "audio": section.model_dump(mode="json"),
+                    "body_text": row.section.body_text,
+                    "speaker_id": row.section.speaker_id,
+                    "settings": _object(row.section.settings_json),
+                }
             )
-        identity.append(entry)
-    included = [section for section in sections if section.included]
+    review_id = _digest(
+        {
+            "project_id": project.project_id,
+            "workflow": project.workflow,
+            "title": project.title,
+            "settings": _object(project.settings_json),
+            "omitted_section_ids": sorted(omitted),
+            "sections": included_inputs,
+        }
+    )
     return ReadyExportReview(
         project_id=project.project_id,
         project_revision_id=project.current_revision_id,
-        review_id=_digest([project.project_id, project.current_revision_id, identity]),
+        review_id=review_id,
         sections=sections,
-        can_queue=bool(included) and all(section.eligible for section in included),
+        can_queue=bool(included_inputs) and all(section.eligible for section in sections if section.included),
     )
 
 

@@ -1512,3 +1512,35 @@ def test_cleanup_request_requires_explicit_approved_opt_in() -> None:
     assert request.include_approved is False
     assert request.confirmation_text is None
     assert request.confirmation_token is None
+
+
+def test_cast_pack_manifest_reports_each_missing_actor(
+    client: TestClient, auth_headers: dict[str, str], character_id: int, chacha_db: CharactersRAGDB,
+) -> None:
+    """Report both neutral actors and every shared starter asset awaiting approval."""
+    guest = chacha_db.add_character_card({"name": "Jules", "description": "Guest"})
+    cast = {"lead": character_id, "guest": guest}
+    url = "/api/v1/vn/vn-assets/packs"
+    response = client.post(url, headers=auth_headers, json={
+        "title": "Duo", "primary_character_id": character_id, "cast": cast, "apply_starter_matrix": True,
+    })
+    assert response.status_code == 201
+    assert response.json()["cast"] == cast
+    manifest = client.get(f"{url}/{response.json()['id']}/manifest", headers=auth_headers)
+    assert manifest.status_code == 200
+    assert manifest.json()["member_keys"] == ["lead", "guest"]
+    missing = manifest.json()["missing_required"]
+    assert len(missing) == 5
+    for row in missing:
+        assert row["reason"] == "no_approved_item"
+        expected_fields = {"slot_key", "reason"}
+        if row["slot_key"].startswith("sprite."):
+            expected_fields.add("member_key")
+        assert row.keys() == expected_fields
+    assert {row["slot_key"]: row.get("member_key") for row in missing} == {
+        f"background.{character_id}.exterior": None,
+        f"background.{character_id}.interior": None,
+        f"cg.{character_id}.opening": None,
+        "sprite.guest.neutral": "guest",
+        "sprite.lead.neutral": "lead",
+    }

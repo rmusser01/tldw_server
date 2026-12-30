@@ -245,6 +245,52 @@ def _make_setup_metadata_request(
     )
 
 
+def test_first_run_state_returns_retryable_error_then_original_progress(monkeypatch, tmp_path, setup_client):
+    path = tmp_path / "first_run_state.json"
+    monkeypatch.setattr(setup_endpoint, "FIRST_RUN_STATE_PATH", path)
+    setup_endpoint.FirstRunStateStore(path).update_step("providers", {"default_provider": "openai"})
+    original = type(path).open
+
+    def unreadable(target, *args, **kwargs):
+        if target == path:
+            raise PermissionError("private filesystem details")
+        return original(target, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(type(path), "open", unreadable)
+        failed = setup_client.get("/api/v1/setup/first-run/state")
+    assert failed.status_code == 503
+    assert failed.json()["detail"] == "first_run_state_unavailable"
+    recovered = setup_client.get("/api/v1/setup/first-run/state")
+    assert recovered.status_code == 200
+    assert recovered.json()["step_data"]["providers"]["default_provider"] == "openai"
+    assert not list(tmp_path.glob("*.corrupt-*"))
+
+
+def test_setup_complete_preserves_retryable_503_when_first_run_state_unavailable(
+    monkeypatch,
+    tmp_path,
+    setup_client,
+):
+    path = tmp_path / "first_run_state.json"
+    monkeypatch.setattr(setup_endpoint, "FIRST_RUN_STATE_PATH", path)
+    _setup_needs_setup(monkeypatch)
+    setup_endpoint.FirstRunStateStore(path).update_step("providers", {"default_provider": "openai"})
+    original = type(path).open
+
+    def unreadable(target, *args, **kwargs):
+        if target == path:
+            raise PermissionError("private filesystem details")
+        return original(target, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(type(path), "open", unreadable)
+        failed = setup_client.post("/api/v1/setup/complete", json={})
+
+    assert failed.status_code == 503
+    assert failed.json()["detail"] == "first_run_state_unavailable"
+
+
 def test_first_run_state_endpoint_returns_backend_state(monkeypatch, tmp_path, setup_client):
     state_path = tmp_path / "first_run_state.json"
     monkeypatch.setattr(setup_endpoint, "FIRST_RUN_STATE_PATH", state_path, raising=False)

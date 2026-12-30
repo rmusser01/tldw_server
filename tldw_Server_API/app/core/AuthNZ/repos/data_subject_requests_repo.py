@@ -2,14 +2,32 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sqlite3
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
+import aiosqlite
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json
+from tldw_Server_API.app.core.exceptions import TransactionPassthroughError
+
+_SCOPE_FIELD = "_intake_scope_v1"
+
+
+class DataSubjectRequestConflict(TransactionPassthroughError):
+    """A client ID is already assigned to a different or unverifiable request."""
+
+    def __init__(self) -> None:
+        super().__init__("client_request_id_conflict")
+
+
+class ErasureConflict(TransactionPassthroughError):
+    """The recorded selection is not available for this execution."""
 
 
 @dataclass
@@ -23,24 +41,9 @@ class AuthnzDataSubjectRequestsRepo:
         return bool(getattr(self.db_pool, "pool", None))
 
     async def ensure_schema(self) -> None:
-        """Ensure the DSR table exists for the current backend."""
-        if self._is_postgres_backend():
-            from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
-                ensure_data_subject_requests_table_pg,
-            )
-
-            await ensure_data_subject_requests_table_pg(self.db_pool)
-            return
-
-        from pathlib import Path
-
-        from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
-
-        db_fs_path = getattr(self.db_pool, "_sqlite_fs_path", None) or getattr(
-            self.db_pool, "db_path", None
-        )
-        if db_fs_path:
-            ensure_authnz_tables(Path(str(db_fs_path)))
+        """Prepare the request store on first use of this pool generation."""
+        await self.db_pool.initialize()
+        await self.db_pool.data_subject_requests_schema.ensure(self.db_pool)
 
     @classmethod
     def _normalize_record(cls, row: Any) -> dict[str, Any]:
@@ -62,6 +65,7 @@ class AuthnzDataSubjectRequestsRepo:
         record["preview_summary"] = load_json(record.get("preview_summary"), list)
         record["coverage_metadata"] = load_json(record.get("coverage_metadata"), dict)
 
+        record["coverage_metadata"].pop(_SCOPE_FIELD, None)
         if "requested_at" in record and record["requested_at"] is not None:
             with contextlib.suppress(Exception):
                 if hasattr(record["requested_at"], "isoformat"):
@@ -82,12 +86,37 @@ class AuthnzDataSubjectRequestsRepo:
         coverage_metadata: dict[str, Any] | None,
         requested_by_user_id: int | None,
         notes: str | None,
+        intake_scope: str | None = None,
     ) -> dict[str, Any]:
-        """Persist a request unless the client idempotency key already exists."""
+        """Return a previous record only for the same authorized operation."""
         now = datetime.now(timezone.utc)
         selected_categories_json = json.dumps(selected_categories or [])
         preview_summary_json = json.dumps(preview_summary or [])
-        coverage_metadata_json = json.dumps(coverage_metadata or {})
+        coverage = dict(coverage_metadata or {})
+        coverage.pop(_SCOPE_FIELD, None)
+        if intake_scope:
+            coverage[_SCOPE_FIELD] = intake_scope
+        coverage_metadata_json = json.dumps(coverage)
+
+        def replay(row: Any) -> dict[str, Any]:
+            if row is None:
+                raise RuntimeError("Failed to fetch persisted data subject request")
+            record = self._normalize_record(row)
+            stored_scope = load_json(row["coverage_metadata"], dict).get(_SCOPE_FIELD)
+            categories = record["selected_categories"]
+            if (
+                resolved_user_id is None
+                or record.get("resolved_user_id") != resolved_user_id
+                or record.get("requested_by_user_id") != requested_by_user_id
+                or (requested_by_user_id is None and not intake_scope)
+                or stored_scope != intake_scope
+                or record.get("request_type") != request_type
+                or record.get("notes") != notes
+                or not all(isinstance(key, str) for key in categories)
+                or set(categories) != set(selected_categories)
+            ):
+                raise DataSubjectRequestConflict()
+            return record
 
         try:
             async with self.db_pool.transaction() as conn:
@@ -129,11 +158,12 @@ class AuthnzDataSubjectRequestsRepo:
                             "SELECT * FROM data_subject_requests WHERE client_request_id = $1",
                             client_request_id,
                         )
+                        return replay(row)
                     return self._normalize_record(row)
 
-                await conn.execute(
+                inserted = await conn.execute(
                     """
-                    INSERT OR IGNORE INTO data_subject_requests (
+                    INSERT INTO data_subject_requests (
                         client_request_id,
                         requester_identifier,
                         resolved_user_id,
@@ -146,6 +176,7 @@ class AuthnzDataSubjectRequestsRepo:
                         requested_at,
                         notes
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (client_request_id) DO NOTHING
                     """,
                     (
                         client_request_id,
@@ -166,11 +197,15 @@ class AuthnzDataSubjectRequestsRepo:
                     (client_request_id,),
                 )
                 row = await cursor.fetchone()
+                if not inserted.rowcount:
+                    return replay(row)
                 if row is None:
                     raise RuntimeError("Failed to fetch persisted data subject request")
                 return self._normalize_record(row)
+        except DataSubjectRequestConflict:
+            raise
         except Exception as exc:  # pragma: no cover - surfaced via callers
-            logger.error(f"AuthnzDataSubjectRequestsRepo.create_or_get_request failed: {exc}")
+            logger.error("DSR intake failed ({})", type(exc).__name__)
             raise
 
     _VALID_STATUSES = {"pending", "recorded", "executing", "completed", "failed"}
@@ -196,64 +231,130 @@ class AuthnzDataSubjectRequestsRepo:
             logger.error(f"AuthnzDataSubjectRequestsRepo.get_request_by_id failed: {exc}")
             raise
 
+    @contextlib.asynccontextmanager
+    async def erasure_guard(self, request_id: int) -> AsyncIterator[Any]:
+        """A live connection owns the work, independent of the durable checkpoints.
+
+        Match backup execution's session lock and SQLite sidecar. A slow handler
+        cannot lose a lease to a retry, and process exit releases the lock.
+        """
+        if self._is_postgres_backend():
+            key = f"admin-dsr:{request_id}"
+            async with self.db_pool.acquire() as conn:
+                if not await conn.fetchval("SELECT pg_try_advisory_lock(hashtextextended($1, 0))", key):
+                    raise ErasureConflict
+                try:
+                    yield conn
+                finally:
+                    await conn.fetchval("SELECT pg_advisory_unlock(hashtextextended($1, 0))", key)
+            return
+
+        db_path = self.db_pool._sqlite_fs_path
+        memory = not db_path or db_path == ":memory:"
+        name = (
+            f"file:dsr-{request_id}?mode=memory&cache=shared"
+            if memory
+            else f"{Path(str(db_path)).resolve()}.dsr-{request_id}.lock"
+        )
+        async with aiosqlite.connect(name, uri=memory, timeout=0) as guard:
+            try:
+                await guard.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                if (getattr(exc, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise ErasureConflict from exc
+                raise
+            yield None
+
     async def update_request_status(
         self,
         request_id: int,
         new_status: str,
         *,
-        notes: str | None = None,
-    ) -> dict[str, Any] | None:
-        """Update the status (and optionally notes) of a DSR record.
+        connection: Any,
+        user_id: int,
+        categories: list[str],
+        completed: dict[str, int] | None = None,
+        errors: dict[str, str] | None = None,
+    ) -> dict[str, int]:
+        """Claim or checkpoint only the recorded, immutable erasure selection.
 
-        Returns the updated record as a dict, or None if *request_id* does not
-        exist.  Raises ``ValueError`` when *new_status* is not one of the
-        recognised lifecycle states.
+        Reuse the PostgreSQL session holding the guard. SQLite takes the AuthNZ
+        writer only for a short checkpoint, never across a category handler.
         """
-        if new_status not in self._VALID_STATUSES:
-            raise ValueError(
-                f"Invalid DSR status '{new_status}'. "
-                f"Must be one of: {', '.join(sorted(self._VALID_STATUSES))}"
-            )
-
-        try:
-            async with self.db_pool.transaction() as conn:
-                if self._is_postgres_backend():
-                    if notes is not None:
-                        row = await conn.fetchrow(
-                            "UPDATE data_subject_requests SET status = $1, notes = $2 WHERE id = $3 RETURNING *",
-                            new_status,
-                            notes,
-                            request_id,
-                        )
-                    else:
-                        row = await conn.fetchrow(
-                            "UPDATE data_subject_requests SET status = $1 WHERE id = $2 RETURNING *",
-                            new_status,
-                            request_id,
-                        )
-                    return self._normalize_record(row) if row else None
-
-                if notes is not None:
-                    await conn.execute(
-                        "UPDATE data_subject_requests SET status = ?, notes = ? WHERE id = ?",
-                        (new_status, notes, request_id),
-                    )
-                else:
-                    await conn.execute(
-                        "UPDATE data_subject_requests SET status = ? WHERE id = ?",
-                        (new_status, request_id),
-                    )
-                cursor = await conn.execute(
-                    "SELECT * FROM data_subject_requests WHERE id = ?",
-                    (request_id,),
+        if new_status not in {"executing", "completed", "failed"}:
+            raise ValueError("Invalid erasure status")
+        pg = self._is_postgres_backend()
+        if pg and connection is None:
+            raise ErasureConflict
+        transaction = connection.transaction() if pg else self.db_pool.transaction()
+        async with transaction as local:
+            if pg:
+                row = await connection.fetchrow(
+                    "SELECT * FROM data_subject_requests WHERE id = $1 FOR UPDATE", request_id
                 )
+            else:
+                cursor = await local.execute("SELECT * FROM data_subject_requests WHERE id = ?", (request_id,))
                 row = await cursor.fetchone()
-                return self._normalize_record(row) if row else None
-        except ValueError:
-            raise
-        except Exception as exc:
-            logger.error(f"AuthnzDataSubjectRequestsRepo.update_request_status failed: {exc}")
-            raise
+            record = self._normalize_record(row)
+            if (
+                record.get("request_type") != "erasure"
+                or record.get("resolved_user_id") != user_id
+                or record.get("selected_categories") != categories
+                or not categories
+                or len(set(categories)) != len(categories)
+            ):
+                raise ErasureConflict
+
+            previous = record["status"]
+            # Public records omit the intake scope. Preserve the stored binding
+            # and original requester notes across every erasure checkpoint.
+            metadata = load_json(row["coverage_metadata"], dict)
+            progress = metadata.get("erasure")
+            if previous in {"executing", "failed"} and progress is None:
+                # Pre-upgrade attempts have no receipts. They may have already
+                # committed side effects or may still have an unguarded writer.
+                raise ErasureConflict
+            if completed is None:
+                if previous not in {"recorded", "failed", "executing"} or new_status != "executing":
+                    raise ErasureConflict
+            elif previous != "executing":
+                raise ErasureConflict
+
+            identity = {"user_id": user_id, "categories": categories}
+            if progress is not None and (not isinstance(progress, dict) or progress.get("selection") != identity):
+                raise ErasureConflict
+            saved = progress.get("completed") if progress else {}
+            if not isinstance(saved, dict):
+                raise ErasureConflict
+            if completed is None:
+                completed = saved
+            if (
+                not saved.items() <= completed.items()
+                or not completed.keys() <= set(categories)
+                or any(type(n) is not int or n < 0 for n in completed.values())
+                or (new_status == "completed" and completed.keys() != set(categories))
+            ):
+                raise ErasureConflict
+
+            metadata["erasure"] = {"selection": identity, "completed": completed}
+            if errors:
+                metadata["erasure"]["errors"] = errors
+            params = (new_status, json.dumps(metadata), request_id, previous)
+            if pg:
+                updated = await connection.fetchval(
+                    "UPDATE data_subject_requests SET status=$1, coverage_metadata=$2::jsonb "
+                    "WHERE id=$3 AND status=$4 RETURNING id", *params,
+                )
+                if updated is None:
+                    raise ErasureConflict
+            else:
+                cursor = await local.execute(
+                    "UPDATE data_subject_requests SET status=?, coverage_metadata=? "
+                    "WHERE id=? AND status=?", params,
+                )
+                if cursor.rowcount != 1:
+                    raise ErasureConflict
+            return dict(completed)
 
     async def list_requests(
         self,

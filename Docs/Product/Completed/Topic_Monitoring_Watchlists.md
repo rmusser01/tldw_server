@@ -114,7 +114,8 @@ Monitoring emits alerts without changing moderation behavior or endpoint results
 - Topic-alert notifications may also make best-effort webhook/email attempts when configured.
 - Generic notifications use the JSONL sink plus optional webhook dispatch; they do not send email in the current batch.
 - Topic-alert notifications sent through `notify()` remain immediate. Digest mode applies to generic/guardian payloads routed through `notify_or_batch()`.
-- Digest modes buffer generic/guardian items in memory by recipient. `hourly` and `daily` select the batching bucket; they do not run their own scheduler, so callers invoke `flush_digest()` at the intended cadence.
+- In `hourly` and `daily` modes, the API worker delivers pending notifications at the next UTC hour or midnight. It also checks for overdue items on startup and retries failed deliveries every minute. A manual `flush_digest()` includes the current interval.
+- The monitoring database retains the newest `MONITORING_NOTIFY_MAX_DIGEST_ITEMS_PER_RECIPIENT` waiting items per recipient (default 1000). Each delivery has a five-minute lease. If a worker exits between writing the notification and recording success, recovery can repeat that delivery.
 - On flush, each selected recipient gets one compiled `monitoring_digest` payload per recipient through the generic notification path. Generic notifications use the JSONL sink plus optional webhook dispatch, so digest delivery follows that same local-first path.
 - `flush_digest()` returns the number of buffered items successfully processed. Failed digest deliveries are requeued for a later flush instead of being dropped; webhook dispatch keeps the existing best-effort retry behavior behind the generic notification path.
 - Configure via env or config:

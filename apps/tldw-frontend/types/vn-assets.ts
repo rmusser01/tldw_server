@@ -14,6 +14,7 @@ export interface VNAssetPack {
   owner_user_id?: number;
   title: string;
   primary_character_id: number;
+  cast?: { lead: number; guest: number } | null;
   description?: string | null;
   status?: string;
   content_rating?: string;
@@ -36,6 +37,7 @@ export interface VNAssetPack {
 export interface VNAssetPackCreate {
   title: string;
   primary_character_id: number;
+  cast?: { lead: number; guest: number } | null;
   description?: string | null;
   content_rating?: string;
   source_world_book_ids?: number[];
@@ -51,7 +53,7 @@ export interface VNAssetPackCreate {
   starter_matrix_variant_count?: number;
 }
 
-export type VNAssetPackUpdate = Partial<Omit<VNAssetPackCreate, 'primary_character_id' | 'apply_starter_matrix' | 'starter_matrix_variant_count'>>;
+export type VNAssetPackUpdate = Partial<Omit<VNAssetPackCreate, 'primary_character_id' | 'cast' | 'apply_starter_matrix' | 'starter_matrix_variant_count'>>;
 
 export interface VNAssetStarterMatrix {
   key: string;
@@ -177,6 +179,8 @@ export interface VNAssetReadiness {
 }
 
 export interface VNAssetManifest {
+  member_keys?: string[];
+  missing_required?: Array<{ member_key?: string; slot_key: string; reason: string }>;
   schema_version: string;
   pack_id: number;
   title: string;

@@ -283,9 +283,9 @@ def test_native_stream_block_in_a_start_frame(client_user_only, moderation_hooks
 
 def test_block_refusal_uses_the_triggering_block_or_an_unused_index(make_service):
     make_service(enabled=True)
-    start = lambda i, t: _ev("content_block_start", {"type": "content_block_start", "index": i, "content_block": {"type": t}})  # noqa: E731
-    delta = lambda i, x: _ev("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": x}})  # noqa: E731
-    stop = lambda i: _ev("content_block_stop", {"type": "content_block_stop", "index": i})  # noqa: E731
+    start = lambda i, t: _ev("content_block_start", {"type": "content_block_start", "index": i, "content_block": {"type": t}})  # noqa: E731 - Local factory for the simulated SSE frames.
+    delta = lambda i, x: _ev("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": x}})  # noqa: E731 - Local factory for the simulated SSE frames.
+    stop = lambda i: _ev("content_block_stop", {"type": "content_block_stop", "index": i})  # noqa: E731 - Local factory for the simulated SSE frames.
     # block 0 (thinking) is open, the text block 1 triggers: the refusal goes in block 1, both are closed
     out = list(hooks_mod.wrap_anthropic_stream(iter([start(0, "thinking"), start(1, "text"), delta(1, "forbidden")]), surface="messages", user_id=1))
     events = _events("".join(out))
@@ -530,3 +530,29 @@ def test_anthropic_functions_return_the_same_objects_when_off(make_service):
     assert hooks_mod.moderate_anthropic_response(resp, surface="messages", user_id=1) is resp
     frames = _stream_frames("forbidden")
     assert list(hooks_mod.wrap_anthropic_stream(iter(frames), surface="messages", user_id=1)) == frames
+
+
+@pytest.fixture
+def refused_daily_call(monkeypatch):
+    """Lose the daily slot after preflight and return the reservation double."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Usage import llm_quota_gate, quota_checks, quota_resolver
+
+    monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "1")
+    monkeypatch.setattr(quota_resolver, "_cache", {})
+    monkeypatch.setattr(quota_checks, "user_quota", AsyncMock(return_value=None))
+    deny = AsyncMock(return_value=quota_checks.LLMQuotaRefusal("llm_calls_day", 1, 1, "Denied", 30))
+    monkeypatch.setattr(llm_quota_gate, "consume_daily_llm_call", deny)
+    return deny
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_daily_call_refusal_before_native_transport(
+    client_user_only, moderation_hooks, native, refused_daily_call, stream,
+):
+    """A slot lost after preflight stops both native Messages transports."""
+    response = client_user_only.post("/api/v1/messages", json={**native["body"], "stream": stream})
+    assert response.status_code == 402
+    refused_daily_call.assert_awaited_once_with(1)
+    assert native["posts"] == []

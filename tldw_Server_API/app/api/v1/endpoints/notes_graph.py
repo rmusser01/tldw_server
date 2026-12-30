@@ -89,11 +89,7 @@ from tldw_Server_API.app.services.notes_semantic_audit import (
 
 
 def _semantic_edge_requested(request: Request) -> bool:
-    return any(
-        part.strip() == EdgeType.semantic.value
-        for raw_value in request.query_params.getlist("edge_types")
-        for part in raw_value.split(",")
-    )
+    return EdgeType.semantic.value in NoteGraphRequest.edge_type_tokens(request.query_params.getlist("edge_types"))
 
 
 def _semantic_graph_query_present(request: Request) -> bool:
@@ -150,14 +146,17 @@ def _with_time_filter(formatted: dict[str, Any], graph: NoteGraphResponse) -> di
     return formatted
 
 
-def _invalid_edge_type(request: Request) -> str | None:
-    valid = {edge_type.value for edge_type in EdgeType}
-    for raw_value in request.query_params.getlist("edge_types"):
-        for part in raw_value.split(","):
-            candidate = part.strip()
-            if candidate and candidate not in valid:
-                return candidate
-    return None
+def _query_edge_types(raw: list[str]) -> list[EdgeType] | None:
+    """Use the graph model's selection while keeping the HTTP 400 invalid-name detail."""
+    try:
+        return NoteGraphRequest.normalize_edge_types(raw)
+    except ValueError as exc:
+        valid = [edge.value for edge in EdgeType]
+        invalid = next(token for token in NoteGraphRequest.edge_type_tokens(raw) if token not in valid)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid edge_type: '{invalid}'. Valid: {valid}",
+        ) from exc
 
 
 class _NotesGraphRoute(NotesRecoveryRoute):
@@ -184,13 +183,7 @@ class _NotesGraphRoute(NotesRecoveryRoute):
                 if request.method == "GET" and self.path.endswith("/graph"):
                     if _semantic_graph_query_present(request) and _is_semantic_graph_validation_error(exc):
                         raise _invalid_semantic_graph_request() from exc
-                    invalid_edge_type = _invalid_edge_type(request)
-                    if invalid_edge_type is not None:
-                        valid = [edge_type.value for edge_type in EdgeType]
-                        raise HTTPException(
-                            status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=(f"Invalid edge_type: '{invalid_edge_type}'. Valid: {valid}"),
-                        ) from exc
+                    _query_edge_types(request.query_params.getlist("edge_types"))
                 raise
 
         return handler
@@ -759,22 +752,9 @@ async def get_note_neighbors(
     if not _graph_service.NOTES_GRAPH_ENABLED():
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Notes graph is disabled")
     try:
-        # Re-parse edge_types from query params (FastAPI Depends may not handle list[Enum] well)
-        raw_et = request.query_params.getlist("edge_types")
-        if raw_et:
-            parsed = []
-            for val in raw_et:
-                for part in val.split(","):
-                    part = part.strip()
-                    if part:
-                        try:
-                            parsed.append(EdgeType(part))
-                        except ValueError:
-                            raise HTTPException(
-                                status_code=400,
-                                detail=f"Invalid edge_type: '{part}'. Valid: {[e.value for e in EdgeType]}",
-                            ) from None
-            req.edge_types = parsed or None
+        # Depends() does not bind a repeated list from the query string.
+        if raw_edges := request.query_params.getlist("edge_types"):
+            req.edge_types = _query_edge_types(raw_edges)
         normalized_note_id = _normalize_note_id(note_id)
         req.center_note_id = normalized_note_id
         req.radius = 1

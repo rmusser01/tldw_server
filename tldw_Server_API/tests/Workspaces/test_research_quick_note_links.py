@@ -1,6 +1,8 @@
 """Typed Workspace relations resolve the canonical Note without retaining a second body."""
 
 import json
+import subprocess
+import sys
 from uuid import uuid4
 
 import pytest
@@ -52,6 +54,50 @@ def test_native_projection_fences_edits_and_unlink_preserves_canonical_note(db):
     assert not store.search_research_quick_notes("research", "workspace:renamed", "", 8)
     assert store.link_canonical_quick_note("research", note_id, owner_id="101") is None
     assert not store.get_workspace_note("research", linked["id"])
+
+
+def test_direct_database_process_resolves_notes_admission_before_the_version_check(tmp_path):
+    """A caller without the HTTP app must never treat an absent enrolled home as local-only."""
+    script = """
+import json
+import os
+import sys
+from pathlib import Path
+
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
+from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import update
+
+root = Path(sys.argv[1])
+os.environ.pop("SYNC_V2_DATABASE_URL", None)
+os.environ.pop("SYNC_V2_NOTES_DELETION_BINDINGS", None)
+os.environ.pop("SYNC_V2_SQLITE_PATH", None)
+os.environ["USER_DB_BASE_DIR"] = str(root)
+db = CharactersRAGDB(root / "product.db", "101")
+try:
+    store = db.workspace_store
+    store.upsert_workspace("desk", "Workspace")
+    note = db.add_note("Initial", "One")
+    row = store.link_canonical_quick_note("desk", note, owner_id="101")
+    saved = store.update_workspace_note("desk", row["id"], {"content": "Two"}, expected_version=row["version"])
+    assert saved["content"] == "Two"
+    os.environ["SYNC_V2_NOTES_DELETION_BINDINGS"] = json.dumps({"101": {"home": {"default_personal": True}}})
+    for version in (row["version"], saved["version"]):
+        try:
+            update(store, "desk", saved, {"content": "Blocked"}, version)
+        except LedgerUnavailable:
+            continue
+        raise AssertionError("A missing enrolled home must deny the edit before checking versions")
+    del os.environ["SYNC_V2_NOTES_DELETION_BINDINGS"]
+    assert db.get_note_by_id(note)["content"] == "Two"
+    assert not list(root.rglob("Sync_v2.db"))
+finally:
+    db.close_all_connections()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_purged_target_never_falls_back_to_old_projected_content(db):

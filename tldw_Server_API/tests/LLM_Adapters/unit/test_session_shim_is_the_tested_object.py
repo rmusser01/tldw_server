@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
 import pytest
 
 from tldw_Server_API.app.core.LLM_Calls import chat_calls
@@ -160,3 +161,42 @@ def test_monkeypatching_the_factory_still_works(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(chat_calls, "create_session_with_retries", lambda **kw: sentinel)
 
     assert chat_calls.create_session_with_retries(total=1) is sentinel
+
+
+@pytest.mark.parametrize("under_pytest", [False, True])
+@pytest.mark.parametrize("allowed_methods", [["GET"], ["POST"]])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_transient_status_never_replays_provider_post(
+    monkeypatch: pytest.MonkeyPatch,
+    under_pytest: bool,
+    allowed_methods: list[str],
+    legacy: bool,
+) -> None:
+    """Compatibility options cannot make a potentially billed POST safe to retry."""
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.LLM_Calls import http_helpers
+
+    if under_pytest:
+        monkeypatch.setenv("PYTEST_CURRENT_TEST", "provider-post")
+    else:
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    attempts: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        attempts.append(request.method)
+        return httpx.Response(503 if len(attempts) == 1 else 200, json={})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(http_client, "_get_httpx_client", lambda **kwargs: client)
+        monkeypatch.setattr(http_helpers, "_hc_create_client", lambda: client)
+        monkeypatch.setattr(http_client, "_validate_egress_or_raise", lambda *args, **kwargs: None)
+        facade = http_helpers if legacy else chat_calls
+        session = facade.create_session_with_retries(
+            total=3, backoff_factor=0, status_forcelist=[503], allowed_methods=allowed_methods
+        )
+        try:
+            response = session.post("https://provider.invalid/v1/embeddings", json={})
+            assert response.status_code == 503
+            assert attempts == ["POST"]
+        finally:
+            session.close()

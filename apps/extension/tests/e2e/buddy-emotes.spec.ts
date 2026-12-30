@@ -15,15 +15,23 @@ test.skip(
 )
 
 for (const surface of ["web", "extension"]) {
-  test(
-    surface + " character emote settles, edits and forks",
-    async ({ browser, request }) => {
+  for (const scenario of [
+    "character emote settles, edits and forks",
+    "linked Persona",
+    "visual tool",
+    "stale link",
+    "reduced motion"
+  ]) {
+    test(surface + " " + scenario, async ({ browser, request }) => {
       test.setTimeout(150_000)
       test.skip(
         surface === "web" && !process.env.TLDW_BUDDY_WEB_URL,
         "Requires a running local WebUI"
       )
-      const setup = await request.post(api + "/fixture/prepare")
+      const control = scenario.startsWith("character")
+      const shell = !control && scenario !== "visual tool"
+      const native = !control && scenario !== "linked Persona"
+      const setup = await request.post(api + "/fixture/prepare?shell=" + shell)
       expect(setup.ok()).toBe(true)
       const chat = await setup.json()
       const { tldwConfig } = historySeedConfig(api)
@@ -31,8 +39,10 @@ for (const surface of ["web", "extension"]) {
         __tldw_first_run_complete: true,
         isMigrated: true,
         tldw_skip_landing_hub: true,
-        selectedModel: JSON.stringify("tldw:openai:h1-model"),
-        tldwConfig
+        selectedModel: JSON.stringify(
+          native ? "tldw:openai:gpt-4o-mini" : "tldw:openai:h1-model"
+        ),
+        tldwConfig: { ...tldwConfig, apiKey: "h1-fixture-key-test" }
       }
       const dir = test.info().outputPath("extension")
       if (surface === "extension") {
@@ -65,6 +75,8 @@ for (const surface of ["web", "extension"]) {
                 typeof value === "string" ? value : JSON.stringify(value)
               )
           }, seed)
+        if (scenario === "reduced motion")
+          await page.emulateMedia({ reducedMotion: "reduce" })
         const base = ext
           ? ext.optionsUrl + "#/chat"
           : process.env.TLDW_BUDDY_WEB_URL + "/chat"
@@ -74,8 +86,31 @@ for (const surface of ["web", "extension"]) {
         })
         const input = page.getByTestId("chat-input")
         await expect(input).toBeEditable({ timeout: 75000 })
+        const reloadChat = async () => {
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 75000 })
+          await expect(input).toBeEditable({ timeout: 75000 })
+        }
         const frame = page.getByTestId("persona-visual-frame")
-        await expect(frame).toHaveAttribute("data-visual-state", "idle")
+        const settings = page.getByText("Avatar reactions", { exact: true })
+        const unlink = page.getByRole("button", {
+          name: "Unlink Persona",
+          exact: true
+        })
+        if (!control) {
+          if (!shell)
+            await expect(frame).toHaveAttribute("data-visual-state", "idle")
+          await settings.click()
+          if (shell) {
+            await page.getByLabel("Persona artwork").selectOption("owl")
+            await page
+              .getByRole("button", { name: "Link Persona", exact: true })
+              .click()
+            await expect(unlink).toBeVisible()
+          } else {
+            await expect(page.getByLabel("Persona artwork")).toHaveCount(0)
+          }
+        }
+        await expect(frame.first()).toHaveAttribute("data-visual-state", "idle")
         await expect(
           page.getByText("River", { exact: true }).first()
         ).toBeVisible()
@@ -91,6 +126,104 @@ for (const surface of ["web", "extension"]) {
           expect(response.ok()).toBe(true)
           return response.json()
         }
+        if (!control) {
+          const cue = shell
+            ? page.getByTestId("persona-shell-character-cue")
+            : frame
+          const share = page.getByRole("checkbox", {
+            name: /Use native streaming/
+          })
+          if (native) {
+            await expect(page.getByText(/happy, sad-smile/)).toBeVisible()
+            await share.click()
+            await expect(
+              page.getByText(/Native streaming active/)
+            ).toBeVisible()
+          } else await expect(share).toHaveCount(0)
+          const prompts =
+            scenario === "visual tool"
+              ? ["Tool mixed", "Tool none", "Tool duplicate"]
+              : [
+                  scenario === "reduced motion"
+                    ? "Tool reduced"
+                    : scenario === "stale link"
+                      ? "Tool stale"
+                      : "Tool unsupported"
+                ]
+          const records = async () =>
+            (
+              await (
+                await request.get(api + "/fixture/provider-records")
+              ).json()
+            ).calls
+          for (const [i, prompt] of prompts.entries()) {
+            await input.fill(prompt)
+            await page
+              .getByRole("button", { name: "Send message", exact: true })
+              .click()
+            if (prompt === "Tool stale") {
+              await expect.poll(records).toHaveLength(1)
+              await unlink.click()
+            }
+            const answer = page
+              .getByTestId("chat-message")
+              .filter({ hasText: "Answer" })
+              .nth(i)
+            await expect(answer).toBeVisible()
+            await expect(answer).not.toContainText("Emote:")
+            if (prompt === "Tool stale" || prompt === "Tool none") {
+              await expect(input).toBeEditable()
+              if (shell) await expect(cue).toHaveCount(0)
+              else
+                await expect(frame).toHaveAttribute("data-visual-state", "idle")
+            } else {
+              await expect(cue).toHaveAttribute(
+                "data-visual-state",
+                native ? "happy" : "sad-smile"
+              )
+              await expect(cue).toBeVisible()
+              if (shell) await expect(cue).toHaveCount(0)
+              else
+                await expect(frame).toHaveAttribute("data-visual-state", "idle")
+            }
+            await expect(stage).toHaveAttribute("src", /sad-smile/)
+            const calls = await records()
+            expect(calls).toHaveLength(native ? i + 1 : 0)
+            if (native)
+              expect(calls[i]).toMatchObject({
+                model: "gpt-4o-mini",
+                prompt,
+                tools: [
+                  {
+                    type: "function",
+                    function: {
+                      name: "set_visual_state",
+                      parameters: {
+                        properties: { state: { enum: ["happy", "sad-smile"] } }
+                      }
+                    }
+                  }
+                ]
+              })
+          }
+          if (scenario === "linked Persona") {
+            await unlink.click()
+            await expect(frame).toHaveCount(0)
+          }
+          await reloadChat()
+          await expect(stage).toHaveAttribute("src", /sad-smile/)
+          await settings.click()
+          await expect(unlink).toHaveCount(0)
+          await expect(page.getByText(/Native streaming active/)).toHaveCount(0)
+          if (shell) await expect(frame).toHaveCount(0)
+          else await expect(frame).toHaveAttribute("data-visual-state", "idle")
+          return
+        }
+        // Wait for the saved setup and the owned view before starting the control turn.
+        await expect(settings).toBeVisible()
+        await expect(
+          page.getByText(/Saved roleplay setup: River/)
+        ).toBeVisible()
         await input.fill("How are you?")
         await page
           .getByRole("button", { name: "Send message", exact: true })
@@ -132,7 +265,7 @@ for (const surface of ["web", "extension"]) {
             attributeFilter: ["data-visual-state"]
           })
         })
-        await page.reload()
+        await reloadChat()
         await expect(message(mid)).toContainText("Answer")
         await expect(stage).toHaveAttribute("src", /sad-smile/)
         await expect(frame).toHaveAttribute("data-visual-state", "idle")
@@ -178,13 +311,13 @@ for (const surface of ["web", "extension"]) {
         await expect(page).toHaveURL(new RegExp("chat=" + child))
         await expect(frame).toHaveAttribute("data-visual-state", "idle")
         await noReplay()
-        await page.reload()
+        await reloadChat()
         await expect(message(copy)).toContainText("Hello")
         await expect(frame).toHaveAttribute("data-visual-state", "idle")
         await noReplay()
       } finally {
         await context.close()
       }
-    }
-  )
+    })
+  }
 }

@@ -3,6 +3,7 @@ import {
   retireCharacterVisualTurn,
   type CharacterVisualTurn
 } from "@/services/character-visual-state"
+import { requireSettledRoleplay } from "./roleplay-resume-source"
 import { isSnapshotAddress, settleCharacterVisualTurn } from "./character-visual-settlement"
 import { useStoreMessageOption } from "@/store/option"
 import type { Dispatch, SetStateAction } from "react"
@@ -233,14 +234,7 @@ export const sendSavedRoleplay = async (
       if (!entry?.turn.roleplay_resume)
         throw new Error("roleplay_resume_recovery_changed")
     } else {
-      const unfinished = retained.filter(
-        (value) =>
-          value.turn.roleplay_resume &&
-          value.turn.state !== "refused" &&
-          value.turn.outcome !== "complete"
-      )
-      if (unfinished.length)
-        throw new Error("roleplay_resume_review_required")
+      requireSettledRoleplay(retained)
     }
     if (entry) {
       loadedRecovery = true

@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from queue import Full, Queue
 from threading import Event, Lock, Thread, local
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
 import regex
 from loguru import logger
@@ -569,11 +569,12 @@ def _reset_file_writer_after_fork() -> None:
     setattr(logger, _LOG_FILE_WORKER_ATTR, None)
 
 
-if not getattr(logger, "_tldw_system_log_exit_registered", False):
+_EXIT_REGISTERED_ATTR = "_tldw_system_log_exit_registered"
+if not getattr(logger, _EXIT_REGISTERED_ATTR, False):
     atexit.register(drain_system_log_on_shutdown)
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=_reset_file_writer_after_fork)
-    logger._tldw_system_log_exit_registered = True
+    setattr(logger, _EXIT_REGISTERED_ATTR, True)
 
 
 def _read_log_file_entries() -> Iterator[dict[str, Any]]:
@@ -583,7 +584,7 @@ def _read_log_file_entries() -> Iterator[dict[str, Any]]:
         return
     with ExitStack() as stack:
         with _log_file_lock():
-            stream = stack.enter_context(_LOG_FILE_PATH.open("rb"))
+            stream: BinaryIO = stack.enter_context(_LOG_FILE_PATH.open("rb"))
             remaining = os.fstat(stream.fileno()).st_size
             if _COPY_LOG_SNAPSHOT:
                 snapshot = stack.enter_context(tempfile.TemporaryFile())
@@ -630,7 +631,7 @@ def _merged_log_entries(
     file_entries: Iterable[dict[str, Any]], buffer_entries: tuple[dict[str, Any], ...],
 ) -> Iterator[dict[str, Any]]:
     """Keep physical file duplicates, then append distinct memory-only records in capture order."""
-    pending = {}
+    pending: dict[tuple[Any, ...], dict[str, Any]] = {}
     for entry in buffer_entries:
         pending.setdefault(_entry_dedupe_key(entry), entry)
     for entry in file_entries:
