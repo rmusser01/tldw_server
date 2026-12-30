@@ -98,10 +98,10 @@ carries the text, and its workers never looked at the job at all.
 - Not covered: jobs created while the erasure runs, a worker that kept running after its job was given to another
   worker, Slack and Discord jobs recorded under an outside user id, attachments whose job was pruned earlier, an audit
   entry that a process has not written yet, audit entries about a renewed lease on a multi-user server (a job number
-  and a time, without an owner, until the audit trail's retention ends), dead letters of a multi-user server that name
-  no owner, temporary files of the audio pipeline and unfinished audiobook output, which their jobs already leave
-  behind, copies in domain stores without an erasure category, and backups, including Redis's own files until it
-  rewrites them.
+  and a time, without an owner, until the audit trail's own clean-up removes them, which needs auditing to be on),
+  dead letters of a multi-user server that name no owner, temporary files of the audio pipeline and unfinished
+  audiobook output, which their jobs already leave behind, copies in domain stores without an erasure category, and
+  backups, including Redis's own files until it rewrites them.
 
 ## Follow-up
 

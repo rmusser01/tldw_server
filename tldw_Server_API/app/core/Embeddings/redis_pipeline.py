@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -370,7 +371,10 @@ def erase_subject_messages(user_id: int | str, *, include_unowned: bool = False)
         client = create_sync_redis_client(context="embeddings-redis-erasure")
     except RedisConnectionError as exc:
         # Any other failure, such as a missing password or too many clients, means that there is a server.
-        if not isinstance(exc.__context__, ConnectionRefusedError) or _redis_is_set_up():
+        nobody_there = isinstance(exc.__context__, ConnectionRefusedError) or getattr(
+            exc.__context__, "errno", None
+        ) in {errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT}  # "localhost" as an IPv6 address, on a machine without IPv6.
+        if not nobody_there or _redis_is_set_up():
             logger.error("Erasure stopped: Redis is set up but cannot be used, and it can hold embeddings text. "
                          "Start or repair it, or remove its settings if this server has none.")
             raise

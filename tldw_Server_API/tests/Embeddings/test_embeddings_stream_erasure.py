@@ -1,6 +1,7 @@
 """Handled and erased messages must not stay in the embeddings Redis streams (ADR-374)."""
 
 import asyncio
+import errno
 import json
 import socket
 
@@ -256,14 +257,11 @@ def test_a_dead_letter_requeued_during_the_erasure_is_found(redis, monkeypatch):
 DEFAULT_URL = "redis://localhost:6379/0"
 
 
-def _refused(error=RedisConnectionError, cause=ConnectionRefusedError):
-    try:
-        try:
-            raise cause()
-        except cause:
-            raise error("no answer")  # noqa: B904 - the shape redis-py gives it
-    except error as exc:
-        return exc
+def _refused(code=errno.ECONNREFUSED):
+    """A failed connection as redis-py reports it: only the error of the last address it tried."""
+    error = RedisConnectionError("no answer")
+    error.__context__ = OSError(code, "socket error")
+    return error
 
 
 @pytest.mark.parametrize(
@@ -272,6 +270,9 @@ def _refused(error=RedisConnectionError, cause=ConnectionRefusedError):
         ({}, {"redis_enabled": "False"}, DEFAULT_URL, _refused(), False),
         # An older configuration file has no Redis section at all.
         ({}, {}, DEFAULT_URL, _refused(), False),
+        # "localhost" can also name an IPv6 address on a machine that has none.
+        ({}, {}, DEFAULT_URL, _refused(errno.EADDRNOTAVAIL), False),
+        ({}, {}, DEFAULT_URL, _refused(errno.EAFNOSUPPORT), False),
         ({"REDIS_ENABLED": "false"}, {"redis_enabled": "True"}, DEFAULT_URL, _refused(), False),
         ({}, {"redis_enabled": "True"}, DEFAULT_URL, _refused(), True),
         ({"REDIS_ENABLED": "true"}, {}, DEFAULT_URL, _refused(), True),
@@ -283,7 +284,7 @@ def _refused(error=RedisConnectionError, cause=ConnectionRefusedError):
         # Something answered, so there is a server that can hold messages.
         ({}, {}, DEFAULT_URL, AuthenticationError("password"), True),
         ({}, {}, DEFAULT_URL, RedisConnectionError("max number of clients reached"), True),
-        ({}, {}, DEFAULT_URL, _refused(cause=ConnectionResetError), True),
+        ({}, {}, DEFAULT_URL, _refused(errno.ECONNRESET), True),
     ],
 )
 def test_an_unreachable_redis_stops_the_erasure_unless_none_is_set_up(monkeypatch, env, config, url, error, stops):
