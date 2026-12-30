@@ -16,6 +16,9 @@ Notes
 - The YAML uses Grafana’s unified alerting provisioning (apiVersion: 1).
 - Adjust thresholds, folders, and intervals to match your environment.
 - If you don’t see rules, check Grafana logs for provisioning errors.
+- Grafana starts with a rule it cannot evaluate and then raises an error or a false alarm for it. In an expression, write another step as `$A` in `math` and as `A` in `threshold`, give each `threshold` one entry under `conditions` with an `evaluator`, and use instant queries. End with a `threshold`: Grafana treats NaN, which an idle histogram or a 0/0 ratio gives, as firing.
+- The rules set `noDataState: OK`, because the app exports a counter only after its first event. They therefore stay quiet when Prometheus cannot scrape the app; alert on `up == 0` for that. When Grafana cannot query Prometheus at all, `execErrState: Error` raises a `DatasourceError` alert; without it every rule would fire under its own name.
+- The MCP metrics are only on `/api/v1/mcp/metrics/prometheus`, which needs its own scrape job; see `../Metrics_Cheatsheet.md`.
 
 Recommended PromQL (examples)
 - HTTP 5xx ratio (5m): `sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m]))`
@@ -94,6 +97,7 @@ When RAG reranker alerts fire, use this quick triage:
   - Validate credentials and model IDs in config/env.
 
 - Docs scored near zero
+  - These two rules see the reranker only after it has scored a document since the app started. They stay quiet if it never worked or is not in use.
   - Confirm there is active RAG traffic. If traffic exists, check that reranking is enabled and strategy isn’t `none`.
   - Ensure guardrails aren’t overly strict (e.g., `RAG_LLM_RERANK_MAX_DOCS=0`).
   - If using a custom LLM reranker provider, validate model availability.
@@ -104,7 +108,7 @@ Dashboards
 
 These sample rules help catch noisy clients or missing validator implementations in write tools.
 
-Add to `mcp-alerts.yml`:
+Save as its own `.yml` file next to `mcp-alerts.yml`:
 ```yaml
 apiVersion: 1
 groups:
@@ -115,7 +119,7 @@ groups:
     rules:
       - uid: mcp_invalid_params_rate
         title: MCP - Invalid Params (Schema/Validator)
-        condition: C
+        condition: B
         data:
           - refId: A
             datasourceUid: prometheus
@@ -124,34 +128,28 @@ groups:
               to: 0
             model:
               expr: sum(rate(mcp_tool_invalid_params_total[5m])) by (module, tool)
-              interval: 1m
-              legendFormat: "{{module}}/{{tool}}"
-              format: time_series
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0.2
         for: 5m
-        annotations:
-          severity: warning
+        noDataState: OK
+        execErrState: Error
         labels:
+          severity: warning
           service: mcp
           category: validation
-        noDataState: NoData
-        execErrState: Error
-        conditions:
-          - evaluator:
-              params:
-                - 0.2
-              type: gt
-            operator:
-              type: and
-            query:
-              params:
-                - A
-            reducer:
-              type: last
-            type: query
 
       - uid: mcp_validator_missing
         title: MCP - Missing Validator Override (Write Tools)
-        condition: C
+        condition: B
         data:
           - refId: A
             datasourceUid: prometheus
@@ -160,30 +158,24 @@ groups:
               to: 0
             model:
               expr: sum(rate(mcp_tool_validator_missing_total[5m])) by (module, tool)
-              interval: 1m
-              legendFormat: "{{module}}/{{tool}}"
-              format: time_series
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0
         for: 10m
-        annotations:
-          severity: critical
+        noDataState: OK
+        execErrState: Error
         labels:
+          severity: critical
           service: mcp
           category: validation
-        noDataState: NoData
-        execErrState: Error
-        conditions:
-          - evaluator:
-              params:
-                - 0
-              type: gt
-            operator:
-              type: and
-            query:
-              params:
-                - A
-            reducer:
-              type: last
-            type: query
 ```
 
 Operational guidance
