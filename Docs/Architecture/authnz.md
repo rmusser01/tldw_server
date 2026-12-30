@@ -31,7 +31,7 @@ All paths under `tldw_Server_API/` unless noted.
 1. `POST /api/v1/auth/login` (rate-limited) resolves the client IP through trusted proxies only and checks the composite client+login lockout (429 with `Retry-After`).
 2. User fetch by normalized identifier; unknown user and wrong password return the same generic 401 (no enumeration), both recording failures.
 3. Argon2id verification returns `(valid, needs_rehash)` — valid-but-old hashes upgrade transparently.
-4. If MFA is enabled (multi-user + Postgres only), a temporary session plus an ephemeral token returns **202 MFAChallengeResponse**; `/auth/mfa/login` consumes it, verifies TOTP then backup code.
+4. If MFA is enabled, an ephemeral challenge token, and no session until `/auth/mfa/login` accepts the code, returns **202 MFAChallengeResponse**; `/auth/mfa/login` consumes it, verifies TOTP then backup code. MFA needs multi-user mode, and Redis outside tests, for its challenge and setup storage; it works on SQLite and PostgreSQL.
 5. Session first, tokens second: the session row is created with placeholders, real JWTs are minted carrying `session_id` and scope claims, then the session is updated.
 6. Per-request: the resolver prefers a Bearer JWT (2-dot heuristic); a non-JWT bearer is an API key (and in single-user mode, *any* bearer is the API key). The JWT path enforces issuer/audience, impersonation claims, **scoped-claim enforcement** (a scoped token used on a route without `require_token_scope` is 403), session validity, and blacklist; the user is fetched and RBAC-enriched onto `request.state.auth`.
 7. Authorization deps: `require_permissions("x","y")` is AND (admin-bypass claims short-circuit); `RequireRole("admin")` is OR.
@@ -88,7 +88,7 @@ ADR-017 (`Docs/ADR/017-scoped-org-team-rbac-core-semantics.md`), ADR-019 (`019-s
 1. A legacy boolean `is_admin` on a principal is deliberately **not** a bypass — only role `admin` or admin permission claims count.
 2. `require_permissions` is AND; `require_roles` is OR — mixed-up assumptions are the classic review finding.
 3. In single-user mode any Bearer credential is silently treated as the API key, even a JWT-shaped one.
-4. MFA requires Postgres — SQLite deployments treat MFA as disabled during login without error.
+4. MFA needs multi-user mode, and Redis outside tests, for its challenge and setup storage; it works on SQLite and PostgreSQL. A sign-in whose MFA status cannot be read answers 503.
 5. New `tldw_` keys verify against slow PBKDF2-KDF hashes; legacy keys need the HMAC candidate fallback for dual-secret rotations.
 6. `principal_id` is a pseudonymous hash for logs/metrics — never raw ids.
 7. The chatbook client sends its token as `X-API-KEY` with redirects refused so the key can never be forwarded on a hop; a few endpoints need both header and bearer because OpenAPI security schemes gate the handler.
