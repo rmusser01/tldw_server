@@ -222,6 +222,7 @@ TASK5_JOB_POLLER_SPEC_NAMES = {
     "privilege_snapshot_task",
     "audio_jobs_task",
     "audio_studio_jobs_task",
+    "telegram_ask_jobs_task",
     "tts_jobs_task",
     "audiobook_jobs_task",
     "audio_studio_jobs_task",

@@ -128,6 +128,7 @@ def _standalone_config(
     "spec_name",
     [
         "audio_jobs_task",
+        "telegram_ask_jobs_task",
         "tts_jobs_task",
         "audiobook_jobs_task",
         "audio_studio_jobs_task",
@@ -207,6 +208,7 @@ def test_content_jobs_worker_specs_use_expected_names() -> None:
 
     assert [spec.name for spec in startup_pollers.provide_content_jobs_worker_specs()] == [  # nosec B101 - Unit catalog contract now includes the Studio worker.
         "audio_jobs_task",
+        "telegram_ask_jobs_task",
         "tts_jobs_task",
         "audiobook_jobs_task",
         "audio_studio_jobs_task",
@@ -237,6 +239,7 @@ def test_content_jobs_worker_spec_factories_delegate_to_existing_worker_services
 
     for spec_name, factory_name in [
         ("audio_jobs_task", "_run_audio_jobs_worker_service"),
+        ("telegram_ask_jobs_task", "_run_telegram_ask_jobs_worker_service"),
         ("tts_jobs_task", "_run_tts_jobs_worker_service"),
         ("audiobook_jobs_task", "_run_audiobook_jobs_worker_service"),
         ("audio_studio_jobs_task", "_run_audio_studio_jobs_worker_service"),
@@ -274,6 +277,7 @@ def test_content_jobs_worker_spec_factories_delegate_to_existing_worker_services
 
     assert calls == [  # nosec B101 - Unit delegation contract includes the existing Studio service.
         ("audio_jobs_task", "audio_jobs_task-stop"),
+        ("telegram_ask_jobs_task", "telegram_ask_jobs_task-stop"),
         ("tts_jobs_task", "tts_jobs_task-stop"),
         ("audiobook_jobs_task", "audiobook_jobs_task-stop"),
         ("audio_studio_jobs_task", "audio_studio_jobs_task-stop"),

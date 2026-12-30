@@ -175,6 +175,7 @@ def test_collect_startup_worker_specs_accepts_real_provider_graph() -> None:
         "study_suggestions_jobs_task",
         "sync_outbox_drain_task",
         "tts_history_cleanup_task",
+        "telegram_ask_jobs_task",
         "tts_jobs_task",
         "usage_aggregator",
         "visual_identity_jobs_task",
