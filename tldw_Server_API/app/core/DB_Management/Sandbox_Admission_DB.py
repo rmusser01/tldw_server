@@ -67,17 +67,27 @@ class SandboxAdmissionDB:
         """Expire only waiting rows with no live claim, including other nodes' rows."""
         cutoff = datetime.fromtimestamp(now - ttl, timezone.utc)
         timestamp = datetime.fromtimestamp(now, timezone.utc)
-        rows = self._execute(
-            "UPDATE sandbox_runs SET phase='failed', message='queue_ttl_expired', "
-            "finished_at=?, claim_owner=NULL, claim_expires_at=NULL WHERE phase='queued' "
-            "AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= ?) "
-            "AND id IN (SELECT run_id FROM run_queue WHERE enqueued_at < ?) RETURNING id, runtime",
-            (
-                timestamp.replace(tzinfo=None).isoformat(),
-                timestamp.isoformat(),
-                cutoff.replace(tzinfo=None).isoformat(" ") if self.sqlite else cutoff,
-            ),
-        ).fetchall()
+        if self.sqlite:
+            rows = self._execute(
+                "UPDATE sandbox_runs SET phase='failed', message='queue_ttl_expired', "
+                "finished_at=?, claim_owner=NULL, claim_expires_at=NULL WHERE phase='queued' "
+                "AND (claim_owner IS NULL OR claim_expires_at IS NULL OR julianday(claim_expires_at) <= julianday(?)) "
+                "AND id IN (SELECT run_id FROM run_queue WHERE julianday(enqueued_at) < julianday(?)) "
+                "RETURNING id, runtime",
+                (timestamp.replace(tzinfo=None).isoformat(), timestamp.isoformat(), cutoff.isoformat()),
+            ).fetchall()
+        else:
+            # Lock run_queue before sandbox_runs, matching PostgresRunQueueDB.dequeue and .expire.
+            rows = self._execute(
+                "WITH candidates AS ("
+                "  SELECT run_id FROM run_queue WHERE enqueued_at < ? FOR UPDATE SKIP LOCKED"
+                ") "
+                "UPDATE sandbox_runs SET phase='failed', message='queue_ttl_expired', "
+                "finished_at=?, claim_owner=NULL, claim_expires_at=NULL WHERE phase='queued' "
+                "AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at::timestamptz <= ?) "
+                "AND id IN (SELECT run_id FROM candidates) RETURNING id, runtime",
+                (cutoff, timestamp.replace(tzinfo=None).isoformat(), timestamp),
+            ).fetchall()
         for row in rows:
             self._execute("DELETE FROM run_queue WHERE run_id=?", (row["id"],))
         return [(row["id"], row["runtime"]) for row in rows]
@@ -118,7 +128,7 @@ class SandboxAdmissionDB:
         timestamp = datetime.fromtimestamp(now, timezone.utc)
         self._insert(
             "INSERT INTO run_queue (run_id,user_id,priority,enqueued_at) VALUES (?,?,0,?)",
-            (response["id"], owner, timestamp.replace(tzinfo=None).isoformat(" ") if self.sqlite else timestamp),
+            (response["id"], owner, timestamp.isoformat(sep=" ") if self.sqlite else timestamp),
         )
 
     def insert_session(self, owner: str, response: dict[str, Any], path: str | None, now: float) -> None:

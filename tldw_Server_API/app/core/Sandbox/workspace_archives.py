@@ -56,6 +56,8 @@ class ArchiveBudget:
 
 # Fixed ZIP central directory header, including the three variable field lengths.
 _CENTRAL = struct.Struct("<4s24xHHH12x")
+_ZIP64_EOCD_SIG = b"PK\x06\x06"
+_ZIP64_EOCD_AND_LOCATOR_SIZE = 56 + 20  # ZIP64 EOCD fixed header (56) + ZIP64 EOCD locator (20)
 
 
 def check_zip_directory(source: BinaryIO, budget: ArchiveBudget) -> None:
@@ -74,9 +76,13 @@ def check_zip_directory(source: BinaryIO, budget: ArchiveBudget) -> None:
     if max(record[3], declared) > budget.entries:
         raise ArchiveLimitError("archive_entry_limit_exceeded")
     budget.charge(metadata=size + len(record[8]))
-    # ZipFile._RealGetContents always uses endrec[_ECD_LOCATION] - size_cd for both classic ZIP
-    # and ZIP64 (since _EndRecData64 already sets _ECD_LOCATION to the ZIP64 EOCD record).
+    # Python 3.13+ sets endrec[_ECD_LOCATION] to the ZIP64 EOCD record, whereas older 3.12 releases
+    # leave it at the classic EOCD record (76 bytes later). Probe record[9] so both work identically.
     start = record[9] - size
+    if record[0] == _ZIP64_EOCD_SIG:
+        source.seek(record[9])
+        if source.read(4) != _ZIP64_EOCD_SIG:
+            start -= _ZIP64_EOCD_AND_LOCATOR_SIZE
     if start < 0:
         raise zipfile.BadZipFile("Invalid directory offset")
     source.seek(start)

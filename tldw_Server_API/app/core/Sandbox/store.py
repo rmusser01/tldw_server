@@ -3371,6 +3371,7 @@ class PostgresStore(_SQLSandboxStore):
                         run_id TEXT PRIMARY KEY,
                         user_id TEXT NOT NULL,
                         priority INTEGER DEFAULT 0,
+                        enqueue_order BIGSERIAL,
                         enqueued_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
                     );
                     """

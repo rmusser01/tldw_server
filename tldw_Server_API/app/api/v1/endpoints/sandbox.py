@@ -553,13 +553,6 @@ def _stream_reader_to_target_sync(
     return file_bytes, workspace_used - existing_size + file_bytes
 
 
-async def _stream_archive_member(target: str, read_chunk: Callable[[int], bytes], **limits: int) -> tuple[int, int]:
-    """Hand off one member, signalling the worker if the caller disconnects."""
-    cancelled = threading.Event()
-    worker = asyncio.to_thread(_stream_reader_to_target_sync, target, read_chunk, cancelled=cancelled, **limits)
-    return await _settle_upload_io(worker, cancelled=cancelled)
-
-
 async def _stream_upload_to_target(
     upload: UploadFile, target: str, *, workspace_used: int, chunk_size: int, cap_bytes: int
 ) -> tuple[int, int]:
@@ -1278,18 +1271,7 @@ async def upload_files(
                         )
                     )
                     try:
-                        added, size, workspace_used = await asyncio.shield(worker)
-                    except asyncio.CancelledError:
-                        cancelled.set()
-                        # A second cancellation cannot stop a running thread. Keep the
-                        # workspace locked until publication ends, then propagate the first.
-                        drain = asyncio.gather(worker, return_exceptions=True)
-                        while not drain.done():
-                            try:
-                                await asyncio.shield(drain)
-                            except asyncio.CancelledError:
-                                continue
-                        raise
+                        added, size, workspace_used = await _settle_upload_io(worker, cancelled=cancelled)
                     except ArchiveLimitError as exc:
                         raise HTTPException(status_code=413, detail=str(exc)) from exc
                     except (tarfile.TarError, zipfile.BadZipFile, EOFError, zlib.error, ValueError) as exc:

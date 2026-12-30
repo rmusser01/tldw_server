@@ -233,6 +233,13 @@ async def test_zip64_with_prepended_bytes_checks_real_central_directory(upload, 
     assert (error.value.status_code, error.value.detail) == (413, "archive_entry_limit_exceeded")
     assert not list(tmp_path.iterdir())
 
+    # Within the entry budget, the central directory scan at `start` succeeds and extracts all members.
+    monkeypatch.setenv("SANDBOX_ARCHIVE_MAX_ENTRIES", "5")
+    prepended.seek(0)
+    result = await upload(UploadFile(filename="prepended64.zip", file=prepended))
+    assert (result.file_count, result.bytes_received) == (3, 3)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {"a": b"1", "b": b"2", "c": b"3"}
+
 
 async def test_tar_chained_extension_headers_rejected_as_invalid_archive(upload, tmp_path):
     """Consecutive TAR extension headers beyond the chain bound return 400 instead of RecursionError."""
