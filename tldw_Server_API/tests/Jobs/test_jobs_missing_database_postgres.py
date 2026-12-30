@@ -82,7 +82,7 @@ def test_running_process_does_not_replace_a_database_that_was_removed(pg_temp_db
     assert not _exists(admin, missing)
 
 
-def test_creation_is_logged_without_the_password(pg_temp_db, missing):
+def test_creation_is_logged_without_the_login(pg_temp_db, missing):
     """A mistyped name now starts on an empty queue, so the log has to say so."""
     messages: list[str] = []
     sink = logger.add(messages.append, level="WARNING", format="{message}")
@@ -92,7 +92,7 @@ def test_creation_is_logged_without_the_password(pg_temp_db, missing):
         logger.remove(sink)
     created = [message for message in messages if missing in message]
     assert len(created) == 1
-    assert urlsplit(str(pg_temp_db["dsn"])).password not in created[0]
+    assert urlsplit(str(pg_temp_db["dsn"])).netloc.rpartition("@")[0] not in created[0]
 
 
 def test_processes_creating_the_database_together_all_succeed(pg_temp_db, admin, missing):
