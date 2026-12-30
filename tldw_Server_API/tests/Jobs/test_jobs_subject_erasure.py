@@ -581,9 +581,11 @@ def test_audit_entries_waiting_for_a_retry_are_erased(audit, tmp_path):
         {"context_user_id": "8", "resource_type": "job", "metadata": "{}"},
         {"context_user_id": "7", "resource_type": "note", "metadata": "{}"},
         {"context_user_id": None, "resource_type": "job", "metadata": json.dumps({"owner_user_id": "7"})},
+        # The audit service writes such characters as they are. They do not end a line of the file.
+        {"context_user_id": "7", "resource_type": "job", "metadata": "{}", "action": "a\u2028b\u0085c"},
     ]
-    queue.write_text("".join(json.dumps(entry) + "\n" for entry in entries) + "damaged\n", encoding="utf-8")
-    assert erasure.erase_subject_job_audit("7") == 2
+    queue.write_text("".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries) + "damaged\n", encoding="utf-8")
+    assert erasure.erase_subject_job_audit("7") == 3
     kept = [json.dumps(entries[1]), json.dumps(entries[2]), "damaged"]
     assert queue.read_text(encoding="utf-8").splitlines() == kept
 
@@ -592,3 +594,10 @@ def test_erasure_without_a_jobs_audit_creates_none(monkeypatch, tmp_path):
     monkeypatch.setenv("JOBS_AUDIT_DB_PATH", str(tmp_path / "absent" / "jobs_audit.db"))
     assert erasure.erase_subject_job_audit("7") == 0
     assert not (tmp_path / "absent").exists()
+
+
+def test_an_audit_file_without_its_table_does_not_block_the_erasure(monkeypatch, tmp_path):
+    """The file exists before its schema does, and stays like that when the start is interrupted."""
+    (tmp_path / "jobs_audit.db").touch()
+    monkeypatch.setenv("JOBS_AUDIT_DB_PATH", str(tmp_path / "jobs_audit.db"))
+    assert erasure.erase_subject_job_audit("7") == 0

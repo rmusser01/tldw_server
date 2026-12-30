@@ -8,13 +8,13 @@ import json
 import os
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
 from loguru import logger
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.config import get_config_value
 from tldw_Server_API.app.core.Infrastructure.redis_factory import (
+    DEFAULT_REDIS_URL,
     InMemorySyncRedis,
     _resolve_url,
     create_sync_redis_client,
@@ -318,13 +318,21 @@ def enqueue_content_job(
                          force_regenerate=force_regenerate, redis_client=redis_client, require_redis=require_redis)
 
 
+# What the address resolves to when nobody chose one.
+_LOCAL_DEFAULTS = {DEFAULT_REDIS_URL, "redis://localhost:6379/0"}
+
+
 def _redis_is_set_up() -> bool:
-    """Whether this server names a Redis, rather than only trying the local default."""
+    """Whether this server names a Redis, rather than only trying the local default.
+
+    ``settings["REDIS_ENABLED"]`` does not tell: it is true when nothing was configured.
+    """
     return bool(
         os.getenv("EMBEDDINGS_REDIS_URL")
         or os.getenv("REDIS_URL")
-        or is_truthy(str(settings.get("REDIS_ENABLED") or ""))
-        or urlsplit(_resolve_url()).hostname not in {"localhost", "127.0.0.1", "::1"}
+        or get_config_value("Redis", "redis_url")
+        or is_truthy(os.getenv("REDIS_ENABLED") or get_config_value("Redis", "redis_enabled") or "")
+        or _resolve_url() not in _LOCAL_DEFAULTS
     )
 
 
@@ -361,10 +369,10 @@ def erase_subject_messages(user_id: int | str, *, include_unowned: bool = False)
     try:
         client = create_sync_redis_client(context="embeddings-redis-erasure")
     except RedisConnectionError as exc:
-        # Subclasses mean that a server answered, such as one that wants a password.
-        if type(exc) is not RedisConnectionError or _redis_is_set_up():
-            logger.error("Erasure stopped: Redis is set up but does not answer, and it can hold embeddings text. "
-                         "Start it, or remove its settings if this server has none.")
+        # Any other failure, such as a missing password or too many clients, means that there is a server.
+        if not isinstance(exc.__context__, ConnectionRefusedError) or _redis_is_set_up():
+            logger.error("Erasure stopped: Redis is set up but cannot be used, and it can hold embeddings text. "
+                         "Start or repair it, or remove its settings if this server has none.")
             raise
         logger.info("Erasure skipped the embeddings streams, because no Redis is set up")
         return 0
@@ -388,9 +396,12 @@ def erase_subject_messages(user_id: int | str, *, include_unowned: bool = False)
 
 
 def _erase_stream(client: Any, queues: RedisEmbeddingsQueues, stage: str, owners: set[str]) -> int:
-    """Delete the owners' entries from one live stream and its dead-letter stream."""
+    """Delete the owners' entries from one live stream and its dead-letter streams."""
     erased = 0
-    for stream in (queues.streams[stage], queues.dlq_stream(stage)):
+    # Versions before 2026-12-12 wrote failures to the second name, and nothing moves them.
+    dead = dict.fromkeys((queues.dlq_stream(stage), f"embeddings:dlq:{stage}"))
+    # On both sides of the live stream, because workers and operators move entries in both directions.
+    for stream in (*dead, queues.streams[stage], *dead):
         start = "-"
         while page := client.xrange(stream, start, "+", count=100):
             for mid, fields in page:

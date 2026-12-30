@@ -52,16 +52,17 @@ carries the text, and its workers never looked at the job at all.
    webhooks. On a multi-user server they stay.
 8. **Embeddings messages in Redis.** A worker deletes a message once it is handled. When a worker starts, it also
    deletes the handled messages that earlier versions left behind. After the jobs, an erasure deletes the user's
-   messages from the live and the dead-letter streams, with their checkpoints, operator notes and requeue keys. It
-   takes each message away from the worker that holds it, so that worker cannot pass the text on. Operators can no
-   longer retry the user's failed messages. A retry would be refused anyway, because the job is cancelled. Failed
-   messages of other users stay. Messages without an owner follow point 7.
+   messages from the live and the dead-letter streams, with their checkpoints, operator notes and requeue keys. That
+   includes the dead-letter names of versions before 2026-12-12. It takes each message away from the worker that holds
+   it, so that worker cannot pass the text on. Operators can no longer retry the user's failed messages. A retry would
+   be refused anyway, because the job is cancelled. Failed messages of other users stay. Messages without an owner
+   follow point 7.
 9. **The Jobs audit trail.** The user's job entries in `jobs_audit.db` are deleted, also when `JOBS_AUDIT_ENABLED` is
    off by now, and so are those that wait in `audit_fallback_queue.jsonl` beside it. If point 8 or 9 fails, the
    category fails, and the next attempt repeats it. The reported count is still the number of jobs.
-10. **Redis is optional.** When only the local default address was tried and nothing answers there, the erasure skips
-    the streams. When a Redis is set up (`REDIS_URL`, `EMBEDDINGS_REDIS_URL`, `REDIS_ENABLED` or another host) and
-    cannot be used, the erasure fails, because the text may still be there.
+10. **Redis is optional.** When nobody set up a Redis and the local default address refuses the connection, the erasure
+    skips the streams. When one is set up (an address, port or password in the environment or `config.txt`, or
+    `REDIS_ENABLED`), or something else goes wrong, the erasure fails, because the text may still be there.
 
 ## Alternatives considered
 
@@ -89,15 +90,18 @@ carries the text, and its workers never looked at the job at all.
   `Dockerfiles/docker-compose.embeddings.yml` does not set this up.
 - The length and age of a live stream now describe waiting work. Before, handled messages counted too, also for the
   limits that refuse new embeddings requests.
-- A Redis account with restricted rights needs `XDEL` and `XINFO` for the workers. Without them the work still runs, a
-  warning is logged and the text stays. The API's account also needs `SCAN`, `XRANGE` and `XACK`, or erasures fail.
-- For one day after an upgrade from a version without enqueue receipts, a repeated request can run the first stage
-  again, because the message that proved it had run is gone.
+- A Redis account with restricted rights needs `XDEL`, `XINFO` and `XRANGE` for the workers. Without them the work still
+  runs, a warning is logged and the text stays. The API's account needs `SCAN`, `GET`, `DEL`, `XRANGE`, `XACK`, `XDEL`,
+  `MULTI` and `EXEC`, or erasures fail.
+- After an upgrade from a version without enqueue receipts, a repeated request can run the first stage again, because
+  the message that proved it had run is gone. This ends with `EMBEDDINGS_REDIS_IDEMPOTENCY_TTL`, by default one day.
 - Not covered: jobs created while the erasure runs, a worker that kept running after its job was given to another
-  worker, Slack and Discord jobs recorded under an outside user id, attachments whose job was pruned earlier,
-  an audit entry that a process has not written yet, dead letters of a multi-user server that name no owner, temporary
-  files of the audio pipeline and unfinished audiobook output, which their jobs already leave behind, copies in domain
-  stores without an erasure category, and backups, including Redis's own files until it rewrites them.
+  worker, Slack and Discord jobs recorded under an outside user id, attachments whose job was pruned earlier, an audit
+  entry that a process has not written yet, audit entries about a renewed lease on a multi-user server (a job number
+  and a time, without an owner, until the audit trail's retention ends), dead letters of a multi-user server that name
+  no owner, temporary files of the audio pipeline and unfinished audiobook output, which their jobs already leave
+  behind, copies in domain stores without an erasure category, and backups, including Redis's own files until it
+  rewrites them.
 
 ## Follow-up
 

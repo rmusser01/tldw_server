@@ -285,7 +285,9 @@ def erase_subject_job_audit(user_id: int | str, *, include_unowned: bool = False
     if path.exists():
         with closing(sqlite3.connect(path)) as conn, conn:
             configure_sqlite_connection(conn, use_wal=False, synchronous=None)
-            erased += conn.execute(f"DELETE FROM audit_events WHERE {_AUDIT_SUBJECT}", subject).rowcount  # nosec B608
+            # The file exists before its table does.
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_events'").fetchone():
+                erased += conn.execute(f"DELETE FROM audit_events WHERE {_AUDIT_SUBJECT}", subject).rowcount  # nosec B608
     return erased
 
 
@@ -296,7 +298,10 @@ async def _erase_waiting_audit(queue: Path, subject: dict[str, Any]) -> int:
     from tldw_Server_API.app.core.Audit.unified_audit_service import _fallback_queue_lock
 
     async with _fallback_queue_lock(queue):
-        lines = queue.read_text(encoding="utf-8").splitlines(keepends=True) if queue.exists() else []
+        if not queue.exists():
+            return 0
+        with queue.open(encoding="utf-8") as waiting:
+            lines = list(waiting)  # splitlines() would also split at characters inside an entry.
         kept = [line for line in lines if not _is_subject_audit(line, subject)]
         if len(kept) < len(lines):
             replacement = queue.with_suffix(".erasure.tmp")
@@ -309,15 +314,15 @@ def _is_subject_audit(line: str, subject: dict[str, Any]) -> bool:
     """Apply the database condition to one line of the file."""
     try:
         entry = json.loads(line)
-        metadata = json.loads(entry.get("metadata") or "{}")
+        metadata: dict[str, Any] = json.loads(entry.get("metadata") or "{}")
     except (AttributeError, TypeError, ValueError):
         return False  # Never stored again: the audit service sets damaged lines aside.
     if entry.get("resource_type") != "job":
         return False
     owner = entry.get("context_user_id") or metadata.get("owner_user_id")
     if owner is None:
-        return bool(subject["unowned"]) and metadata.get("domain") != "admin_webhooks"
-    return str(owner) == subject["owner"]
+        return bool(subject["unowned"] and metadata.get("domain") != "admin_webhooks")
+    return bool(str(owner) == subject["owner"])
 
 
 def _remove_folder(folder: Path) -> None:

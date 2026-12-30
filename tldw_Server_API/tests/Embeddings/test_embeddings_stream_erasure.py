@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import socket
 
 import pytest
 from redis import Redis
@@ -228,32 +229,93 @@ def test_waiting_work_of_other_users_still_runs(redis, monkeypatch):
     assert ran == ["8", "9"]
 
 
+def test_dead_letters_under_the_earlier_default_name_are_erased(redis):
+    """Versions before 2026-12-12 used this name, and nothing moves those entries."""
+    for owner in ("7", "8"):
+        redis.xadd("embeddings:dlq:content", _message(owner))
+    assert redis_pipeline.erase_subject_messages(7) == 1
+    assert [fields["user_id"] for _, fields in redis.xrange("embeddings:dlq:content")] == ["8"]
+
+
+def test_a_dead_letter_requeued_during_the_erasure_is_found(redis, monkeypatch):
+    live, dlq = QUEUES.streams["content"], QUEUES.dlq_stream("content")
+    failed = redis.xadd(dlq, _message("7"))
+    read = Redis.xrange
+
+    def requeue_after_live_was_read(client, stream, *args, **kwargs):
+        page = read(client, stream, *args, **kwargs)
+        if stream == live and redis.xdel(dlq, failed):
+            redis.xadd(live, _message("7"))
+        return page
+
+    monkeypatch.setattr(Redis, "xrange", requeue_after_live_was_read)
+    assert redis_pipeline.erase_subject_messages(7) == 1
+    assert _text("7") not in repr(_dump(redis))
+
+
+DEFAULT_URL = "redis://localhost:6379/0"
+
+
+def _refused(error=RedisConnectionError, cause=ConnectionRefusedError):
+    try:
+        try:
+            raise cause()
+        except cause:
+            raise error("no answer")  # noqa: B904 - the shape redis-py gives it
+    except error as exc:
+        return exc
+
+
 @pytest.mark.parametrize(
-    ("env", "enabled", "url", "error", "stops"),
+    ("env", "config", "url", "error", "stops"),
     [
-        ({}, False, "redis://localhost:6379/0", RedisConnectionError, False),
-        ({}, True, "redis://localhost:6379/0", RedisConnectionError, True),
-        ({}, False, "redis://queue.internal:6379/0", RedisConnectionError, True),
-        ({"REDIS_URL": "redis://localhost:6379/0"}, False, "redis://localhost:6379/0", RedisConnectionError, True),
+        ({}, {"redis_enabled": "False"}, DEFAULT_URL, _refused(), False),
+        # An older configuration file has no Redis section at all.
+        ({}, {}, DEFAULT_URL, _refused(), False),
+        ({"REDIS_ENABLED": "false"}, {"redis_enabled": "True"}, DEFAULT_URL, _refused(), False),
+        ({}, {"redis_enabled": "True"}, DEFAULT_URL, _refused(), True),
+        ({"REDIS_ENABLED": "true"}, {}, DEFAULT_URL, _refused(), True),
+        ({"REDIS_URL": DEFAULT_URL}, {}, DEFAULT_URL, _refused(), True),
+        ({}, {"redis_url": DEFAULT_URL}, DEFAULT_URL, _refused(), True),
+        ({}, {}, "redis://localhost:6390/0", _refused(), True),
+        ({}, {}, "redis://:password@localhost:6379/0", _refused(), True),
+        ({}, {}, "redis://queue.internal:6379/0", _refused(), True),
         # Something answered, so there is a server that can hold messages.
-        ({}, False, "redis://localhost:6379/0", AuthenticationError, True),
+        ({}, {}, DEFAULT_URL, AuthenticationError("password"), True),
+        ({}, {}, DEFAULT_URL, RedisConnectionError("max number of clients reached"), True),
+        ({}, {}, DEFAULT_URL, _refused(cause=ConnectionResetError), True),
     ],
 )
-def test_an_unreachable_redis_stops_the_erasure_unless_none_is_set_up(monkeypatch, env, enabled, url, error, stops):
+def test_an_unreachable_redis_stops_the_erasure_unless_none_is_set_up(monkeypatch, env, config, url, error, stops):
     """Redis is optional. Skipping one that is only down would report text as erased that is still there."""
-    for name in ("REDIS_URL", "EMBEDDINGS_REDIS_URL"):
+    for name in ("REDIS_URL", "EMBEDDINGS_REDIS_URL", "REDIS_ENABLED"):
         monkeypatch.delenv(name, raising=False)
         if name in env:
             monkeypatch.setenv(name, env[name])
-    monkeypatch.setitem(settings, "REDIS_ENABLED", enabled)
     monkeypatch.setitem(settings, "REDIS_URL", url)
+    # What a missing configuration section gives.
+    monkeypatch.setitem(settings, "REDIS_ENABLED", True)
+    monkeypatch.setattr(redis_pipeline, "get_config_value", lambda _section, key: config.get(key), raising=False)
 
     def refuse(**_kwargs):
-        raise error("no answer")
+        raise error
 
     monkeypatch.setattr(redis_pipeline, "create_sync_redis_client", refuse)
     if stops:
-        with pytest.raises(error):
+        with pytest.raises(type(error)):
             redis_pipeline.erase_subject_messages(7)
     else:
         assert redis_pipeline.erase_subject_messages(7) == 0
+
+
+def test_a_closed_port_counts_as_no_redis(monkeypatch):
+    """The real client, because the check depends on how it reports a refused connection."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        url = f"redis://127.0.0.1:{probe.getsockname()[1]}/0"
+    for name in ("REDIS_URL", "EMBEDDINGS_REDIS_URL", "REDIS_ENABLED"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(settings, "REDIS_URL", url)
+    monkeypatch.setattr(redis_pipeline, "get_config_value", lambda *_a: None, raising=False)
+    monkeypatch.setattr(redis_pipeline, "_LOCAL_DEFAULTS", {url}, raising=False)
+    assert redis_pipeline.erase_subject_messages(7) == 0
