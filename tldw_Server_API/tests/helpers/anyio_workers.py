@@ -5,7 +5,9 @@ from anyio._backends import _asyncio
 
 
 def stop_anyio_workers(timeout: float = 15) -> None:
-    """Stop AnyIO's idle worker threads and wait for them, closing their thread-local connections.
+    """Stop AnyIO's idle worker threads and wait for them.
+
+    Call it before ``close_all_connections()``, which leaves a live thread's connection open.
 
     Since AnyIO 4.17 all event loops share one pool, whose idle workers live on for 10 seconds.
     Earlier versions tell a loop's workers to stop when it closes, without waiting for them, and

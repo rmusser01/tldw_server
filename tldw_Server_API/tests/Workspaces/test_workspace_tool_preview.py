@@ -1977,10 +1977,9 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                     async with asyncio.timeout(2):  # Shorter than the first request's preparation/read wait.
                         return await client.post(path, headers=headers, json=body)
                 except TimeoutError:  # Happened once in CI (TASK-16558): say how far the request got.
-                    auth = initialized_preview_app_services.db_pool.pool
                     pytest.fail(
-                        f"Overlap got no answer in {time.monotonic() - started:.2f}s: arrivals {arrivals[reached[0]:]}, "
-                        f"auth reads {auth_reads[reached[1]:]}, auth pool {auth.get_idle_size()} idle of {auth.get_size()}"
+                        f"Overlap got no answer in {time.monotonic() - started:.2f}s: "
+                        f"arrivals {arrivals[reached[0]:]}, auth reads {auth_reads[reached[1]:]}"
                     )
 
             async def post_with_disconnect():
