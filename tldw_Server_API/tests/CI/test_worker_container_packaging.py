@@ -316,12 +316,14 @@ def _script(service: dict) -> Path:
     raise AssertionError(f"{path} is not mounted from the checkout")
 
 
-def _merged(api_file: str, tmp: Path, env_file: Path | None = None, *overlays: str) -> dict:
-    """Resolve the API file, the embeddings file and any overlays as an operator would, without exported settings."""
+def _merged(
+    api_file: str, tmp: Path, env_file: Path | None = None, *overlays: str, exported: dict | None = None
+) -> dict:
+    """Resolve the API file, the embeddings file and any overlays as an operator would, with only these settings."""
     docker = shutil.which("docker")
     if not docker or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:  # nosec B603
         pytest.skip("docker compose is not available")
-    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", str(tmp))}
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", str(tmp)), **(exported or {})}
     if env_file:
         env["TLDW_ENV_FILE"] = str(env_file)
     command = [docker, "compose", "-p", "embeddings-test"]
@@ -331,6 +333,22 @@ def _merged(api_file: str, tmp: Path, env_file: Path | None = None, *overlays: s
         [*command, "config", "--format", "json"], env=env, capture_output=True, text=True, timeout=60)
     assert config.returncode == 0, config.stderr
     return json.loads(config.stdout)["services"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("api_file", [name for name in API_FILES if "multi-user" not in name])
+@pytest.mark.parametrize(("exported", "expected"), [
+    ({}, "127.0.0.1,::1"),
+    # An empty allowlist lets every client in.
+    ({"MCP_ALLOWED_IPS": ""}, "127.0.0.1,::1"),
+    ({"MCP_ALLOWED_IPS": "127.0.0.1,::1,172.30.0.200"}, "127.0.0.1,::1,172.30.0.200"),
+])
+def test_api_gets_the_mcp_allowlist_of_the_operator(
+    api_file: str, exported: dict, expected: str, tmp_path: Path
+) -> None:
+    """Without it a Prometheus container gets 403 from the MCP metrics; the default stays loopback only."""
+    app = _merged(api_file, tmp_path, exported=exported)["app"]
+    assert app["environment"].get("MCP_ALLOWED_IPS") == expected
 
 
 MULTI_USER_ENV = (
