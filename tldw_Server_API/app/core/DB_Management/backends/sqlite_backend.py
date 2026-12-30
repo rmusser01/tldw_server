@@ -117,6 +117,18 @@ class SQLiteConnectionPool(ConnectionPool):
         self._lock = threading.RLock()
         self._closed = False
 
+    def _resolved_file_path(self) -> Path | None:
+        """Return the resolved filesystem path for file-backed SQLite pools, else None."""
+        if self._is_memory:
+            return None
+        if self._use_uri:
+            return _sqlite_file_path_from_uri(self.db_path)
+        return Path(self.db_path)
+
+    def opened_file_identity(self) -> tuple[int, tuple[str, int, int]] | None:
+        """Return the ``(id(conn), (resolved_path, dev, ino))`` recorded when this thread's handle opened."""
+        return getattr(self._local, "opened_file", None)
+
     def _prune_dead_threads(self) -> None:
         """Close connections owned by threads that have exited."""
         with self._lock:
@@ -170,6 +182,15 @@ class SQLiteConnectionPool(ConnectionPool):
             isolation_level=None,  # Autocommit mode
             uri=self._use_uri,
         )
+        file_path = self._resolved_file_path()
+        if file_path is not None:
+            try:
+                stat = file_path.stat()
+                self._local.opened_file = (id(conn), (str(file_path.resolve()), stat.st_dev, stat.st_ino))
+            except OSError:
+                self._local.opened_file = None
+        else:
+            self._local.opened_file = None
 
         try:
             # Set row factory for dict-like access
@@ -266,6 +287,7 @@ class SQLiteConnectionPool(ConnectionPool):
                 self._connections.pop(thread_id, None)
                 self._thread_refs.pop(thread_id, None)
                 self._local.connection = None
+                self._local.opened_file = None
 
     @contextmanager
     def connection(self) -> Generator[sqlite3.Connection, None, None]:

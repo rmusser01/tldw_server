@@ -219,9 +219,6 @@ def create_or_attach_source_non_clobbering(
     """Create a source or merge tags/groups/watchlist attachment on an existing URL."""
     clean_tags = [str(t).strip() for t in (tags or []) if str(t).strip()]
     clean_group_ids = [int(g) for g in (group_ids or [])]
-    if watchlist_id is not None:
-        db.get_watchlist(int(watchlist_id))
-
     row = db.create_source(
         name=name,
         url=url,
@@ -232,15 +229,4 @@ def create_or_attach_source_non_clobbering(
         group_ids=clean_group_ids,
         watchlist_id=watchlist_id,
     )
-    was_created = bool(getattr(row, "was_created", False))
-    if not was_created:
-        if clean_tags:
-            merged_tags = list(dict.fromkeys([*(row.tags or []), *clean_tags]))
-            row.tags = db.set_source_tags(row.id, merged_tags)
-        if clean_group_ids:
-            existing_groups = db.get_source_group_ids(row.id)
-            merged_groups = list(dict.fromkeys([*existing_groups, *clean_group_ids]))
-            db.set_source_groups(row.id, merged_groups)
-        if watchlist_id is not None:
-            db.add_source_to_watchlist(int(watchlist_id), row.id)
-    return db.get_source(row.id), was_created
+    return row, row.was_created

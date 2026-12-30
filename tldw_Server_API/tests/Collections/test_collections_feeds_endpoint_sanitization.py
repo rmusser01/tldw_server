@@ -94,7 +94,7 @@ def _source_row(*, settings: dict | None = None, tags: list[str] | None = None) 
 
 
 class _CreatingFeedDb:
-    def ensure_default_watchlist(self):
+    def ensure_default_watchlist(self, *, connection=None):
         return SimpleNamespace(id=1)
 
     def transaction(self):
@@ -332,26 +332,24 @@ async def test_update_feed_subscription_tags_failure_log_is_sanitized(monkeypatc
             assert feed_id == 7
             return _source_row()
 
-        def update_source(self, feed_id: int, _patch: dict):
+        def update_source(self, feed_id: int, patch: dict):
             assert feed_id == 7
-            return _source_row()
-
-        def set_source_tags(self, feed_id: int, _tags: list[str]):
-            assert feed_id == 7
+            assert patch["tags"] == ["private"]
             raise RuntimeError("collections tags backend exploded at /private/feeds-tags.db")
 
     fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_updated", lambda **_kwargs: None)
 
-    response = await collections_feeds.update_feed_subscription(
-        feed_id=7,
-        payload=CollectionsFeedUpdateRequest(tags=["private"]),
-        current_user=SimpleNamespace(id=42),
-        db=_FailingTagsDb(),
-    )
+    with pytest.raises(HTTPException) as exc_info:
+        await collections_feeds.update_feed_subscription(
+            feed_id=7,
+            payload=CollectionsFeedUpdateRequest(tags=["private"]),
+            current_user=SimpleNamespace(id=42),
+            db=_FailingTagsDb(),
+        )
 
-    assert response.id == 7
-    fake_logger.error.assert_called_once_with("collections_feeds_update_tags_failed")
+    assert exc_info.value.detail == "feed_update_failed"
+    fake_logger.error.assert_called_once_with("collections_feeds_update_source_failed")
     rendered = " ".join(str(part) for call_args in fake_logger.error.call_args_list for part in call_args.args)
     assert "/private/feeds-tags.db" not in rendered
     assert "exploded" not in rendered
