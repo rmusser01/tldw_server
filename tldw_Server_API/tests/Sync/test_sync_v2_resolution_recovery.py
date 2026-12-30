@@ -698,26 +698,223 @@ def test_batch_same_entity_sequential_writes_both_resolve(database):
     assert materializer.calls == 2
 
 
+def _insert_personal_context_conflict(database, conflict_id: str = "private") -> None:
+    database.execute(
+        "INSERT INTO sync_conflicts(conflict_id,dataset_id,domain,entity_id,conflict_type,status,created_at) VALUES(?,?,?,?,?,?,?)",
+        (
+            conflict_id,
+            "dataset-1",
+            next(iter(PERSONAL_CONTEXT_SYNC_DOMAINS)),
+            "x",
+            "divergence",
+            "unresolved",
+            "2026-01-01",
+        ),
+    )
+
+
+def test_mixed_batch_duplicate_fresh_entry_releases_reservation_on_product_rollback(database):
+    """Mixed Personal Context + ordinary batch must not strand a duplicate fresh reservation."""
+    srv, _, args = legacy_claim(database, "duplicate_rename")
+    cid = args["conflict_id"]
+    srv.store.release_conflict_resolution_claim(
+        cid, dataset_id="dataset-1", resolved_by_device_id="device-1", resolution_action="duplicate_rename"
+    )
+    _insert_personal_context_conflict(database)
+    srv.require_active_exchange = lambda **_: None
+
+    class ProductRollback:
+        def apply(self, *_args, **_kwargs):
+            return cases.MaterializationResult(status="failed", product_unchanged=True)
+
+    srv.materializers["notes.note"] = ProductRollback()
+    resolved, rejected, _ = srv.resolve_conflicts_batch(
+        user_id="user-1",
+        dataset_id="dataset-1",
+        device_id="device-1",
+        resolutions=[
+            (cid, "duplicate_rename", args["resolution_envelope"], None, None, None),
+            (cid, "duplicate_rename", args["resolution_envelope"], None, None, None),
+            ("private", "skip", None, None, None, None),
+        ],
+    )
+    assert resolved == [] and rejected == [0, 1, 2]
+    assert srv.store.resolution_attempt_digest(cid) is None
+    assert not database.execute(
+        "SELECT client_envelope_id FROM sync_conflict_resolution_keys WHERE conflict_id=?", (cid,)
+    ).rows
+    assert srv.resolve_conflict(**{**args, "action": "skip", "resolution_envelope": None}).status == "dismissed"
+
+
+def test_mixed_batch_same_entity_sequential_writes_both_resolve(database):
+    """Sequential same-entity ordinary writes resolve cleanly alongside a Personal Context item."""
+    srv, materializer, args = legacy_claim(database, "overwrite")
+    first_id = args["conflict_id"]
+    srv.store.release_conflict_resolution_claim(
+        first_id, dataset_id="dataset-1", resolved_by_device_id="device-1", resolution_action="overwrite"
+    )
+    first_conflict = srv.store.get_conflict(first_id)
+    assert first_conflict is not None
+    later = srv.store.insert_envelope(
+        cases._m1_note_envelope(
+            client_envelope_id="blocked-second-mixed",
+            object_id=first_conflict.entity_id,
+            client_sequence=9,
+            status="conflict",
+        )
+    )
+    second = srv.store.insert_conflict(
+        cases.SyncConflictCreate(
+            conflict_id="second-same-entity-mixed",
+            dataset_id="dataset-1",
+            domain=first_conflict.domain,
+            entity_id=first_conflict.entity_id,
+            conflict_type="version_divergence",
+            local_envelope_id=later.client_envelope_id,
+            server_sequence=later.server_cursor,
+        )
+    )
+    _insert_personal_context_conflict(database)
+    srv.require_active_exchange = lambda **_: None
+    first_env = cases._m1_note_envelope(
+        client_envelope_id="choose-first-mixed",
+        client_sequence=10,
+        object_id=first_conflict.entity_id,
+        object_revision=1,
+    )
+    second_env = cases._m1_note_envelope(
+        client_envelope_id="choose-second-mixed",
+        client_sequence=11,
+        object_id=first_conflict.entity_id,
+        object_revision=2,
+        base_server_cursor=later.server_cursor + 1,
+        base_object_revision=1,
+        base_object_hash=first_env.payload_hash,
+    )
+    resolved, rejected, _ = srv.resolve_conflicts_batch(
+        user_id="user-1",
+        dataset_id="dataset-1",
+        device_id="device-1",
+        resolutions=[
+            (first_id, "overwrite", first_env, None, None, None),
+            (second.conflict_id, "overwrite", second_env, None, None, None),
+            ("private", "skip", None, None, None, None),
+        ],
+    )
+    assert [idx for idx, _ in resolved] == [0, 1]
+    assert [item.status for _, item in resolved] == ["resolved", "resolved"]
+    assert rejected == [2]
+    assert materializer.calls == 2
+
+
+def test_mixed_batch_earlier_resolution_rebases_later_unprojected_conflict(database):
+    """Mixed batch must not pre-reserve a later conflict before an earlier resolution rebases it."""
+    srv, materializer, args = legacy_claim(database, "overwrite")
+    first_id = args["conflict_id"]
+    srv.store.release_conflict_resolution_claim(
+        first_id, dataset_id="dataset-1", resolved_by_device_id="device-1", resolution_action="overwrite"
+    )
+    later = srv.store.insert_envelope(
+        cases._m1_note_envelope(
+            client_envelope_id="queued-later",
+            object_id="note-later",
+            client_sequence=9,
+            status="accepted",
+        )
+    )
+    database.execute(
+        "UPDATE sync_envelopes SET apply_status='conflict' WHERE client_envelope_id='queued-later'"
+    )
+    second = srv.store.insert_conflict(
+        cases.SyncConflictCreate(
+            conflict_id="second-unprojected",
+            dataset_id="dataset-1",
+            domain="notes.note",
+            entity_id=later.object_id,
+            conflict_type="version_divergence",
+            local_envelope_id=later.client_envelope_id,
+            server_sequence=later.server_cursor,
+        )
+    )
+    _insert_personal_context_conflict(database)
+    srv.require_active_exchange = lambda **_: None
+    first_env = cases._m1_note_envelope(
+        client_envelope_id="choose-first-rebase",
+        client_sequence=10,
+        object_id="note-1",
+        object_revision=1,
+    )
+    second_env = cases._m1_note_envelope(
+        client_envelope_id="choose-second-rebase",
+        client_sequence=11,
+        object_id="note-later",
+        object_revision=1,
+    )
+    resolved, rejected, _ = srv.resolve_conflicts_batch(
+        user_id="user-1",
+        dataset_id="dataset-1",
+        device_id="device-1",
+        resolutions=[
+            (first_id, "overwrite", first_env, None, None, None),
+            (second.conflict_id, "overwrite", second_env, None, None, None),
+            ("private", "skip", None, None, None, None),
+        ],
+    )
+    assert [idx for idx, _ in resolved] == [0, 1]
+    assert [item.status for _, item in resolved] == ["resolved", "resolved"]
+    assert rejected == [2]
+    assert materializer.calls == 2
+
+
 def test_rebase_refuses_reserved_conflict_with_attempt_digest(database):
-    """A conflict holding a durable resolution_attempt_digest cannot be rewritten by rebase."""
-    conflict_row = {
-        "dataset_id": "dataset-1",
-        "local_envelope_id": "env-1",
-        "server_sequence": 5,
-        "domain": "notes.note",
-        "entity_id": "note-1",
-        "status": "unresolved",
-        "resolution_action": None,
-        "resolved_by_device_id": None,
-        "resolution_notes": None,
-        "resolution_attempt_digest": "a" * 64,
-    }
-    envelope_row = {
-        "dataset_id": "dataset-1",
-        "client_envelope_id": "env-1",
-        "server_sequence": 5,
-        "domain": "notes.note",
-        "entity_id": "note-1",
-    }
+    """A persisted conflict holding a durable resolution_attempt_digest cannot be rewritten by rebase."""
+    srv, _, args = legacy_claim(database, "overwrite")
+    first_id = args["conflict_id"]
+    srv.store.release_conflict_resolution_claim(
+        first_id, dataset_id="dataset-1", resolved_by_device_id="device-1", resolution_action="overwrite"
+    )
+    later = srv.store.insert_envelope(
+        cases._m1_note_envelope(
+            client_envelope_id="queued-reserved",
+            object_id="note-reserved",
+            client_sequence=9,
+            status="accepted",
+        )
+    )
+    database.execute(
+        "UPDATE sync_envelopes SET apply_status='conflict' WHERE client_envelope_id='queued-reserved'"
+    )
+    second = srv.store.insert_conflict(
+        cases.SyncConflictCreate(
+            conflict_id="second-reserved",
+            dataset_id="dataset-1",
+            domain="notes.note",
+            entity_id=later.object_id,
+            conflict_type="version_divergence",
+            local_envelope_id=later.client_envelope_id,
+            server_sequence=later.server_cursor,
+        )
+    )
+    second_env = cases._m1_note_envelope(
+        client_envelope_id="choose-reserved",
+        client_sequence=10,
+        object_id="note-reserved",
+        object_revision=1,
+    )
+    srv.resolve_conflict(
+        user_id="user-1",
+        dataset_id="dataset-1",
+        conflict_id=second.conflict_id,
+        action="overwrite",
+        resolution_envelope=second_env,
+        resolved_by_device_id="device-1",
+        _prepare_only=True,
+    )
+    digest = srv.store.resolution_attempt_digest(second.conflict_id)
+    assert digest is not None
+
     with pytest.raises(cases.SyncStoreError, match="sync_conflict_resolution_rebase_record_incompatible"):
-        database._require_compatible_rebase_conflict_record(conflict_row, envelope_row)
+        srv.resolve_conflict(**args)
+    assert srv.store.resolution_attempt_digest(second.conflict_id) == digest
+    refreshed = srv.store.get_conflict(second.conflict_id)
+    assert refreshed is not None and refreshed.conflict_type == "version_divergence"
