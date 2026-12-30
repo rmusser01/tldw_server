@@ -510,13 +510,9 @@ async def test_chat_workflow_round_endpoint_serializes_dialogue_progress(tmp_pat
         assert run_resp.json()["current_prompt"] == "State your thesis."
 
         run_id = run_resp.json()["run_id"]
-        round_resp = client.post(
-            f"/api/v1/chat-workflows/runs/{run_id}/rounds/0/respond",
-            json={
-                "user_message": "My thesis is sound.",
-                "idempotency_key": "round-1",
-            },
-        )
+        url = f"/api/v1/chat-workflows/runs/{run_id}/rounds/0/respond"
+        payload = {"user_message": "My thesis is sound.", "idempotency_key": "round-1"}
+        round_resp = client.post(url, json=payload)
         assert round_resp.status_code == 200, round_resp.text
         body = round_resp.json()
         assert body["current_step_kind"] == "dialogue_round_step"
@@ -524,6 +520,33 @@ async def test_chat_workflow_round_endpoint_serializes_dialogue_progress(tmp_pat
         assert body["current_prompt"] == "Defend your evidence."
         assert len(body["rounds"]) == 1
         assert body["rounds"][0]["moderator_decision"] == "continue"
+
+        events = db.list_events(run_id)
+        assert client.post(url, json=payload).json() == body
+        changed = client.post(url, json={**payload, "user_message": "Revised."})
+        assert changed.status_code == 409
+        stale = client.post(url, json={**payload, "idempotency_key": "fresh-key"})
+        assert stale.status_code == 400
+        assert db.list_events(run_id) == events
+
+        other_run = client.post(
+            "/api/v1/chat-workflows/runs",
+            json={"template_id": template_resp.json()["id"], "selected_context_refs": []},
+        )
+        other_id = other_run.json()["run_id"]
+        other_round = client.post(
+            f"/api/v1/chat-workflows/runs/{other_id}/rounds/0/respond",
+            json={**payload, "user_message": "A separate thesis."},
+        )
+        assert other_round.status_code == 200
+        assert other_round.json()["rounds"][0]["user_message"] == "A separate thesis."
+
+        app.dependency_overrides[chat_workflows_mod._get_user_context] = lambda: {
+            "user_id": "2",
+            "tenant_id": "default",
+            "is_admin": False,
+        }
+        assert client.post(url, json=payload).status_code == 404
 
 
 @pytest.fixture
