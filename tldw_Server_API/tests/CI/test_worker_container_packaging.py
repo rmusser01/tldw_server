@@ -392,7 +392,7 @@ def test_embeddings_workers_resolve_the_api_settings(embeddings_stack: tuple[dic
 
     before = files()
     assert _settings(_start(worker, _script(worker), databases)) == api
-    # Workers run as root: a rewritten private file would lock the API's user out of its own key.
+    # A file rewritten by another user would lock the API out of its own key.
     assert files() == before
 
 
@@ -448,3 +448,34 @@ def test_embeddings_worker_reads_the_default_env_file_of_the_multi_user_api(tmp_
     # In the container the scripts and Config_Files are mounted side by side.
     scripts = shutil.copytree(API_SCRIPT.parent, tmp_path / "entrypoints")
     assert _settings(_start(worker, scripts / _script(worker).name, databases)) == api
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("owner", ["10001", "0"])
+def test_embeddings_worker_runs_as_the_user_of_the_api(tmp_path: Path, owner: str) -> None:
+    """Whoever opens a user's vector store first creates its private lock file; root's would lock the API out."""
+    services = _merged("docker-compose.yml", tmp_path)
+    databases = tmp_path / "Databases"
+    databases.mkdir()
+    api = _start_api(services["app"], databases)
+    tools, calls = tmp_path / "bin", tmp_path / "setpriv.args"
+    tools.mkdir()
+    for name, body in {
+        "id": "echo ${FAKE_UID:-0}",
+        "stat": f"[ \"${{3##*/}}\" = .auth_mode ] && echo {owner}:10002",
+        # Record the options, then run the command behind them as that user.
+        "setpriv": f'while case "$1" in --*) true ;; *) false ;; esac; do echo "$1" >>"{calls}"; shift; done\n'
+                   f'FAKE_UID={owner} exec "$@"',
+    }.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tools / name).chmod(0o755)
+    worker = services["storage-workers"]
+    result = _start(worker, _script(worker), databases, PATH=f"{tools}:{os.defpath}")
+    assert _settings(result) == api
+    options = calls.read_text().split() if calls.exists() else []
+    if owner == "0":
+        assert options == []
+    else:
+        assert {"--reuid=10001", "--regid=10002", "--clear-groups"} <= set(options)
+        # The checkout and models/ belong to the host's user; without this the worker cannot download a model.
+        assert {"--inh-caps=-all,+dac_override", "--ambient-caps=-all,+dac_override"} <= set(options)
