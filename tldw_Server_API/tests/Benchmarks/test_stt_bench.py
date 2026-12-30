@@ -3634,7 +3634,10 @@ def _drive_spawned_worker(target, samples, settings, expected_operations, *, fir
     committed = 0
     try:
         while committed < expected_operations:
-            assert parent_connection.poll(15), "spawned worker stopped responding"
+            # A spawned interpreter imports the benchmark stack before its first
+            # ready message. Keep the tighter deadline for subsequent operations.
+            timeout = 60 if not trace else 15
+            assert parent_connection.poll(timeout), "spawned worker stopped responding"
             message = parent_connection.recv()
             trace.append(message)
             if message["type"] == "ready":

@@ -327,3 +327,15 @@ def test_markdown_field_selection_keeps_identity_and_omits_excluded_fields(datab
         content = archive.read("Readable.md").decode()
     assert "Readable" in content and identity in content
     assert "private-body" not in content and "writer" not in content
+
+
+@pytest.mark.parametrize("populated", [False, True])
+def test_unsupported_export_format_is_independent_of_database_contents(database, export_folder, populated):
+    db = database("owner")
+    if populated:
+        _add(db, "sample", "content")
+    with TestClient(_app({"owner": db}), headers={"x-fixture-owner": "owner"}) as client:
+        response = client.get(_url("xml"))
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["query", "export_format"]
+    assert not list(export_folder.iterdir())

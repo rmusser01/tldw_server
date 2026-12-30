@@ -519,6 +519,19 @@ class DatabasePaths:
         return base_path
 
     @staticmethod
+    def probe_user_db_storage() -> tuple[Path, bool, bool]:
+        """Check the active storage directory without touching existing files."""
+        base = DatabasePaths.get_user_db_base_dir()
+        if not base.is_dir():
+            return base, False, False
+        try:
+            with tempfile.NamedTemporaryFile(dir=base, prefix=".storage-health-") as probe:
+                probe.write(b"ok")
+        except OSError:
+            return base, True, False
+        return base, True, True
+
+    @staticmethod
     def get_user_base_directory(
         user_id: Optional[UserId],
         *,

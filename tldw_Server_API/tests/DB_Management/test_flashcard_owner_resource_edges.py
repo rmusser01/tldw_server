@@ -72,6 +72,7 @@ def test_foreign_session_access_preserves_owner_session(owners, operation):
         assert owners.bob.flashcard_store.get_flashcard_review_session_rollup(session_id) is None
     else:
         assert owners.bob.flashcard_store.get_flashcard_reviewed_cards(session_id) == []
+        assert owners.bob.flashcard_store.get_flashcard_follow_up_cards(session_id, limit=25) == []  # nosec B101 -- owner contract
     assert owners.alice.flashcard_store.get_flashcard_review_session(session_id) == before
 
 

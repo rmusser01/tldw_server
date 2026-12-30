@@ -196,7 +196,7 @@ export const summarizeFilters = (
 }
 
 const resolveTemplateName = (outputPrefs: JobOutputPrefs | null | undefined): string | null => {
-  const canonicalTemplate = outputPrefs?.briefing_pipeline?.text.template_name
+  const canonicalTemplate = outputPrefs?.briefing_pipeline?.text?.template_name
   if (typeof canonicalTemplate === "string" && canonicalTemplate.trim().length > 0) {
     return canonicalTemplate.trim()
   }

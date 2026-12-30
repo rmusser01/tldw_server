@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.LLM_Calls.routing.models import (
 )
 from tldw_Server_API.app.core.LLM_Calls.routing.policy import resolve_routing_policy
 from tldw_Server_API.app.core.LLM_Calls.routing.runtime import flatten_provider_listing_for_routing
+from tldw_Server_API.app.core.LLM_Calls.routing.service import lookup_sticky_route
 
 RouterChoiceSelector = Callable[..., Awaitable[tuple[dict[str, str] | None, dict[str, Any]]]]
 
@@ -127,24 +128,31 @@ async def select_auto_route(
         requested_capabilities=requested_capabilities,
         routing_context=routing_context,
     )
-    llm_router_choice, llm_router_debug = await select_choice(
-        router_request=router_request,
-        policy=policy,
-        candidates=candidates,
-        provider_listing=provider_listing,
+    # Check before resolving router credentials or incurring a separate, billed LLM call.
+    _, decision = lookup_sticky_route(
+        request=router_request, policy=policy, candidates=candidates, sticky_store=sticky_store
     )
-    decision = route_model_fn(
-        request=router_request,
-        policy=policy,
-        candidates=candidates,
-        sticky_store=sticky_store,
-        llm_router_choice=llm_router_choice,
-        provider_order=_routing.build_provider_order_for_routing(
-            provider_listing,
-            objective=policy.objective,
-            priority_resolver=priority_resolver,
-        ),
-    )
+    if decision is not None:
+        llm_router_debug: dict[str, Any] = {"skipped": "sticky_reuse"}
+    else:
+        llm_router_choice, llm_router_debug = await select_choice(
+            router_request=router_request,
+            policy=policy,
+            candidates=candidates,
+            provider_listing=provider_listing,
+        )
+        decision = route_model_fn(
+            request=router_request,
+            policy=policy,
+            candidates=candidates,
+            sticky_store=sticky_store,
+            llm_router_choice=llm_router_choice,
+            provider_order=_routing.build_provider_order_for_routing(
+                provider_listing,
+                objective=policy.objective,
+                priority_resolver=priority_resolver,
+            ),
+        )
     return decision, {
         "policy": {
             "boundary_mode": policy.boundary_mode,
