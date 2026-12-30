@@ -870,6 +870,11 @@ async def federation_callback(
             detail="Account is inactive. Please contact support.",
         )
     assert_account_not_locked(user)
+    if required_change_id(user.get("metadata")) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Password change required before sign-in",
+        )
 
     # The link write and the session insert each refuse an account read before an unlock or take-back (401)
     # and one locked since that read (AccountSecurityLockedError, 423).
@@ -2151,7 +2156,10 @@ async def login(
                 _finalize_login_diag(request, response)
             return challenge
         elif change_id is not None:
-            return await _password_change_challenge(request, response, db, jwt_service, user, change_id)
+            pw_challenge = await _password_change_challenge(request, response, db, jwt_service, user, change_id)
+            with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
+                _finalize_login_diag(request, response)
+            return pw_challenge
         else:
             _, access_token, refresh_token = await _create_signed_session(
                 request, user, jwt_service, session_manager, settings, credential_checked_at
@@ -3625,9 +3633,18 @@ async def verify_magic_link(
     except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug("Magic link verification: failed to mark user verified: {}", exc)
 
-    session_id, access_token, refresh_token = await _create_signed_session(
-        request, user, jwt_service, session_manager, settings
-    )
+    try:
+        session_id, access_token, refresh_token = await _create_signed_session(
+            request, user, jwt_service, session_manager, settings
+        )
+    except StaleCredentialError:
+        fresh = await _auth_service.fetch_active_user_by_id(db, int(user["id"]))
+        detail = (
+            "Password change required before sign-in"
+            if fresh and required_change_id(fresh.get("metadata")) is not None
+            else "Sign-in expired. Please sign in again."
+        )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail) from None
     async with session_manager.revoke_on_failure(session_id, int(user["id"])):
         # A take-back that committed since the check above moved the email; this session is revoked.
         if not await magic_link_email_current(int(user["id"]), payload):

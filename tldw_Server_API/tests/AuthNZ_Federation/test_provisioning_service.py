@@ -299,6 +299,7 @@ def test_email_claim_trusted_needs_a_verified_email_or_the_providers_assurance(
     (
         ({"email": "upn"}, {}, False),
         ({"email": "upn"}, {"assume_email_verified": True}, True),
+        ({"email": "upn", "email_verified": "   "}, {}, False),
         ({"email": "upn", "email_verified": "upn_verified"}, {}, False),
         ({"email": "email"}, {}, True),
     ),

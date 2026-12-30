@@ -724,7 +724,8 @@ async def reset_user_password(
         await token_blacklist.get_token_blacklist().revoke_all_user_tokens(
             user_id, "Admin password reset", revoked_by=principal.user_id, conn=db
         )
-        defer_until_after_commit(lambda: account_lock._wait_until_begun(valid_after))
+        if not defer_until_after_commit(lambda: account_lock._wait_until_begun(valid_after)):
+            await account_lock._wait_until_begun(valid_after)
 
         await password_service.add_to_password_history(user_id, password_hash, db, is_postgres=is_pg)
         await _emit_admin_account_audit_event(

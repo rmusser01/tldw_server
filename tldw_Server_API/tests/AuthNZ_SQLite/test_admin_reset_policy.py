@@ -240,3 +240,55 @@ async def test_change_password_via_api_key_clears_forced_reset_and_invalidates_c
     assert not (await _metadata(ctx)).get("force_password_change")
     assert ctx.client.post(RESET, json={"token": prior, "new_password": NEW}).status_code == 400
     assert login(ctx.client, "alice", NEW)["access_token"]
+
+
+async def test_magic_link_racing_admin_reset_returns_401_not_500(admin_client, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import auth as auth_endpoints
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+
+    ctx = admin_client
+    link = get_jwt_service().create_magic_link_token(
+        email="alice@example.com", user_id=ctx.alice_id, expires_in_minutes=5
+    )
+    real_consume = auth_endpoints._auth_service.consume_magic_link
+
+    async def _consume_then_admin_reset(db, *args, **kwargs):
+        claimed = await real_consume(db, *args, **kwargs)
+        meta = json.dumps({"force_password_change": True, "password_reset_at": "2026-12-30T00:00:00+00:00"})
+        await db.execute("UPDATE users SET metadata = ? WHERE id = ?", (meta, ctx.alice_id))
+        return claimed
+
+    monkeypatch.setattr(auth_endpoints._auth_service, "consume_magic_link", _consume_then_admin_reset)
+    response = ctx.client.post("/api/v1/auth/magic-link/verify", json={"token": link})
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Password change required before sign-in"
+
+
+async def test_take_back_clears_forced_password_change_and_signs_owner_in(admin_client, lockable):
+    from tldw_Server_API.app.core.AuthNZ.account_lock import UNLOCK_PURPOSE
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+
+    ctx = admin_client
+    alice = bearer(login(ctx.client, "alice", ctx.password))
+    moved = ctx.client.put(
+        "/api/v1/users/me",
+        headers=alice,
+        json={"email": "moved@example.com", "current_password": ctx.password},
+    )
+    assert moved.status_code == 200, moved.text
+    admin = bearer(login(ctx.client, "bob", ctx.password))
+    assert _reset(ctx, admin).status_code == 200
+    assert (await _metadata(ctx))["force_password_change"] is True
+
+    take_back_link = get_jwt_service().create_magic_link_token(
+        email="alice@example.com",
+        user_id=ctx.alice_id,
+        expires_in_minutes=5,
+        additional_claims={"purpose": UNLOCK_PURPOSE, "restore_email": True},
+    )
+    redeemed = ctx.client.post("/api/v1/auth/magic-link/verify", json={"token": take_back_link})
+    assert redeemed.status_code == 200, redeemed.text
+    assert redeemed.json()["access_token"]
+    assert not (await _metadata(ctx)).get("force_password_change")
+    pool = await get_db_pool()
+    assert await pool.fetchval("SELECT email FROM users WHERE id = ?", ctx.alice_id) == "alice@example.com"

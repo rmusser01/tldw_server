@@ -1670,3 +1670,32 @@ def test_federation_signing_failure_leaves_no_session_and_a_fresh_sign_in_works(
     response = federation_client.get(f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123")
     assert response.status_code == 200
     assert len(_sessions_and_links(user_id)[0]) == 1
+
+
+@pytest.mark.parametrize("require_mfa", [False, True])
+def test_federation_callback_refuses_user_with_forced_password_change(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    require_mfa: bool,
+) -> None:
+    import json
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+
+    user_id, callback = _sso_sign_in_of_a_user_who_changed_address(federation_client, monkeypatch)
+
+    async def _set_forced_reset() -> None:
+        pool = await get_db_pool()
+        meta = json.dumps(
+            {
+                "force_password_change": True,
+                "password_reset_at": "2026-12-30T00:00:00+00:00",
+                **({"require_mfa": True} if require_mfa else {}),
+            }
+        )
+        await pool.execute("UPDATE users SET metadata = ? WHERE id = ?", meta, user_id)
+
+    asyncio.run(_set_forced_reset())
+    response = federation_client.get(callback)
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Password change required before sign-in"}
+    assert _sessions_and_links(user_id) == ([], [])
