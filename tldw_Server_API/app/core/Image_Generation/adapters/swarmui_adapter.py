@@ -201,8 +201,12 @@ class SwarmUIAdapter:
 
     def _validate_image_url(self, url: str) -> None:
         """Allow the provider or a server-configured HTTPS result origin."""
-        target = urlsplit(url)
-        if not target.hostname or target.username is not None or target.port == 0:
+        try:
+            target = urlsplit(url)
+            target_port = target.port
+        except ValueError as exc:
+            raise ImageGenerationError("SwarmUI returned invalid image URL") from exc
+        if not target.hostname or target.username is not None or target_port == 0:
             raise ImageGenerationError("SwarmUI returned invalid image URL")
         if not _is_cross_origin(self._resolve_base_url(), url):
             return

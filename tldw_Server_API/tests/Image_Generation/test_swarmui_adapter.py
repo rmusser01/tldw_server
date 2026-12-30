@@ -186,6 +186,7 @@ def result_download(monkeypatch):
     monkeypatch.setattr(image_config, "_config_cache", None)
 
     def run(image, *, token="fixture", origins="[]", redirects=(), denied=None):
+        monkeypatch.setattr(image_config, "_config_cache", None)
         section = {
             "swarmui_base_url": "https://render.example.org/sub",
             "swarmui_result_origins": origins,
@@ -257,8 +258,30 @@ def test_swarmui_checks_each_redirect_and_scopes_explicit_and_ambient_cookies(re
     run(provider, origins="https://cdn.example.org", redirects=["/next", cdn])
     assert seen[0] == (provider, "swarm_token=fixture")
     assert "swarm_token=fixture" in seen[1][1]
+    assert "ambient=fixture" in seen[1][1]
     assert seen[2] == (cdn, None)
     assert checked == [provider, "https://render.example.org/next", cdn]
+
+
+@pytest.mark.parametrize(
+    ("start", "redirects", "expected_cookies"),
+    [
+        (
+            "https://cdn.example.org/image.png",
+            ["https://render.example.org/sub/secret.png"],
+            [None, None],
+        ),
+        (
+            "https://render.example.org/sub/start.png",
+            ["https://cdn.example.org/hop", "https://render.example.org/sub/secret.png"],
+            ["swarm_token=fixture", None, None],
+        ),
+    ],
+)
+def test_swarmui_bounce_back_redirects_never_reattach_credentials(result_download, start, redirects, expected_cookies):
+    run, seen, _ = result_download
+    run(start, origins="https://cdn.example.org", redirects=redirects)
+    assert [cookie for _, cookie in seen] == expected_cookies
 
 
 @pytest.mark.parametrize(

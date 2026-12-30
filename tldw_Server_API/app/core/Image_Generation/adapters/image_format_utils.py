@@ -8,10 +8,12 @@ import io
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from tldw_Server_API.app.core.http_client import (
     DEFAULT_MAX_REDIRECTS,
     RetryPolicy,
+    _allow_scheme_downgrade,
     _cookies_for_hop,
     _is_cross_origin,
     _resolve_redirect_url,
@@ -235,17 +237,28 @@ def fetch_image_bytes(
             content_type = response.headers.get("content-type") or "application/octet-stream"
             return response.content, content_type.split(";", 1)[0].strip().lower()
         with create_client(timeout=timeout) as client:
+            # Crossing an origin irreversibly clears credentials; never re-attach on bounce-back.
+            hop_headers = _strip_sensitive_headers_for_cross_origin(
+                headers, original_url=original_url, target_url=current_url
+            )
+            hop_cookies = _cookies_for_hop(cookies, original_url=original_url, target_url=current_url)
+            previous_url: str | None = None
             for _redirect_count in range(DEFAULT_MAX_REDIRECTS + 1):
                 if validate_url is not None:
                     validate_url(current_url)
+                if (
+                    previous_url is not None
+                    and urlsplit(previous_url).scheme.lower() == "https"
+                    and urlsplit(current_url).scheme.lower() == "http"
+                    and not _allow_scheme_downgrade()
+                ):
+                    raise ImageGenerationError("image fetch failed: HTTPS downgrade refused")
                 _validate_egress_or_raise(current_url)
                 with client.stream(
                     "GET",
                     current_url,
-                    headers=_strip_sensitive_headers_for_cross_origin(
-                        headers, original_url=original_url, target_url=current_url
-                    ),
-                    cookies=_cookies_for_hop(cookies, original_url=original_url, target_url=current_url),
+                    headers=hop_headers,
+                    cookies=hop_cookies,
                     timeout=timeout,
                     follow_redirects=False,
                 ) as response:
@@ -259,7 +272,14 @@ def fetch_image_bytes(
                             raise ImageGenerationError("image fetch failed: invalid redirect")
                         # A response cookie can cover sibling hosts or different ports.
                         if _is_cross_origin(current_url, next_url):
+                            hop_headers = _strip_sensitive_headers_for_cross_origin(
+                                hop_headers, original_url=current_url, target_url=next_url
+                            )
+                            hop_cookies = _cookies_for_hop(
+                                hop_cookies, original_url=current_url, target_url=next_url
+                            )
                             client.cookies.clear()
+                        previous_url = current_url
                         current_url = next_url
                         continue
                     if status >= 400:

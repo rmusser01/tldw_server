@@ -134,3 +134,49 @@ def test_fetch_image_bytes_rejects_deadline_with_per_hop_policies(monkeypatch, p
         )
 
     assert called is False
+
+
+def test_fetch_image_bytes_irreversibly_strips_credentials_and_refuses_https_downgrade(monkeypatch):
+    import httpx
+
+    seen = []
+
+    def _bounce_handler(request):
+        seen.append((str(request.url), request.headers.get("authorization"), request.headers.get("cookie")))
+        if len(seen) == 1:
+            return httpx.Response(302, headers={"location": "https://cdn.example/hop"})
+        if len(seen) == 2:
+            return httpx.Response(302, headers={"location": "https://provider.example/secret.png"})
+        return httpx.Response(200, content=b"img", headers={"content-type": "image/png"})
+
+    monkeypatch.setattr(image_format_utils, "_validate_egress_or_raise", lambda _url: None)
+    monkeypatch.setattr(
+        image_format_utils,
+        "create_client",
+        lambda **_kwargs: httpx.Client(transport=httpx.MockTransport(_bounce_handler)),
+    )
+    body, content_type = image_format_utils.fetch_image_bytes(
+        "https://provider.example/start.png",
+        timeout=5,
+        headers={"Authorization": "Bearer secret"},
+        cookies={"session": "tok"},
+    )
+    assert (body, content_type) == (b"img", "image/png")
+    assert seen == [
+        ("https://provider.example/start.png", "Bearer secret", "session=tok"),
+        ("https://cdn.example/hop", None, None),
+        ("https://provider.example/secret.png", None, None),
+    ]
+
+    monkeypatch.delenv("HTTP_ALLOW_SCHEME_DOWNGRADE", raising=False)
+    monkeypatch.setattr(
+        image_format_utils,
+        "create_client",
+        lambda **_kwargs: httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(302, headers={"location": "http://provider.example/downgraded.png"})
+            )
+        ),
+    )
+    with pytest.raises(ImageGenerationError, match="HTTPS downgrade refused"):
+        image_format_utils.fetch_image_bytes("https://provider.example/start.png", timeout=5)
