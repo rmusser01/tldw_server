@@ -100,7 +100,7 @@ Keep route changes as thin delegates to the focused service.
 | Stage | Tasks | Success Criteria | Status |
 | --- | --- | --- | --- |
 | 1: Real Runtime Feasibility | 1-2 | One actual pinned profile proves isolation, cross-process control, bootstrap/capture/barrier and child-only teardown | Complete (Stage 1 proof passed on pinned Linux arm64 Landlock candidate; Stage 2 not started) |
-| 2: Durable Lifecycle And Capacity | 3-4 | Migrations, fences, receipts, finite storage/runtime reservations and safe GC survive races/restarts | Not Started |
+| 2: Durable Lifecycle And Capacity | 3-4 | Migrations, fences, receipts, finite storage/runtime reservations and safe GC survive races/restarts | Complete (Tasks 3 and 4 passed; Stage 3 not started) |
 | 3: Prompt Capture And Macro Execution | 5-6 | Linked ingress is idempotent; ACP attempts genuinely execute and finalize without unsafe retries | Not Started |
 | 4: Governed Restore And Reads | 7-8 | Reopen converges; auth/expiry guards all linked content; generic forks deny | Not Started |
 | 5: UI And Release Verification | 9-10 | Server-backed multi-cycle continuation, fault/security/contract/browser checks pass | Not Started |
@@ -375,7 +375,7 @@ for exact digests and measured results.
 **Goal:** Persist recoverable operations and bounded content without cross-store races.
 **Tests:** Migration parity, competing connections, monotonic references, receipt
 conflicts/replay, finite admission, unknown runtime slots, disabled age purge and GC.
-**Status:** Not Started
+**Status:** Complete (Task 3 and Task 4 passed; Stage 3 not started).
 
 ### Task 3: Add Linked Contracts, Claims And Branch References
 
@@ -411,7 +411,7 @@ conflicts/replay, finite admission, unknown runtime slots, disabled age purge an
   expected_generation: int, expected_history_revision: int,
   session_id: str, receipt_id: str) -> bool`.
 
-- [ ] **Step 1: Add red persisted replay/reference tests.**
+- [x] **Step 1: Add red persisted replay/reference tests.**
 
 ```python
 def test_reopen_claim_replays_after_connection_restart(tmp_path):
@@ -433,14 +433,14 @@ connections, stale writer/generation, failed creates consuming generation and
 generic status upsert preserving original/latest/cleanup references. Test SQLite
 and ChaChaNotes PostgreSQL migration parity using existing repo fixtures.
 
-- [ ] **Step 2: Run red DB/repository tests.**
+- [x] **Step 2: Run red DB/repository tests.**
 
 ```bash
 source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/Agent_Client_Protocol/test_acp_linked_store.py tldw_Server_API/tests/Chat_Macros/unit/test_macro_repository.py -q
 ```
 
-- [ ] **Step 3: Implement versioned schemas and receipt-first transactional claims.**
+- [x] **Step 3: Implement versioned schemas and receipt-first transactional claims.**
 
 ACP holds linked origin/activity, minimal branch-generation fence, receipts and
 reservations. Macro records hold original child/latest head/root lineage/history
@@ -466,7 +466,7 @@ Legacy retained boolean alone is not Saved. Preserve root lineage without ancest
 payload and cleanup handles after owner/run deletion. Stale epoch cannot update
 newer receipts/heads. First authorized claim initializes its branch fence.
 
-- [ ] **Step 4: Green races/migrations and shared fixture setup.**
+- [x] **Step 4: Green races/migrations and shared fixture setup.**
 
 `conftest.py` provides `linked_db`, `linked_store`, `fake_runtime`, `branch_ref`,
 `linked_service`, `active_linked_session`. Use a real temp ACP DB/receipt, owner 7,
@@ -474,7 +474,7 @@ finite limits, injected clock/current authorizer and Task 2 fake. Seed via DAO,
 not raw table mutations. `active_linked_session` exposes session ID/generation;
 Task 5 completes service construction before its tests use these fixtures.
 
-- [ ] **Step 5: Scoped lint/Bandit/self-review and commit.**
+- [x] **Step 5: Scoped lint/Bandit/self-review and commit.**
 
 Commit: `feat(acp): persist fenced macro lifecycle receipts (TASK-13379)`.
 Include both migration backends and task/plan progress; no unrelated native fork edits.
@@ -497,7 +497,7 @@ Include both migration backends and task/plan progress; no unrelated native fork
   `reclaim_history(now: datetime, reconciled_heads: set[str]) -> int`.
 - `can_release_runtime_slot(evidence: StopEvidence) -> bool` in linked_models.
 
-- [ ] **Step 1: Add red cap/teardown/replay tests.**
+- [x] **Step 1: Add red cap/teardown/replay tests.**
 
 ```python
 @pytest.mark.parametrize("invalid", [0, -1, None])
@@ -515,14 +515,14 @@ ordinary active count without duplicate linked charge, creating/stopping/unknown
 slots after restart/lease expiry/DB close/history purge. `None`, terminal receipt
 projection or runtime stopped without resource teardown cannot release capacity.
 
-- [ ] **Step 2: Run red capacity tests.**
+- [x] **Step 2: Run red capacity tests.**
 
 ```bash
 source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/Agent_Client_Protocol/test_acp_linked_capacity.py -q
 ```
 
-- [ ] **Step 3: Implement atomic reservations and stop-intent maintenance.**
+- [x] **Step 3: Implement atomic reservations and stop-intent maintenance.**
 
 Reserve serialized copy bytes + bounded turn growth, receipt/cleanup space and
 runtime slot in one ACP transaction before create. Count all active/temporary/
@@ -549,7 +549,7 @@ reconciled refs and replay-window expiry. Pending/recovery receipts never age ou
 stale generation rejects old requests after GC. Use bounded Jobs batches, no new
 per-branch timer/scheduler. History purge does not release uncertain runtime slots.
 
-- [ ] **Step 4: Green concurrency/GC and property tests.**
+- [x] **Step 4: Green concurrency/GC and property tests.**
 
 ```python
 @given(st.lists(st.sampled_from(["lease_expired", "db_closed", "history_purged"])))
@@ -566,11 +566,26 @@ def test_metadata_events_never_prove_teardown(events):
 Import Hypothesis and linked types/predicate. This supplements real DB race tests;
 Task 10 adds a stateful model over actual transitions, not only pure predicates.
 
-- [ ] **Step 5: Security/format review and commit.**
+- [x] **Step 5: Security/format review and commit.**
 
 Commit: `feat(acp): reserve teardown-aware macro capacity (TASK-13379)`.
 Checkpoint Stage 2 after migrations, fences, accounting and GC pass; partial
 maintenance integration must not enable public linked creation.
+
+Stage 2 completion verification (2026-12-22): Landed on branch
+`feat/chat-macros-acp-stage2` from `origin/dev` (`b2cc4bcd42d`) using current
+schema versions (`ACP_Sessions_DB` v21 including `linked_teardown_verified` and
+`replay_window_seconds`, `ChaChaNotes` SQLite v105 / PostgreSQL v111 with
+updated structure pins and `Docs/Database_Migrations.md`). Verified with fresh
+Python 3.12 runs (`485 passed` across ACP, Chat Macros unit/property/integration,
+and ChaCha structure pins; `3 passed, 0 skipped` on live PostgreSQL v110->v111
+and SQLite v104->v105 migration parity), Ruff, project-venv Bandit, and
+`git diff --check`. Public linked creation/dispatch remains disabled and
+`config.txt` retains no default positive linked capacity caps.
+ADR check: no new ADR required; governed by [ADR-136](../../ADR/136-chat-macros-acp-history-only-restore.md).
+Stage 3 handoff: Task 5 must update `agent_client_protocol.py` budget
+enforcement (`check_and_enforce_budget`) to branch on `linked_run_id` and route
+through `store.request_linked_session_stop` rather than direct `close_session`.
 
 ## Stage 3: Prompt Capture And Macro Execution
 

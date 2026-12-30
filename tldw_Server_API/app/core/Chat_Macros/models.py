@@ -204,6 +204,19 @@ class MacroBranchRecord(_StrictModel):
     usage: dict[str, Any] = Field(default_factory=dict)
     acp_child_session_id: str | None = None
     retained: bool = False
+    execution_strategy: str | None = None
+    fallback_reason: str | None = None
+    retention_intent: bool | None = None
+    retention_source: str | None = None
+    acp_root_session_id: str | None = None
+    acp_latest_session_id: str | None = None
+    acp_generation: int = 0
+    acp_history_revision: int = 0
+    acp_history_status: Literal["none", "saved", "expired", "unavailable"] = "none"
+    acp_runtime_status: Literal["not_created", "creating", "active", "stopping", "stopped", "unknown"] = "not_created"
+    acp_active_receipt_id: str | None = None
+    acp_cleanup_receipt_id: str | None = None
+    acp_history_expires_at: str | None = None
     error_code: str | None = None
     error_message: str | None = None
     created_at: str | None = None

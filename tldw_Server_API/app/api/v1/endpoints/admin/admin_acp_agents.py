@@ -44,6 +44,7 @@ from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_
 from tldw_Server_API.app.core.Agent_Client_Protocol.execution_health import (
     summarize_execution_health,
 )
+from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
 from tldw_Server_API.app.core.Usage.pricing_catalog import compute_token_cost
 
 router = APIRouter(tags=["admin-acp"])
@@ -164,6 +165,26 @@ async def admin_close_acp_session(session_id: str) -> dict[str, str]:
     rec = await store.get_session(session_id)
     if not rec:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
+    if rec.linked_run_id is not None:
+        try:
+            stopped = await store.request_linked_session_stop(session_id, reason="admin_close")
+        except LinkedACPError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=exc.code,
+            ) from exc
+        except Exception as exc:
+            logger.warning("Linked ACP admin close failed for {}: {}", session_id, type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="runtime_unavailable",
+            ) from exc
+        if not stopped:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="cleanup_pending",
+            )
+        return {"status": "ok", "session_id": session_id}
     # Try to close on the runner client as well
     try:
         from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import get_runner_client

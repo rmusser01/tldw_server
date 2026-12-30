@@ -2837,6 +2837,35 @@ def _migrate_from_v109_to_v110_postgres(ctx, conn: Any) -> None:
     postgres_schema._set_schema_version_postgres(ctx, conn, 110)
 
 
+_CHAT_MACRO_BRANCH_LINKED_COLUMNS_POSTGRES: tuple[tuple[str, str], ...] = (
+    ("execution_strategy", "TEXT"),
+    ("fallback_reason", "TEXT"),
+    ("retention_intent", "BOOLEAN"),
+    ("retention_source", "TEXT"),
+    ("acp_root_session_id", "TEXT"),
+    ("acp_latest_session_id", "TEXT"),
+    ("acp_generation", "INTEGER NOT NULL DEFAULT 0"),
+    ("acp_history_revision", "INTEGER NOT NULL DEFAULT 0"),
+    ("acp_history_status", "TEXT NOT NULL DEFAULT 'none'"),
+    ("acp_runtime_status", "TEXT NOT NULL DEFAULT 'not_created'"),
+    ("acp_active_receipt_id", "TEXT"),
+    ("acp_cleanup_receipt_id", "TEXT"),
+    ("acp_history_expires_at", "TIMESTAMPTZ"),
+)
+
+
+def _migrate_from_v110_to_v111_postgres(ctx, conn: Any) -> None:
+    """Add linked ACP lifecycle columns to chat_macro_run_branches on PostgreSQL."""
+    if not ctx.backend.table_exists("chat_macro_run_branches", connection=conn):
+        postgres_schema._ensure_chat_macros_schema_postgres(ctx, conn)
+    for column_name, column_ddl in _CHAT_MACRO_BRANCH_LINKED_COLUMNS_POSTGRES:
+        ctx.backend.execute(
+            f"ALTER TABLE chat_macro_run_branches ADD COLUMN IF NOT EXISTS {column_name} {column_ddl}",  # nosec B608
+            connection=conn,
+        )
+    postgres_schema._set_schema_version_postgres(ctx, conn, 111)
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2880,4 +2909,5 @@ POSTGRES_STEPS: dict[int, str] = {
     107: "_migrate_from_v107_to_v108_postgres",
     108: "_migrate_from_v108_to_v109_postgres",
     109: "_migrate_from_v109_to_v110_postgres",
+    110: "_migrate_from_v110_to_v111_postgres",
 }

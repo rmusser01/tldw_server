@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import fnmatch
+import inspect
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -88,6 +89,12 @@ class SessionRecord:
     token_budget: int | None = None
     auto_terminate_at_budget: bool = False
     budget_exhausted: bool = False
+    # Linked macro execution metadata (omitted from to_info_dict for compatibility)
+    linked_run_id: str | None = None
+    linked_branch_id: str | None = None
+    linked_generation: int | None = None
+    linked_stop_intent_at: str | None = None
+    linked_stop_reason: str | None = None
 
     def to_info_dict(self, *, has_websocket: bool = False) -> dict[str, Any]:
         return {
@@ -336,6 +343,8 @@ class ACPSessionStore:
         self._session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         # Session TTL cleanup task
         self._cleanup_task: asyncio.Task | None = None
+        # Optional owner-routed stop delegate for linked ACP sessions (Task 5 wires this).
+        self._linked_stop_handler: Callable[[str, str], Any] | None = None
         # Quotas (loaded from config on first use)
         self._session_ttl_seconds: int = 86400
         self._max_concurrent_per_user: int = 5
@@ -367,6 +376,54 @@ class ACPSessionStore:
     def get_db(self) -> ACPSessionsDB:
         """Return the underlying database instance."""
         return self._db
+
+    def set_linked_stop_handler(self, handler: Callable[[str, str], Any] | None) -> None:
+        """Register or clear the owner-routed stop delegate for linked ACP sessions."""
+        self._linked_stop_handler = handler
+
+    @_storage_worker()
+    def _record_linked_stop_intent(self, session_id: str, reason: str) -> bool:
+        from tldw_Server_API.app.core.DB_Management.acp_linked_store import ACPLinkedStore
+
+        return ACPLinkedStore(self._db).record_stop_intent(session_id, reason)
+
+    @_storage_worker()
+    def _is_linked_session_teardown_verified(
+        self,
+        session_id: str,
+        operation_id: str | None = None,
+    ) -> bool:
+        from tldw_Server_API.app.core.DB_Management.acp_linked_store import ACPLinkedStore
+
+        return ACPLinkedStore(self._db).is_session_teardown_verified(session_id, operation_id=operation_id)
+
+    async def request_linked_session_stop(
+        self,
+        session_id: str,
+        *,
+        reason: str = "admin_close",
+    ) -> bool:
+        """Persist stop intent and delegate linked session teardown fail-closed."""
+        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
+            LinkedACPError,
+            StopEvidence,
+            can_release_runtime_slot,
+        )
+
+        await self._record_linked_stop_intent(session_id, reason)
+        handler = self._linked_stop_handler
+        if handler is None:
+            raise LinkedACPError("runtime_unavailable")
+        result = handler(session_id, reason)
+        if inspect.isawaitable(result):
+            result = await result
+        if isinstance(result, StopEvidence):
+            return can_release_runtime_slot(result) and await self._is_linked_session_teardown_verified(
+                session_id, result.operation_id
+            )
+        if result is True:
+            return await self._is_linked_session_teardown_verified(session_id)
+        return False
 
     # ------------------------------------------------------------------
     # Internal helpers — convert DB dicts to public dataclasses
@@ -444,6 +501,11 @@ class ACPSessionStore:
             token_budget=d.get("token_budget"),
             auto_terminate_at_budget=d.get("auto_terminate_at_budget", False),
             budget_exhausted=d.get("budget_exhausted", False),
+            linked_run_id=d.get("linked_run_id"),
+            linked_branch_id=d.get("linked_branch_id"),
+            linked_generation=d.get("linked_generation"),
+            linked_stop_intent_at=d.get("linked_stop_intent_at"),
+            linked_stop_reason=d.get("linked_stop_reason"),
         )
 
     # ------------------------------------------------------------------
