@@ -13,6 +13,7 @@ import json
 import os
 import re
 import socket
+import threading
 import time
 from collections import OrderedDict, deque
 from pathlib import Path
@@ -49,8 +50,10 @@ ACP_DEFAULT_RPC_TIMEOUT_SECONDS = _float_env("ACP_RPC_TIMEOUT_SECONDS", 60.0)
 ACP_SESSION_UPDATE_QUEUE_MAXLEN = max(1, _int_env("ACP_SESSION_UPDATE_QUEUE_MAXLEN", 1000))
 ACP_SESSION_UPDATE_MAX_BYTES = max(1024, _int_env("ACP_SESSION_UPDATE_MAX_BYTES", 262_144))
 ACP_STREAM_BUFFER_MAX_BYTES = max(1024, _int_env("ACP_STREAM_BUFFER_MAX_BYTES", 1_048_576))
+from tldw_Server_API.app.core.config_sections.server import acp_mcp_dns_cache_max_entries
+
 ACP_MCP_DNS_CACHE_TTL_SECONDS = max(0.0, _float_env("ACP_MCP_DNS_CACHE_TTL_SECONDS", 60.0))
-ACP_MCP_DNS_CACHE_MAX_ENTRIES = max(1, _int_env("ACP_MCP_DNS_CACHE_MAX_ENTRIES", 2048))
+ACP_MCP_DNS_CACHE_MAX_ENTRIES = acp_mcp_dns_cache_max_entries()
 
 _BLOCKED_SPECIAL_NETWORKS = (
     ipaddress.ip_network("100.100.100.200/32"),  # Alibaba Cloud metadata
@@ -76,6 +79,7 @@ _KEY_VALUE_SECRET_RE = re.compile(
 )
 _OPENAI_STYLE_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
 _DNS_RESOLUTION_CACHE: OrderedDict[str, tuple[float, tuple[str, ...]]] = OrderedDict()
+_DNS_RESOLUTION_CACHE_LOCK = threading.Lock()
 
 
 def make_session_update_queue() -> deque[dict[str, Any]]:
@@ -179,11 +183,12 @@ def _evict_dns_cache_if_needed(now: float) -> None:
 def _resolved_hostname_addresses(host: str) -> tuple[str, ...]:
     """Resolve a hostname to IP address strings using a short bounded process cache."""
     now = time.monotonic()
-    cached = _DNS_RESOLUTION_CACHE.get(host)
-    if cached is not None:
-        if now - cached[0] <= ACP_MCP_DNS_CACHE_TTL_SECONDS:
-            return cached[1]
-        _DNS_RESOLUTION_CACHE.pop(host, None)
+    with _DNS_RESOLUTION_CACHE_LOCK:
+        cached = _DNS_RESOLUTION_CACHE.get(host)
+        if cached is not None:
+            if now - cached[0] <= ACP_MCP_DNS_CACHE_TTL_SECONDS:
+                return cached[1]
+            _DNS_RESOLUTION_CACHE.pop(host, None)
 
     try:
         addr_infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
@@ -192,10 +197,11 @@ def _resolved_hostname_addresses(host: str) -> tuple[str, ...]:
 
     addresses = tuple(sorted({str(info[4][0]) for info in addr_infos if info and info[4]}))
     if ACP_MCP_DNS_CACHE_TTL_SECONDS > 0.0 and addresses:
-        if host not in _DNS_RESOLUTION_CACHE:
-            _evict_dns_cache_if_needed(now)
-        _DNS_RESOLUTION_CACHE[host] = (now, addresses)
-        _DNS_RESOLUTION_CACHE.move_to_end(host)
+        with _DNS_RESOLUTION_CACHE_LOCK:
+            if host not in _DNS_RESOLUTION_CACHE:
+                _evict_dns_cache_if_needed(now)
+            _DNS_RESOLUTION_CACHE[host] = (now, addresses)
+            _DNS_RESOLUTION_CACHE.move_to_end(host)
     return addresses
 
 

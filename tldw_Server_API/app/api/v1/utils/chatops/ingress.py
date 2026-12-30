@@ -9,7 +9,6 @@ command's tenant/owner scoping, the job-status route, and workspace org resoluti
 
 from __future__ import annotations
 
-import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -26,15 +25,11 @@ class PayloadTooLargeError(Exception):
 
 
 def chatops_webhook_max_body_bytes() -> int:
-    raw = os.getenv("CHATOPS_WEBHOOK_MAX_BODY_BYTES", "").strip()
-    if raw:
-        try:
-            parsed = int(raw)
-            if parsed > 0:
-                return parsed
-        except ValueError:
-            pass
-    return DEFAULT_CHATOPS_WEBHOOK_MAX_BODY_BYTES
+    from tldw_Server_API.app.core.config_sections.server import (
+        chatops_webhook_max_body_bytes as _configured_max_body_bytes,
+    )
+
+    return _configured_max_body_bytes()
 
 
 def payload_too_large_response() -> JSONResponse:

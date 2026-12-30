@@ -2451,12 +2451,9 @@ async def import_sources_opml(
     db=Depends(get_watchlists_db_for_user),
     response: Response = None,  # type: ignore[assignment]
 ):
-    try:
-        max_opml_bytes = int(os.getenv("WATCHLISTS_OPML_MAX_BYTES", str(5 * 1024 * 1024)))
-        if max_opml_bytes <= 0:
-            max_opml_bytes = 5 * 1024 * 1024
-    except ValueError:
-        max_opml_bytes = 5 * 1024 * 1024
+    from tldw_Server_API.app.core.config_sections.watchlists import watchlists_opml_max_bytes
+
+    max_opml_bytes = watchlists_opml_max_bytes()
     chunks: list[bytes] = []
     total_read = 0
     chunk_size = 65_536

@@ -709,32 +709,57 @@ async def run_rss_fetch_adapter(config: dict[str, Any], context: dict[str, Any])
                     continue
                 urlparse(u).hostname or ""
                 timeout = float(os.getenv("WORKFLOWS_RSS_TIMEOUT", "8"))
-                try:
-                    max_bytes = int(os.getenv("WORKFLOWS_RSS_MAX_BYTES", str(5 * 1024 * 1024)))
-                    if max_bytes <= 0:
-                        max_bytes = 5 * 1024 * 1024
-                except ValueError:
-                    max_bytes = 5 * 1024 * 1024
+                from tldw_Server_API.app.core.config_sections.workflows import workflows_rss_max_bytes
+
+                max_bytes = workflows_rss_max_bytes()
+                from urllib.parse import urljoin
+
                 from tldw_Server_API.app.core import http_client as _http_client
-                resp = await _http_client.afetch(
-                    method="GET",
-                    url=u,
-                    timeout=timeout,
-                    allow_redirects=True,
-                    max_response_bytes=max_bytes,
-                )
-                try:
-                    if getattr(resp, "status_code", 0) // 100 != 2:
-                        continue
-                    text = resp.text
-                finally:
-                    aclose = getattr(resp, "aclose", None)
-                    if callable(aclose):
-                        await aclose()
-                    else:
-                        close = getattr(resp, "close", None)
-                        if callable(close):
-                            close()
+
+                cur_u = u
+                text: str | None = None
+                for _hop in range(6):
+                    resp = await _http_client.afetch(
+                        method="GET",
+                        url=cur_u,
+                        timeout=timeout,
+                        allow_redirects=False,
+                        max_response_bytes=max_bytes,
+                    )
+                    try:
+                        status_code = int(getattr(resp, "status_code", 0) or 0)
+                        if status_code in (301, 302, 303, 307, 308):
+                            resp_headers = getattr(resp, "headers", None) or {}
+                            loc = ""
+                            if isinstance(resp_headers, dict) or hasattr(resp_headers, "get"):
+                                loc = str(resp_headers.get("location") or resp_headers.get("Location") or "").strip()
+                            if not loc:
+                                break
+                            next_u = urljoin(cur_u, loc)
+                            if not (next_u.startswith("http://") or next_u.startswith("https://")):
+                                break
+                            try:
+                                next_allowed = is_url_allowed_for_tenant(next_u, tenant_id)
+                            except _RAG_ADAPTER_NONCRITICAL_EXCEPTIONS:
+                                next_allowed = is_url_allowed(next_u)
+                            if not next_allowed:
+                                break
+                            cur_u = next_u
+                            continue
+                        if status_code // 100 != 2:
+                            break
+                        text = resp.text
+                        break
+                    finally:
+                        aclose = getattr(resp, "aclose", None)
+                        if callable(aclose):
+                            await aclose()
+                        else:
+                            close = getattr(resp, "close", None)
+                            if callable(close):
+                                close()
+                if text is None:
+                    continue
                 # Parse as XML (RSS or Atom)
                 try:
                     root = DET.fromstring(text)

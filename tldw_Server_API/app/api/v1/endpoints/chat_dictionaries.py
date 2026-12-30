@@ -253,7 +253,18 @@ def _safe_search_entry_regex(
     start, end = res.match.span()
     if start == 0 and end == len(text):
         return True, True, False
-    full_res = search_untrusted(f"\\A(?:{pattern_body})\\Z", text, flags=flags, limits=limits)
+    full_body = pattern_body
+    full_flags = flags
+    _flag_map = {"a": re.ASCII, "i": re.IGNORECASE, "L": re.LOCALE, "m": re.MULTILINE, "s": re.DOTALL, "u": re.UNICODE, "x": re.VERBOSE}
+    while True:
+        m_flag = re.match(r"^\(\?([aiLmsux]+)\)", full_body)
+        if not m_flag:
+            break
+        for ch in m_flag.group(1):
+            full_flags |= _flag_map[ch]
+        full_body = full_body[m_flag.end() :]
+    full_limits = SafeRegexLimits(max_pattern_chars=4_112, max_input_chars=8_192, timeout_s=bounded_timeout)
+    full_res = search_untrusted(f"\\A(?:{full_body})\\Z", text, flags=full_flags, limits=full_limits)
     if full_res.code == "regex_timeout":
         return True, False, True
     return True, bool(full_res.code is None and full_res.matched), False

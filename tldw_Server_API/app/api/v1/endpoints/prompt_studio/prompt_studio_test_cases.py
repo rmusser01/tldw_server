@@ -941,14 +941,9 @@ async def import_test_cases_csv_upload(
         await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
 
         # Read file content with bounded chunked cap before initializing managers
-        import os
+        from tldw_Server_API.app.core.config_sections.server import prompt_studio_import_max_bytes
 
-        try:
-            max_import_bytes = int(os.getenv("PROMPT_STUDIO_IMPORT_MAX_BYTES", str(10 * 1024 * 1024)))
-            if max_import_bytes <= 0:
-                max_import_bytes = 10 * 1024 * 1024
-        except ValueError:
-            max_import_bytes = 10 * 1024 * 1024
+        max_import_bytes = prompt_studio_import_max_bytes()
         chunks: list[bytes] = []
         total_bytes = 0
         chunk_size = 65_536

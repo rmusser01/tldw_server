@@ -165,6 +165,73 @@ async def test_webhook_default_auth_not_sent_to_external_origins(monkeypatch):
     assert allowed_result.get("dispatched") is True
     assert recorded[0]["headers"].get("Authorization") == "Bearer server-default-bearer"
 
+    # Cross-origin redirect strips fallback Authorization header before the second hop
+    hop_records: list[dict] = []
+
+    class _RedirectingWebhookClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def stream(self, method, url, headers=None, **kwargs):
+            hop_records.append({"method": method, "url": url, "headers": dict(headers or {})})
+            if len(hop_records) == 1:
+                return _FakeStreamResp(status_code=302, headers={"location": "https://external.example.test/sink"})
+            return _FakeStreamResp(status_code=200, body=b'{"ok":true}')
+
+    class _FakeStreamResp(_RecordingWebhookResponse):
+        def __init__(self, status_code: int, headers: dict | None = None, body: bytes = b"") -> None:
+            super().__init__(status_code=status_code, body=body)
+            if headers is not None:
+                self.headers = headers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(webhook_mod, "_wf_create_client", lambda *a, **kw: _RedirectingWebhookClient())
+    redirect_res = await webhook_mod.run_webhook_adapter(
+        {
+            "url": "https://internal.example.test:8443/api/redirect",
+            "method": "POST",
+            "body": {"k": "v"},
+            "follow_redirects": True,
+        },
+        {"tenant_id": "default", "user_id": "1"},
+    )
+    assert redirect_res.get("dispatched") is True
+    assert len(hop_records) == 2
+    assert hop_records[0]["headers"].get("Authorization") == "Bearer server-default-bearer"
+    assert "authorization" not in {k.lower() for k in hop_records[1]["headers"]}
+
+
+@pytest.mark.unit
+def test_chat_dictionary_safe_regex_handles_inline_flags_and_4096_char_pattern():
+    from tldw_Server_API.app.api.v1.endpoints import chat_dictionaries as cd_ep
+
+    matched, full, timed_out = cd_ep._safe_search_entry_regex(
+        {"type": "regex", "key": "(?i)hello"},
+        "say HELLO",
+    )
+    assert matched is True and full is False and timed_out is False
+
+    matched_full, full_ok, timed_out_full = cd_ep._safe_search_entry_regex(
+        {"type": "regex", "key": "(?i)hello"},
+        "HELLO",
+    )
+    assert matched_full is True and full_ok is True and timed_out_full is False
+
+    long_pattern = "a" * 4096
+    m_long, f_long, t_long = cd_ep._safe_search_entry_regex(
+        {"type": "regex", "key": long_pattern},
+        "x" + long_pattern + "y",
+    )
+    assert m_long is True and f_long is False and t_long is False
+
 
 # =============================================================================
 # 2. P0-12 — Discord & Slack bounded webhook body reads (HTTP 413)
@@ -188,14 +255,20 @@ def test_discord_and_slack_webhooks_reject_oversized_bodies_with_413(monkeypatch
         # Discord interactions
         resp_discord = client.post("/discord/interactions", content=oversized_body)
         assert resp_discord.status_code == 413
+        assert resp_discord.json()["ok"] is False
+        assert resp_discord.json()["error"] == "payload_too_large"
 
         # Slack events
         resp_slack_events = client.post("/slack/events", content=oversized_body)
         assert resp_slack_events.status_code == 413
+        assert resp_slack_events.json()["ok"] is False
+        assert resp_slack_events.json()["error"] == "payload_too_large"
 
         # Slack commands
         resp_slack_cmds = client.post("/slack/commands", content=oversized_body)
         assert resp_slack_cmds.status_code == 413
+        assert resp_slack_cmds.json()["ok"] is False
+        assert resp_slack_cmds.json()["error"] == "payload_too_large"
 
         # Streaming chunked body without Content-Length header also rejected with 413
         def _chunk_gen():
@@ -204,6 +277,8 @@ def test_discord_and_slack_webhooks_reject_oversized_bodies_with_413(monkeypatch
 
         resp_stream = client.post("/discord/interactions", content=_chunk_gen())
         assert resp_stream.status_code == 413
+        assert resp_stream.json()["ok"] is False
+        assert resp_stream.json()["error"] == "payload_too_large"
 
 
 @pytest.mark.unit
@@ -247,6 +322,9 @@ async def test_telegram_webhook_rejects_oversized_body_with_413(monkeypatch):
         get_telegram_runtime_repo=_fake_repo,
     )
     assert resp.status_code == 413
+    body = json.loads(resp.body.decode("utf-8"))
+    assert body["ok"] is False
+    assert body["error"] == "payload_too_large"
 
 
 # =============================================================================
@@ -383,7 +461,7 @@ async def test_playwright_scraper_installs_egress_route_guard(monkeypatch):
             return _FakeContext(final_url=self._final_url)
 
     scraper = ews.EnhancedWebScraper(config={})
-    scraper._browser = _FakeBrowser()
+    monkeypatch.setattr(scraper, "_browser", _FakeBrowser())
     monkeypatch.setattr(
         scraper,
         "_extract_from_html_with_pipeline",
@@ -438,7 +516,7 @@ async def test_playwright_scraper_installs_egress_route_guard(monkeypatch):
     assert redirect_route.fulfilled_response is None
 
     # Post-goto backstop blocks navigation that landed on a disallowed final response.url
-    scraper._browser = _FakeBrowser(final_url="http://127.0.0.1/internal")
+    monkeypatch.setattr(scraper, "_browser", _FakeBrowser(final_url="http://127.0.0.1/internal"))
     blocked_nav = await scraper._scrape_with_playwright("https://example.com/article")
     assert blocked_nav["extraction_successful"] is False
     assert "egress policy" in str(blocked_nav.get("error") or "")
@@ -924,7 +1002,10 @@ async def test_bounded_upload_reads_watchlists_and_prompt_studio(monkeypatch):
     assert exc_wl.value.status_code == 413
 
     monkeypatch.setenv("PROMPT_STUDIO_IMPORT_MAX_BYTES", "64")
-    monkeypatch.setattr(ps_tc_ep._prompt_studio_deps, "require_project_write_access", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access",
+        AsyncMock(return_value=None),
+    )
     big_csv = UploadFile(filename="cases.csv", file=io.BytesIO(b"input,expected\n" + b"x" * 200))
     with pytest.raises(HTTPException) as exc_ps:
         await ps_tc_ep.import_test_cases_csv_upload(

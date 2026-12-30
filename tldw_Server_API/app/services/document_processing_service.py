@@ -553,23 +553,10 @@ def _extract_zip_and_combine(zip_path: str) -> str:
     """
     combined_text = []
     def _safe_extractall(zf: zipfile.ZipFile, dst: str) -> None:
+        from tldw_Server_API.app.core.config_sections.server import document_zip_extraction_limits
+
         base = os.path.abspath(dst)
-        try:
-            max_members = int(os.getenv("DOCUMENT_ZIP_MAX_MEMBERS", "1000"))
-        except ValueError:
-            max_members = 1000
-        try:
-            max_member_bytes = int(os.getenv("DOCUMENT_ZIP_MAX_MEMBER_BYTES", str(25 * 1024 * 1024)))
-        except ValueError:
-            max_member_bytes = 25 * 1024 * 1024
-        try:
-            max_total_bytes = int(os.getenv("DOCUMENT_ZIP_MAX_TOTAL_BYTES", str(100 * 1024 * 1024)))
-        except ValueError:
-            max_total_bytes = 100 * 1024 * 1024
-        try:
-            max_ratio = float(os.getenv("DOCUMENT_ZIP_MAX_COMPRESSION_RATIO", "100.0"))
-        except ValueError:
-            max_ratio = 100.0
+        max_members, max_member_bytes, max_total_bytes, max_ratio = document_zip_extraction_limits()
 
         members = zf.infolist()
         if max_members > 0 and len(members) > max_members:

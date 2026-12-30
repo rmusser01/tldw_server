@@ -709,7 +709,9 @@ _POSTGRES_TOOL_TIMEOUT_ENV = "DB_BACKUP_SUBPROCESS_TIMEOUT_SECONDS"
 
 def _default_postgres_tool_timeout_seconds() -> float | None:
     """Return the configured default PostgreSQL tool timeout, or None when explicitly disabled (0)."""
-    raw = os.getenv(_POSTGRES_TOOL_TIMEOUT_ENV, "").strip()
+    from tldw_Server_API.app.core.config_sections.database import db_backup_subprocess_timeout_raw
+
+    raw = db_backup_subprocess_timeout_raw()
     if not raw:
         return _DEFAULT_POSTGRES_TOOL_TIMEOUT_SECONDS
     try:

@@ -36,8 +36,22 @@ def get_watchlists_forum_default_top_n(env: Mapping[str, str] | None = None) -> 
     return 20 if parsed <= 0 else min(parsed, 200)
 
 
+def watchlists_opml_max_bytes() -> int:
+    """Return bounded OPML upload size limit in bytes from ``WATCHLISTS_OPML_MAX_BYTES``."""
+    raw = (resolve(("WATCHLISTS_OPML_MAX_BYTES",)).value or "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return 5 * 1024 * 1024
+
+
 __all__ = [
     "get_watchlists_forum_default_top_n",
     "get_watchlists_forums_enabled",
     "get_watchlists_starter_lists_file",
+    "watchlists_opml_max_bytes",
 ]

@@ -970,3 +970,16 @@ Notes:
 ## Speculative Voice Turns (ADR-138 / M10)
 - `TLDW_VOICE_SPECULATIVE_TURN_ENABLED`: Master server capability switch enabling cohort-gated speculative voice turn pre-generation (`true|false|1|0`). Default `0` (disabled).
 - `TLDW_VOICE_SPECULATIVE_ROLLOUT_PERCENT`: Integer percentage (`0..100`) of user cohorts eligible for speculative voice turns when `TLDW_VOICE_SPECULATIVE_TURN_ENABLED` is enabled. Default `0`.
+
+## Security Hardening & Bounded Ingress Limits
+- `ACP_MCP_DNS_CACHE_MAX_ENTRIES`: Maximum number of host entries retained in the ACP MCP DNS resolution cache (default `2048`, clamped to `>= 1`).
+- `CHATOPS_WEBHOOK_MAX_BODY_BYTES`: Maximum request body size in bytes accepted by Discord, Slack, and Telegram ChatOps webhook endpoints before returning HTTP 413 (default `1048576`, i.e., 1 MiB).
+- `DB_BACKUP_SUBPROCESS_TIMEOUT_SECONDS`: Default timeout in seconds for PostgreSQL `pg_dump`/`pg_restore` backup subprocesses when callers pass no explicit timeout (default `3600`; set `0` to disable).
+- `DOCUMENT_ZIP_MAX_MEMBERS`: Maximum number of entries allowed when extracting uploaded zip archives in document processing (default `1000`).
+- `DOCUMENT_ZIP_MAX_MEMBER_BYTES`: Maximum uncompressed size in bytes per zip archive member during document processing extraction (default `26214400`, i.e., 25 MiB).
+- `DOCUMENT_ZIP_MAX_TOTAL_BYTES`: Maximum total uncompressed bytes extracted across all members of a zip archive during document processing (default `104857600`, i.e., 100 MiB).
+- `DOCUMENT_ZIP_MAX_COMPRESSION_RATIO`: Maximum allowed uncompressed-to-compressed ratio for zip archive members larger than 64 KiB during document processing (default `100.0`).
+- `PROMPT_STUDIO_IMPORT_MAX_BYTES`: Maximum upload size in bytes for Prompt Studio CSV test-case imports before returning HTTP 413 (default `10485760`, i.e., 10 MiB).
+- `WATCHLISTS_OPML_MAX_BYTES`: Maximum upload size in bytes for Watchlists OPML source imports before returning HTTP 413 (default `5242880`, i.e., 5 MiB).
+- `WORKFLOWS_DEFAULT_AUTH_ALLOWED_ORIGINS`: Comma-separated list of origins (`scheme://host[:port]`) allowed to receive default workflow webhook bearer/API-key credentials.
+- `WORKFLOWS_RSS_MAX_BYTES`: Maximum response size in bytes fetched by the workflow RSS adapter (default `5242880`, i.e., 5 MiB).
