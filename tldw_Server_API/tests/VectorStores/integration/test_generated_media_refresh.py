@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.DB_Management.media_vector_publication import MediaVectorConflict
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.pgvector_adapter import PGVectorAdapter
@@ -141,11 +142,14 @@ def test_failed_refresh_preserves_previous_generation_and_retry(store, monkeypat
             patch.setattr(routes, "create_embeddings_batch_async", fail_late)
         else:
             delete = Collection.delete
+            failed = False
 
             def interrupt_after_delete(self, *args, **kwargs):
+                nonlocal failed
                 delete(self, *args, **kwargs)
-                patch.setattr(Collection, "delete", delete)
-                unavailable()
+                if not failed:
+                    failed = True
+                    unavailable()
 
             patch.setattr(Collection, "delete", interrupt_after_delete)
             if failure == "undo":
@@ -225,12 +229,21 @@ async def test_pg_refresh_is_transactional_and_selective(pg_temp_db):
         metadata = [{"source": "media_db", "media_id": 7, "chunk_index": i} for i in range(2)]
         ids = ["media_7_chunk_0", "media_7_chunk_1"]
         await adapter.upsert_vectors(
-            dest, ids + ["manual"], [[1.0, 1.0]] * 3, ["a", "b", "keep"], metadata + [{"media_id": 7}]
+            dest,
+            ids + ["manual", "legacy"],
+            [[1.0, 1.0]] * 4,
+            ["a", "b", "keep", "legacy-keep"],
+            metadata + [{"media_id": 7}, {"media_id": "7"}],
         )
         with pytest.raises(psycopg.errors.CheckViolation):
             await adapter.replace_media_vectors(dest, ids, [[1.0, 2.0]] * 2, ["new", "bad"], metadata)
         rows = await adapter.list_vectors_paginated(dest, 10, 0)
-        assert {row["content"] for row in rows["items"]} == {"a", "b", "keep"}  # nosec B101
+        assert {row["content"] for row in rows["items"]} == {"a", "b", "keep", "legacy-keep"}  # nosec B101
         await adapter.replace_media_vectors(dest, ids[:1], [[1.0, 2.0]], ["new"], metadata[:1])
         rows = await adapter.list_vectors_paginated(dest, 10, 0)
-        assert {row["content"] for row in rows["items"]} == {"new", "keep"}  # nosec B101
+        assert {row["content"] for row in rows["items"]} == {"new", "keep", "legacy-keep"}  # nosec B101
+        await adapter.upsert_vectors(dest, [ids[1]], [[2.0, 2.0]], ["unrelated"], [{"note": "manual"}])
+        with pytest.raises(MediaVectorConflict):
+            await adapter.replace_media_vectors(dest, ids, [[1.0, 3.0]] * 2, ["r0", "r1"], metadata)
+        rows = await adapter.list_vectors_paginated(dest, 10, 0)
+        assert {row["content"] for row in rows["items"]} == {"new", "keep", "legacy-keep", "unrelated"}  # nosec B101

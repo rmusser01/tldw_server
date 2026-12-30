@@ -1822,15 +1822,21 @@ async def _write_media_selection(
             raise HTTPException(400, detail="No textual content found to embed")
         await anyio.to_thread.run_sync(partial(record, status="completed", upserted=upserted_total))
     except (Exception, asyncio.CancelledError) as exc:
-        error = str(exc.detail)[:200] if isinstance(exc, HTTPException) else "Media embedding import failed"
+        if isinstance(exc, HTTPException):
+            error = str(exc.detail)[:200]
+        elif isinstance(exc, MediaVectorConflict):
+            error = "A generated chunk ID belongs to an unrelated vector"
+        else:
+            error = "Media embedding import failed"
         with anyio.CancelScope(shield=True):
             try:
                 await anyio.to_thread.run_sync(partial(record, status="failed", upserted=upserted_total, error=error))
             except Exception as ledger_exc:  # noqa: BLE001 - preserve the original import failure
                 logger.warning("Could not record failed media import batch {} ({})", batch_id, type(ledger_exc).__name__)
         if isinstance(exc, MediaVectorConflict):
-            raise HTTPException(409, detail="A generated chunk ID belongs to an unrelated vector") from exc
+            raise HTTPException(409, detail=error) from exc
         if not isinstance(exc, (HTTPException, asyncio.CancelledError)):
+            logger.exception("Media vector import failed for batch {} store {}", batch_id, created_store_id)
             raise HTTPException(500, detail=error) from exc
         raise
     finally:

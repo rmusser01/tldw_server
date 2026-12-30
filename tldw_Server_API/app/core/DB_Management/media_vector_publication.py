@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 import stat
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 from .chroma_storage_errors import ChromaStorageError
@@ -315,5 +315,6 @@ def replace_pg_store_media_vectors(conn, table: str, media_id: int, ids, vectors
                 cursor.execute(f"DELETE FROM {table} WHERE id = ANY(%s)", (obsolete,))  # nosec B608
         conn.commit()
     except BaseException:
-        conn.rollback()
+        with suppress(Exception):
+            conn.rollback()
         raise

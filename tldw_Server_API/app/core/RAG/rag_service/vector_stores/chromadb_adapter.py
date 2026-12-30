@@ -215,6 +215,8 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
         from tldw_Server_API.app.core.DB_Management.media_vector_publication import replace_media_vectors
 
+        if not self._initialized:
+            await self.initialize()
         media_id = self._validate_media_refresh(ids, vectors, documents, metadatas)
         await anyio.to_thread.run_sync(
             partial(
