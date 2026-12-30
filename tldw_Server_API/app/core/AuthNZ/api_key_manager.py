@@ -17,6 +17,7 @@ from weakref import WeakKeyDictionary
 
 #
 # 3rd-party imports
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.api_key_crypto import (
@@ -428,6 +429,18 @@ class APIKeyManager:
             self._repo = AuthnzApiKeysRepo(self.db_pool)
         return self._repo
 
+    async def _assert_key_write_allowed(self, conn: Any, user_id: int, credential_checked_at: Optional[int]) -> None:
+        """The key-write guard, first on the write's transaction (``account_lock.assert_key_write_allowed``)."""
+        # Local: account_lock imports much of AuthNZ.
+        from tldw_Server_API.app.core.AuthNZ.account_lock import assert_key_write_allowed
+
+        await assert_key_write_allowed(
+            conn,
+            user_id,
+            is_postgres=getattr(self.db_pool, "pool", None) is not None,
+            credential_checked_at=credential_checked_at,
+        )
+
     @staticmethod
     def _coerce_json_field(value: Any) -> Optional[Any]:
         """
@@ -652,6 +665,7 @@ class APIKeyManager:
         actor_subject: Optional[str] = None,
         actor_kind: Optional[str] = None,
         actor_roles: Optional[list[str]] = None,
+        credential_checked_at: Optional[int] = None,
     ) -> dict[str, Any]:
         """
         Create a new API key for a user
@@ -665,6 +679,7 @@ class APIKeyManager:
             rate_limit: Custom rate limit for this key
             allowed_ips: List of allowed IP addresses
             metadata: Additional metadata
+            credential_checked_at: The request's credential check (whole seconds), for the key-write guard
 
         Returns:
             Dictionary with key information including the actual key (only shown once)
@@ -689,6 +704,7 @@ class APIKeyManager:
         repo = self._get_repo()
         try:
             async with self.db_pool.transaction() as conn:
+                await self._assert_key_write_allowed(conn, user_id, credential_checked_at)
                 key_id = await repo.create_api_key_row(
                     user_id=user_id,
                     key_hash=key_hash,
@@ -739,7 +755,7 @@ class APIKeyManager:
                 "created_at": datetime.now(timezone.utc).isoformat(),
                 "message": "Store this key securely - it will not be shown again"
             }
-        except MandatoryAuditWriteError:
+        except (MandatoryAuditWriteError, HTTPException):
             raise
         except Exception as e:
             logger.exception("Failed to create API key")
@@ -774,8 +790,12 @@ class APIKeyManager:
         actor_subject: Optional[str] = None,
         actor_kind: Optional[str] = None,
         actor_roles: Optional[list[str]] = None,
+        credential_checked_at: Optional[int] = None,
     ) -> dict[str, Any]:
-        """Create a Virtual API Key with LLM endpoint scope and budgets."""
+        """Create a Virtual API Key with LLM endpoint scope and budgets.
+
+        ``credential_checked_at``: the request's credential check (whole seconds), for the key-write guard.
+        """
         if not self._initialized:
             await self.initialize()
 
@@ -794,6 +814,7 @@ class APIKeyManager:
         repo = self._get_repo()
         try:
             async with self.db_pool.transaction() as conn:
+                await self._assert_key_write_allowed(conn, user_id, credential_checked_at)
                 key_id = await repo.create_virtual_key_row(
                     user_id=user_id,
                     key_hash=key_hash,
@@ -861,7 +882,7 @@ class APIKeyManager:
                 "message": "Store this key securely - it will not be shown again"
             }
 
-        except MandatoryAuditWriteError:
+        except (MandatoryAuditWriteError, HTTPException):
             raise
         except Exception as e:
             logger.exception("Failed to create virtual API key")
@@ -1067,6 +1088,7 @@ class APIKeyManager:
         actor_subject: Optional[str] = None,
         actor_kind: Optional[str] = None,
         actor_roles: Optional[list[str]] = None,
+        credential_checked_at: Optional[int] = None,
     ) -> dict[str, Any]:
         """
         Rotate an API key - atomically create new one and revoke old one.
@@ -1079,6 +1101,7 @@ class APIKeyManager:
             key_id: ID of the key to rotate
             user_id: User requesting rotation (for authorization)
             expires_in_days: Expiration for new key
+            credential_checked_at: The request's credential check (whole seconds), for the key-write guard
 
         Returns:
             New key information
@@ -1094,6 +1117,7 @@ class APIKeyManager:
             key_prefix = full_key[:10] + "..."
 
             async with self.db_pool.transaction() as conn:
+                await self._assert_key_write_allowed(conn, user_id, credential_checked_at)
                 old_key = await self._rotation_source(repo, key_id, user_id, conn=conn)
                 raw_allowed_ips = old_key.get("allowed_ips")
                 allowed_ips: Optional[list[str]] = None
@@ -1178,7 +1202,7 @@ class APIKeyManager:
                 "rotated_from": key_id,
             }
 
-        except (APIKeyRotationRejected, InvalidTokenError):
+        except (APIKeyRotationRejected, InvalidTokenError, HTTPException):
             # Preserve auth/not-found semantics; callers map to appropriate 4xx.
             raise
         except MandatoryAuditWriteError:
