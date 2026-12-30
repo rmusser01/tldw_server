@@ -877,7 +877,7 @@ class TestTTSStreamingEndpoint:
         with patch('tldw_Server_API.app.core.TTS.tts_service_v2.TTSServiceV2.generate_speech') as mock_stream:
             mock_stream.return_value = mock_error_stream()
 
-            with pytest.raises(RuntimeError, match=r"(?i)response already started"):
+            with pytest.raises(RuntimeError, match=r"(?i)response already started") as exc_info:
                 test_client.post(
                     "/api/v1/audio/speech",
                     json={
@@ -890,6 +890,7 @@ class TestTTSStreamingEndpoint:
                     headers=auth_headers,
                 )
 
+            assert "response already started" in str(exc_info.value).lower()
             assert yielded_chunks == [b"chunk1"]
 
     @pytest.mark.streaming

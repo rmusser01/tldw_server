@@ -265,11 +265,11 @@ def _match_allowed_label(txt: str, allowed_up: list[str], *, structured: bool) -
     stripped_up = up.strip(" .:")
     if stripped_up in allowed_set:
         return stripped_up
-    matches = [
-        lab
-        for lab in distinct_allowed
-        if re.search(rf"(?<!\w){re.escape(lab)}(?!\w)", up)
-    ]
+    ordered = sorted(distinct_allowed, key=len, reverse=True)
+    if not ordered:
+        return None
+    pattern = re.compile("|".join(rf"(?<!\w){re.escape(lab)}(?!\w)" for lab in ordered))
+    matches = list(dict.fromkeys(m.group(0) for m in pattern.finditer(up)))
     if len(matches) == 1:
         return matches[0]
     return None

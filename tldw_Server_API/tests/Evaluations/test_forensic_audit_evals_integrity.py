@@ -145,6 +145,7 @@ async def test_eval_runner_strips_think_and_uses_word_boundaries(monkeypatch, tm
         ("The answer is B, not A.", ["A", "B", "NEI"], None),
         ("NOT SUPPORTED; the evidence REFUTED it", ["SUPPORTED", "REFUTED", "NEI"], None),
         ("NOT SUPPORTED; the evidence REFUTED it", ["NOT SUPPORTED", "SUPPORTED", "REFUTED"], None),
+        ("Answer: NOT SUPPORTED", ["NOT SUPPORTED", "SUPPORTED", "REFUTED"], "NOT SUPPORTED"),
         ("...A seems likely...</think>\nB", ["A", "B", "NEI"], "B"),
         ("B.", ["A", "B", "NEI"], "B"),
         ("Answer: B", ["A", "B", "NEI"], "B"),
@@ -155,6 +156,7 @@ async def test_eval_runner_strips_think_and_uses_word_boundaries(monkeypatch, tm
         "ambiguous-b-not-a",
         "ambiguous-not-supported-and-refuted",
         "ambiguous-multi-word-and-refuted",
+        "prefixed-multi-word-overlapping-label",
         "closing-only-think-tag",
         "exact-with-trailing-period",
         "single-unique-label-with-prefix",
@@ -193,6 +195,7 @@ def test_simpleqa_number_boundaries_and_single_word_non_attempts():
     assert ev.score("2,000 people", "2") == (0.0, "incorrect")
     assert ev.score("3.5 million", "3") == (0.0, "incorrect")
     assert ev.score("3.5 million", "5") == (0.0, "incorrect")
+    assert ev.score("The result is -5", "5") == (0.0, "incorrect")
     # Single-word non-attempts score not_attempted when they don't match expected
     assert ev.score("Unknown", "1945") == (0.0, "not_attempted")
     assert ev.score("N/A", "Tokyo") == (0.0, "not_attempted")
@@ -220,6 +223,9 @@ def test_simpleqa_analyzer_handles_none_and_unknown_grades():
     assert analysis["unscored_count"] == 2
     assert analysis["grade_distribution"]["correct"] == 1
     assert analysis["grade_distribution"]["incorrect"] == 1
+    report = SimpleQAAnalyzer.generate_report(results)
+    assert "Unscored: 2" in report
+    assert "Science: 50.0% (1/2 correct)" in report
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +344,8 @@ async def test_unified_evaluation_service_qa3_forwards_max_tokens(monkeypatch, t
     assert res["results"]["accuracy"] == pytest.approx(1.0)
     assert len(captured) == 1
     assert captured[0]["kwargs"].get("max_tokens") == 320
+    assert captured[0]["kwargs"].get("raise_on_error") is True
+    assert captured[0]["kwargs"].get("input_is_literal_text") is True
 
 
 @pytest.mark.asyncio
@@ -390,7 +398,33 @@ async def test_unified_evaluation_service_qa3_rejects_unsupported_substring_and_
     assert res_unclosed["results"]["results"][0]["error"] == "unclosed_think"
     assert "pred" not in res_unclosed["results"]["results"][0]
 
-    # 3. Closing-only </think> strips reasoning cleanly
+    # 3. SummaryProviderError and "Error: ..." truncation strings must go to error branch (never matched as label "A")
+    def _raise_summary_err(*_a, **_kw):
+        raise sgl.SummaryProviderError("truncated", code="truncated")
+
+    monkeypatch.setattr(sgl, "analyze", _raise_summary_err)
+    res_sgl_err = await svc.evaluate_qa3(
+        items=[{"id": "1", "question": "Q", "label": "A"}],
+        allowed_labels=["A", "B", "C"],
+        generate_predictions=True,
+    )
+    assert "error" in res_sgl_err["results"]["results"][0]
+    assert "pred" not in res_sgl_err["results"]["results"][0]
+
+    monkeypatch.setattr(
+        sgl,
+        "analyze",
+        lambda *_a, **_kw: "Error: Provider analysis was truncated before completion. Try a shorter source or a higher output limit.",
+    )
+    res_trunc_str = await svc.evaluate_qa3(
+        items=[{"id": "1", "question": "Q", "label": "A"}],
+        allowed_labels=["A", "B", "C"],
+        generate_predictions=True,
+    )
+    assert "error" in res_trunc_str["results"]["results"][0]
+    assert "pred" not in res_trunc_str["results"]["results"][0]
+
+    # 4. Closing-only </think> strips reasoning cleanly
     monkeypatch.setattr(sgl, "analyze", lambda *_a, **_kw: "...could be REFUTED...</think>\nSUPPORTED")
     res_think = await svc.evaluate_qa3(
         items=[{"id": "1", "question": "Claim", "label": "SUPPORTED"}],

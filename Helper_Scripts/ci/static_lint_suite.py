@@ -33,6 +33,7 @@ DEV_STATIC_LINT_TESTS: tuple[str, ...] = (
     "tldw_Server_API/tests/lint/test_llm_worker_hook_registration.py",
     "tldw_Server_API/tests/lint/test_no_import_time_env_writes.py",
     "tldw_Server_API/tests/lint/test_no_inline_sse_frames.py",
+    "tldw_Server_API/tests/lint/test_no_swallowed_assertions_ratchet.py",
     "tldw_Server_API/tests/lint/test_owner_scope_ratchet.py",
     "tldw_Server_API/tests/lint/test_schemas_config_boundary.py",
     "tldw_Server_API/tests/lint/test_scope_predicate_ratchet.py",

@@ -250,7 +250,7 @@ EXPLANATION: [brief explanation]"""
             if not target:
                 return False
             if any(ch.isdigit() for ch in target):
-                pattern = rf"(?<!\w)(?<!\d[.,])(?<!\.){re.escape(target)}(?!(?:\w|[.,]\d))"
+                pattern = rf"(?<!\w)(?<!\d[.,])(?<![.-]){re.escape(target)}(?!(?:\w|[.,]\d))"
             else:
                 pattern = rf"(?<!\w){re.escape(target)}(?!\w)"
             return bool(re.search(pattern, text))
@@ -526,7 +526,7 @@ class SimpleQAAnalyzer:
                     "total": 0
                 }
 
-            if grade in grade_counts:
+            if grade is not None and grade in grade_counts:
                 grade_counts[grade] += 1
                 topic_performance[topic][grade] += 1
             else:
@@ -582,6 +582,8 @@ class SimpleQAAnalyzer:
         if not analysis:
             return f"{benchmark_name}: No results to analyze"
 
+        scored_total = analysis["total_questions"] - analysis["unscored_count"]
+        denom = scored_total if scored_total > 0 else analysis["total_questions"]
         report = [
             f"{'=' * 60}",
             f"{benchmark_name} Evaluation Report",
@@ -593,9 +595,14 @@ class SimpleQAAnalyzer:
             f"Accuracy (excluding non-attempts): {analysis['correct_rate_attempted']:.1%}",
             "",
             "Grade Distribution:",
-            f"  Correct: {analysis['grade_distribution']['correct']} ({analysis['grade_distribution']['correct']/analysis['total_questions']:.1%})",
-            f"  Incorrect: {analysis['grade_distribution']['incorrect']} ({analysis['grade_distribution']['incorrect']/analysis['total_questions']:.1%})",
-            f"  Not Attempted: {analysis['grade_distribution']['not_attempted']} ({analysis['grade_distribution']['not_attempted']/analysis['total_questions']:.1%})",
+            f"  Correct: {analysis['grade_distribution']['correct']} ({analysis['grade_distribution']['correct']/denom:.1%})",
+            f"  Incorrect: {analysis['grade_distribution']['incorrect']} ({analysis['grade_distribution']['incorrect']/denom:.1%})",
+            f"  Not Attempted: {analysis['grade_distribution']['not_attempted']} ({analysis['grade_distribution']['not_attempted']/denom:.1%})",
+            *(
+                [f"  Unscored: {analysis['unscored_count']}"]
+                if analysis["unscored_count"] > 0
+                else []
+            ),
             ""
         ]
 
@@ -608,9 +615,10 @@ class SimpleQAAnalyzer:
             for topic, accuracy in sorted(analysis['topic_accuracies'].items(),
                                          key=lambda x: x[1], reverse=True):
                 stats = analysis['topic_performance'][topic]
+                topic_scored = stats["total"] - stats["unscored"]
                 report.append(
                     f"  {topic}: {accuracy:.1%} "
-                    f"({stats['correct']}/{stats['total']} correct)"
+                    f"({stats['correct']}/{topic_scored} correct)"
                 )
 
             report.extend([

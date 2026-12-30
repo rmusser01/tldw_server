@@ -1220,6 +1220,8 @@ class UnifiedEvaluationService:
                 None,
                 max_tokens=max_tokens,
                 llm_surface="evaluations",
+                raise_on_error=True,
+                input_is_literal_text=True,
             )
             if isinstance(result, tuple):
                 first = result[0] if result else None
@@ -1237,10 +1239,15 @@ class UnifiedEvaluationService:
                 return None, "llm_timeout"
             except LLMPolicyRefusal:
                 return None, "llm_policy_refused"  # a refused prediction is a sample error below, never a label
+            except sgl.SummaryProviderError as e:
+                logger.error(f"LLM provider error in QA3: {e}")
+                return None, f"llm_error: {getattr(e, 'code', type(e).__name__)}"
             except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
                 logger.error(f"LLM call failed in QA3: {e}")
                 return None, f"llm_error: {e}"
 
+            if raw_text.lstrip().startswith("Error:"):
+                return None, f"llm_error: {raw_text.strip()}"
             cleaned, has_unclosed = _strip_think_tags(raw_text)
             if has_unclosed:
                 return None, "unclosed_think"
