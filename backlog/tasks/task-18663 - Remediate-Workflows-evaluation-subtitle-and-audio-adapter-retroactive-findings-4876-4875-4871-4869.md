@@ -1,5 +1,5 @@
 ---
-id: TASK-17891
+id: TASK-18663
 title: 'Remediate Workflows evaluation, subtitle, and audio adapter retroactive findings
   (#4876, #4875, #4871, #4869)'
 status: Done
@@ -31,6 +31,7 @@ Fix 7 Important retroactive review findings across Workflows evaluation, video s
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verified: 242 passed, 1 deselected (postgres), 0 failed across 7 Workflows adapter pytest suites; ruff 6 files 0 new findings; guard_python_suppressions_and_todos.py PASS; mypy --base origin/dev 5 files 0 findings; bandit 0 new findings.
 Pre-push review fixes applied: offline local_tokenizers fixture verified with empty TIKTOKEN_CACHE_DIR, _inference.py catches arbitrary DB/driver errors (DatabaseError/PoolTimeout) in active poll loop, ContextWindowCheckConfig normalizes blank model, eval.py deduplicated average_score fallback, processing.py tests stderr=None/truncation/audio_trim while preserving discard_output=True. Re-verified: 272 passed, 1 deselected (postgres), 0 failed across 8 Workflows suites; ruff 6 files 0 new; guard PASS; mypy 5 files 0; bandit 0 new.
+Neon review fixes: renumbered TASK-17891 -> TASK-18663 to avoid origin/dev collision, restored _CANCEL_POLL_SECONDS=5.0 before fast_res sub-case to avoid CI flakiness, lowercased metric_name before normalize_geval_metric in eval.py (+ mixed-case Fluency test), clarified AC #4 scope (timeout/returncode observability with bounded stderr tail when present while preserving discard_output=True). Verified pytest, guard=0, ruff=0, TQT=None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

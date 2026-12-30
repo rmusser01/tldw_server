@@ -1,4 +1,4 @@
-"""Regression tests for Workflows evaluation, subtitle, and audio adapter retro fixes (TASK-17891)."""
+"""Regression tests for Workflows evaluation, subtitle, and audio adapter retro fixes (TASK-18663)."""
 
 from __future__ import annotations
 
@@ -181,6 +181,19 @@ async def test_evaluations_adapter_geval_normalizes_rubric_scores_and_fallbacks(
     assert legacy["metrics"] == {"coherence": pytest.approx(0.8)}
     assert legacy["passed"] is True
 
+    # Mixed-case rubric metric names normalize using canonical lowercase keys while preserving output keys.
+    service.evaluate_geval.return_value = {
+        "evaluation_id": "geval-mixed-case",
+        "results": {"metrics": {"Fluency": 3.0}, "average_score": 3.0},
+    }
+    mixed = await eval_adapter.run_evaluations_adapter(
+        {"action": "geval", "response": "Fluent summary", "threshold": 0.6},
+        {"user_id": "7"},
+    )
+    assert mixed["score"] == pytest.approx(1.0)
+    assert mixed["metrics"] == {"Fluency": pytest.approx(1.0)}
+    assert mixed["passed"] is True
+
     # average_score-only response normalizes via normalize_judge_score (3.0 on 1-5 -> 0.5).
     service.evaluate_geval.return_value = {
         "evaluation_id": "geval-avg-only",
@@ -265,6 +278,7 @@ async def test_audio_inference_cancellation_poll_survives_db_error_in_loop_and_s
     assert calls >= 2
 
     # Fast worker completes immediately without triggering a post-completion poll.
+    monkeypatch.setattr(_inference, "_CANCEL_POLL_SECONDS", 5.0)
     fast_calls = 0
 
     def counting_cancel() -> bool:

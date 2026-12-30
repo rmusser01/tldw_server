@@ -189,7 +189,7 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
                 normalized_metrics: dict[str, Any] = {}
                 for metric_name, metric_val in raw_metrics.items():
                     if isinstance(metric_val, (int, float)) and not isinstance(metric_val, bool):
-                        norm = normalize_geval_metric(str(metric_name), float(metric_val))
+                        norm = normalize_geval_metric(str(metric_name).strip().lower(), float(metric_val))
                         normalized_metrics[str(metric_name)] = norm
                         numeric_scores.append(norm)
                     else:
