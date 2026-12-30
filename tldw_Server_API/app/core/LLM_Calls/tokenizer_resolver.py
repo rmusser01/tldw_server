@@ -3,6 +3,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import lru_cache
@@ -275,7 +276,7 @@ def parse_token_value(value: Any) -> int | None:
     if isinstance(value, str):
         text = value.strip()
         digits = text[1:] if text.startswith(("+", "-")) else text
-        if digits.isdecimal():
+        if digits.isascii() and digits.isdecimal():
             try:
                 parsed = int(text)
             except ValueError:
@@ -289,7 +290,7 @@ _coerce_int = parse_token_value
 
 def validate_token_ids(values: Any) -> list[int]:
     """Normalize a complete token sequence, rejecting malformed provider output."""
-    if isinstance(values, (str, bytes, dict)):
+    if isinstance(values, (str, bytes, bytearray, memoryview, dict)) or not isinstance(values, Iterable):
         raise TokenizerUnavailable("Tokenizer returned invalid token ids")
     result = []
     for value in values:
@@ -304,8 +305,16 @@ def _extract_int_value(payload: Any, keys: tuple[str, ...]) -> int | None:
     if isinstance(payload, dict):
         for key in keys:
             if key in payload:
+                raw_value = payload[key]
+                if raw_value is None:
+                    continue
+                if isinstance(raw_value, (dict, list)):
+                    nested = _extract_int_value(raw_value, keys)
+                    if nested is not None:
+                        return nested
+                    raise TokenizerUnavailable("Provider tokenizer returned an invalid token count")
                 # A malformed primary count must not fall through to a secondary metric.
-                parsed = _coerce_int(payload[key])
+                parsed = _coerce_int(raw_value)
                 if parsed is None:
                     raise TokenizerUnavailable("Provider tokenizer returned an invalid token count")
                 return parsed

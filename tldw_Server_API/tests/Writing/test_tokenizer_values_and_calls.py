@@ -1,6 +1,7 @@
 """Token value and transport contracts for writing operations and metadata."""
 
 import configparser
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -49,7 +50,7 @@ def test_metadata_validates_every_id():
 @pytest.fixture
 def native_calls(monkeypatch):
     parser = configparser.ConfigParser()
-    parser["Local-API"] = {"ollama_api_IP": "http://127.0.0.1:11434/v1"}
+    parser["Local-API"] = {"ollama_api_IP": "http://127.0.0.1:11434/v1", "ollama_model": "local"}
     monkeypatch.setattr(config, "load_comprehensive_config", lambda: parser)
     calls = []
 
@@ -113,9 +114,7 @@ async def test_malformed_native_ids_return_422(monkeypatch, native_calls, value)
     assert error.value.status_code == 422
 
 
-async def test_metadata_reuses_probe_across_provider_spellings(monkeypatch, native_calls):
-    configured = {"providers": [{"name": "ollama", "models": ["local"]}]}
-    monkeypatch.setattr(writing, "get_configured_providers_async", AsyncMock(return_value=configured))
+async def test_metadata_reuses_probe_across_provider_spellings(native_calls):
     response = await writing.get_writing_capabilities(
         provider="Ollama",
         model="local",
@@ -126,6 +125,7 @@ async def test_metadata_reuses_probe_across_provider_spellings(monkeypatch, nati
     )
     assert response.requested is not None and response.requested.provider == "Ollama"
     assert response.requested.tokenizer_available
+    assert any(p.name == "ollama" and "local" in p.models for p in (response.providers or []))
     assert [(text, timeout) for _, text, timeout in native_calls] == [("", 2.0)]
 
 
@@ -153,3 +153,21 @@ def test_commercial_count_still_accepts_a_nested_integer(monkeypatch):
     adapter = resolver.AnthropicCountOnlyHTTPAdapter(base_url="http://localhost", model="local", api_key="")
     monkeypatch.setattr(adapter, "_request_json", lambda paths, body: {"usage": {"input_tokens": "0"}})
     assert adapter.count_tokens("example") == 0
+
+
+def test_extract_int_value_recurses_on_matching_dict_and_rejects_bytearray():
+    assert resolver._extract_int_value({"count": {"count": 7}}, ("count",)) == 7
+    assert resolver._extract_int_value({"input_tokens": None, "total_tokens": 3}, ("input_tokens", "total_tokens")) == 3
+    with pytest.raises(TokenizerUnavailable):
+        resolver.validate_token_ids(bytearray(b"\x01\x02"))
+    assert resolver.parse_token_value("\u0661") is None
+
+
+async def test_non_strict_count_falls_back_to_tiktoken_when_native_fails(monkeypatch, native_calls):
+    monkeypatch.setattr(resolver, "_http_post", lambda **kwargs: SimpleNamespace(status_code=404))
+    fake_enc = SimpleNamespace(name="fake_fallback", encode=lambda text, **_kw: [1, 2, 3], decode=lambda ids: "x")
+    monkeypatch.setitem(sys.modules, "tiktoken", SimpleNamespace(encoding_for_model=lambda _model: fake_enc))
+    response = await count_text("ollama", "gpt-3.5-turbo")
+    assert response.count == 3
+    assert response.meta.tokenizer_kind == "tiktoken"
+    assert response.meta.count_accuracy == "unavailable"

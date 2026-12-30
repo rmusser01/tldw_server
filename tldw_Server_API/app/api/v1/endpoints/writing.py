@@ -216,6 +216,23 @@ def _default_native_tokenizer(
 _resolve_provider_native_tokenizer = _default_native_tokenizer
 
 
+def _resolve_best_effort_tiktoken(
+    model: str,
+    strict_mode_effective: bool,
+) -> tuple[Any, str, str, str, bool, str, bool]:
+    fallback_encoding = _resolve_tiktoken_encoding(model)
+    fallback_name = getattr(fallback_encoding, "name", "unknown")
+    return (
+        fallback_encoding,
+        f"tiktoken:{fallback_name}",
+        "tiktoken",
+        "tiktoken.encoding_for_model(best-effort)",
+        True,
+        "unavailable",
+        strict_mode_effective,
+    )
+
+
 def _default_tokenizer(provider: str, model: str, *, probe: bool = False) -> tuple[Any, str, str, str, bool, str, bool]:
     """Resolve tokenizer metadata via shared resolver with compatibility overrides."""
     if not provider or not provider.strip():
@@ -230,10 +247,16 @@ def _default_tokenizer(provider: str, model: str, *, probe: bool = False) -> tup
     # Older callers can inject a two-argument native resolver. The shared
     # resolver already handles native providers, so never run both paths.
     if normalized_provider != "mlx" and _resolve_provider_native_tokenizer is not _default_native_tokenizer:
-        native = _resolve_provider_native_tokenizer(normalized_provider, normalized_model)
-        if probe and native[2] in {"provider-native", "provider-native-count"}:
-            _tokenizer_count(native[0], "")
-        return (*native, "exact", strict_mode_effective)
+        try:
+            native = _resolve_provider_native_tokenizer(normalized_provider, normalized_model)
+            if probe and native[2] in {"provider-native", "provider-native-count"}:
+                _tokenizer_count(native[0], "")
+            return (*native, "exact", strict_mode_effective)
+        except TokenizerUnavailable as exc:
+            try:
+                return _resolve_best_effort_tiktoken(normalized_model, strict_mode_effective)
+            except TokenizerUnavailable:
+                raise exc from None
 
     resolution = _resolve_tokenizer_shared(
         provider,
@@ -261,7 +284,7 @@ def _default_tokenizer(provider: str, model: str, *, probe: bool = False) -> tup
 _resolve_tokenizer = _default_tokenizer
 
 
-def _resolve_tokenizer_details(
+def _default_tokenizer_details(
     provider: str,
     model: str,
     *,
@@ -311,6 +334,20 @@ def _resolve_tokenizer_details(
         count_accuracy,
         strict_mode_effective,
     )
+
+
+_resolve_tokenizer_details = _default_tokenizer_details
+
+
+def _call_resolve_tokenizer_details(
+    provider: str,
+    model: str,
+    *,
+    probe: bool = True,
+) -> tuple[Any, str, str, str, bool, str, bool]:
+    if _resolve_tokenizer_details is _default_tokenizer_details:
+        return _default_tokenizer_details(provider, model, probe=probe)
+    return _resolve_tokenizer_details(provider, model)
 
 
 def _tokenizer_encode(tokenizer: Any, text: str) -> list[int]:
@@ -1641,7 +1678,7 @@ async def tokenize_writing_text(
             detokenize_available,
             count_accuracy,
             strict_mode_effective,
-        ) = _resolve_tokenizer_details(payload.provider, payload.model, probe=False)
+        ) = _call_resolve_tokenizer_details(payload.provider, payload.model, probe=False)
     except TokenizerUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     if strict_mode_effective and count_accuracy != "exact":
@@ -1651,15 +1688,31 @@ async def tokenize_writing_text(
         )
     try:
         token_ids = _tokenizer_encode(encoding, payload.text)
+        token_strings = (
+            [_tokenizer_decode_single(encoding, token_id) for token_id in token_ids]
+            if include_strings
+            else None
+        )
     except TokenizerUnavailable as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    token_strings = None
-    if include_strings:
+        if strict_mode_effective or tokenizer_kind not in {"provider-native", "provider-native-count"}:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
         try:
-            token_strings = [
-                _tokenizer_decode_single(encoding, token_id) for token_id in token_ids
-            ]
-        except TokenizerUnavailable as exc:
+            (
+                encoding,
+                tokenizer_name,
+                tokenizer_kind,
+                tokenizer_source,
+                detokenize_available,
+                count_accuracy,
+                strict_mode_effective,
+            ) = _resolve_best_effort_tiktoken(payload.model, strict_mode_effective)
+            token_ids = _tokenizer_encode(encoding, payload.text)
+            token_strings = (
+                [_tokenizer_decode_single(encoding, token_id) for token_id in token_ids]
+                if include_strings
+                else None
+            )
+        except TokenizerUnavailable:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     meta = WritingTokenizeMeta(
         provider=payload.provider,
@@ -1701,7 +1754,7 @@ async def detokenize_writing_tokens(
             detokenize_available,
             count_accuracy,
             strict_mode_effective,
-        ) = _resolve_tokenizer_details(payload.provider, payload.model, probe=False)
+        ) = _call_resolve_tokenizer_details(payload.provider, payload.model, probe=False)
     except TokenizerUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     if strict_mode_effective and count_accuracy != "exact":
@@ -1711,20 +1764,55 @@ async def detokenize_writing_tokens(
         )
 
     if not detokenize_available:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Detokenize not available for provider/model",
-        )
+        if not strict_mode_effective and tokenizer_kind in {"provider-native", "provider-native-count"}:
+            try:
+                (
+                    encoding,
+                    tokenizer_name,
+                    tokenizer_kind,
+                    tokenizer_source,
+                    detokenize_available,
+                    count_accuracy,
+                    strict_mode_effective,
+                ) = _resolve_best_effort_tiktoken(payload.model, strict_mode_effective)
+            except TokenizerUnavailable:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Detokenize not available for provider/model",
+                ) from None
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Detokenize not available for provider/model",
+            )
 
     try:
         normalized_ids = [int(token_id) for token_id in payload.ids]
         token_strings = [_tokenizer_decode_single(encoding, token_id) for token_id in normalized_ids]
         text = _tokenizer_decode(encoding, normalized_ids)
     except TokenizerUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
+        if strict_mode_effective or tokenizer_kind not in {"provider-native", "provider-native-count"}:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
+        try:
+            (
+                encoding,
+                tokenizer_name,
+                tokenizer_kind,
+                tokenizer_source,
+                detokenize_available,
+                count_accuracy,
+                strict_mode_effective,
+            ) = _resolve_best_effort_tiktoken(payload.model, strict_mode_effective)
+            token_strings = [_tokenizer_decode_single(encoding, token_id) for token_id in normalized_ids]
+            text = _tokenizer_decode(encoding, normalized_ids)
+        except TokenizerUnavailable:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
     except Exception as exc:  # noqa: BLE001 - invalid token id payloads
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1771,7 +1859,7 @@ async def count_writing_tokens(
             detokenize_available,
             count_accuracy,
             strict_mode_effective,
-        ) = _resolve_tokenizer_details(payload.provider, payload.model, probe=False)
+        ) = _call_resolve_tokenizer_details(payload.provider, payload.model, probe=False)
     except TokenizerUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     if strict_mode_effective and count_accuracy != "exact":
@@ -1782,7 +1870,21 @@ async def count_writing_tokens(
     try:
         token_count = _tokenizer_count(encoding, payload.text)
     except TokenizerUnavailable as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        if strict_mode_effective or tokenizer_kind not in {"provider-native", "provider-native-count"}:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        try:
+            (
+                encoding,
+                tokenizer_name,
+                tokenizer_kind,
+                tokenizer_source,
+                detokenize_available,
+                count_accuracy,
+                strict_mode_effective,
+            ) = _resolve_best_effort_tiktoken(payload.model, strict_mode_effective)
+            token_count = _tokenizer_count(encoding, payload.text)
+        except TokenizerUnavailable:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     meta = WritingTokenizeMeta(
         provider=payload.provider,
         model=payload.model,
