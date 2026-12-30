@@ -57,7 +57,7 @@ def prepare(request, tmp_path, monkeypatch):
                 raise ConnectionError("provider unavailable")
             return ["1"] if arm == arm_ids[0] and not state.succeed_empty else []
 
-        async def build(*_):
+        async def build(*_, **__):
             return [{"arm_id": a, "collection_name": a} for a in arm_ids]
 
         async def embed(_provider, _model, texts, **_):
@@ -195,13 +195,13 @@ async def test_stale_delivery_cannot_replace_completed_summary(prepare, monkeypa
     building, release = Event(), Event()
     build = service.build_collections_vector_only
 
-    async def blocked_build(*args):
+    async def blocked_build(*args, **kwargs):
         if not building.is_set():
             building.set()
             if not release.wait(timeout=15):
                 raise AssertionError("concurrent delivery failed to finish")
             raise service.EmbeddingsABTestRunError("provider disconnected")
-        return await build(*args)
+        return await build(*args, **kwargs)
 
     monkeypatch.setattr(service, "build_collections_vector_only", blocked_build)
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -241,13 +241,13 @@ def test_superseded_worker_cannot_publish_state_after_new_run(prepare, monkeypat
     building, release = Event(), Event()
     build = service.build_collections_vector_only
 
-    async def delayed_build(*args):
+    async def delayed_build(*args, **kwargs):
         if not building.is_set():
             building.set()
             assert release.wait(timeout=15)
             if late_failure:
                 raise service.EmbeddingsABTestRunError("late retrieval error")
-        return await build(*args)
+        return await build(*args, **kwargs)
 
     monkeypatch.setattr(service, "build_collections_vector_only", delayed_build)
     with ThreadPoolExecutor(max_workers=1) as pool:
