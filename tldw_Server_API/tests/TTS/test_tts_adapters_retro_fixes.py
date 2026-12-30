@@ -266,12 +266,11 @@ async def test_supertonic_cleanup_offloads_clear_styles_off_event_loop():
         adapter = adapter_cls({})
         clear_threads: list[int] = []
 
-        class FakeCache:
-            def clear(self):
-                clear_threads.append(threading.get_ident())
+        def _record_clear(threads: list[int] = clear_threads) -> None:
+            threads.append(threading.get_ident())
 
         adapter._engine = object()
-        adapter._load_voice_style = FakeCache()
+        adapter._load_voice_style = SimpleNamespace(clear=_record_clear)
         await adapter._cleanup_resources()
         assert adapter._load_voice_style is None
         assert adapter._engine is None
@@ -288,12 +287,11 @@ async def test_eviction_marks_uninitialized_before_offloop_style_clear_finishes(
     entered_clear = threading.Event()
     release_clear = threading.Event()
 
-    class ContendedCache:
-        def clear(self):
-            entered_clear.set()
-            release_clear.wait(timeout=5.0)
+    def _blocking_clear() -> None:
+        entered_clear.set()
+        release_clear.wait(timeout=5.0)
 
-    adapter._load_voice_style = ContendedCache()
+    adapter._load_voice_style = SimpleNamespace(clear=_blocking_clear)
     evict_task = asyncio.create_task(adapter._release_evicted_model())
     await asyncio.to_thread(entered_clear.wait, 5.0)
     try:
@@ -425,3 +423,44 @@ async def test_pocket_tts_cpp_cached_custom_voice_handles_dual_active_leases(tmp
         assert unique_path.name.startswith(f"revision_{revision}_")
         assert unique_path.is_file()
     assert norm_mock.await_count == 1
+
+
+async def test_pocket_tts_stream_unlinks_temp_voice_ref_and_preserves_invalid_voice_error(monkeypatch):
+    """#4923: PocketTTS unlinks temp voice WAV on aclose/completion and re-raises TTSInvalidVoiceReferenceError."""
+    from pathlib import Path
+
+    from tldw_Server_API.app.core.TTS.adapters.pocket_tts_adapter import PocketTTSOnnxAdapter
+    from tldw_Server_API.app.core.TTS.tts_exceptions import TTSInvalidVoiceReferenceError
+
+    adapter = PocketTTSOnnxAdapter({})
+    adapter._initialized = True
+    seen_paths: list[Path] = []
+
+    def _stream_chunks(_text: str, voice_path: str | None, **_kwargs):
+        assert voice_path is not None
+        p = Path(voice_path)
+        assert p.is_file()
+        seen_paths.append(p)
+        yield np.zeros(240, dtype=np.float32)
+        yield np.zeros(240, dtype=np.float32)
+
+    engine = SimpleNamespace(stream=_stream_chunks, sample_rate=24000)
+    req = TTSRequest(text="hello", voice="custom", format=AudioFormat.PCM, voice_reference=b"RIFFfake")
+    gen = adapter._stream_audio(engine, req, b"RIFFfake", {})
+    # No temp file created until iteration begins.
+    assert seen_paths == []
+    first = await anext(gen)
+    assert first
+    assert len(seen_paths) == 1
+    assert seen_paths[0].is_file()
+    await gen.aclose()
+    assert not seen_paths[0].exists()
+
+    # Invalid voice reference error from _write_temp_audio must propagate unwrapped.
+    def _bad_voice(_voice_bytes):
+        raise TTSInvalidVoiceReferenceError("bad voice", provider="pocket_tts")
+
+    monkeypatch.setattr(adapter, "_write_temp_audio", _bad_voice)
+    gen_err = adapter._stream_audio(engine, req, b"bad", {})
+    with pytest.raises(TTSInvalidVoiceReferenceError):
+        await anext(gen_err)

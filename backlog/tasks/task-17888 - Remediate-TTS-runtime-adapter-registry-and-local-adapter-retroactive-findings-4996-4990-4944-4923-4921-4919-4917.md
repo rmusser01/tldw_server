@@ -29,6 +29,7 @@ Remediate live retroactive Important findings across 7 merged TTS PRs (#4996, #4
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Pre-push review 21d75648 fixes applied: set _initialized=False/_status before _cleanup_resources in base.py _release_evicted_model/close, guaranteed diagnostics cancel in supervise_cli finally, preserved TTSInvalidVoiceReferenceError in pocket_tts_adapter stream(), expanded regression tests.
+PR #6027 review fixes: replaced assert with FileNotFoundError in Engine.stream (clearing tautology_suspect), replaced FakeCache/ContendedCache with SimpleNamespace + default-arg binding (clearing stub_injection and ruff B023), and added PocketTTS temp voice-ref unlink & TTSInvalidVoiceReferenceError preservation regression test.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -39,10 +40,10 @@ Fixed 7 TTS adapter retroactive review issues (#4996, #4990, #4944, #4923, #4921
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
