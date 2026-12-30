@@ -220,8 +220,8 @@ still publishes 8000. These overlays do not change database or Redis ports.
   - A hard reload or browser relaunch with the same profile reuses the persistent session until expiry. Logout revokes only the current server-side session and clears its cookie. Changing `SINGLE_USER_API_KEY` and restarting the API changes the session-token verification key, so previously issued cookies stop authenticating; restart the WebUI with the same new server-side key before provisioning replacement sessions.
 
 - Embeddings workers + monitoring: `Dockerfiles/docker-compose.embeddings.yml`
-  - Always pass it after the file that runs the API: `docker-compose.yml`, `docker-compose.host-storage.yml` or `docker-compose.multi-user-postgres.yml` (with `TLDW_ENV_FILE` exported). The workers then use that API's Redis, storage, databases and keys.
-  - API and workers: `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml up -d`
+  - Always pass it after the file that runs the API: `docker-compose.yml`, `docker-compose.single-user.yml`, `docker-compose.host-storage.yml` or `docker-compose.multi-user-postgres.yml`. The workers then use that API's Redis, storage, databases and keys.
+  - API and workers: `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml up -d --build`
   - With monitoring profile (Prometheus + Grafana):
     - `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d`
   - With debug profile (Redis Commander):

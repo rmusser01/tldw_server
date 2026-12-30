@@ -2,12 +2,11 @@
 # Redis and the embeddings workers for the API of another compose file.
 #
 # Always pass the API's file first, from this directory (or with Dockerfiles/ in front of both from the repo root):
-#   docker compose -f docker-compose.yml -f docker-compose.embeddings.yml up -d
-#   docker compose -f docker-compose.host-storage.yml -f docker-compose.embeddings.yml up -d
-#   docker compose -f docker-compose.multi-user-postgres.yml -f docker-compose.embeddings.yml up -d
-# Pass the same --env-file or TLDW_ENV_FILE as for the API alone; the multi-user stack needs TLDW_ENV_FILE exported.
+#   docker compose -f docker-compose.yml -f docker-compose.embeddings.yml up -d --build
+# or with docker-compose.single-user.yml, docker-compose.host-storage.yml or docker-compose.multi-user-postgres.yml in
+# place of docker-compose.yml. Pass the same --env-file or TLDW_ENV_FILE, if any, as for the API alone.
 #
-# Nothing else has to be set or edited for the workers:
+# The workers need no storage, database, Redis or key settings of their own:
 # - volumes_from gives them the API's own data mounts, whatever volumes or bind mounts its file uses.
 # - entrypoints/embeddings-worker.sh resolves the API's auth mode, AuthNZ and Jobs databases and keys.
 # - The API and the workers use the redis service of this file.
@@ -16,7 +15,7 @@
 x-worker: &worker
   entrypoint: ["sh", "/app/entrypoints/embeddings-worker.sh"]
   env_file:
-    # The multi-user API's env file, read the same way. The single-user workers read what their API resolved.
+    # The multi-user API's env file, read the same way. entrypoints/embeddings-worker.sh covers its default path.
     - path: ${TLDW_ENV_FILE:-no-env-file}
       required: false
       format: raw
@@ -40,6 +39,8 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+    healthcheck:
+      start_period: 5m  # the workers wait for it; a slow first start must not count as a failure
 
   # Redis for job queues and caching
   redis:

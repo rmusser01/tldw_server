@@ -62,7 +62,8 @@ def test_every_docker_application_probe_uses_loopback_internal_readiness() -> No
     for path in sorted(DOCKERFILES_ROOT.rglob("*.yml")):
         compose = _yaml(path)
         app = compose.get("services", {}).get("app", {})
-        if not isinstance(app, dict) or "healthcheck" not in app:
+        # An overlay that only adjusts the timing inherits the probe of the file it extends.
+        if not isinstance(app, dict) or "test" not in app.get("healthcheck", {}):
             continue
         checked_paths.add(path)
         command = " ".join(str(part) for part in app["healthcheck"]["test"])

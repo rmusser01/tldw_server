@@ -36,7 +36,7 @@ chroma_data=$(docker volume create)
 # shellcheck disable=SC2016
 "${run[@]}" --mount "type=volume,source=$app_data,target=/app/Databases" "$image" sh -ec '
     printf "AUTH_MODE=single_user\nSINGLE_USER_API_KEY=%s\n" "$SINGLE_USER_API_KEY" >/app/Databases/.single-user.env
-    touch /app/Databases/.authnz_initialized_single_user'
+    echo single_user >/app/Databases/.auth_mode'
 for stage in chunking embedding storage content; do
     service=$(jq -e --arg name "$stage-workers" '.services[$name] | select(.volumes_from == ["app"])' <<<"$config")
     mounts=()

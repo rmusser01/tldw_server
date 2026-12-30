@@ -197,26 +197,26 @@ message can deadlock with another worker's update. An interrupted message is del
 #### With the shipped compose files
 
 `Dockerfiles/docker-compose.embeddings.yml` does all of this for its workers. Add it after the file that runs the API:
-
-| API file | Before you start compose |
-| --- | --- |
-| `docker-compose.yml` | nothing |
-| `docker-compose.host-storage.yml` | nothing |
-| `docker-compose.multi-user-postgres.yml` | export `TLDW_ENV_FILE`, as for the API alone |
+`docker-compose.yml`, `docker-compose.single-user.yml`, `docker-compose.host-storage.yml` or
+`docker-compose.multi-user-postgres.yml`. If you pass `--env-file` or export `TLDW_ENV_FILE` for the API, do the same
+here.
 
 ```bash
-export TLDW_ENV_FILE="$PWD/tldw_Server_API/Config_Files/.env"  # multi-user only
 docker compose -f Dockerfiles/docker-compose.multi-user-postgres.yml \
   -f Dockerfiles/docker-compose.embeddings.yml up -d --build
 ```
 
 The workers take the API's data mounts (`volumes_from`), start once the API is healthy, and resolve its auth mode,
-databases and keys with the API's own start script. The file also points the API at its `redis` service. With
-`docker-compose.yml`, whose API otherwise finds no Redis, this moves the API's rate limits, session cache and token
-revocation cache to Redis too, so its worker processes share one set of limits instead of counting separately.
+databases and keys with the API's own start script. The API image must be as new as the compose files, hence `--build`.
 
-If one data directory has served both auth modes, the workers follow `AUTH_MODE` in `TLDW_ENV_FILE`, or single-user
-mode when it is unset.
+The file also points the API at its `redis` service. With `docker-compose.yml`, whose API otherwise finds no Redis, the
+API then also keeps its session and token revocation caches and MFA login state there. Rate limits stay in each API
+process unless you set `RG_BACKEND=redis`.
+
+In multi-user mode set `BYOK_ENCRYPTION_KEY` in the env file (`make setup-docker-multi` does). An API without one
+generates a key inside its own container, and the workers cannot decrypt the provider keys stored with it.
+
+The `embedding-workers` service reserves an NVIDIA GPU; remove its `deploy` block on a host without one.
 
 #### Without compose
 

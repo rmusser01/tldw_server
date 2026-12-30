@@ -465,6 +465,12 @@ case "$*" in
     ;;
 esac
 
+if [ "$should_run_auth_init" = "1" ]; then
+  # The embeddings workers that mount this directory follow the mode of the running server.
+  mkdir -p "$AUTH_MARKER_DIR"
+  printf '%s\n' "$AUTH_MODE" > "$AUTH_MARKER_DIR/.auth_mode"
+fi
+
 if [ "$RUN_AUTH_INIT_ON_START" != "0" ] && [ "$should_run_auth_init" = "1" ]; then
   mkdir -p "$AUTH_MARKER_DIR"
 

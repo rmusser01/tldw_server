@@ -15,7 +15,11 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 CONTAINERS = ("Dockerfile.worker", "Dockerfile.audio_gpu_worker", "Dockerfile.prod")
 STAGES = ("chunking", "embedding", "storage", "content")
-API_FILES = ("docker-compose.yml", "docker-compose.host-storage.yml", "docker-compose.multi-user-postgres.yml")
+API_FILES = (
+    "docker-compose.yml", "docker-compose.single-user.yml", "docker-compose.host-storage.yml",
+    "docker-compose.multi-user-postgres.yml",
+)
+API_SCRIPT = ROOT / "Dockerfiles/entrypoints/tldw-app-first-run.sh"
 
 
 def _copy_inputs(dockerfile: str) -> list[tuple[Path, PurePosixPath]]:
@@ -120,7 +124,9 @@ def test_embeddings_compose_workers_skip_the_jobs_schema_step(stage: str) -> Non
     assert "JOBS_PG_SKIP_SCHEMA_INIT=true" in service["environment"]
 
 
-def _start(service: dict, script: Path, databases: Path, **extra: str) -> subprocess.CompletedProcess[str]:
+def _start(
+    service: dict, script: Path, databases: Path, *, server: bool = False, **extra: str
+) -> subprocess.CompletedProcess[str]:
     """Run a container start script with the environment Compose gives the service, and print the resulting one."""
     env = {key: value for key, value in service["environment"].items() if value is not None}
     env |= {
@@ -128,10 +134,14 @@ def _start(service: dict, script: Path, databases: Path, **extra: str) -> subpro
         "HOME": str(databases.parent),
         "PYTHON_BIN": sys.executable,
         "PYTHONPATH": str(ROOT),
+        "TMPDIR": str(databases.parent),
         "TLDW_AUTH_MARKER_DIR": str(databases),
+        "TLDW_RUN_AUTH_INIT_ON_START": "0",  # needs a live database
         **extra,
     }
     dump = [sys.executable, "-c", "import json, os; print('ENV=' + json.dumps(dict(os.environ)))"]
+    if server:
+        dump.append("uvicorn")  # the API's script tells a server start by its command
     return subprocess.run(  # nosec B603
         [shutil.which("sh"), str(script), *dump], cwd=databases.parent, env=env, capture_output=True, text=True,
         timeout=120,
@@ -141,9 +151,20 @@ def _start(service: dict, script: Path, databases: Path, **extra: str) -> subpro
 def _settings(result: subprocess.CompletedProcess[str]) -> dict:
     assert result.returncode == 0, result.stderr
     env = json.loads(result.stdout.rsplit("ENV=", 1)[1])
-    names = ("AUTH_MODE", "DATABASE_URL", "REDIS_URL", "SINGLE_USER_API_KEY", "JWT_SECRET_KEY", "BYOK_ENCRYPTION_KEY")
-    # Unset and blank both mean the SQLite default in the shared Databases directory.
-    return {name: env.get(name) for name in names} | {"JOBS_DB_URL": env.get("JOBS_DB_URL") or ""}
+    names = ["AUTH_MODE", "DATABASE_URL", "REDIS_URL", "SINGLE_USER_API_KEY", "BYOK_ENCRYPTION_KEY"]
+    if env["AUTH_MODE"] == "multi_user":
+        names.append("JWT_SECRET_KEY")  # a leftover one is unused in single-user mode
+    # Unset and blank both mean the default in the shared Databases directory.
+    paths = ("JOBS_DB_URL", "JOBS_DB_PATH", "USER_DB_BASE_DIR")
+    return {name: env.get(name) for name in names} | {name: env.get(name) or "" for name in paths}
+
+
+def _start_api(app: dict, databases: Path) -> dict:
+    """Start the API of the merged config on this directory and return the settings it resolved."""
+    # The multi-user API writes to the env file inside its image, which does not exist here.
+    multi = app["environment"]["AUTH_MODE"] == "multi_user"
+    image_env = {"TLDW_ENV_FILE": str(databases.parent / "image.env")} if multi else {}
+    return _settings(_start(app, API_SCRIPT, databases, server=True, **image_env))
 
 
 def _script(service: dict) -> Path:
@@ -155,40 +176,44 @@ def _script(service: dict) -> Path:
     raise AssertionError(f"{path} is not mounted from the checkout")
 
 
-@pytest.fixture(scope="module", params=API_FILES)
-def embeddings_stack(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> tuple[dict, Path, dict]:
-    """The merged services, a started API's Databases directory, and the settings that API resolved."""
+def _merged(api_file: str, tmp: Path, env_file: Path | None = None) -> dict:
+    """Resolve the API file and the embeddings file as an operator would, without other exported settings."""
     docker = shutil.which("docker")
     if not docker or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:  # nosec B603
         pytest.skip("docker compose is not available")
-    tmp = tmp_path_factory.mktemp("stack")
     env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", str(tmp))}
-    mode = "single_user"
-    if "multi-user" in request.param:
-        mode = "multi_user"
-        env_file = tmp / "api.env"
-        # The multi-user file forces AUTH_MODE on the API, whatever its env file says.
-        env_file.write_text(
-            "AUTH_MODE=single_user\nPOSTGRES_DB=tldw\nPOSTGRES_USER=tldw\nPOSTGRES_PASSWORD=p@ss$1/x\n"
-            + "".join(f"{name}={'k' * 43}=\n" for name in (
-                "JWT_SECRET_KEY", "MCP_JWT_SECRET", "MCP_API_KEY_SALT", "BYOK_ENCRYPTION_KEY"))
-        )
+    if env_file:
         env["TLDW_ENV_FILE"] = str(env_file)
     command = [docker, "compose", "-p", "embeddings-test"]
-    for name in (request.param, "docker-compose.embeddings.yml"):
+    for name in (api_file, "docker-compose.embeddings.yml"):
         command += ["-f", str(ROOT / "Dockerfiles" / name)]
     config = subprocess.run(  # nosec B603
         [*command, "config", "--format", "json"], env=env, capture_output=True, text=True, timeout=60)
     assert config.returncode == 0, config.stderr
-    services = json.loads(config.stdout)["services"]
+    return json.loads(config.stdout)["services"]
+
+
+MULTI_USER_ENV = (
+    # The multi-user file forces AUTH_MODE on the API, whatever its env file says.
+    "AUTH_MODE=single_user\nPOSTGRES_DB=tldw\nPOSTGRES_USER=tldw\nPOSTGRES_PASSWORD='p@ss/x'\n"
+    + "".join(f"{name}={'k' * 43}=\n" for name in (
+        "JWT_SECRET_KEY", "MCP_JWT_SECRET", "MCP_API_KEY_SALT", "BYOK_ENCRYPTION_KEY"))
+)
+
+
+@pytest.fixture(scope="module", params=API_FILES)
+def embeddings_stack(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> tuple[dict, Path, dict]:
+    """The merged services, a started API's Databases directory, and the settings that API resolved."""
+    tmp = tmp_path_factory.mktemp("stack")
+    env_file = None
+    if "multi-user" in request.param:
+        env_file = tmp / "api.env"
+        env_file.write_text(MULTI_USER_ENV)
+    services = _merged(request.param, tmp, env_file)
     databases = tmp / "Databases"
     databases.mkdir()
-    # The multi-user API writes to the env file inside its image, which does not exist here.
-    image_env = {"TLDW_ENV_FILE": str(tmp / "image.env")} if mode == "multi_user" else {}
-    script = ROOT / "Dockerfiles/entrypoints/tldw-app-first-run.sh"
-    api = _settings(_start(services["app"], script, databases, **image_env))
-    (databases / f".authnz_initialized_{mode}").touch()  # the API's auth initialization leaves this
-    assert api["AUTH_MODE"] == mode
+    api = _start_api(services["app"], databases)
+    assert api["AUTH_MODE"] == ("multi_user" if env_file else "single_user")
     return services, databases, api
 
 
@@ -234,3 +259,45 @@ def test_embeddings_worker_refuses_to_start_without_an_initialized_api(
     result = _start(worker, _script(worker), tmp_path / "Databases")
     assert result.returncode != 0
     assert "API" in result.stderr
+
+
+@pytest.mark.unit
+def test_embeddings_worker_ignores_storage_settings_of_the_checkout(
+    embeddings_stack: tuple[dict, Path, dict]
+) -> None:
+    """The app loads the mounted checkout's .env last, for unset names only; the API's container never sees that file."""
+    services, databases, _ = embeddings_stack
+    worker = services["storage-workers"]
+    result = _start(worker, _script(worker), databases)
+    env = json.loads(result.stdout.rsplit("ENV=", 1)[1])
+    assert {"JOBS_DB_URL", "JOBS_DB_PATH", "USER_DB_BASE_DIR"} <= set(env)
+
+
+@pytest.mark.unit
+def test_embeddings_worker_follows_the_api_after_a_mode_switch(tmp_path: Path) -> None:
+    """The single- and multi-user files share the app-data volume; the env file may still name the other mode."""
+    env_file = tmp_path / "api.env"
+    env_file.write_text(MULTI_USER_ENV)
+    databases = tmp_path / "Databases"
+    databases.mkdir()
+    for api_file in ("docker-compose.yml", "docker-compose.multi-user-postgres.yml", "docker-compose.yml"):
+        services = _merged(api_file, tmp_path, env_file)
+        api = _start_api(services["app"], databases)
+        worker = services["embedding-workers"]
+        assert _settings(_start(worker, _script(worker), databases)) == api, api_file
+
+
+@pytest.mark.unit
+def test_embeddings_worker_reads_the_default_env_file_of_the_multi_user_api(tmp_path: Path) -> None:
+    """The multi-user file works without TLDW_ENV_FILE; its API reads Config_Files/.env then."""
+    env_file = tmp_path / "Config_Files" / ".env"
+    env_file.parent.mkdir()
+    env_file.write_text("# comment\nREDIS_URL=redis://localhost:6379\n" + MULTI_USER_ENV)
+    databases = tmp_path / "Databases"
+    databases.mkdir()
+    # Compose would read the checkout's .env, which a test must not write: resolve the same file by its path.
+    api = _start_api(_merged("docker-compose.multi-user-postgres.yml", tmp_path, env_file)["app"], databases)
+    worker = _merged("docker-compose.yml", tmp_path)["chunking-workers"]
+    # In the container the scripts and Config_Files are mounted side by side.
+    scripts = shutil.copytree(API_SCRIPT.parent, tmp_path / "entrypoints")
+    assert _settings(_start(worker, scripts / _script(worker).name, databases)) == api
