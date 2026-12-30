@@ -783,7 +783,9 @@ class _WFRecurringScheduler:
             return
         if due is not None:
             restored = trigger.nominal_time(due).isoformat()
-            if cursor != restored and not db.advance_dispatch_cursor(schedule, cursor, restored):
+            if schedule.dispatch_cursor != restored and not db.advance_dispatch_cursor(
+                schedule, schedule.dispatch_cursor, restored
+            ):
                 # A concurrent registration, edit or acknowledgement owns the
                 # cursor. Reconciliation will reload its authoritative value.
                 return
@@ -1158,11 +1160,20 @@ class _WFRecurringScheduler:
         stored_zone = s.timezone or None  # Older rows can store an empty default.
         timezone = update.get("timezone", stored_zone)
         if "cron" in update or "timezone" in update or update.get("enabled") is True:
-            stored_schedule_trigger(cron, timezone)
-        if (
+            trigger = stored_schedule_trigger(cron, timezone)
+            if update.get("enabled") is True and trigger.get_next_fire_time(None, datetime.now(trigger.timezone)) is None:
+                raise InvalidScheduleTiming("Schedule has no future occurrence")
+        execution_changed = (
             (cron, timezone) != (s.cron, stored_zone)
-            or (update and not update.get("enabled", s.enabled))
-            or s.dispatch_cursor == TERMINAL_DISPATCH_CURSOR
+            or ("inputs" in update and json.dumps(update["inputs"]) != s.inputs_json)
+            or ("run_mode" in update and update["run_mode"] != s.run_mode)
+            or ("validation_mode" in update and update["validation_mode"] != s.validation_mode)
+        )
+        explicitly_disabled = update.get("enabled") is False
+        if (
+            execution_changed
+            or explicitly_disabled
+            or (update.get("enabled") is True and s.dispatch_cursor == TERMINAL_DISPATCH_CURSOR)
         ):
             # The active timer publishes its next occurrence after the new definition is saved.
             update = {**update, "next_run_at": None, "dispatch_cursor": None}
@@ -1272,6 +1283,20 @@ def get_workflows_scheduler() -> _WFRecurringScheduler:
     if _INSTANCE is None:
         _INSTANCE = _WFRecurringScheduler()
     return _INSTANCE
+
+
+def _get_registered_workflows_scheduler() -> _WFRecurringScheduler:
+    return get_workflows_scheduler()
+
+
+from tldw_Server_API.app.core.Workflows.step_scheduling import (  # noqa: E402 -- register service provider after definition
+    register_workflow_step_scheduler as _register_workflow_step_scheduler,
+)
+
+_register_workflow_step_scheduler(
+    get_scheduler=_get_registered_workflows_scheduler,
+    resolve_timing=workflow_step_timing,
+)
 
 
 def delete_linked_watchlist_schedule(job: JobRow) -> None:

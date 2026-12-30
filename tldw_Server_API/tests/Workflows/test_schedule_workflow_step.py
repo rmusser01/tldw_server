@@ -240,7 +240,7 @@ async def test_reactivate_stored_step_without_accepting_internal_cron_input(stor
     app = FastAPI()
     app.include_router(scheduler_workflows.router)
     app.dependency_overrides[scheduler_workflows.get_request_user] = lambda: User(
-        id=41, username="owner", is_active=True
+        id=41, username="owner", is_active=True, tenant_id="team"
     )
     app.dependency_overrides[scheduler_workflows.get_auth_principal] = lambda: scheduler_workflows.AuthPrincipal(
         kind="user", user_id=41
@@ -324,9 +324,66 @@ async def test_terminal_finite_schedule_allows_virtual_key_until_owner_disables(
     secrets = await scheduled_credentials.scheduled_run_secrets(sid, run, retired.run_mode, inputs)
     assert "jwt" in secrets and secrets["jwt"]
 
+    # Metadata-only rename preserves TERMINAL_DISPATCH_CURSOR and virtual-key authority.
+    assert service.update(sid, {"name": "Retired schedule"}, user_id=41)
+    renamed = reader.get_schedule(sid)
+    assert renamed is not None and renamed.dispatch_cursor == TERMINAL_DISPATCH_CURSOR
+    secrets_after_rename = await scheduled_credentials.scheduled_run_secrets(sid, run, retired.run_mode, inputs)
+    assert "jwt" in secrets_after_rename and secrets_after_rename["jwt"]
+
+    # Expired post-retirement grace window revokes virtual-key minting even before manual disablement.
+    stale_time = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    db.backend.execute(
+        "UPDATE workflow_schedules SET updated_at = ? WHERE id = ?",
+        (stale_time, sid),
+    )
+    with pytest.raises(RuntimeError, match="Scheduled workflow credential unavailable"):
+        await scheduled_credentials.scheduled_run_secrets(sid, run, retired.run_mode, inputs)
+    db.backend.execute(
+        "UPDATE workflow_schedules SET updated_at = ? WHERE id = ?",
+        (datetime.now(timezone.utc).isoformat(), sid),
+    )
+
     # Owner disablement clears TERMINAL_DISPATCH_CURSOR and blocks credential minting.
     assert service.update(sid, {"enabled": False}, user_id=41)
     disabled = reader.get_schedule(sid)
     assert disabled is not None and disabled.dispatch_cursor is None
     with pytest.raises(RuntimeError, match="Scheduled workflow credential unavailable"):
         await scheduled_credentials.scheduled_run_secrets(sid, run, retired.run_mode, inputs)
+
+
+async def test_reenabling_expired_finite_schedule_rejected_with_422(store):
+    """Re-enabling an expired one-time schedule via API or service fails closed with 422."""
+    import httpx
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.endpoints import scheduler_workflows
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+    from tldw_Server_API.app.services.workflows_scheduler import InvalidScheduleTiming
+
+    svc, reader, ctx, config = store
+    result = await run_schedule_workflow_adapter({**config, "delay_seconds": 3600, "enabled": False}, ctx)
+    sid = result["schedule_id"]
+    past_cron = json.dumps({"once": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()})
+    svc._get_db(41).backend.execute(
+        "UPDATE workflow_schedules SET cron = ? WHERE id = ?",
+        (past_cron, sid),
+    )
+
+    with pytest.raises(InvalidScheduleTiming, match="no future occurrence"):
+        svc.update(sid, {"enabled": True}, user_id=41)
+
+    app = FastAPI()
+    app.include_router(scheduler_workflows.router)
+    app.dependency_overrides[scheduler_workflows.get_request_user] = lambda: User(
+        id=41, username="owner", is_active=True, tenant_id="team"
+    )
+    app.dependency_overrides[scheduler_workflows.get_auth_principal] = lambda: scheduler_workflows.AuthPrincipal(
+        kind="user", user_id=41
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.patch(f"/api/v1/scheduler/workflows/{sid}", json={"enabled": True})
+    assert resp.status_code == 422
+    assert "future occurrence" in resp.text
+    refreshed = reader.get_schedule(sid)
+    assert refreshed is not None and not refreshed.enabled

@@ -340,9 +340,14 @@ async def update_schedule(
         update["cron"] = body.cron
     elif body.timezone is not None or body.enabled is True:
         try:
-            _workflows_scheduler.stored_schedule_trigger(s.cron, zone)
+            trigger = _workflows_scheduler.stored_schedule_trigger(s.cron, zone)
         except (LookupError, TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail="Invalid stored timing or timezone") from exc
+        if body.enabled is True:
+            from datetime import datetime
+
+            if trigger.get_next_fire_time(None, datetime.now(trigger.timezone)) is None:
+                raise HTTPException(status_code=422, detail="Schedule has no future occurrence")
     if body.timezone is not None:
         update["timezone"] = body.timezone
     if body.inputs is not None:

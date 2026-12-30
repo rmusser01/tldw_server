@@ -709,7 +709,10 @@ async def run_screenshot_capture_adapter(config: dict[str, Any], context: dict[s
 async def run_schedule_workflow_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     """Persist a schedule for an active saved workflow owned by the executing run."""
     from tldw_Server_API.app.core.exceptions import AdapterError
-    from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler, workflow_step_timing
+    from tldw_Server_API.app.core.Workflows.step_scheduling import (
+        get_workflow_step_scheduler,
+        resolve_workflow_step_timing,
+    )
 
     def failure(reason: str) -> dict[str, Any]:
         if context.get("run_id"):
@@ -747,7 +750,7 @@ async def run_schedule_workflow_adapter(config: dict[str, Any], context: dict[st
         inputs = options.inputs or {}
         if inputs.get("watchlist_job_id"):
             raise ValueError("A workflow schedule cannot target the watchlist queue")
-        timing, due, cron = workflow_step_timing(
+        timing, due, cron = resolve_workflow_step_timing(
             options.schedule or options.cron,
             options.timezone,
             options.delay_seconds,
@@ -756,7 +759,7 @@ async def run_schedule_workflow_adapter(config: dict[str, Any], context: dict[st
         )
         if callable(cancelled) and cancelled():
             return {"__status__": "cancelled"}
-        schedule_id = get_workflows_scheduler().create(
+        schedule_id = get_workflow_step_scheduler().create(
             tenant_id=tenant,
             user_id=owner,
             workflow_id=target,

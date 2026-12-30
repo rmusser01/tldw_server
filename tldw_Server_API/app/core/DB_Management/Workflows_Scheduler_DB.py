@@ -681,8 +681,8 @@ class WorkflowsSchedulerDB:
                 first, after = min(first, overlap["earliest"]), max(after, overlap["latest"])
             if first <= cursor and after == TERMINAL_DISPATCH_CURSOR:
                 self.backend.execute(
-                    "UPDATE workflow_schedules SET enabled = FALSE, next_run_at = NULL, dispatch_cursor = ? WHERE id = ?",
-                    (TERMINAL_DISPATCH_CURSOR, schedule.id),
+                    "UPDATE workflow_schedules SET enabled = FALSE, next_run_at = NULL, dispatch_cursor = ?, updated_at = ? WHERE id = ?",
+                    (TERMINAL_DISPATCH_CURSOR, _utcnow_iso(), schedule.id),
                     connection=conn,
                 )
             elif first <= cursor:
