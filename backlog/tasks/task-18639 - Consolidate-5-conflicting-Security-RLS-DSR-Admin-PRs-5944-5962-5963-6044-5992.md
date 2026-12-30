@@ -2,7 +2,7 @@
 id: TASK-18639
 title: 'Consolidate 5 conflicting Security/RLS/DSR/Admin PRs (#5944, #5962, #5963,
   #6044, #5992)'
-status: In Progress
+status: Done
 labels:
 - security
 - rls
@@ -21,7 +21,7 @@ Consolidate five conflicting, armed Security/RLS/DSR/Admin PRs onto origin/dev i
 - [x] #1 All 5 PRs merged cleanly onto origin/dev with zero conflict markers
 - [x] #2 Targeted pytest suites (RLS, ChaCha study, DSR, Admin/Billing/Webhooks, Jobs, Sync, CI ratchets) pass
 - [x] #3 Static ratchets (ruff, mypy, suppression guard, static_lint_suite, Bandit, OpenAPI check, backlog format) pass
-- [ ] #4 Pre-push code review passes with zero Critical/Important findings
+- [x] #4 Pre-push code review passes with zero Critical/Important findings
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -34,6 +34,7 @@ Resolved all 4 pre-push review findings (2 Critical, 2 Important): (1) aligned p
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Consolidated 5 conflicting, armed Security/RLS/DSR/Admin PRs (#5944, #5962, #5963, #6044, #5992) onto origin/dev (8bbebe7491a), resolved all merge conflicts and cross-PR integration seams, and remediated all 4 pre-push review findings (private_owner RLS alignment, DSR export retry checkpointing, workspace chat receipt export precedence/ambiguity, and study_data require_existing fail-closed guard). All targeted tests, static ratchets (ruff/mypy/static_lint_suite), OpenAPI fingerprint/paths checks, Bandit (0 findings), backlog format ratchet, and pre-push code review (Ready to push: Yes) passed.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
