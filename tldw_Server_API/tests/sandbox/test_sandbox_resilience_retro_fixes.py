@@ -352,6 +352,7 @@ def test_sqlite_store_reinit_does_not_drop_existing_workspace_idempotency_index(
     # Legacy index missing user_id MUST be dropped and upgraded.
     monkeypatch.undo()
     with sqlite3.connect(str(db_path)) as con:
+        con.execute("DELETE FROM sandbox_schema_migrations WHERE version = 'workspace_volume_scope_v1'")
         con.execute("DROP INDEX idx_workspace_volumes_idempotency")
         con.execute(
             "CREATE UNIQUE INDEX idx_workspace_volumes_idempotency ON workspace_volumes(workspace_id, idempotency_key)"

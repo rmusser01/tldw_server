@@ -18,11 +18,11 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as app_settings
 from tldw_Server_API.app.core.DB_Management import Sandbox_Volumes_DB as volume_db
+from tldw_Server_API.app.core.DB_Management.Sandbox_Admission_DB import SandboxAdmissionDB, admission_transaction
 from tldw_Server_API.app.core.DB_Management.sandbox_artifact_usage import (
     adjust_postgres_usage,
     adjust_sqlite_usage,
 )
-from tldw_Server_API.app.core.DB_Management.Sandbox_Admission_DB import SandboxAdmissionDB, admission_transaction
 from tldw_Server_API.app.core.DB_Management.Sandbox_Lifecycle_DB import locked_run, request_cancellation
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
@@ -1847,25 +1847,6 @@ class SQLiteStore(_SQLSandboxStore):
                     ON workspace_volumes(workspace_id);
                 """
             )
-            # Only recreate the partial unique index if missing or legacy (avoids unconditional
-            # DROP INDEX DDL on every worker startup).
-            idx_row = con.execute(
-                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_workspace_volumes_idempotency'"
-            ).fetchone()
-            idx_sql = " ".join(str(idx_row[0] or "").lower().split()) if idx_row else ""
-            if (
-                "unique" not in idx_sql
-                or "workspace_id" not in idx_sql
-                or "user_id" not in idx_sql
-                or "where" not in idx_sql
-                or "idempotency_key is not null" not in idx_sql
-            ):
-                con.execute("DROP INDEX IF EXISTS idx_workspace_volumes_idempotency")
-                con.execute(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency "
-                    "ON workspace_volumes(workspace_id, user_id, idempotency_key) "
-                    "WHERE idempotency_key IS NOT NULL"
-                )
             # Backfill migrations for older schemas.
             def _ensure_sqlite_column(table: str, column: str, coltype: str) -> None:
                 try:

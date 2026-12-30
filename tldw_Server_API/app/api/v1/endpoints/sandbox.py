@@ -1294,6 +1294,11 @@ async def upload_files(
                         raise HTTPException(status_code=413, detail=str(exc)) from exc
                     except (tarfile.TarError, zipfile.BadZipFile, EOFError, zlib.error, ValueError) as exc:
                         raise HTTPException(status_code=400, detail="invalid_archive") from exc
+                    except HTTPException:
+                        raise
+                    except _SANDBOX_NONCRITICAL_EXCEPTIONS as e:
+                        logger.warning(f"Failed to extract archive {up.filename}: {e}")
+                        continue
                     count += added
                     written += size
                 else:
