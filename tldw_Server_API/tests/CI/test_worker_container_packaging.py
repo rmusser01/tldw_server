@@ -20,6 +20,11 @@ API_FILES = (
     "docker-compose.multi-user-postgres.yml",
 )
 API_SCRIPT = ROOT / "Dockerfiles/entrypoints/tldw-app-first-run.sh"
+EMBEDDINGS_FILE = ROOT / "Dockerfiles/docker-compose.embeddings.yml"
+
+
+def _embeddings_services() -> dict:
+    return yaml.safe_load(EMBEDDINGS_FILE.read_text())["services"]
 
 
 def _copy_inputs(dockerfile: str) -> list[tuple[Path, PurePosixPath]]:
@@ -111,8 +116,6 @@ def test_embeddings_compose_mounts_package_config_and_shared_storage(stage: str)
     assert (config / ".env.example").is_file()
     assert service["volumes_from"] == ["app"]
     assert not [target for target in mounts if target.startswith("/app/Databases")], "hides the API's storage"
-    if stage == "embedding":
-        assert (compose.parent / mounts["/app/Models"]).resolve() == ROOT / "models"
 
 
 @pytest.mark.unit
@@ -122,6 +125,41 @@ def test_embeddings_compose_workers_skip_the_jobs_schema_step(stage: str) -> Non
     compose = ROOT / "Dockerfiles" / "docker-compose.embeddings.yml"
     service = yaml.safe_load(compose.read_text())["services"][f"{stage}-workers"]
     assert "JOBS_PG_SKIP_SCHEMA_INIT=true" in service["environment"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stage", ("embedding", "content"))
+def test_embeddings_workers_keep_downloaded_models_in_the_checkout(stage: str) -> None:
+    """Both stages load local models; a mount at another path loses the downloads with the container."""
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+
+    store = Path(Embeddings_Create._normalize_model_storage_base_dir("./models/embedding_models_data/"))
+    in_container = PurePosixPath("/app") / store.relative_to(ROOT).as_posix()
+    kept = [
+        (EMBEDDINGS_FILE.parent / source).resolve() / in_container.relative_to(target)
+        for source, target, *_ in (volume.split(":") for volume in _embeddings_services()[f"{stage}-workers"]["volumes"])
+        if in_container.is_relative_to(target)
+    ]
+    assert kept == [store]
+
+
+@pytest.mark.unit
+def test_embeddings_compose_mounts_only_existing_checkout_paths() -> None:
+    """Docker creates an empty directory for a missing source, and Prometheus then has no config file."""
+    sources = {
+        volume.split(":")[0]
+        for service in _embeddings_services().values() for volume in service.get("volumes", ())
+        if volume.startswith(".")
+    }
+    assert not [source for source in sources if not (EMBEDDINGS_FILE.parent / source).exists()]
+
+
+@pytest.mark.unit
+def test_embeddings_compose_does_not_expose_redis_to_the_network() -> None:
+    """Redis has no password. Its port is the API file's choice: Compose adds port lists up, it does not replace them."""
+    services = _embeddings_services()
+    assert "ports" not in services["redis"]
+    assert services["redis-commander"]["ports"] == ["127.0.0.1:8081:8081"]
 
 
 def _start(
@@ -176,8 +214,8 @@ def _script(service: dict) -> Path:
     raise AssertionError(f"{path} is not mounted from the checkout")
 
 
-def _merged(api_file: str, tmp: Path, env_file: Path | None = None) -> dict:
-    """Resolve the API file and the embeddings file as an operator would, without other exported settings."""
+def _merged(api_file: str, tmp: Path, env_file: Path | None = None, *overlays: str) -> dict:
+    """Resolve the API file, the embeddings file and any overlays as an operator would, without exported settings."""
     docker = shutil.which("docker")
     if not docker or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:  # nosec B603
         pytest.skip("docker compose is not available")
@@ -185,7 +223,7 @@ def _merged(api_file: str, tmp: Path, env_file: Path | None = None) -> dict:
     if env_file:
         env["TLDW_ENV_FILE"] = str(env_file)
     command = [docker, "compose", "-p", "embeddings-test"]
-    for name in (api_file, "docker-compose.embeddings.yml"):
+    for name in (api_file, EMBEDDINGS_FILE.name, *overlays):
         command += ["-f", str(ROOT / "Dockerfiles" / name)]
     config = subprocess.run(  # nosec B603
         [*command, "config", "--format", "json"], env=env, capture_output=True, text=True, timeout=60)
@@ -231,6 +269,37 @@ def test_embeddings_workers_share_the_api_redis_and_storage(
     assert worker.get("volumes_from") == ["app"]
     assert not [v["target"] for v in worker["volumes"] if v["target"].startswith("/app/Databases")]
     assert worker["depends_on"]["app"]["condition"] == "service_healthy"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stage", STAGES)
+def test_embeddings_workers_can_be_scaled(embeddings_stack: tuple[dict, Path, dict], stage: str) -> None:
+    """Compose refuses --scale for a service with a fixed container name."""
+    assert "container_name" not in embeddings_stack[0][f"{stage}-workers"]
+
+
+def _gpu_services(services: dict) -> list[str]:
+    return [
+        name for name, service in services.items()
+        if service.get("deploy", {}).get("resources", {}).get("reservations", {}).get("devices")
+    ]
+
+
+@pytest.mark.unit
+def test_embeddings_stack_starts_without_a_gpu(embeddings_stack: tuple[dict, Path, dict]) -> None:
+    """Docker does not start a container whose GPU reservation the host cannot meet."""
+    assert _gpu_services(embeddings_stack[0]) == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("api_file", API_FILES)
+def test_embeddings_gpu_file_reserves_a_gpu_for_the_embedding_workers(api_file: str, tmp_path: Path) -> None:
+    env_file = tmp_path / "api.env"
+    env_file.write_text(MULTI_USER_ENV)
+    services = _merged(api_file, tmp_path, env_file, "docker-compose.embeddings-gpu.yml")
+    assert _gpu_services(services) == ["embedding-workers"]
+    # The overlay must add to the worker, not replace its environment.
+    assert services["embedding-workers"]["environment"]["REDIS_URL"] == "redis://redis:6379"
 
 
 @pytest.mark.unit

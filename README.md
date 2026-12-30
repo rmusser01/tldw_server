@@ -948,7 +948,7 @@ Ports
 - Grafana: 3000
 
 Prometheus config
-- Create `Config_Files/prometheus.yml` to define scrape targets. Minimal self-scrape example:
+- Edit `tldw_Server_API/Config_Files/prometheus.yml` to define scrape targets. The API's metrics routes need a login, so its sample API target stays down until you add credentials. Minimal self-scrape example:
 ```yaml
 global:
   scrape_interval: 15s

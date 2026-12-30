@@ -216,7 +216,12 @@ process unless you set `RG_BACKEND=redis`.
 In multi-user mode set `BYOK_ENCRYPTION_KEY` in the env file (`make setup-docker-multi` does). An API without one
 generates a key inside its own container, and the workers cannot decrypt the provider keys stored with it.
 
-The `embedding-workers` service reserves an NVIDIA GPU; remove its `deploy` block on a host without one.
+The embedding workers run on the CPU. On a host with an NVIDIA GPU and the NVIDIA Container Toolkit, add
+`-f Dockerfiles/docker-compose.embeddings-gpu.yml` after the embeddings file.
+
+Downloaded models stay in the checkout's `models/` directory. Redis has no password, so the embeddings file publishes
+no port for it; use `docker compose ... exec redis redis-cli` to look inside. `docker-compose.yml` and
+`docker-compose.host-storage.yml` publish port 6379 themselves.
 
 #### Without compose
 

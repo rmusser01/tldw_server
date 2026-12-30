@@ -44,7 +44,7 @@ for stage in chunking embedding storage content; do
         case "$kind:$source:$target" in
             volume:app-data:/app/Databases) mounts+=(--mount "type=volume,source=$app_data,target=$target") ;;
             volume:chroma-data:/app/Databases/user_databases) mounts+=(--mount "type=volume,source=$chroma_data,target=$target") ;;
-            "bind:$PWD/tldw_Server_API:/app/tldw_Server_API"|"bind:$PWD/tldw_Server_API/Config_Files:/app/Config_Files"|"bind:$PWD/Dockerfiles/entrypoints:/app/entrypoints"|"bind:$PWD/models:/app/Models")
+            "bind:$PWD/tldw_Server_API:/app/tldw_Server_API"|"bind:$PWD/tldw_Server_API/Config_Files:/app/Config_Files"|"bind:$PWD/Dockerfiles/entrypoints:/app/entrypoints"|"bind:$PWD/models:/app/models")
                 [[ -d "$source" && "$(realpath "$source")" == "$source" ]]
                 mounts+=(--mount "type=bind,source=$source,target=$target,readonly")
                 ;;

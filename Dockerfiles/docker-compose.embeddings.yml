@@ -10,6 +10,7 @@
 # - volumes_from gives them the API's own data mounts, whatever volumes or bind mounts its file uses.
 # - entrypoints/embeddings-worker.sh resolves the API's auth mode, AuthNZ and Jobs databases and keys.
 # - The API and the workers use the redis service of this file.
+# On a host with an NVIDIA GPU, add -f docker-compose.embeddings-gpu.yml after this file.
 # For an API that runs on the host, run the workers there too (Docs/Deployment/Embeddings-Deployment-Guide.md).
 
 x-worker: &worker
@@ -42,12 +43,11 @@ services:
     healthcheck:
       start_period: 5m  # the workers wait for it; a slow first start must not count as a failure
 
-  # Redis for job queues and caching
+  # Redis for job queues and caching. It has no password, so this file publishes no port for it. docker-compose.yml and
+  # docker-compose.host-storage.yml publish 6379 themselves.
   redis:
     image: redis:7-alpine
     container_name: tldw-redis
-    ports:
-      - "6379:6379"
     volumes:
       - redis-data:/data
     command: redis-server --appendonly yes --maxmemory 2gb --maxmemory-policy allkeys-lru
@@ -68,7 +68,7 @@ services:
     environment:
       - REDIS_HOSTS=local:redis:6379
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"  # no login, full access to Redis
     depends_on:
       - redis
     networks:
@@ -83,7 +83,6 @@ services:
       # Build from repo root so Dockerfile path resolves consistently
       context: ..
       dockerfile: Dockerfiles/Dockerfile.worker
-    container_name: tldw-chunking-workers
     environment:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_CHUNKING=2
@@ -103,7 +102,6 @@ services:
     build:
       context: ..
       dockerfile: Dockerfiles/Dockerfile.worker
-    container_name: tldw-embedding-workers
     environment:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_EMBEDDING=2
@@ -111,20 +109,12 @@ services:
       - JOBS_PG_SKIP_SCHEMA_INIT=true  # the API creates the tables; repeating it per message deadlocks
       - POSTGRES_HOST=postgres
       - POSTGRES_PORT=5432
-      - CUDA_VISIBLE_DEVICES=0  # For GPU support
     volumes:
       - ../tldw_Server_API:/app/tldw_Server_API
       - ../tldw_Server_API/Config_Files:/app/Config_Files
       - ./entrypoints:/app/entrypoints:ro
-      - ../models:/app/Models  # For model caching
+      - ../models:/app/models  # keeps downloaded models
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage embedding
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
 
   # Storage Worker Pool
   storage-workers:
@@ -132,7 +122,6 @@ services:
     build:
       context: ..
       dockerfile: Dockerfiles/Dockerfile.worker
-    container_name: tldw-storage-workers
     environment:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_STORAGE=2
@@ -152,7 +141,6 @@ services:
     build:
       context: ..
       dockerfile: Dockerfiles/Dockerfile.worker
-    container_name: tldw-content-workers
     environment:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_CONTENT=1
@@ -164,6 +152,7 @@ services:
       - ../tldw_Server_API:/app/tldw_Server_API
       - ../tldw_Server_API/Config_Files:/app/Config_Files
       - ./entrypoints:/app/entrypoints:ro
+      - ../models:/app/models  # this stage embeds as well
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage content
 
   # Prometheus for metrics collection
@@ -171,7 +160,7 @@ services:
     image: prom/prometheus:latest
     container_name: tldw-prometheus
     volumes:
-      - ../Config_Files/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ../tldw_Server_API/Config_Files/prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
@@ -199,7 +188,7 @@ services:
       # Provisioning files: either point to your own provisioning directory
       # - ./Config_Files/grafana:/etc/grafana/provisioning
       # Or use the sample provisioning included in this repo:
-      - ../Samples/Grafana/provisioning:/etc/grafana/provisioning
+      - ../Helper_Scripts/Samples/Grafana/provisioning:/etc/grafana/provisioning
       # Mount dashboards directory so Grafana auto-loads JSONs
       - ../Docs/Deployment/Monitoring:/var/lib/grafana/dashboards
       # Mount alerting rules for Grafana managed alerting
