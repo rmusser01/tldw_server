@@ -84,6 +84,7 @@ class SandboxOrchestrator:
         self._artifact_gc_last_run_monotonic = 0.0
         self._session_roots: dict[str, str] = {}
         self._artifacts: dict[str, dict[str, bytes]] = {}
+        self.prune_queue_ttl()
 
     # -----------------
     # Idempotency Core
@@ -314,6 +315,8 @@ class SandboxOrchestrator:
         on_replay: Callable[[], None] | None = None,
     ) -> RunStatus:
         """Admit a queued run once and notify the service when it is a replay."""
+        # A retry must observe an expired run before it can dispatch another callback.
+        self.prune_queue_ttl()
         owner_key = self._user_key(user_id)
         ttl = max(1, self._effective_int_limit("SANDBOX_QUEUE_TTL_SEC", "SANDBOX_QUEUE_TTL_SEC", 120))
         global_limit = self._effective_int_limit("SANDBOX_QUEUE_MAX_LENGTH", "SANDBOX_QUEUE_MAX_LENGTH", 100)
@@ -382,8 +385,12 @@ class SandboxOrchestrator:
             self._enqueue_index[rid] = ts
             self._queue_meta[rid] = scopes
 
-        for expired_id, runtime in result.expired:
-            with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+        self._publish_queue_expirations(result.expired)
+        return status
+
+    def _publish_queue_expirations(self, expired: list[tuple[str, str | None]]) -> None:
+        for expired_id, runtime in expired:
+            with contextlib.suppress(*_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
                 from tldw_Server_API.app.core.Metrics import increment_counter
 
                 labels = {"component": "sandbox", "reason": "queue_ttl_expired"}
@@ -394,7 +401,26 @@ class SandboxOrchestrator:
                 from .streams import get_hub
 
                 get_hub().publish_event(expired_id, "end", {"exit_code": None, "reason": "queue_ttl_expired"})
-        return status
+
+    def prune_queue_ttl(self) -> None:
+        """Expire abandoned admissions across restarts without replaying a RunSpec."""
+        now = datetime.now(timezone.utc)
+        ttl = max(1, self._effective_int_limit("SANDBOX_QUEUE_TTL_SEC", "SANDBOX_QUEUE_TTL_SEC", self._queue_ttl))
+        cutoff = now - timedelta(seconds=ttl)
+        expired = self._store.expire_queued_runs(cutoff, now)
+        expired_ids = {rid for rid, _ in expired}
+        cutoff_time = cutoff.timestamp()
+        with self._lock:
+            # Another process may already have transitioned a local entry.
+            kept = []
+            for rid, ts in self._queue:
+                if rid in expired_ids or ts < cutoff_time:
+                    self._enqueue_index.pop(rid, None)
+                    self._queue_meta.pop(rid, None)
+                else:
+                    kept.append((rid, ts))
+            self._queue = kept
+        self._publish_queue_expirations(expired)
 
     def get_enqueue_time(self, run_id: str) -> float | None:
         with self._lock:
@@ -440,6 +466,8 @@ class SandboxOrchestrator:
 
     def try_claim_run(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> RunStatus | None:
         try:
+            # A callback may have waited in the executor past its queue TTL.
+            self.prune_queue_ttl()
             return self._store.try_claim_run(str(run_id), worker_id=str(worker_id), lease_seconds=int(lease_seconds))
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"store.try_claim_run failed: {e}")
