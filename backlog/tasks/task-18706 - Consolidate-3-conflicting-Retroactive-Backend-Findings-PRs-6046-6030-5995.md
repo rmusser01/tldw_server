@@ -2,7 +2,7 @@
 id: TASK-18706
 title: 'Consolidate 3 conflicting Retroactive Backend Findings PRs (#6046, #6030,
   #5995)'
-status: In Progress
+status: Done
 labels:
 - embeddings
 - rag
@@ -20,10 +20,10 @@ Wave 5 high-priority rollup consolidating three conflicting ARMED retroactive fi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 All 3 conflicting retroactive-findings PRs cleanly consolidated onto origin/dev with streaming A/B build and offset-bound invariants preserved
-- [ ] #2 Static ratchets (guard, ruff, mypy, static_lint_suite, Bandit, OpenAPI, backlog format) pass with zero new findings
-- [ ] #3 Targeted Embeddings, Jobs, RAG, Evaluations, Services, and VN_Play pytest suites pass
-- [ ] #4 Pre-push code review passes with all Critical and Important findings resolved
+- [x] #1 All 3 conflicting retroactive-findings PRs cleanly consolidated onto origin/dev with streaming A/B build and offset-bound invariants preserved
+- [x] #2 Static ratchets (guard, ruff, mypy, static_lint_suite, Bandit, OpenAPI, backlog format) pass with zero new findings
+- [x] #3 Targeted Embeddings, Jobs, RAG, Evaluations, Services, and VN_Play pytest suites pass
+- [x] #4 Pre-push code review passes with all Critical and Important findings resolved
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -34,14 +34,15 @@ Wave 5 high-priority rollup consolidating three conflicting ARMED retroactive fi
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Consolidated 3 conflicting ARMED retroactive backend findings PRs (#6046 Embeddings/RAG/Jobs, #6030 Evaluations/Benchmarks/Warmup, #5995 VN Play Critical) onto origin/dev with zero code overlap against open queue:priority PRs. ADR required: no (rollup of already-scoped bugfixes preserving existing architecture). Resolved 3 merge conflicts (Jobs/manager.py, embeddings_abtest_service.py, VN_Play/service.py), refreshed openapi.fingerprint.json, and addressed all Important pre-push code review findings I1-I3 plus M1/M3/M4 (e55dc24d27e) with regression tests. Verified: guard OK, ruff 33/0, mypy 23/0, static_lint_suite 117/117, Bandit 0 findings, OpenAPI fingerprint+paths OK, backlog ratchet 4/4, 10 targeted suites (173 passed, 5 PG-skipped), full tests/VN_Play/ (301 passed), and post-review reruns (all green). Reviewer sign-off: Ready to push: Yes.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
