@@ -77,3 +77,39 @@ groups:
                     params:
                       - 10
               refId: B
+      # MCP connections closed by a server error (> 0.5/s for 5 minutes)
+      - uid: tldw_mcp_connection_errors
+        title: MCP connection errors high
+        condition: B
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: 'MCP connection errors > 0.5/s'
+        labels:
+          severity: warning
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: sum(rate(mcp_connection_errors_total[5m]))
+              instant: true
+              interval: ""
+              legendFormat: "connection_errors"
+              range: false
+              refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0.5
+              refId: B

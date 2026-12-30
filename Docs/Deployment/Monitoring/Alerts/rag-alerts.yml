@@ -251,3 +251,60 @@ groups:
                     params:
                       - 0.5
               refId: B
+
+      # RAG cache hit ratio < 60% for 15 minutes; expect less where questions seldom repeat
+      - uid: tldw_rag_cache_hit_ratio_low
+        title: RAG cache hit ratio low
+        condition: D
+        for: 15m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: 'RAG cache hit ratio < 60%'
+          description: 'hits / (hits + misses) over 15m; a cache that never hit counts as 0'
+        labels:
+          severity: info
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: sum(rate(rag_cache_hits_total[15m])) or vector(0)
+              instant: true
+              interval: ""
+              legendFormat: "hits"
+              range: false
+              refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+          - refId: B
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: sum(rate(rag_cache_misses_total[15m]))
+              instant: true
+              interval: ""
+              legendFormat: "misses"
+              range: false
+              refId: B
+            relativeTimeRange:
+              from: 900
+              to: 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: $A / ($A + $B)
+              refId: C
+          - refId: D
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: C
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 0.6
+              refId: D

@@ -157,8 +157,11 @@ def _checkout_source(service: str, target: str) -> Path:
 def test_embeddings_monitoring_mounts_the_shipped_files() -> None:
     """Docker creates an empty directory for a missing source, so check the files, not only that the path exists."""
     prometheus = yaml.safe_load(_checkout_source("prometheus", "/etc/prometheus/prometheus.yml").read_text())
-    targets = [target for job in prometheus["scrape_configs"] for c in job["static_configs"] for target in c["targets"]]
-    assert targets == ["app:8000"]
+    targets = {
+        (job["metrics_path"], target)
+        for job in prometheus["scrape_configs"] for c in job["static_configs"] for target in c["targets"]
+    }
+    assert targets == {("/metrics", "app:8000"), ("/api/v1/mcp/metrics/prometheus", "app:8000")}
     assert "default" in _embeddings_services()["prometheus"]["networks"], "the API is only on this network"
     assert (_checkout_source("grafana", "/etc/grafana/provisioning") / "datasources/prometheus.yml").is_file()
     assert list(_checkout_source("grafana", "/var/lib/grafana/dashboards").glob("*.json"))
@@ -218,10 +221,11 @@ def test_embeddings_monitoring_alert_rules_can_be_evaluated() -> None:
     """Grafana starts with a rule it cannot evaluate, and then raises an error or a false alarm for it."""
     alerts = list(_checkout_source("grafana", "/etc/grafana/provisioning/alerting").glob("*.yml"))
     assert alerts
+    groups = [(path.name, group) for path in alerts for group in yaml.safe_load(path.read_text())["groups"]]
+    assert [name for name, group in groups if not group.get("folder")] == [], "Grafana refuses a group without a folder"
     faults = {
-        f"{path.name} {rule['uid']}": found
-        for path in alerts
-        for group in yaml.safe_load(path.read_text())["groups"] for rule in group["rules"]
+        f"{name} {rule['uid']}": found
+        for name, group in groups for rule in group["rules"]
         if (found := _grafana_rule_faults(rule))
     }
     assert faults == {}
