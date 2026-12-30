@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import secrets
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
@@ -12,8 +14,8 @@ from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_tables_pg
 
 psycopg = pytest.importorskip("psycopg")
-from psycopg import sql  # noqa: E402
-from psycopg.conninfo import conninfo_to_dict, make_conninfo  # noqa: E402
+from psycopg import sql  # noqa: E402 -- follows the importorskip guard
+from psycopg.conninfo import conninfo_to_dict, make_conninfo  # noqa: E402 -- follows the importorskip guard
 
 pytestmark = pytest.mark.pg_jobs
 
@@ -209,6 +211,61 @@ def test_repaired_duplicate_archive_uuids_get_their_index(dsn, ddl):
         assert ddl() == []
         admin.execute("DELETE FROM jobs_archive WHERE id=2")
         assert _reported(_manager(dsn)) == (True, None)
+
+
+def test_missing_reconciliation_row_is_restored_by_the_next_manager(dsn):
+    """Truncating or restoring data under a running process must not break its managers."""
+    _manager(dsn)
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        admin.execute("DELETE FROM slides_standalone_reconciliation")
+    assert _reported(_manager(dsn)) == (True, None)
+
+
+def test_slides_index_missing_without_a_diagnostic_is_installed(dsn):
+    """Another process can close the diagnostic and stop before it builds the index."""
+    _manager(dsn)
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        admin.execute("DROP INDEX idx_jobs_archive_uuid_unique")
+    assert _reported(_manager(dsn)) == (True, None)
+
+
+@pytest.fixture
+def owner_dsn(dsn, ddl) -> Iterator[str]:
+    """Connect as a database owner that row-level security applies to."""
+    role, password = f"jobs_once_{secrets.token_hex(6)}", secrets.token_hex(16)
+    name = sql.Identifier(role)
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        admin.execute(
+            sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD {}").format(name, sql.Literal(password))
+        )
+        try:
+            admin.execute(sql.SQL("ALTER SCHEMA public OWNER TO {}").format(name))
+            admin.execute(sql.SQL("GRANT USAGE ON SCHEMA probe TO {}").format(name))
+            admin.execute(sql.SQL("GRANT INSERT ON probe.ddl TO {}").format(name))
+            url = urlsplit(dsn)
+            yield urlunsplit(url._replace(netloc=f"{role}:{password}@{url.hostname}:{url.port}"))
+        finally:
+            admin.execute(sql.SQL("DROP OWNED BY {} CASCADE").format(name))
+            admin.execute(sql.SQL("DROP ROLE {}").format(name))
+
+
+def test_audit_sees_every_owners_rows_under_rls(dsn, owner_dsn, ddl, monkeypatch):
+    """A blind audit would close the diagnostic and send every manager back to the DDL."""
+    monkeypatch.setenv("JOBS_PG_RLS_ENABLE", "true")
+    monkeypatch.delenv("JOBS_PG_RLS_ROLE", raising=False)
+    _manager(owner_dsn)
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        admin.execute("DROP INDEX idx_jobs_archive_uuid_unique")
+        for number in (1, 2):
+            admin.execute(
+                "INSERT INTO jobs_archive(id,uuid,domain,queue,job_type,status,owner_user_id) "
+                "VALUES (%s,'same','media','default','probe','completed','owner')",
+                (number,),
+            )
+    assert _reported(_manager(owner_dsn)) == (False, "duplicate_archive_uuid")
+    ddl()
+    assert _reported(_manager(owner_dsn)) == (False, "duplicate_archive_uuid")
+    assert ddl() == []
 
 
 @pytest.mark.parametrize("recreate", ["database", "schema"])

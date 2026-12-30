@@ -1552,6 +1552,8 @@ def _refresh_slides_audit_pg(conn: Any) -> str | None:
 
     slides_diagnostic: str | None = "ambiguous_generation_legacy_row"
     with conn.transaction(), conn.cursor() as audit_cur:
+        # The audit covers every owner's rows; FORCE RLS would otherwise hide them from it.
+        audit_cur.execute("SET LOCAL app.is_admin = 'true'")
         _mark_slides_audit_failure_pg(audit_cur)
         audit_cur.execute("SAVEPOINT slides_generation_audit")
         try:
@@ -1673,17 +1675,17 @@ def _jobs_schema_installed(conn: Any, key: bytes) -> bool:
     with conn.cursor() as cur:
         if _jobs_schema_identity(cur) != installed:
             return False
-        cur.execute(
-            "SELECT 1 FROM slides_standalone_reconciliation WHERE singleton_id=1 AND diagnostic_code IS NULL"
-        )
-        if cur.fetchone() is not None:
-            return True
-        _configure_pg_archive_migration_session(cur, local=False)
-        diagnostic = _refresh_slides_audit_pg(conn)
-        if slides_archive_projection_ready_pg(cur) and (
-            diagnostic is not None or slides_archive_indexes_ready_pg(cur)
-        ):
-            return True
+        cur.execute("SELECT diagnostic_code FROM slides_standalone_reconciliation WHERE singleton_id=1")
+        row = cur.fetchone()
+        if row is not None:
+            if row[0] is None and slides_archive_indexes_ready_pg(cur):
+                return True
+            _configure_pg_archive_migration_session(cur, local=False)
+            diagnostic = _refresh_slides_audit_pg(conn)
+            if slides_archive_projection_ready_pg(cur) and (
+                diagnostic is not None or slides_archive_indexes_ready_pg(cur)
+            ):
+                return True
         # The audit may have closed the diagnostic, so forget this install before anyone rechecks.
         _INSTALLED_JOBS_SCHEMAS.pop(key, None)
         return False
