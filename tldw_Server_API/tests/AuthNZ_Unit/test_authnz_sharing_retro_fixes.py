@@ -303,7 +303,10 @@ async def test_build_scope_claims_catches_membership_read_error(monkeypatch: pyt
     async def _fail(_user_id: int) -> list[dict[str, Any]]:
         raise err
 
-    monkeypatch.setattr(auth_endpoints._orgs_teams, "list_active_scope_memberships_for_user", _fail)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.AuthNZ.orgs_teams.list_active_scope_memberships_for_user",
+        _fail,
+    )
     assert await auth_endpoints._build_scope_claims(99) == {}
 
 

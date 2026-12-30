@@ -83,6 +83,7 @@ class DataSubjectRequestSchema:
                 raise SchemaReadinessError("data_subject_requests target changed during initialization")
             with self._lock:
                 self._ready = True
+                self._inflight = None
         except BaseException as exc:
             with self._lock:
                 self._inflight = None
@@ -94,8 +95,6 @@ class DataSubjectRequestSchema:
                 pending.set_exception(exc)
             raise
         else:
-            with self._lock:
-                self._inflight = None
             pending.set_result(None)
 
     @staticmethod
