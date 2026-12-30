@@ -1367,7 +1367,7 @@ def test_post_gc_stop_receipt_reclaims_with_default_replay_window_fallback(tmp_p
     try:
         store = ACPLinkedStore(db)
         limits = _make_limits(receipt_replay_seconds=60)
-        t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+        t0 = datetime.now(timezone.utc)
         branch = BranchRef(user_id=7, run_id="run-post-gc-win", branch_id="b1")
         c1 = store.claim_operation(branch, 0, 0, "c1", "create", "fp-c1")
         store.reserve_capacity(c1.receipt_id, 0, 0, 1, 1, limits)
@@ -1406,7 +1406,7 @@ def test_post_gc_not_created_reopen_after_bound_gen_and_retained_session_binding
     try:
         store = ACPLinkedStore(db)
         limits = _make_limits(receipt_replay_seconds=60)
-        t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+        t0 = datetime.now(timezone.utc)
 
         # Branch A: Gen 1 binds sess-1 and is GC'd; Gen 2 reopen stops not_created=True and is GC'd.
         branch_a = BranchRef(user_id=7, run_id="run-nc-after-bound", branch_id="b1")
@@ -1502,5 +1502,90 @@ def test_post_gc_not_created_reopen_after_bound_gen_and_retained_session_binding
             True,
             False,
         )
+    finally:
+        db.close()
+
+
+def test_mark_stop_cascades_to_sibling_stop_receipts_for_recovery_and_concurrent_stops(tmp_path: Path) -> None:
+    db = ACPSessionsDB(str(tmp_path / "acp_sibling_stops.db"))
+    try:
+        t0 = datetime.now(timezone.utc)
+        store = ACPLinkedStore(db)
+        limits = _make_limits(receipt_replay_seconds=60)
+
+        # Case A: stop-1 fails into recovery_required; retry stop-2 completes teardown and settles stop-1.
+        branch_a = BranchRef(user_id=7, run_id="run-sibling-stop-a", branch_id="b1")
+        create_a = store.claim_operation(branch_a, 0, 0, "create-a", "create", "fp-create-a")
+        store.reserve_capacity(create_a.receipt_id, 128, 1, 1, 1, limits)
+        store.record_runtime(create_a.receipt_id, "sess-a1", "owner-1", 1)
+        store.seed_linked_session(
+            session_id="sess-a1",
+            user_id=7,
+            run_id=branch_a.run_id,
+            branch_id=branch_a.branch_id,
+            generation=1,
+            history_status="saved",
+            history_bytes=128,
+        )
+        stop_a1 = store.claim_operation(branch_a, 1, 0, "stop-a1", "stop", "fp-stop-a1")
+        store.mark_recovery_required(stop_a1.receipt_id)
+        stop_a2 = store.claim_operation(branch_a, 1, 0, "stop-a2", "stop", "fp-stop-a2")
+        assert (
+            store.mark_stop(
+                stop_a2.receipt_id,
+                StopEvidence(
+                    operation_id=stop_a2.receipt_id,
+                    runtime_stopped=True,
+                    resources_destroyed=True,
+                    not_created=False,
+                ),
+            )
+            is True
+        )
+        settled_a1 = store.get_operation_by_id(stop_a1.receipt_id)
+        assert settled_a1 is not None
+        assert settled_a1.state == "completed"
+        assert settled_a1.runtime_state == "stopped"
+        assert store.is_session_teardown_verified("sess-a1") is True
+        reopen_a = store.claim_operation(branch_a, 1, 0, "reopen-a", "reopen", "fp-reopen-a")
+        assert reopen_a.generation == 2
+
+        # Case B: concurrent pending stop-1 and stop-2; settling stop-2 settles stop-1 so GC can reclaim.
+        branch_b = BranchRef(user_id=7, run_id="run-sibling-stop-b", branch_id="b1")
+        create_b = store.claim_operation(branch_b, 0, 0, "create-b", "create", "fp-create-b")
+        store.reserve_capacity(create_b.receipt_id, 128, 1, 1, 1, limits)
+        store.record_runtime(create_b.receipt_id, "sess-b1", "owner-1", 1)
+        store.seed_linked_session(
+            session_id="sess-b1",
+            user_id=7,
+            run_id=branch_b.run_id,
+            branch_id=branch_b.branch_id,
+            generation=1,
+            history_status="saved",
+            history_bytes=128,
+        )
+        stop_b1 = store.claim_operation(branch_b, 1, 0, "stop-b1", "stop", "fp-stop-b1")
+        stop_b2 = store.claim_operation(branch_b, 1, 0, "stop-b2", "stop", "fp-stop-b2")
+        assert (
+            store.mark_stop(
+                stop_b2.receipt_id,
+                StopEvidence(
+                    operation_id=stop_b2.receipt_id,
+                    runtime_stopped=True,
+                    resources_destroyed=True,
+                    not_created=False,
+                ),
+            )
+            is True
+        )
+        settled_b1 = store.get_operation_by_id(stop_b1.receipt_id)
+        assert settled_b1 is not None
+        assert settled_b1.state == "completed"
+        assert settled_b1.runtime_state == "stopped"
+        assert store.is_session_teardown_verified("sess-b1") is True
+        store.mark_refs_reconciled(create_b.receipt_id)
+        store.mark_refs_reconciled(stop_b1.receipt_id)
+        store.mark_refs_reconciled(stop_b2.receipt_id)
+        assert store.reclaim_completed_receipts(t0 + timedelta(days=2)) == 3
     finally:
         db.close()

@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, TypeGuard
 
-from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
+from tldw_Server_API.app.core.DB_Management.acp_linked_models import (
     BranchRef,
     LinkedACPError,
     LinkedCapacityLimits,
@@ -786,7 +786,7 @@ class ACPLinkedStore:
             self._validate_stop_owner_epoch(row, sibling_rows, owner_id=validated_owner_id, epoch=validated_epoch)
 
             if row["kind"] == "stop":
-                cascade_targets = [sib for sib in sibling_rows if sib["kind"] in {"create", "reopen"}]
+                cascade_targets = [sib for sib in sibling_rows if sib["kind"] in {"create", "reopen", "stop"}]
             else:
                 cascade_targets = [sib for sib in sibling_rows if sib["kind"] == "stop"]
             is_stopped = can_release_runtime_slot(evidence)
@@ -818,7 +818,10 @@ class ACPLinkedStore:
                     ),
                 )
                 for sib in cascade_targets:
-                    if row["kind"] == "stop" or sib["state"] in {"pending", "recovery_required"}:
+                    if (row["kind"] == "stop" and sib["kind"] in {"create", "reopen"}) or sib["state"] in {
+                        "pending",
+                        "recovery_required",
+                    }:
                         released_rows.append(sib)
                         conn.execute(
                             """

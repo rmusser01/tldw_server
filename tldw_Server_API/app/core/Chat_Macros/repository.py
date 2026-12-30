@@ -435,7 +435,7 @@ class ChatMacroRepository:
                     citations = excluded.citations,
                     usage = excluded.usage,
                     acp_child_session_id = COALESCE(
-                        excluded.acp_child_session_id, chat_macro_run_branches.acp_child_session_id
+                        chat_macro_run_branches.acp_child_session_id, excluded.acp_child_session_id
                     ),
                     retained = excluded.retained,
                     execution_strategy = COALESCE(
@@ -451,32 +451,79 @@ class ChatMacroRepository:
                         excluded.retention_source, chat_macro_run_branches.retention_source
                     ),
                     acp_root_session_id = COALESCE(
-                        excluded.acp_root_session_id, chat_macro_run_branches.acp_root_session_id
+                        chat_macro_run_branches.acp_root_session_id, excluded.acp_root_session_id
                     ),
-                    acp_latest_session_id = COALESCE(
-                        excluded.acp_latest_session_id, chat_macro_run_branches.acp_latest_session_id
-                    ),
+                    acp_latest_session_id = CASE
+                        WHEN excluded.acp_generation > chat_macro_run_branches.acp_generation
+                            OR (
+                                excluded.acp_generation = chat_macro_run_branches.acp_generation
+                                AND excluded.acp_history_revision >= chat_macro_run_branches.acp_history_revision
+                            )
+                            THEN COALESCE(excluded.acp_latest_session_id, chat_macro_run_branches.acp_latest_session_id)
+                        ELSE chat_macro_run_branches.acp_latest_session_id
+                    END,
                     acp_generation = CASE
                         WHEN excluded.acp_generation > chat_macro_run_branches.acp_generation
                             THEN excluded.acp_generation
                         ELSE chat_macro_run_branches.acp_generation
                     END,
                     acp_history_revision = CASE
-                        WHEN excluded.acp_history_revision > chat_macro_run_branches.acp_history_revision
+                        WHEN excluded.acp_generation > chat_macro_run_branches.acp_generation
+                            THEN excluded.acp_history_revision
+                        WHEN excluded.acp_generation = chat_macro_run_branches.acp_generation
+                            AND excluded.acp_history_revision > chat_macro_run_branches.acp_history_revision
                             THEN excluded.acp_history_revision
                         ELSE chat_macro_run_branches.acp_history_revision
                     END,
-                    acp_history_status = COALESCE(?, chat_macro_run_branches.acp_history_status),
-                    acp_runtime_status = COALESCE(?, chat_macro_run_branches.acp_runtime_status),
-                    acp_active_receipt_id = COALESCE(
-                        excluded.acp_active_receipt_id, chat_macro_run_branches.acp_active_receipt_id
-                    ),
-                    acp_cleanup_receipt_id = COALESCE(
-                        excluded.acp_cleanup_receipt_id, chat_macro_run_branches.acp_cleanup_receipt_id
-                    ),
-                    acp_history_expires_at = COALESCE(
-                        excluded.acp_history_expires_at, chat_macro_run_branches.acp_history_expires_at
-                    ),
+                    acp_history_status = CASE
+                        WHEN excluded.acp_generation > chat_macro_run_branches.acp_generation
+                            OR (
+                                excluded.acp_generation = chat_macro_run_branches.acp_generation
+                                AND excluded.acp_history_revision >= chat_macro_run_branches.acp_history_revision
+                            )
+                            THEN COALESCE(?, chat_macro_run_branches.acp_history_status)
+                        ELSE chat_macro_run_branches.acp_history_status
+                    END,
+                    acp_runtime_status = CASE
+                        WHEN excluded.acp_generation > chat_macro_run_branches.acp_generation
+                            OR (
+                                excluded.acp_generation = chat_macro_run_branches.acp_generation
+                                AND excluded.acp_history_revision >= chat_macro_run_branches.acp_history_revision
+                            )
+                            THEN COALESCE(?, chat_macro_run_branches.acp_runtime_status)
+                        ELSE chat_macro_run_branches.acp_runtime_status
+                    END,
+                    acp_active_receipt_id = CASE
+                        WHEN excluded.acp_generation > chat_macro_run_branches.acp_generation
+                            OR (
+                                excluded.acp_generation = chat_macro_run_branches.acp_generation
+                                AND excluded.acp_history_revision >= chat_macro_run_branches.acp_history_revision
+                            )
+                            THEN COALESCE(excluded.acp_active_receipt_id, chat_macro_run_branches.acp_active_receipt_id)
+                        ELSE chat_macro_run_branches.acp_active_receipt_id
+                    END,
+                    acp_cleanup_receipt_id = CASE
+                        WHEN excluded.acp_generation > chat_macro_run_branches.acp_generation
+                            OR (
+                                excluded.acp_generation = chat_macro_run_branches.acp_generation
+                                AND excluded.acp_history_revision >= chat_macro_run_branches.acp_history_revision
+                            )
+                            THEN COALESCE(
+                                excluded.acp_cleanup_receipt_id, chat_macro_run_branches.acp_cleanup_receipt_id
+                            )
+                        ELSE chat_macro_run_branches.acp_cleanup_receipt_id
+                    END,
+                    acp_history_expires_at = CASE
+                        WHEN excluded.acp_generation > chat_macro_run_branches.acp_generation
+                            OR (
+                                excluded.acp_generation = chat_macro_run_branches.acp_generation
+                                AND excluded.acp_history_revision >= chat_macro_run_branches.acp_history_revision
+                            )
+                            THEN COALESCE(
+                                excluded.acp_history_expires_at, chat_macro_run_branches.acp_history_expires_at
+                            )
+                        ELSE chat_macro_run_branches.acp_history_expires_at
+                    END,
                     error_code = excluded.error_code,
                     error_message = excluded.error_message,
                     completed_at = excluded.completed_at

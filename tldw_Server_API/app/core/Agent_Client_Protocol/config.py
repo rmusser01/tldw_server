@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
 )
 from tldw_Server_API.app.core.config import get_config_section
 from tldw_Server_API.app.core.config_paths import resolve_config_root
+from tldw_Server_API.app.core.config_sections.acp_linked import resolve_acp_linked_env
 from tldw_Server_API.app.core.testing import is_truthy
 
 
@@ -487,7 +488,7 @@ def load_acp_linked_capacity_limits() -> LinkedCapacityLimits | None:
         env_key = f"ACP_LINKED_{field_name.upper()}"
         cfg_key = f"linked_{field_name}"
         raw: object
-        env_raw = os.getenv(env_key)
+        env_raw = resolve_acp_linked_env(env_key)
         if env_raw is not None:
             raw = env_raw
         elif cfg_key in acp_section:

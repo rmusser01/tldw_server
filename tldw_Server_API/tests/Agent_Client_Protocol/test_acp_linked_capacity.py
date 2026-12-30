@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
 )
 from tldw_Server_API.app.core.DB_Management.acp_linked_store import ACPLinkedStore
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB, SessionQuotaExceeded
+from tldw_Server_API.app.services import admin_acp_sessions_service
 from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
 
 pytestmark = pytest.mark.unit
@@ -857,7 +858,7 @@ def test_reclaim_completed_receipts_orders_prompts_before_lifecycle_and_preserve
             global_runtime_slots=8,
             receipt_replay_seconds=60,
         )
-        t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+        t0 = datetime.now(timezone.utc)
 
         # Finding 2 + Finding 6: create finishes at t0 (512 bytes, 1 copy), prompt finishes at t0+50s (256 bytes, 0 copies).
         r_create, branch = _seed_active_linked(
@@ -1280,7 +1281,7 @@ async def test_admin_close_and_store_stop_delegate_fail_closed_for_linked_sessio
         assert "linked_run_id" not in rec.to_info_dict()
 
         monkeypatch.setattr(
-            admin_acp_agents._admin_acp_sessions_service,
+            admin_acp_sessions_service,
             "get_acp_session_store",
             AsyncMock(return_value=store),
         )
@@ -1834,7 +1835,7 @@ def test_reclaim_completed_receipts_and_history_unconditional_guards_and_stop_or
             global_runtime_slots=8,
             receipt_replay_seconds=60,
         )
-        t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+        t0 = datetime.now(timezone.utc)
         r_create, branch = _seed_active_linked(
             store,
             run_id="run-uncond",

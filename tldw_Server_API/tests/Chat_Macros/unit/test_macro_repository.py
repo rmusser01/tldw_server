@@ -734,3 +734,79 @@ def test_postgres_v110_to_v111_step_contract_and_schema_extension():
     normalized = " ".join(postgres_script.split())
     assert "acp_history_expires_at TIMESTAMPTZ" in normalized
     assert "retention_intent BOOLEAN" in normalized
+
+
+def test_upsert_branch_preserves_origin_refs_and_rejects_stale_generation_regression(repo):
+    run = repo.create_run(
+        user_id="7",
+        macro_name="wrapup",
+        macro_command="wrapup",
+        normalized_args={},
+    )
+    repo.upsert_branch(
+        run.run_id,
+        branch_id="branch-stale",
+        step_id="step-stale",
+        status="running",
+        acp_child_session_id="sess-origin",
+        acp_root_session_id="sess-origin",
+        acp_latest_session_id="sess-gen3",
+        acp_generation=3,
+        acp_history_revision=2,
+        acp_history_status="saved",
+        acp_runtime_status="active",
+        acp_active_receipt_id="rcpt-gen3",
+        acp_cleanup_receipt_id="clean-gen3",
+        acp_history_expires_at="2027-01-01T00:00:00+00:00",
+    )
+
+    # A stale/retried writer from generation 1 must not overwrite origin/root or regress latest refs/status.
+    after_stale = repo.upsert_branch(
+        run.run_id,
+        branch_id="branch-stale",
+        step_id="step-stale",
+        status="running",
+        acp_child_session_id="sess-overwrite",
+        acp_root_session_id="sess-overwrite",
+        acp_latest_session_id="sess-gen1",
+        acp_generation=1,
+        acp_history_revision=99,
+        acp_history_status="expired",
+        acp_runtime_status="stopped",
+        acp_active_receipt_id="rcpt-gen1",
+        acp_cleanup_receipt_id="clean-gen1",
+        acp_history_expires_at="2026-01-01T00:00:00+00:00",
+    )
+    assert after_stale.acp_child_session_id == "sess-origin"
+    assert after_stale.acp_root_session_id == "sess-origin"
+    assert after_stale.acp_latest_session_id == "sess-gen3"
+    assert after_stale.acp_generation == 3
+    assert after_stale.acp_history_revision == 2
+    assert after_stale.acp_history_status == "saved"
+    assert after_stale.acp_runtime_status == "active"
+    assert after_stale.acp_active_receipt_id == "rcpt-gen3"
+    assert after_stale.acp_cleanup_receipt_id == "clean-gen3"
+    assert after_stale.acp_history_expires_at == "2027-01-01T00:00:00+00:00"
+
+    # A newer generation updates latest refs while still keeping origin/root write-once.
+    after_advance = repo.upsert_branch(
+        run.run_id,
+        branch_id="branch-stale",
+        step_id="step-stale",
+        status="completed",
+        acp_child_session_id="sess-overwrite-2",
+        acp_root_session_id="sess-overwrite-2",
+        acp_latest_session_id="sess-gen4",
+        acp_generation=4,
+        acp_history_revision=1,
+        acp_history_status="saved",
+        acp_runtime_status="stopped",
+        acp_active_receipt_id="rcpt-gen4",
+    )
+    assert after_advance.acp_child_session_id == "sess-origin"
+    assert after_advance.acp_root_session_id == "sess-origin"
+    assert after_advance.acp_latest_session_id == "sess-gen4"
+    assert after_advance.acp_generation == 4
+    assert after_advance.acp_history_revision == 1
+    assert after_advance.acp_runtime_status == "stopped"
+    assert after_advance.acp_active_receipt_id == "rcpt-gen4"
