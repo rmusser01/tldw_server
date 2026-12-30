@@ -28,6 +28,7 @@ Fix live Important findings from retroactive code reviews of PR #5118 (pass rema
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Addressed all pre-push review (aecfb4da) findings: canonical IPv6/port-scoped DomainFilter matching, without_default_port multi-colon/unbracketed IPv6 guard and leading-zero non-default port canonicalization, normalize_for_crawl & legacy filter cleanup, visit-phase normalized scoring in ProfileTraversalPolicy, shared cap_provider_app_config_timeout used by both Summarization_General_Lib and workflow._call_adapter_text (plus BYOK credentials cap and finite/non-bool timeout guard), and full regression tests (37/37 passed, ruff/mypy 0 new, guard PASS, Bandit 0 new).
+PR #6018 review fixes: hoisted _build_chunk_infos out of _aggregate_results (keeping <=300 lines), added ProviderCallCredentials.with_app_config for BYOK timeout capping + regression test, normalized trailing dots in DomainFilter._normalize_host and guarded hostless port in without_default_port. Verified 35 tests passing, guard/ruff/TQT clean.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

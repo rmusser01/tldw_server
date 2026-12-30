@@ -266,6 +266,20 @@ class ProviderCallCredentials:
 
         return True
 
+    def with_app_config(self, app_config: dict[str, Any] | None) -> ProviderCallCredentials:
+        """Return a copy with updated ``app_config`` while preserving immutable transport identity."""
+
+        clone = object.__new__(type(self))
+        object.__setattr__(clone, "_transport_snapshot", self._transport_snapshot)
+        object.__setattr__(clone, "app_config", app_config)
+        object.__setattr__(clone, "auth_source", self.auth_source)
+        object.__setattr__(clone, "_issued_token", self._issued_token)
+        object.__setattr__(clone, "_runtime_generation", self._runtime_generation)
+        object.__setattr__(clone, "_runtime_identity", self._runtime_identity)
+        object.__setattr__(clone, "_credential_identity", self._credential_identity)
+        object.__setattr__(clone, "credential_source", self.credential_source)
+        return clone
+
     def __repr__(self) -> str:
         return f"ProviderCallCredentials(provider={self.provider!r}, credentials=[REDACTED])"
 

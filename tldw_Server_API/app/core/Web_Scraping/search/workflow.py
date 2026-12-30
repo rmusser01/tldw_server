@@ -989,6 +989,51 @@ def aggregate_results(
     return _aggregate_results(relevant_results, question, api_endpoint)
 
 
+def _build_chunk_infos(
+    items: list[tuple[str, dict[str, Any]]],
+    max_chars: int = 6000,
+) -> list[dict[str, Any]]:
+    chunk_infos: list[dict[str, Any]] = []
+    current_entries: list[tuple[str, str]] = []
+    current_length = 0
+
+    def flush_entries() -> None:
+        nonlocal current_entries, current_length
+        if not current_entries:
+            return
+        text = "\n\n".join(entry for _, entry in current_entries)
+        chunk_infos.append({
+            "index": len(chunk_infos) + 1,
+            "result_ids": [rid for rid, _ in current_entries],
+            "text": text,
+            "truncated": False,
+        })
+        current_entries = []
+        current_length = 0
+
+    for rid, res in items:
+        entry = f"ID: {rid}\nContent: {res.get('content', '')}\nReasoning: {res.get('reasoning', '')}"
+        entry_length = len(entry)
+        if entry_length >= max_chars:
+            flush_entries()
+            chunk_infos.append({
+                "index": len(chunk_infos) + 1,
+                "result_ids": [rid],
+                "text": entry[:max_chars],
+                "truncated": True,
+            })
+            continue
+
+        if current_length + entry_length > max_chars and current_entries:
+            flush_entries()
+
+        current_entries.append((rid, entry))
+        current_length += entry_length
+
+    flush_entries()
+    return chunk_infos
+
+
 def _aggregate_results(
     relevant_results: dict[str, dict],
     question: str,
@@ -1020,50 +1065,6 @@ def _aggregate_results(
         return no_results
 
     logging.info("Summarizing relevant results")
-
-    def _build_chunk_infos(
-        items: list[tuple[str, dict[str, Any]]],
-        max_chars: int = 6000,
-    ) -> list[dict[str, Any]]:
-        chunk_infos: list[dict[str, Any]] = []
-        current_entries: list[tuple[str, str]] = []
-        current_length = 0
-
-        def flush_entries() -> None:
-            nonlocal current_entries, current_length
-            if not current_entries:
-                return
-            text = "\n\n".join(entry for _, entry in current_entries)
-            chunk_infos.append({
-                "index": len(chunk_infos) + 1,
-                "result_ids": [rid for rid, _ in current_entries],
-                "text": text,
-                "truncated": False,
-            })
-            current_entries = []
-            current_length = 0
-
-        for rid, res in items:
-            entry = f"ID: {rid}\nContent: {res.get('content', '')}\nReasoning: {res.get('reasoning', '')}"
-            entry_length = len(entry)
-            if entry_length >= max_chars:
-                flush_entries()
-                chunk_infos.append({
-                    "index": len(chunk_infos) + 1,
-                    "result_ids": [rid],
-                    "text": entry[:max_chars],
-                    "truncated": True,
-                })
-                continue
-
-            if current_length + entry_length > max_chars and current_entries:
-                flush_entries()
-
-            current_entries.append((rid, entry))
-            current_length += entry_length
-
-        flush_entries()
-        return chunk_infos
 
     result_items = list(relevant_results.items())
     chunk_infos = _build_chunk_infos(result_items)

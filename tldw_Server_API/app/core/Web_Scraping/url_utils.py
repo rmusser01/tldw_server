@@ -41,7 +41,7 @@ def without_default_port(scheme: str, netloc: str) -> str:
         port = rest[1:]
     else:
         host, colon, port = hostport.rpartition(":")
-        if not colon or ":" in host:
+        if not colon or ":" in host or not host:
             return netloc
     if port == "":
         return f"{userinfo}{sep}{host}"

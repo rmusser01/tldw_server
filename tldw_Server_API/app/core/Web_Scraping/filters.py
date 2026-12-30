@@ -72,10 +72,11 @@ class DomainFilter(URLFilter):
     @staticmethod
     def _normalize_host(host: str) -> tuple[str, bool]:
         """Return ``(normalized_host, is_ip_literal)`` with compressed IP literals."""
+        stripped = host.rstrip(".")
         try:
-            return ipaddress.ip_address(host).compressed, True
+            return ipaddress.ip_address(stripped).compressed, True
         except ValueError:
-            return host.lower(), False
+            return stripped.lower(), False
 
     @classmethod
     def _parse_url_target(cls, url: str) -> tuple[str, bool, int | None, bool] | None:
@@ -86,6 +87,8 @@ class DomainFilter(URLFilter):
             if not raw_hostname:
                 return None
             host, is_ip = cls._normalize_host(raw_hostname)
+            if not host:
+                return None
             scheme = (parsed.scheme or "").lower()
             default_port = 80 if scheme == "http" else (443 if scheme == "https" else None)
             effective_port = explicit_port if explicit_port is not None else default_port

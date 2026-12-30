@@ -15,7 +15,6 @@
 ####################
 # Import necessary libraries
 import copy
-import dataclasses
 import inspect
 import json
 import math
@@ -441,15 +440,13 @@ def _summarize_via_adapter(
     if (
         effective_timeout is not None
         and provider_credentials is not None
-        and dataclasses.is_dataclass(provider_credentials)
         and isinstance(getattr(provider_credentials, "app_config", None), dict)
+        and hasattr(provider_credentials, "with_app_config")
     ):
         capped_cred_cfg, _ = cap_provider_app_config_timeout(
             provider, provider_credentials.app_config, effective_timeout
         )
-        request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = dataclasses.replace(
-            provider_credentials, app_config=capped_cred_cfg
-        )
+        request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials.with_app_config(capped_cred_cfg)
     timeout = effective_timeout
     # Direct by design (R6: the error taxonomy below depends on the raw adapter errors), so it is moderated
     # explicitly through the gateway's public hook runners; this module never imports Moderation (layering).

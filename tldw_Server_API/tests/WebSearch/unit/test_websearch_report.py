@@ -302,3 +302,71 @@ def test_summarization_and_call_adapter_text_cap_provider_api_timeout(monkeypatc
     assert captured_gateway["timeout"] == 6.5
     assert captured_gateway["resolved"] == 6.5
     assert raw_cfg["openai_api"]["api_timeout"] == "90"
+
+
+def test_summarization_caps_provider_call_credentials_app_config_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BYOK ProviderCallCredentials carries a capped app_config without mutating the handle."""
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as sgl
+    from tldw_Server_API.app.core.LLM_Calls.providers.openai_adapter import OpenAIAdapter
+    from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime as pcr
+
+    cred_cfg = {"openai_api": {"api_key": "sk-byok", "model": "gpt-4o-mini", "api_timeout": "90"}}
+    creds = pcr.ProviderCallCredentials(
+        provider="openai",
+        api_key="sk-byok",
+        app_config=cred_cfg,
+        auth_source="byok",
+        runtime_generation=1,
+        runtime_identity=object(),
+        credential_identity=object(),
+        credential_source="user",
+        _issued_token=pcr._RUNTIME_ISSUED_CREDENTIAL_TOKEN,
+    )
+    observed: list[tuple[float | None, bool, Any]] = []
+
+    class FakeAdapter:
+        def chat(self, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+            bound_creds = request[sgl.PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY]
+            resolved = OpenAIAdapter()._resolve_timeout(
+                {"app_config": bound_creds.app_config}, fallback=timeout or 30.0
+            )
+            observed.append(
+                (resolved, pcr.is_runtime_issued_provider_call_credentials(bound_creds, provider="openai"), bound_creds)
+            )
+            return {"choices": [{"message": {"content": "ok-byok"}}]}
+
+    class FakeRegistry:
+        def get_adapter(self, provider: str):
+            return FakeAdapter()
+
+    monkeypatch.setattr(sgl, "get_registry", lambda: FakeRegistry())
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.enforce_provider_override",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.gateway.run_policy_pre_hooks", lambda call: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.LLM_Calls.gateway.run_policy_post_hooks",
+        lambda call, response: response,
+    )
+
+    out = sgl.analyze(
+        input_data="hello world",
+        custom_prompt_arg=None,
+        api_name="openai",
+        api_key=None,
+        temp=0.0,
+        streaming=False,
+        app_config=None,
+        timeout=3.5,
+        provider_credentials=creds,
+    )
+    assert out == "ok-byok"
+    assert len(observed) == 1
+    resolved_timeout, authentic, bound_creds = observed[0]
+    assert resolved_timeout == 3.5
+    assert authentic is True
+    assert bound_creds is not creds
+    assert creds.app_config["openai_api"]["api_timeout"] == "90"
