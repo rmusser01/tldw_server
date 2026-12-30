@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import re
 import types
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
@@ -829,9 +828,11 @@ def _requires_strict_hard_decline(
     cfg_hard = False
     with contextlib.suppress(ImportError, TypeError, ValueError):
         from tldw_Server_API.app.core.config import rag_require_hard_citations
-        from tldw_Server_API.app.core.Utils.coercion import parse_bool
+        from tldw_Server_API.app.core.RAG.rag_service.pipeline.query_prep import (
+            strict_guardrails_enabled,
+        )
 
-        env_strict = parse_bool(os.getenv("RAG_GUARDRAILS_STRICT", "false"), default=False)
+        env_strict = strict_guardrails_enabled()
         cfg_hard = bool(rag_require_hard_citations(default=False))
     # Operator strict guardrail floor and explicit decline always fail closed.
     if env_strict or low_confidence_behavior == "decline":
@@ -858,22 +859,27 @@ def _requires_strict_hard_decline(
 
 
 def _merge_stream_claims(
-    claims_by_key: dict[str, dict[str, Any]],
+    claims_by_key: dict[str, list[dict[str, Any]]],
     event: Mapping[str, Any],
 ) -> None:
-    """Accumulate verified stream claims without erasing earlier sentences on rolling overlays or timeouts."""
+    """Accumulate verified stream claims without erasing earlier sentences or intra-overlay conflicts."""
     if event.get("verification_available") is False:
         return
     raw_claims = event.get("claims")
     if not isinstance(raw_claims, list) or not raw_claims:
         return
+    from tldw_Server_API.app.core.RAG.rag_service.guardrails import _claim_key
+
+    overlay_groups: dict[str, list[dict[str, Any]]] = {}
     for claim in raw_claims:
         if not isinstance(claim, dict) or not isinstance(claim.get("text"), str):
             continue
-        key = " ".join(claim["text"].strip().lower().split())
+        key = _claim_key(claim["text"])
         if not key:
             continue
-        claims_by_key[key] = claim
+        overlay_groups.setdefault(key, []).append(claim)
+    for key, group in overlay_groups.items():
+        claims_by_key[key] = group
 
 
 async def _verify_buffered_claims(
@@ -911,10 +917,11 @@ async def _verify_buffered_claims(
         "claims_max": _value(payload, request_defaults, "claims_max"),
         "claims_concurrency": _value(payload, request_defaults, "claims_concurrency"),
     }
+    verifier: Any = None
     try:
         verifier = StreamClaims(claim_ctx, ClaimsEngine, options)
         verifier.pending = candidate
-        await verifier.run_pending()
+        await verifier.run_pending(claims_max_cap=None)
         overlay = claim_ctx.metadata.get("claims_overlay")
         if isinstance(overlay, dict) and overlay.get("verification_available") is not False:
             claims = overlay.get("claims")
@@ -924,6 +931,13 @@ async def _verify_buffered_claims(
         raise
     except Exception as exc:  # noqa: BLE001 - fail closed if post-buffer claim verification is unavailable
         logger.warning("Post-buffer claims verification failed ({})", type(exc).__name__)
+    finally:
+        if verifier is not None:
+            verifier.stopped = True
+            verifier.pending = None
+            resolution = getattr(verifier, "_resolution", None)
+            if resolution is not None and not resolution.done():
+                resolution.cancel()
     return None
 
 
@@ -1133,7 +1147,7 @@ async def stream_rag_events(
             collected_parts: list[str] = []
             collected_len = 0
             collected_limit = _MAX_GUARDRAIL_TEXT + 1
-            claims_by_key: dict[str, dict[str, Any]] = {}
+            claims_by_key: dict[str, list[dict[str, Any]]] = {}
             try:
                 async for event in generation_events:
                     event_type = event.get("type")
@@ -1152,7 +1166,11 @@ async def stream_rag_events(
             if hard and collected_parts:
                 collected_text = "".join(collected_parts)
                 if collected_text.strip():
-                    claims_payload = list(claims_by_key.values()) if claims_by_key else None
+                    claims_payload = (
+                        [claim for group in claims_by_key.values() for claim in group]
+                        if claims_by_key
+                        else None
+                    )
                     citations = build_hard_citations(
                         collected_text, docs, claims_payload=claims_payload
                     )
