@@ -2027,6 +2027,7 @@ async def _probe_mcp_connection(url: str, headers: dict[str, str]) -> None:
 async def check_mcp_connection(
     req: MCPConnectionTestRequest,
     _guard: None = Depends(enforce_http_security),
+    _auth: McpAuthContext = Depends(get_mcp_auth_context),
 ):
     """Test connectivity to an external MCP server URL.
 

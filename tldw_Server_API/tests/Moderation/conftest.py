@@ -149,6 +149,7 @@ def make_service(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def _clean_hook_state():
+    hooks_mod._unregister()  # a worker started by an earlier test may have registered the hooks
     hooks_mod._GUARDIAN_ENGINES.clear()
     hooks_mod._GUARDIAN_MISSING.clear()
     getattr(hooks_mod._stream_buffer_chars, "cache_clear", lambda: None)()  # may be monkeypatched
