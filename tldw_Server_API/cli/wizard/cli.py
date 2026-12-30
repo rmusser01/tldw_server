@@ -183,12 +183,15 @@ def _replace_ini_value(line: str, start: int, value: str, newline: str = "\n") -
     comment = re.search(r"(?<!\S)[#;]", raw)
     field = raw[: comment.start()] if comment else raw
     left = len(field) - len(field.lstrip(" \t"))
-    if comment:
+    if comment and field.strip():
         line_ending = raw[len(raw.rstrip("\r\n")) :]
         sep = line_ending or newline
         comment_text = raw[comment.start() :].rstrip("\r\n")
         indent_prefix = line[: len(line) - len(line.lstrip(" \t"))]
         return f"{indent_prefix}{comment_text}{sep}{line[:start]}{raw[:left]}{value}{line_ending}"
+    if comment:
+        line_ending = raw[len(raw.rstrip("\r\n")) :]
+        return f"{line[:start]}{raw[:left]}{value}{line_ending}"
     right = max(left, len(field.rstrip()))
     suffix = raw[right:]
     return line[:start] + raw[:left] + value + suffix
@@ -1171,9 +1174,24 @@ def providers(
     actions.append({"providers": provider_status})
 
     if env_updates:
-        env_result = env_utils.ensure_env(
-            env_path, updates=env_updates, dry_run=dry_run, raw_values=uses_structured_postgres
-        )
+        try:
+            env_result = env_utils.ensure_env(
+                env_path, updates=env_updates, dry_run=dry_run, raw_values=uses_structured_postgres
+            )
+        except ValueError as exc:
+            _emit(
+                {
+                    "command": "providers",
+                    "status": "error",
+                    "error": str(exc),
+                    "actions": actions,
+                    "dry_run": dry_run,
+                    "notes": notes,
+                    "paths": {"env": str(env_path)},
+                },
+                json_out,
+            )
+            raise typer.Exit(2) from exc
         actions.append({"set_env": env_utils.mask_env_values(env_updates)})
         if env_result.backup_path:
             actions.append({"backup": str(env_result.backup_path)})
@@ -1194,7 +1212,22 @@ def providers(
             created = True
 
         masked_updates = {key: env_utils.mask_value(value) for key, value in config_updates.items()}
-        updated_content, changed, changed_keys = _update_ini_section(config_content, "API", config_updates)
+        try:
+            updated_content, changed, changed_keys = _update_ini_section(config_content, "API", config_updates)
+        except ValueError as exc:
+            _emit(
+                {
+                    "command": "providers",
+                    "status": "error",
+                    "error": str(exc),
+                    "actions": actions,
+                    "dry_run": dry_run,
+                    "notes": notes,
+                    "paths": {"env": str(env_path), "config_txt": str(config_path)},
+                },
+                json_out,
+            )
+            raise typer.Exit(2) from exc
         config_action: dict[str, Any] = {
             "path": str(config_path),
             "created": created,

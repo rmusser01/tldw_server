@@ -171,29 +171,56 @@ async def test_sqlite_normalizes_noncanonical_utc_timestamps_and_uses_microsecon
 
 
 def test_inmemory_assignment_store_has_thread_lock() -> None:
-    import threading
+    import concurrent.futures
 
     store = InMemoryProfileAssignmentStore()
     assert hasattr(store, "_lock")
-    errors: list[Exception] = []
 
     def _worker(idx: int) -> None:
-        try:
-            for i in range(25):
-                aid = f"assign-{idx}-{i}"
-                asyncio.run(store.upsert_assignment(ProfileAssignment(id=aid, profile_id="p1", is_default=True)))
-                asyncio.run(store.get_gateway_default_assignment())
-                asyncio.run(store.delete_assignment(aid))
-        except Exception as exc:
-            errors.append(exc)
+        for i in range(25):
+            aid = f"assign-{idx}-{i}"
+            asyncio.run(store.upsert_assignment(ProfileAssignment(id=aid, profile_id="p1", is_default=True)))
+            asyncio.run(store.get_gateway_default_assignment())
+            asyncio.run(store.delete_assignment(aid))
 
-    threads = [threading.Thread(target=_worker, args=(n,)) for n in range(4)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert errors == []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(_worker, n) for n in range(4)]
+        for fut in futures:
+            fut.result()
     assert asyncio.run(store.get_gateway_default_assignment()) is None
+
+
+def test_profile_verify_loads_raw_values_and_providers_handles_invalid_ini_json(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import json
+    from typer.testing import CliRunner
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("ADMIN_USERNAME=admin\nADMIN_PASSWORD=#secret123\n", encoding="utf-8")
+    monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+    loaded = profile_verify._env_values_for_profile(env_file, raw_values=True)
+    assert loaded["ADMIN_PASSWORD"] == "#secret123"
+
+    # Replacing a '#'-prefixed secret value must not hoist the old secret into a persisted comment line.
+    replaced = wizard_cli._replace_ini_value("openai_api_key = #old-secret\n", len("openai_api_key ="), "sk-new")
+    assert "#old-secret" not in replaced
+    assert replaced == "openai_api_key = sk-new\n"
+
+    # Multi-line provider secret emits structured JSON error with exit code 2 instead of traceback.
+    cfg_file = tmp_path / "config.txt"
+    cfg_file.write_text("[API]\nopenai_api_key =\n", encoding="utf-8")
+    monkeypatch.setattr("tldw_Server_API.app.core.config_paths.resolve_config_file", lambda: cfg_file)
+    monkeypatch.setenv("OPENAI_API_KEY", "bad\nvalue")
+    runner = CliRunner()
+    res = runner.invoke(
+        wizard_cli.app,
+        ["providers", "--env-file", str(env_file), "--write-config", "--json"],
+    )
+    assert res.exit_code == 2
+    payload = json.loads(res.stdout)
+    assert payload["command"] == "providers"
+    assert payload["status"] == "error"
 
 
 # --- PR #5083: profile_verify provider, WebUI HTML, and config.txt quickstart_url ---

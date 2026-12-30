@@ -36,6 +36,7 @@ Domain-batched remediation of live Important findings from retroactive /requesti
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verified 211/211 unit/integration tests + 16/16 preset/style_packs tests (224 unique passed, 0 failed); ruff diff-ratchet 15 files 0 findings; mypy diff-ratchet 7 files 0 new; static_lint_suite 117/117; suppression guard passed; Bandit 0 total findings; 0 hits in function_size and endpoint_monkeypatch ratchets.
 Pre-push review (f893d5c3) 2 Critical + 3 Important + 3 Minor findings addressed & re-verified (_load_deployment_env ValueError fallback, _replace_ini_value EOF comment newline handling, init --profile uses_structured_postgres override, verify --profile missing --env-file guard, _deployment_env scrubbing scoped to existing env_path, profile_verify [UI]/[Docs] if/elif parity, real repo-root fixture and threaded lock tests).
+Neon review fixes: passed raw_values=profile_uses_structured_postgres(profile) into profile_verify._env_values_for_profile (with ValueError fallback), handled ValueError in wizard providers (--json error payload + exit code 2), avoided hoisting '#'-prefixed secret values as comments in _replace_ini_value, closed _iter_stdin_lines generator in _pure_grep finally block, replaced threading blind-except with ThreadPoolExecutor in test (+regression coverage). Verified 30 passed, guard=0, ruff=0, TQT=None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

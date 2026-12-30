@@ -255,8 +255,14 @@ def _headers_for_profile(profile: SetupProfile, env_values: dict[str, str]) -> d
     return {"X-API-KEY": key}
 
 
-def _env_values_for_profile(env_path: Path) -> dict[str, str]:
-    env_values = env_utils.load_env(env_path)
+def _env_values_for_profile(env_path: Path, *, raw_values: bool = False) -> dict[str, str]:
+    if raw_values:
+        try:
+            env_values = env_utils.load_env(env_path, raw_values=True)
+        except ValueError:
+            env_values = env_utils.load_env(env_path)
+    else:
+        env_values = env_utils.load_env(env_path)
     env_values.update(os.environ)
     return env_values
 
@@ -421,7 +427,12 @@ def run_profile_checks(
     check_provider: bool,
     timeout: float = 5.0,
 ) -> dict[str, Any]:
-    env_values = _env_values_for_profile(env_path)
+    from tldw_Server_API.cli.wizard.profiles import profile_uses_structured_postgres
+
+    env_values = _env_values_for_profile(
+        env_path,
+        raw_values=profile_uses_structured_postgres(profile),
+    )
     actions: list[dict[str, Any]] = [
         {"server": {"mode": "existing", "profile": profile.name}},
     ]
