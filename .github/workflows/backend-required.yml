@@ -1012,6 +1012,9 @@ jobs:
             tldw_Server_API/tests/CI/test_merge_queue_batch_workflows.py \
             tldw_Server_API/tests/CI/test_merge_queue_batch_trees.py \
             tldw_Server_API/tests/CI/test_license_gate_batch.py \
+            tldw_Server_API/app/core/MCP_unified/tests/test_runtime_package_boundary.py::test_mcp_unified_publish_workflow_is_manual_and_gated \
+            tldw_Server_API/app/core/MCP_unified/tests/test_runtime_package_boundary.py::test_mcp_unified_publish_workflow_installs_direct_validator_dependency \
+            tldw_Server_API/app/core/MCP_unified/tests/test_runtime_package_boundary.py::test_mcp_unified_publish_workflow_uses_trusted_publishing_for_pypi \
             tldw_Server_API/tests/lint/test_function_size_ratchet.py \
             tldw_Server_API/tests/lint/test_charactersragdb_surface_ratchet.py \
             tldw_Server_API/tests/lint/test_http_usage_guard.py \

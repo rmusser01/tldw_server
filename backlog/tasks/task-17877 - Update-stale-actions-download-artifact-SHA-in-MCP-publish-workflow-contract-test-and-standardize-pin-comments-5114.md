@@ -19,7 +19,7 @@ Remediate critical and important findings from retroactive review of PR #5114: u
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 test_runtime_package_boundary.py asserts the live v8.0.2 SHA matching mcp-unified-publish.yml
-- [ ] #2 backend-required.yml contract step runs MCP publish workflow contract tests
+- [x] #2 backend-required.yml contract step runs MCP publish workflow contract tests
 - [x] #3 All 5 download-artifact workflow pins carry consistent # v8.0.2 comments
 - [x] #4 Workflow contract tests and static gates pass
 <!-- AC:END -->
@@ -27,6 +27,7 @@ Remediate critical and important findings from retroactive review of PR #5114: u
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+PR #6010 review fixes: wired the 3 MCP publish workflow contract tests (test_mcp_unified_publish_workflow_is_manual_and_gated, test_mcp_unified_publish_workflow_installs_direct_validator_dependency, test_mcp_unified_publish_workflow_uses_trusted_publishing_for_pypi) into backend-required.yml Enforce CI contracts and code ratchets step. Verified 460 workflow contract tests passing. ADR required: no (CI workflow pin & contract test wiring only, no durable architectural change).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -37,10 +38,10 @@ Updated stale actions/download-artifact SHA in test_runtime_package_boundary.py 
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
