@@ -188,6 +188,10 @@ async def _allow_reauth(*_args, **_kwargs) -> str:
 @pytest.mark.asyncio
 async def test_reset_user_password_emits_durable_audit_event(monkeypatch) -> None:
     emitted: list[dict[str, object]] = []
+    from unittest.mock import AsyncMock
+
+    revoke = AsyncMock()
+    monkeypatch.setattr(admin_users_service.token_blacklist.get_token_blacklist(), "revoke_all_user_tokens", revoke)
     hashed_passwords: list[str] = []
 
     async def _fake_emit(**kwargs) -> None:
@@ -225,6 +229,7 @@ async def test_reset_user_password_emits_durable_audit_event(monkeypatch) -> Non
     assert passwords.add_to_password_history.await_args.args[0] == 42
     assert not db.committed
     assert hashed_passwords == ["TempPass123!"]
+    revoke.assert_awaited_once_with(42, "Admin password reset", revoked_by=7, conn=db)
     assert len(emitted) == 1
     assert emitted[0]["actor_id"] == 7
     assert emitted[0]["target_user_id"] == 42

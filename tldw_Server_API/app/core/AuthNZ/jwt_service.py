@@ -866,7 +866,9 @@ class JWTService:
         self,
         user_id: int,
         email: str,
-        expires_in_hours: int = 1
+        expires_in_hours: int = 1,
+        *,
+        admin_reset_at: str | None = None,
     ) -> str:
         """
         Create a password reset token
@@ -889,6 +891,8 @@ class JWTService:
             "jti": str(uuid4()),
             "type": "password_reset"
         }
+        if admin_reset_at is not None:
+            payload["admin_reset_at"] = admin_reset_at
         if self.settings.JWT_ISSUER:
             payload["iss"] = self.settings.JWT_ISSUER
         if self.settings.JWT_AUDIENCE:

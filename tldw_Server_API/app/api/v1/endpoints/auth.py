@@ -156,6 +156,7 @@ from tldw_Server_API.app.core.AuthNZ.lockout_tracker import (
     validate_login_client_lockout_key,
 )
 from tldw_Server_API.app.core.AuthNZ.mfa_service import mfa_required_by_admin
+from tldw_Server_API.app.core.AuthNZ.password_change import required_change_id
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -176,6 +177,7 @@ from tldw_Server_API.app.core.AuthNZ.single_user_session import (
 from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import get_authnz_transaction_policy
 from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
+from tldw_Server_API.app.core.DB_Management.user_profile_writes import clear_required_password_change
 from tldw_Server_API.app.core.exceptions import FederatedIdentityConflict
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor, RGRequest
@@ -489,6 +491,7 @@ async def _start_mfa_challenge(
     issued_at: int | None,
     login_lockout_key: str | None = None,
     enrol: bool = False,
+    admin_reset_at: str | None = None,
 ) -> MFAChallengeResponse:
     """Cache an MFA challenge and answer 202. No session row (and no cap eviction) until mfa_login verifies the code.
 
@@ -501,6 +504,8 @@ async def _start_mfa_challenge(
     payload: dict[str, Any] = {"user_id": int(user["id"]), "issued_at": issued_at}
     if login_lockout_key is not None:
         payload["login_lockout_key"] = login_lockout_key
+    if admin_reset_at:
+        payload["admin_reset_at"] = admin_reset_at
     setup = _new_mfa_setup(str(user["username"])) if enrol else None
     if setup is not None:
         payload["enrollment"] = {
@@ -1465,6 +1470,31 @@ async def _ensure_mfa_cache_available(session_manager: SessionManager, settings:
 #
 # Enhanced Auth Schemas
 
+class PasswordChangeChallenge(BaseModel):
+    """Only the password reset endpoint accepts this challenge."""
+
+    password_change_required: bool = True
+    reset_token: str = Field(repr=False)
+
+
+async def _password_change_challenge(
+    request: Request, response: Response, db: Any, jwt_service: JWTService,
+    user: dict[str, Any], change_id: str,
+) -> PasswordChangeChallenge:
+    """Offer the existing one-time recovery flow after all required factors."""
+    user_id = int(user["id"])
+    token = jwt_service.create_password_reset_token(
+        user_id=user_id, email=user["email"], admin_reset_at=change_id,
+    )
+    await _store_password_reset_token(
+        db, user_id=user_id, token_hash=jwt_service.hash_password_reset_token(token),
+        expires_at=datetime.utcnow() + timedelta(hours=1), ip_address=_auth_request_client_ip(request),
+    )
+    response.status_code = status.HTTP_202_ACCEPTED
+    response.headers["Cache-Control"] = "no-store"
+    return PasswordChangeChallenge(reset_token=token)
+
+
 class ForgotPasswordRequest(BaseModel):
     """Request for password reset."""
     email: EmailStr = Field(..., description="Email address to send reset link")
@@ -1810,9 +1840,9 @@ async def mint_self_virtual_key(
 
 @router.post(
     "/login",
-    response_model=TokenResponse | MFAChallengeResponse,
+    response_model=TokenResponse | MFAChallengeResponse | PasswordChangeChallenge,
     dependencies=[Depends(check_auth_rate_limit)],
-    responses={status.HTTP_202_ACCEPTED: {"model": MFAChallengeResponse}},
+    responses={status.HTTP_202_ACCEPTED: {"model": MFAChallengeResponse | PasswordChangeChallenge}},
 )
 async def login(
     request: Request,
@@ -1825,7 +1855,7 @@ async def login(
     session_manager: SessionManager = Depends(get_session_manager_dep),
     rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
     settings: Settings = Depends(get_settings)
-) -> TokenResponse | MFAChallengeResponse:
+) -> TokenResponse | MFAChallengeResponse | PasswordChangeChallenge:
     """
     OAuth2 compatible login endpoint
 
@@ -2081,6 +2111,7 @@ async def login(
         except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Failed to set request.state.user_id during login: {}", exc)
 
+        change_id = required_change_id(user.get("metadata"))
         mfa_step = await _sign_in_mfa_step(user) if settings.AUTH_MODE == "multi_user" else None
 
         user_agent = request.headers.get("User-Agent", "Unknown")
@@ -2114,10 +2145,13 @@ async def login(
                 login_lockout_key=client_login_lockout_key,
                 issued_at=credential_checked_at,
                 enrol=mfa_step == "enrol",
+                admin_reset_at=change_id,
             )
             with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
                 _finalize_login_diag(request, response)
             return challenge
+        elif change_id is not None:
+            return await _password_change_challenge(request, response, db, jwt_service, user, change_id)
         else:
             _, access_token, refresh_token = await _create_signed_session(
                 request, user, jwt_service, session_manager, settings, credential_checked_at
@@ -2961,6 +2995,12 @@ async def reset_password(
         if user and str(payload.get("email") or "").strip().lower() != str(user.get("email") or "").strip().lower():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired reset token")
 
+        change_id = required_change_id(user.get("metadata")) if user else None
+        if "admin_reset_at" in payload and payload["admin_reset_at"] != change_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired reset token")
+        if change_id and user and password_service.verify_password(data.new_password, user["password_hash"])[0]:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose a different password")
+
         # Validate new password (service raises WeakPasswordError on failure)
         try:
             password_service.validate_password_strength(data.new_password)
@@ -2987,6 +3027,9 @@ async def reset_password(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="This reset token has already been used",
             )
+
+        if change_id:
+            await clear_required_password_change(db, user_id, is_postgres=is_pg)
 
         if __settings.get_settings().PII_REDACT_LOGS:
             logger.info("Password reset completed for authenticated user (details redacted)")
@@ -3499,6 +3542,11 @@ async def verify_magic_link(
     # and the take-back turns MFA off (owner decision, 2026-11-29).
     is_take_back = payload.get("purpose") == UNLOCK_PURPOSE and take_back_address(user or {}, payload) is not None
     if user and not is_take_back:
+        if required_change_id(user.get("metadata")) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Password change required before sign-in",
+            )
         await _magic_link_mfa_step(request, db, db_pool=db_pool, user=user, jti=jti, mfa_token=data.mfa_token)
 
     try:
@@ -3942,7 +3990,11 @@ async def disable_mfa(
         ) from e
 
 
-@router.post("/mfa/login", response_model=TokenResponse)
+@router.post(
+    "/mfa/login",
+    response_model=TokenResponse | PasswordChangeChallenge,
+    responses={status.HTTP_202_ACCEPTED: {"model": PasswordChangeChallenge}},
+)
 async def mfa_login(
     data: MFALoginRequest,
     request: Request,
@@ -3952,7 +4004,7 @@ async def mfa_login(
     session_manager: SessionManager = Depends(get_session_manager_dep),
     rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
     settings: Settings = Depends(get_settings),
-) -> TokenResponse:
+) -> TokenResponse | PasswordChangeChallenge:
     """
     Complete login with MFA token.
     """
@@ -4025,6 +4077,10 @@ async def mfa_login(
                 detail="MFA session expired or invalid",
             ) from None
 
+        change_id = required_change_id(user.get("metadata"))
+        if payload.get("admin_reset_at") != change_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="MFA session expired or invalid")
+
         mfa_on = await _mfa_enabled_or_503(user_id)
         enrollment = payload.get("enrollment")
         if enrollment:
@@ -4056,6 +4112,9 @@ async def mfa_login(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="MFA session expired or invalid",
             )
+
+        if change_id is not None:
+            return await _password_change_challenge(request, response, db, jwt_service, user, change_id)
 
         try:
             tokens = await _issue_multi_user_tokens(
