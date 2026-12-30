@@ -18,6 +18,9 @@ groups:
         data:
           - refId: A
             datasourceUid: prometheus
+            relativeTimeRange:
+              from: 300
+              to: 0
             model:
               editorMode: code
               expr: histogram_quantile(0.95, sum by (le,endpoint) (rate(http_request_duration_seconds_bucket{endpoint=~"/api/v1/rag.*"}[5m])))
@@ -48,6 +51,9 @@ groups:
         data:
           - refId: A
             datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
             model:
               editorMode: code
               expr: sum(rate(rag_unsupported_claims_total[15m]))
@@ -55,6 +61,9 @@ groups:
               range: true
           - refId: B
             datasourceUid: prometheus
+            relativeTimeRange:
+              from: 900
+              to: 0
             model:
               editorMode: code
               expr: sum(rate(rag_total_claims_checked_total[15m]))
@@ -85,6 +94,9 @@ groups:
         data:
           - refId: A
             datasourceUid: prometheus
+            relativeTimeRange:
+              from: 300
+              to: 0
             model:
               editorMode: code
               expr: histogram_quantile(0.95, sum by (le,endpoint) (rate(http_request_duration_seconds_bucket{endpoint=~"/api/v1/rag.*"}[5m])))
@@ -97,6 +109,9 @@ groups:
               expression: A - 2
           - refId: C
             datasourceUid: prometheus
+            relativeTimeRange:
+              from: 300
+              to: 0
             model:
               editorMode: code
               expr: (1 - (sum(rate(rag_unsupported_claims_total[5m])) / clamp_min(sum(rate(rag_total_claims_checked_total[5m])), 1)))

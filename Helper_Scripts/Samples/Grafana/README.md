@@ -22,12 +22,12 @@ services:
       - GF_AUTH_ANONYMOUS_ENABLED=true
       - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
     volumes:
-      - ./Samples/Grafana/provisioning/datasources:/etc/grafana/provisioning/datasources
-      - ./Samples/Grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards
+      - ./Helper_Scripts/Samples/Grafana/provisioning/datasources:/etc/grafana/provisioning/datasources
+      - ./Helper_Scripts/Samples/Grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards
       - ./Docs/Deployment/Monitoring:/var/lib/grafana/dashboards
 ```
 
 Notes
 - The datasource UID is set to `prometheus` in dashboards; change the UID if your datasource differs.
 - The dashboards are read directly from `Docs/Deployment/Monitoring` in the example; adapt the mounted path as needed.
- - Annotations: a sample Prometheus-backed Deploys annotation is provisioned from `Samples/Grafana/provisioning/annotations/deploys.yml`. Push a `tldw_deploy_info{version,git_sha}` metric at deploy time to see markers on dashboards.
+ - Annotations: a sample Prometheus-backed Deploys annotation is provisioned from `Helper_Scripts/Samples/Grafana/provisioning/annotations/deploys.yml`. Push a `tldw_deploy_info{version,git_sha}` metric at deploy time to see markers on dashboards.

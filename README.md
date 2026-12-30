@@ -944,11 +944,11 @@ docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.e
 Ports
 - Postgres: 5432
 - Redis: 6379
-- Prometheus: 9091 (container listens on 9090)
-- Grafana: 3000
+- Prometheus: 9091 (container listens on 9090; this machine only)
+- Grafana: 3000 (this machine only)
 
 Prometheus config
-- Edit `tldw_Server_API/Config_Files/prometheus.yml` to define scrape targets. The API's metrics routes need a login, so its sample API target stays down until you add credentials. Minimal self-scrape example:
+- `tldw_Server_API/Config_Files/prometheus.yml` scrapes the API of the stack. The API's metrics need a login, so the target answers 401 until you add credentials: copy the file out of the checkout, edit the copy and set `TLDW_PROMETHEUS_CONFIG` to its absolute path. Minimal self-scrape example:
 ```yaml
 global:
   scrape_interval: 15s

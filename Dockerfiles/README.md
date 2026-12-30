@@ -228,8 +228,8 @@ still publishes 8000. These overlays do not change database or Redis ports.
     - `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml --profile debug up -d`
   - Scale workers: `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml up -d --scale chunking-workers=3 --scale embedding-workers=2 --scale storage-workers=1 --scale content-workers=1`
   - On a host with an NVIDIA GPU, add `-f Dockerfiles/docker-compose.embeddings-gpu.yml` after the embeddings file; the embedding workers run on the CPU otherwise.
-  - The file publishes no Redis port, and Redis Commander only on `127.0.0.1:8081`: this Redis has no password. `docker-compose.yml` and `docker-compose.host-storage.yml` publish port 6379 themselves.
-  - Prometheus reads `tldw_Server_API/Config_Files/prometheus.yml`.
+  - The file publishes no Redis port, because this Redis has no password, and Redis Commander, Prometheus and Grafana on `127.0.0.1` only. `docker-compose.yml` and `docker-compose.host-storage.yml` publish port 6379 themselves.
+  - Prometheus reads `tldw_Server_API/Config_Files/prometheus.yml`, or the file at the absolute path in `TLDW_PROMETHEUS_CONFIG`.
 
 ## Images
 

@@ -160,7 +160,8 @@ services:
     image: prom/prometheus:latest
     container_name: tldw-prometheus
     volumes:
-      - ../tldw_Server_API/Config_Files/prometheus.yml:/etc/prometheus/prometheus.yml
+      # Set this to the absolute path of your own copy, for example to add credentials outside the checkout.
+      - ${TLDW_PROMETHEUS_CONFIG:-../tldw_Server_API/Config_Files/prometheus.yml}:/etc/prometheus/prometheus.yml
       - prometheus-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
@@ -169,9 +170,10 @@ services:
       - '--web.console.templates=/etc/prometheus/consoles'
       - '--web.enable-lifecycle'
     ports:
-      - "9091:9090"
+      - "127.0.0.1:9091:9090"  # no login
     networks:
       - tldw-network
+      - default  # the API's network, to scrape it
     profiles:
       - monitoring
 
@@ -194,7 +196,7 @@ services:
       # Mount alerting rules for Grafana managed alerting
       - ../Docs/Deployment/Monitoring/Alerts:/etc/grafana/provisioning/alerting
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"  # admin/admin, and it can query Redis
     depends_on:
       - prometheus
     networks:

@@ -1,10 +1,14 @@
-# Minimal Prometheus configuration for local Grafana testing.
+# Minimal Prometheus configuration for local Grafana testing (Dockerfiles/docker-compose.embeddings.yml).
 global:
   scrape_interval: 15s
 
 scrape_configs:
-  # Example scrape for a local tldw_server running on the host (Mac/Windows Docker Desktop)
+  # The API of the same compose stack. Its metrics need a login: until you add credentials the target answers 401.
+  # This file is tracked by git, so add them in a copy and set TLDW_PROMETHEUS_CONFIG to its absolute path:
+  #   authorization:
+  #     credentials: <API key>
+  # For an API on the host use host.docker.internal:8000 (Docker Desktop).
   - job_name: 'tldw-server'
     metrics_path: /metrics
     static_configs:
-      - targets: ['host.docker.internal:8000']
+      - targets: ['app:8000']

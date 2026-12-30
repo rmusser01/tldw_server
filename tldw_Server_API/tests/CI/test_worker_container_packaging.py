@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess  # nosec B404
@@ -143,23 +144,70 @@ def test_embeddings_workers_keep_downloaded_models_in_the_checkout(stage: str) -
     assert kept == [store]
 
 
+def _checkout_source(service: str, target: str) -> Path:
+    """The checkout path mounted at the target, with the default of a ${NAME:-default} source."""
+    for volume in _embeddings_services()[service]["volumes"]:
+        source, found = re.sub(r"\$\{\w+:-(.*?)\}", r"\1", volume).split(":")[:2]
+        if found == target:
+            return (EMBEDDINGS_FILE.parent / source).resolve()
+    raise AssertionError(f"{service} mounts nothing at {target}")
+
+
 @pytest.mark.unit
-def test_embeddings_compose_mounts_only_existing_checkout_paths() -> None:
-    """Docker creates an empty directory for a missing source, and Prometheus then has no config file."""
-    sources = {
-        volume.split(":")[0]
-        for service in _embeddings_services().values() for volume in service.get("volumes", ())
-        if volume.startswith(".")
-    }
-    assert not [source for source in sources if not (EMBEDDINGS_FILE.parent / source).exists()]
+def test_embeddings_monitoring_mounts_the_shipped_files() -> None:
+    """Docker creates an empty directory for a missing source, so check the files, not only that the path exists."""
+    prometheus = yaml.safe_load(_checkout_source("prometheus", "/etc/prometheus/prometheus.yml").read_text())
+    targets = [target for job in prometheus["scrape_configs"] for c in job["static_configs"] for target in c["targets"]]
+    assert targets == ["app:8000"]
+    assert "default" in _embeddings_services()["prometheus"]["networks"], "the API is only on this network"
+    assert (_checkout_source("grafana", "/etc/grafana/provisioning") / "datasources/prometheus.yml").is_file()
+    assert list(_checkout_source("grafana", "/var/lib/grafana/dashboards").glob("*.json"))
+
+
+@pytest.mark.unit
+def test_embeddings_monitoring_alert_queries_have_a_time_range() -> None:
+    """Grafana refuses a data source query without one, and does not start when a provisioned rule is refused."""
+    refused = [
+        (path.name, rule["uid"], query["refId"])
+        for path in _checkout_source("grafana", "/etc/grafana/provisioning/alerting").glob("*.yml")
+        for group in yaml.safe_load(path.read_text())["groups"] for rule in group["rules"] for query in rule["data"]
+        if query["datasourceUid"] != "__expr__"
+        and not query.get("relativeTimeRange", {}).get("from", 0) > query.get("relativeTimeRange", {}).get("to", 0)
+    ]
+    assert refused == []
 
 
 @pytest.mark.unit
 def test_embeddings_compose_does_not_expose_redis_to_the_network() -> None:
-    """Redis has no password. Its port is the API file's choice: Compose adds port lists up, it does not replace them."""
+    """Redis has no password, and the tools that reach it have none or a default one.
+
+    Its own port is the API file's choice: Compose adds port lists up, it does not replace them.
+    """
     services = _embeddings_services()
     assert "ports" not in services["redis"]
-    assert services["redis-commander"]["ports"] == ["127.0.0.1:8081:8081"]
+    ports = [port for service in services.values() for port in service.get("ports", ())]
+    assert ports
+    assert [port for port in ports if not port.startswith("127.0.0.1:")] == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stage", STAGES)
+def test_embeddings_workers_can_be_scaled(stage: str) -> None:
+    """Compose refuses --scale for a service with a fixed container name."""
+    assert "container_name" not in _embeddings_services()[f"{stage}-workers"]
+
+
+def _gpu_services(services: dict) -> list[str]:
+    return [
+        name for name, service in services.items()
+        if service.get("deploy", {}).get("resources", {}).get("reservations", {}).get("devices")
+    ]
+
+
+@pytest.mark.unit
+def test_embeddings_stack_starts_without_a_gpu() -> None:
+    """Docker does not start a container whose GPU reservation the host cannot meet."""
+    assert _gpu_services(_embeddings_services()) == []
 
 
 def _start(
@@ -269,26 +317,6 @@ def test_embeddings_workers_share_the_api_redis_and_storage(
     assert worker.get("volumes_from") == ["app"]
     assert not [v["target"] for v in worker["volumes"] if v["target"].startswith("/app/Databases")]
     assert worker["depends_on"]["app"]["condition"] == "service_healthy"
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("stage", STAGES)
-def test_embeddings_workers_can_be_scaled(embeddings_stack: tuple[dict, Path, dict], stage: str) -> None:
-    """Compose refuses --scale for a service with a fixed container name."""
-    assert "container_name" not in embeddings_stack[0][f"{stage}-workers"]
-
-
-def _gpu_services(services: dict) -> list[str]:
-    return [
-        name for name, service in services.items()
-        if service.get("deploy", {}).get("resources", {}).get("reservations", {}).get("devices")
-    ]
-
-
-@pytest.mark.unit
-def test_embeddings_stack_starts_without_a_gpu(embeddings_stack: tuple[dict, Path, dict]) -> None:
-    """Docker does not start a container whose GPU reservation the host cannot meet."""
-    assert _gpu_services(embeddings_stack[0]) == []
 
 
 @pytest.mark.unit
