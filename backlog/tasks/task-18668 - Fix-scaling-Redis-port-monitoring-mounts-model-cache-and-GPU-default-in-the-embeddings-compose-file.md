@@ -36,19 +36,21 @@ Found on the way, same faults: Grafana mounted ../Samples, which does not exist.
 Not verified: no container was started (Docker's disk is read-only). The checks are docker compose config for the four API files with and without the GPU file, the scale dry run, and the smoke script with a stand-in for docker run.
 Left alone: docker-compose.yml and docker-compose.host-storage.yml publish Redis and PostgreSQL on all interfaces; two containers that export the same ONNX model for the first time can read each other's unfinished file, now that the store is shared; the math expressions in rag-slo-alerts.yml.
 Bandit: not run, no product Python changed.
+Two independent reviews; all findings fixed or listed under 'Left alone'. The second one confirmed from Grafana's source that the math expressions cannot stop it from starting. Tests: 72 in test_worker_container_packaging.py; 428 in the Docker, Makefile, sidecar and production files; 180 in tests/Docs. Three failures in test_docs_published_refresh.py are older drift of 25 other published docs.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The embeddings stack scales with the documented command, starts without a GPU (docker-compose.embeddings-gpu.yml adds one), publishes nothing beyond 127.0.0.1 of its own, keeps downloaded models in the checkout, and its monitoring services mount files that exist and reach the API. Compose resolves it with all four API files; it has not run in real containers.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
+- [x] #1 Acceptance criteria completed
 - [x] #2 Tests or verification recorded
 - [x] #3 Documentation updated when relevant
 - [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
+- [x] #5 Final summary added
 - [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
