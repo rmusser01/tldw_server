@@ -177,9 +177,11 @@ async def test_import_existing_media_embeddings_preserves_404_for_unowned_store(
     async def _fake_get_adapter(_user, _dim):
         return _MissingStoreAdapter()
 
+    from tldw_Server_API.app.core.Embeddings import vector_store_batches_db
+
     monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter)
     monkeypatch.setattr(
-        vector_ep._vector_store_batches_db,
+        vector_store_batches_db,
         "create_batch",
         lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not create batch before ownership check")),
     )

@@ -34,7 +34,7 @@ def inner_product(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
     async def query(sql: str, params: tuple) -> list[tuple]:
         if "FROM pg_catalog.pg_tables" in sql:
             assert "schemaname = current_schema()" in sql
-            assert params == (f"{adapter._prefix}%",)
+            assert params == (adapter._prefix,)
             return [(name,) for name in tables]
         assert "embedding <#>" in sql and "ORDER BY distance ASC" in sql
         vectors = tables[sql.split(" FROM ")[1].split()[0]]

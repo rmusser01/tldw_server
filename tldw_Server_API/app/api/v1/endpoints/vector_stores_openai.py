@@ -545,6 +545,7 @@ async def update_vector_store(
 ):
     adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
+    await _require_owned_collection(adapter, store_id)
     try:
         stats = await adapter.get_collection_stats(store_id)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
@@ -853,6 +854,7 @@ async def duplicate_vector_store(
 
     adapter = await vector_store_deps.get_adapter_for_user(current_user, (payload.dimensions or 1536))
     await adapter.initialize()
+    await _require_owned_collection(adapter, store_id)
     try:
         src_stats = await adapter.get_collection_stats(store_id)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
@@ -1419,6 +1421,12 @@ async def upsert_vectors_batch(
         allow_none=True,
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
+    probe_adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
+    try:
+        await probe_adapter.initialize()
+        await _require_owned_collection(probe_adapter, store_id)
+    finally:
+        await _close_media_import_adapter(probe_adapter)
     _BATCH_STATUS[batch_id] = {
         "id": batch_id,
         "status": "processing",
@@ -1637,7 +1645,13 @@ async def _import_existing_media_embeddings(
                                 break
                             offset += count
             _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="completed", upserted=copied)
-        except HTTPException:
+        except HTTPException as exc:
+            try:
+                _vector_store_batches_db.update_batch(
+                    batch_id, user_id=uid, status="failed", upserted=copied, error=str(exc.detail)
+                )
+            except Exception:  # noqa: BLE001 - preserve the HTTP error if ledger update fails
+                logger.warning("Could not record failure for vector import batch {}", batch_id)
             raise
         except (Exception, asyncio.CancelledError) as exc:
             error = "Existing media embedding import failed"
@@ -1774,21 +1788,22 @@ async def _write_media_selection(
     def record(**fields: Any) -> None:
         _vector_store_batches_db.update_batch(batch_id, user_id=uid, **fields)
 
-    try:
-        await anyio.to_thread.run_sync(partial(_vector_store_batches_db.create_batch, batch_id,
-                                       store_id=created_store_id, user_id=uid,
-                                       meta={"source": "create_from_media", "items": item_count}))
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("Could not initialize media import batch {} ({})", batch_id, type(exc).__name__)
-
     adapter = None
     upserted_total = 0
+    batch_created = False
     batches = _media_chunk_batches(selection, payload)
     provider = embedding_settings.get("embedding_provider", "openai")
     try:
         adapter = await vector_store_deps.get_adapter_for_user(current_user, payload.dimensions or 1536)
         await adapter.initialize()
         await _require_owned_collection(adapter, created_store_id)
+        try:
+            await anyio.to_thread.run_sync(partial(_vector_store_batches_db.create_batch, batch_id,
+                                           store_id=created_store_id, user_id=uid,
+                                           meta={"source": "create_from_media", "items": item_count}))
+            batch_created = True
+        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Could not initialize media import batch {} ({})", batch_id, type(exc).__name__)
         while True:
             # Never hold a worker token while the provider or destination awaits I/O.
             batch = await anyio.to_thread.run_sync(_media_db_worker, db, next, batches, None)
@@ -1819,12 +1834,13 @@ async def _write_media_selection(
             raise HTTPException(400, detail="No textual content found to embed")
         await anyio.to_thread.run_sync(partial(record, status="completed", upserted=upserted_total))
     except (Exception, asyncio.CancelledError) as exc:
-        error = str(exc.detail)[:200] if isinstance(exc, HTTPException) else "Media embedding import failed"
-        with anyio.CancelScope(shield=True):
-            try:
-                await anyio.to_thread.run_sync(partial(record, status="failed", upserted=upserted_total, error=error))
-            except Exception as ledger_exc:  # noqa: BLE001 - preserve the original import failure
-                logger.warning("Could not record failed media import batch {} ({})", batch_id, type(ledger_exc).__name__)
+        if batch_created:
+            error = str(exc.detail)[:200] if isinstance(exc, HTTPException) else "Media embedding import failed"
+            with anyio.CancelScope(shield=True):
+                try:
+                    await anyio.to_thread.run_sync(partial(record, status="failed", upserted=upserted_total, error=error))
+                except Exception as ledger_exc:  # noqa: BLE001 - preserve the original import failure
+                    logger.warning("Could not record failed media import batch {} ({})", batch_id, type(ledger_exc).__name__)
         raise
     finally:
         with anyio.CancelScope(shield=True):
@@ -1878,6 +1894,7 @@ async def get_vector_store(
     # Get stats directly from adapter; fall back to meta DB only for friendly name override
     adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
+    await _require_owned_collection(adapter, store_id)
     try:
         stats = await adapter.get_collection_stats(store_id)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:

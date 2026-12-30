@@ -187,7 +187,8 @@ class PGVectorAdapter(VectorStoreAdapter):
         if re.fullmatch(r"[0-9]{1,19}", owner):
             return f"vo_u{owner}_"
         # Opaque identifiers must survive case folding and delimiter replacement.
-        digest = hashlib.sha256(owner.encode()).hexdigest()[:30]
+        # 24 hex chars (96-bit) keeps the prefix at 29 chars, leaving 34 chars for collection names.
+        digest = hashlib.sha256(owner.encode()).hexdigest()[:24]
         return f"vo_x{digest}_"
 
     def _sanitize_collection(self, name: str) -> str:
@@ -392,8 +393,8 @@ class PGVectorAdapter(VectorStoreAdapter):
     async def list_collections(self) -> list[str]:
         """List the current account's collections in the active schema."""
         prefix = self._prefix
-        sql = "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = current_schema() AND tablename LIKE %s"
-        rows = await self._query(sql, (f"{prefix}%",))
+        sql = "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = current_schema() AND starts_with(tablename, %s)"
+        rows = await self._query(sql, (prefix,))
         collections = []
         for (name,) in rows:
             if isinstance(name, str) and name.startswith(prefix):
@@ -795,8 +796,12 @@ class PGVectorAdapter(VectorStoreAdapter):
         # Requests often use a provisional dimension. Read the actual owner table's
         # vector typmod, including after migration or process restart.
         rows = await self._query(
-            f"SELECT COUNT(*), (SELECT atttypmod FROM pg_catalog.pg_attribute "  # nosec B608 - table is an ASCII identifier from _sanitize_collection
-            f"WHERE attrelid = %s::regclass AND attname = 'embedding') FROM {tbl}",
+            f"SELECT COUNT(*), ("  # nosec B608 - table is an ASCII identifier from _sanitize_collection
+            f"SELECT a.atttypmod FROM pg_catalog.pg_attribute a "
+            f"JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+            f"JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE n.nspname = current_schema() AND c.relname = %s AND a.attname = 'embedding' "
+            f"AND NOT a.attisdropped) FROM {tbl}",
             (tbl,),
         )
         count, dimension = rows[0] if rows else (0, None)

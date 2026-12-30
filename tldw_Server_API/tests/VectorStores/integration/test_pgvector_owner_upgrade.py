@@ -93,15 +93,21 @@ def test_upgrade_never_overwrites_or_partially_renames(legacy):
     assert conn.execute("SELECT content FROM vo_u22_prior").fetchone() == ("existing",)
 
 
-def test_registry_names_do_not_prove_ownership(legacy, monkeypatch, tmp_path):
+@pytest.fixture
+def pgvector_api(legacy, monkeypatch, tmp_path):
     conn, dsn = legacy
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setitem(routes.settings, "USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setitem(routes.settings, "RAG", {"vector_store_type": "pgvector", "pgvector": {"dsn": dsn}})
     app = FastAPI()
     app.include_router(routes.router)
-    user = User(id=11, username="first", is_active=True)
-    app.dependency_overrides[routes.get_request_user] = lambda: user
+    current = {"user": User(id=11, username="first", is_active=True)}
+    app.dependency_overrides[routes.get_request_user] = lambda: current["user"]
+    return conn, app, current
+
+
+def test_registry_names_do_not_prove_ownership(pgvector_api):
+    conn, app, current = pgvector_api
     registry = routes._vector_store_meta_db
     registry.init_meta_db("11")
     registry.register_store("11", "unknown", "Unconfirmed")
@@ -112,12 +118,12 @@ def test_registry_names_do_not_prove_ownership(legacy, monkeypatch, tmp_path):
         assert client.get("/vector_stores").json()["data"] == []
         assert client.get("/vector_stores/prior").status_code == 404
         assert client.get("/vector_stores/unknown").status_code == 404
-        user = User(id=22, username="second", is_active=True)
+        current["user"] = User(id=22, username="second", is_active=True)
         assert [s["id"] for s in client.get("/vector_stores").json()["data"]] == ["prior"]
         assert client.get("/vector_stores/prior").json()["name"] == "prior"
         assert client.post("/vector_stores/prior/query", json={"vector": [1, 0]}).json()["data"][0]["content"] == "old"
         assert client.delete("/vector_stores/prior/vectors/id").status_code == 200
-        user = User(id=11, username="first", is_active=True)
+        current["user"] = User(id=11, username="first", is_active=True)
         assert client.get("/vector_stores/prior/vectors").status_code == 404
         assert client.get("/vector_stores/" + "a" * 64 + "/vectors").status_code == 404
         assert client.post("/vector_stores/prior/query", json={"vector": [1, 0]}).status_code == 404
@@ -126,12 +132,21 @@ def test_registry_names_do_not_prove_ownership(legacy, monkeypatch, tmp_path):
         assert client.delete("/vector_stores/prior").status_code == 404
         assert registry.find_store_by_name("11", "Stale") is not None
 
-        # Two owners can have different dimensions for the same logical store.
-        monkeypatch.setattr(routes, "_vs_id", lambda: "shared")
-        monkeypatch.setattr(routes, "_STORE_DIMENSIONS", {})
-        assert client.post("/vector_stores", json={"name": "First", "dimensions": 2}).status_code == 200
-        user = User(id=22, username="second", is_active=True)
-        assert client.post("/vector_stores", json={"name": "Second", "dimensions": 3}).status_code == 200
-        user = User(id=11, username="first", is_active=True)
-        assert client.post("/vector_stores/shared/vectors", json=record).status_code == 200
-        assert client.get("/vector_stores/shared").json()["dimensions"] == 2
+
+def test_owners_can_have_distinct_dimensions_for_same_store_name(pgvector_api, monkeypatch):
+    _, app, current = pgvector_api
+    saved_dims = dict(routes._STORE_DIMENSIONS)
+    routes._STORE_DIMENSIONS.clear()
+    monkeypatch.setattr(routes, "_vs_id", lambda: "shared")
+    record = {"records": [{"id": "id", "values": [1, 0]}]}
+    try:
+        with TestClient(app) as client:
+            assert client.post("/vector_stores", json={"name": "First", "dimensions": 2}).status_code == 200
+            current["user"] = User(id=22, username="second", is_active=True)
+            assert client.post("/vector_stores", json={"name": "Second", "dimensions": 3}).status_code == 200
+            current["user"] = User(id=11, username="first", is_active=True)
+            assert client.post("/vector_stores/shared/vectors", json=record).status_code == 200
+            assert client.get("/vector_stores/shared").json()["dimensions"] == 2
+    finally:
+        routes._STORE_DIMENSIONS.clear()
+        routes._STORE_DIMENSIONS.update(saved_dims)
