@@ -425,15 +425,19 @@ class VNProfileSnapshotRepository:
 
     def get_profile_snapshots(self, snapshot_ids: set[int], *, owner_user_id: int) -> dict[int, dict[str, Any]]:
         """Read the distinct owned snapshots referenced by a generation page."""
-        if not snapshot_ids:
+        ordered_ids = sorted({int(sid) for sid in snapshot_ids})
+        if not ordered_ids:
             return {}
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
             """
-            SELECT * FROM vn_profile_snapshots
-            WHERE owner_user_id = ? AND id IN (SELECT value FROM json_each(?))
+            SELECT s.*
+            FROM json_each(?) AS j
+            CROSS JOIN vn_profile_snapshots AS s
+              ON s.id = CAST(j.value AS INTEGER)
+            WHERE s.owner_user_id = ?
             """,
-            (owner_user_id, _json_dump(sorted(snapshot_ids))),
+            (_json_dump(ordered_ids), owner_user_id),
         )
         return {int(row["id"]): _decode_snapshot(row) for row in cursor.fetchall()}
 
