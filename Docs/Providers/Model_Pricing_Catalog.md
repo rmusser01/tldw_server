@@ -54,6 +54,8 @@ Tip: Keep values conservative if you’re unsure, then update with exact rates f
 
 These examples illustrate the expected shape. Replace with current values from the linked pages above.
 
+Anthropic Messages reports ordinary input, cache reads and cache writes separately. The ledger adds them once for the prompt total and prices each share at its own rate. For example, 100 ordinary input tokens, 70 cache reads, 10 cache writes and 25 output tokens produce 180 prompt tokens and 205 total tokens. OpenAI-compatible prompt totals already include the cache shares. The same distinction applies to OpenRouter passthrough responses.
+
 Anthropic (keys are API model IDs; an override repeats the cache rates, the 1-hour rate and any `long_prompt`):
 ```
 {
