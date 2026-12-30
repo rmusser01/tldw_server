@@ -1,23 +1,25 @@
 """End AnyIO worker threads that outlive their event loop."""
 from __future__ import annotations
 
-import threading
-
 from anyio._backends import _asyncio
 
 
 def stop_anyio_workers(timeout: float = 15) -> None:
-    """Wait until the AnyIO worker threads of closed event loops have exited.
+    """Stop AnyIO's idle worker threads and wait for them, closing their thread-local connections.
 
-    Since AnyIO 4.17 all loops share one pool, and an idle worker lives on for 10 seconds with its
-    thread-local database connection. Swap in a new pool, as AnyIO does after a fork, and stop the
-    old one. Earlier versions stop a loop's workers when it closes, so there is nothing to do.
+    Since AnyIO 4.17 all event loops share one pool, whose idle workers live on for 10 seconds.
+    Earlier versions tell a loop's workers to stop when it closes, without waiting for them, and
+    this does nothing. AnyIO has no public call for it: if a later version renames these private
+    names, tests that delete a database right after use fail again.
     """
     pool = getattr(_asyncio, "_threadpool", None)
     if pool is None:
         return
-    _asyncio._threadpool = type(pool)()
-    # shutdown() waits for busy workers without a limit, so wait for it here instead.
-    stopper = threading.Thread(target=pool.shutdown, daemon=True)
-    stopper.start()
-    stopper.join(timeout)
+    with pool.lock:
+        idle = list(pool.idle_workers)
+        pool.idle_workers.clear()  # so that no other event loop hands them work
+        for worker in idle:
+            worker.queue.put_nowait(None)
+    for worker in idle:
+        worker.join(timeout)
+        assert not worker.is_alive(), f"{worker.name} did not stop"
