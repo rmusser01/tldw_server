@@ -1,6 +1,7 @@
 """Review metrics against the official restricted-role PostgreSQL fixture."""
 
 import asyncio
+import contextlib
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,7 @@ import psycopg
 import pytest
 from psycopg import sql
 
-from tldw_Server_API.app.core.Claims_Extraction import claims_job_handlers, claims_jobs
+from tldw_Server_API.app.core.Claims_Extraction import claims_job_handlers, claims_jobs, claims_rebuild_service
 from tldw_Server_API.app.core.Claims_Extraction.claims_review_metrics import (
     aggregate_claims_review_metrics_window,
 )
@@ -246,6 +247,139 @@ async def test_postgres_review_metrics_admission_to_worker_and_atomic_owner_metr
     rows = db.list_claims_review_extractor_metrics_daily(user_id="42")
     assert len(rows) == 1 and rows[0]["total_reviewed"] == 1
     assert db.list_claims_review_extractor_metrics_daily(user_id="43") == []
+
+
+@contextlib.contextmanager
+def _no_free_connection(pool):
+    """Hold every connection of the pool, as an outage or a burst of work would."""
+    held = []
+    try:
+        for _ in range(pool._pool.max_size):
+            held.append(pool.get_connection(timeout=30))
+        yield
+    finally:
+        for connection in held:
+            pool.return_connection(connection)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job_type", ["review metrics", "media rebuild"])
+async def test_worker_finishes_a_job_whose_first_attempt_found_no_connection(
+    pg_review_db, tmp_path, monkeypatch, job_type
+):
+    """A failed review metrics job used to stay failed. Media rebuilds already retried: that case guards their claims."""
+    db = pg_review_db
+    _seed(db)
+    db.release_context_connection()
+    pool = db.backend.get_pool()
+    monkeypatch.setattr(pool._pool, "timeout", 0.5)
+    monkeypatch.setattr(claims_job_handlers.media_db_runtime_defaults, "postgres_content_mode", True)
+    for module in (claims_job_handlers, claims_rebuild_service):
+        monkeypatch.setattr(
+            module, "managed_media_database", lambda **kwargs: managed_media_database(backend=db.backend, **kwargs)
+        )
+    monkeypatch.setattr(claims_job_handlers, "_db_path", lambda _owner: ":memory:")
+
+    def claim_texts():
+        rows = db.execute_query("SELECT claim_text FROM claims WHERE deleted = ? ORDER BY id", (False,)).fetchall()
+        return [row["claim_text"] for row in rows]
+
+    manager = JobManager(tmp_path / "outage-jobs.sqlite")
+    with contextlib.ExitStack() as outage:
+        if job_type == "review metrics":
+            outage.enter_context(_no_free_connection(pool))
+            job_id = claims_jobs.enqueue_claims_review_metrics(
+                owner_user_id="42",
+                scheduled_for="2026-09-07T00:00:00Z",
+                start_date=START.isoformat(),
+                end_date=END.isoformat(),
+                interval_seconds=86400,
+                job_manager=manager,
+                settings_obj={"CLAIMS_JOBS_QUEUE": "default"},
+            ).row["id"]
+        else:
+            media_id = db.execute_query("SELECT media_id FROM claims").fetchone()["media_id"]
+
+            def extract(*_args, **_kwargs):
+                if not attempts:  # the media was read; the connections go before its claims are replaced
+                    outage.enter_context(_no_free_connection(pool))
+                return [{"claim_text": "Replacement", "chunk_index": 0}]
+
+            monkeypatch.setattr(claims_rebuild_service, "extract_claims_for_chunks", extract)
+            job_id = claims_jobs.enqueue_claims_rebuild_media(
+                owner_user_id="42", media_id=media_id, job_manager=manager, settings_obj={"CLAIMS_JOBS_QUEUE": "default"}
+            )["id"]
+        sdk = WorkerSDK(
+            manager,
+            WorkerConfig(
+                domain="claims",
+                queue="default",
+                worker_id="postgres-outage",
+                lease_seconds=60,
+                renew_threshold_seconds=1,
+                renew_jitter_seconds=0,
+                retry_backoff_seconds=1,
+            ),
+        )
+        attempts = []
+
+        async def handler(job):
+            try:
+                return await claims_job_handlers.process_claims_job(job)
+            finally:
+                outage.close()
+                attempts.append(claim_texts())
+
+        async def finished(*_args):
+            sdk.stop()
+
+        with scoped_context(user_id=42, is_admin=True):
+            await asyncio.wait_for(sdk.run(handler=handler, on_completed=finished, on_failed=finished), 60)
+
+            job = manager.get_job(int(job_id))
+            assert (job["status"], job["retry_count"], len(attempts)) == ("completed", 1, 2)
+            assert attempts[0] == ["Original"]  # the failed attempt changed nothing
+            if job_type == "review metrics":
+                rows = db.list_claims_review_extractor_metrics_daily(user_id="42")
+                assert [row["total_reviewed"] for row in rows] == [1]
+            else:
+                assert claim_texts() == ["Replacement"]
+
+
+@pytest.mark.asyncio
+async def test_a_job_survives_a_restart_that_dropped_every_idle_connection(pg_review_db, monkeypatch):
+    db = pg_review_db
+    _seed(db)
+    db.release_context_connection()
+    pool = db.backend.get_pool()
+    idle = [pool.get_connection() for _ in range(pool._pool.max_size)]
+    pids = [connection.info.backend_pid for connection in idle]
+    for connection in idle:
+        pool.return_connection(connection)
+    with psycopg.connect(db.backend.config.postgres_connection_string(), autocommit=True) as same_role:
+        for pid in pids:
+            assert same_role.execute("SELECT pg_terminate_backend(%s, 10000)", (pid,)).fetchone() == (True,)
+    monkeypatch.setattr(claims_job_handlers.media_db_runtime_defaults, "postgres_content_mode", True)
+    monkeypatch.setattr(
+        claims_job_handlers,
+        "managed_media_database",
+        lambda **kwargs: managed_media_database(backend=db.backend, **kwargs),
+    )
+    result = await claims_job_handlers.process_claims_job(
+        {
+            "id": 1,
+            "job_type": "claims_aggregate_review_metrics",
+            "owner_user_id": "42",
+            "payload": {
+                "version": 1,
+                "owner_user_id": "42",
+                "scheduled_for": "2026-09-07T00:00:00Z",
+                "start_date": START.isoformat(),
+                "end_date": END.isoformat(),
+            },
+        }
+    )
+    assert result["groups_written"] == 1
 
 
 def test_postgres_utc_grouping_matches_sqlite_even_in_non_utc_session(pg_review_db, tmp_path):

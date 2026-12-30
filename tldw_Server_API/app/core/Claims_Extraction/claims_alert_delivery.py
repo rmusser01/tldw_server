@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 import socket
+import sqlite3
 import ssl
 import time
 from typing import Any
@@ -14,7 +15,9 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_claims_webhook_delivery
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, RetryExhaustedError
 
 _CLAIMS_ALERT_DELIVERY_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -38,6 +41,12 @@ _CLAIMS_ALERT_DELIVERY_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] =
     HTTPException,
     EgressPolicyError,
     RetryExhaustedError,
+)
+_WEBHOOK_EVENT_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_CLAIMS_ALERT_DELIVERY_NONCRITICAL_EXCEPTIONS,
+    DatabaseError,
+    BackendDatabaseError,
+    sqlite3.Error,
 )
 
 
@@ -164,8 +173,18 @@ def _record_webhook_event(
                 severity="info" if status == "success" else "warning",
                 payload_json=json.dumps(payload),
             )
-    except _CLAIMS_ALERT_DELIVERY_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug("Claims webhook delivery event was not recorded: {}", exc)
+    except _WEBHOOK_EVENT_EXCEPTIONS as exc:
+        # Raising would retry the job, and a delivered alert would be sent again.
+        if status == "success":
+            logger.warning(
+                "Claims alert was delivered but not recorded: alert_id={} event_id={} channel={} ({})",
+                alert_id,
+                event_id,
+                channel,
+                type(exc).__name__,
+            )
+        else:
+            logger.debug("Claims webhook delivery event was not recorded ({})", type(exc).__name__)
 
 
 def _record_webhook_delivery_telemetry(

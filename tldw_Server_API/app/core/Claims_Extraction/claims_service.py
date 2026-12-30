@@ -77,7 +77,7 @@ from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_prompt_validation_config,
 )
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.claims_rebuild_selection import list_claims_rebuild_media_ids
@@ -129,6 +129,7 @@ _CLAIMS_NONCRITICAL_EXCEPTIONS = (
     socket.timeout,
     ssl.SSLError,
     sqlite3.Error,
+    ConnectionUnavailableError,  # not every DatabaseError: that would hide failed writes and migrations
     HTTPException,
     EgressPolicyError,
     RetryExhaustedError,

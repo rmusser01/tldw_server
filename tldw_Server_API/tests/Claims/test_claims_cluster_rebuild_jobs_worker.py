@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.Claims_Extraction import claims_job_handlers as ha
 from tldw_Server_API.app.core.Claims_Extraction import claims_jobs
 from tldw_Server_API.app.core.Claims_Extraction.claims_job_contracts import ClaimsJobError
 from tldw_Server_API.app.core.DB_Management.media_db.claims_cluster_rebuild_types import ClusterRebuildStorageError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, MediaConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -183,6 +184,19 @@ async def test_incomplete_or_nonobject_payload_rejected_before_storage(manager, 
     with pytest.raises(ClaimsJobError) as caught:
         await handlers.process_claims_job(job)
     assert not caught.value.retryable
+
+
+@pytest.mark.parametrize("error,retryable", [(MediaConnectionUnavailableError, True), (DatabaseError, False)])
+async def test_only_a_missing_connection_makes_a_database_error_retryable(manager, monkeypatch, error, retryable):
+    def no_database(**_kwargs):
+        raise error("private")
+
+    job = acquire_after_enqueue(manager)
+    monkeypatch.setattr(handlers, "managed_media_database", no_database)
+    with pytest.raises(ClaimsJobError) as caught:
+        await handlers.process_claims_job(job)
+    assert caught.value.retryable is retryable
+    assert caught.value.failure_code == ("claims_cluster_storage_unavailable" if retryable else "claims_cluster_failed")
 
 
 @pytest.mark.parametrize("field", ["version", "algorithm_version"])

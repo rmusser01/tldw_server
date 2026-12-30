@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_job_contracts import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
+    ConnectionUnavailableError,
     NotSupportedError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import (
@@ -32,6 +33,7 @@ from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     InputError,
+    MediaConnectionUnavailableError,
     SchemaError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
@@ -1009,6 +1011,10 @@ def _legacy_storage_matrix():
         cases.append((_caused_by(RuntimeError("private"), error), False))
     for error in (ValueError("private"), TypeError("private"), KeyError("private"), AttributeError("private"), RuntimeError("private"), sqlite3.DatabaseError("private"), sqlite3.IntegrityError("private"), InputError("private"), ConflictError("private"), SchemaError("private"), NotSupportedError("private")):
         cases.append((error, False))
+    for error in (ConnectionUnavailableError("private"), MediaConnectionUnavailableError("private")):
+        cases.append((error, True))
+        cases.append((_caused_by(MediaDatabaseError("private"), error), True))
+        cases.append((_caused_by(RuntimeError("private"), error), False))
     context_error = BackendDatabaseError("private")
     context_error.__context__ = TimeoutError("private")
     cases.append((context_error, True))
@@ -1070,6 +1076,33 @@ async def test_review_metrics_native_connection_timeouts_are_retryable_without_e
     assert excinfo.value.retryable is True
     assert excinfo.value.failure_code == "claims_review_metrics_storage_unavailable"
     assert "token=secret" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "error,retryable",
+    [
+        (ConnectionUnavailableError("private"), True),
+        (MediaConnectionUnavailableError("private"), True),
+        (BackendDatabaseError("private"), False),
+        (MediaDatabaseError("private"), False),
+    ],
+)
+@pytest.mark.parametrize("job_type", ["export", "review metrics"])
+async def test_only_a_missing_connection_makes_a_database_error_retryable(monkeypatch, job_type, error, retryable):
+    @contextmanager
+    def _session(**_kwargs):
+        raise error
+        yield
+
+    monkeypatch.setattr(media_db_runtime_defaults, "postgres_content_mode", True)
+    monkeypatch.setattr(claims_job_handlers, "managed_media_database", _session)
+    with pytest.raises(ClaimsJobError) as excinfo:
+        await claims_job_handlers.process_claims_job(
+            _analytics_export_job() if job_type == "export" else _review_metrics_job()
+        )
+    assert excinfo.value.retryable is retryable
+    assert excinfo.value.failure_code.endswith("_storage_unavailable" if retryable else "_failed")
+    assert "private" not in str(excinfo.value)
 
 
 @pytest.mark.parametrize("failure", [False, True])

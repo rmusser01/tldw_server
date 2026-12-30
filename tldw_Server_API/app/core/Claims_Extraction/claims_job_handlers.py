@@ -14,6 +14,9 @@ from loguru import logger
 from tldw_Server_API.app.core.claims_cluster_rebuild_contract import ClusterRebuildSettings, canonical_cluster_settings
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import (
+    ConnectionUnavailableError,
+)
+from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.chroma_existing import ChromaPreflightLimits
@@ -30,6 +33,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError as MediaDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import defaults as media_db_runtime_defaults
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_notification_ops import (
+    CLAIMS_DELIVERY_RESERVATION_SECONDS,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import MEDIA_NONCRITICAL_EXCEPTIONS
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Jobs.resource_contracts import (
@@ -245,7 +251,7 @@ def _is_transient_claims_storage_error(exc: BaseException) -> bool:
         return False
 
     for current in _exception_chain(exc):
-        if isinstance(current, (ConnectionError, TimeoutError)):
+        if isinstance(current, (ConnectionError, TimeoutError, ConnectionUnavailableError)):
             return True
         if isinstance(current, sqlite3.OperationalError):
             code = getattr(current, "sqlite_errorcode", None)
@@ -670,6 +676,14 @@ async def process_claims_job(job: dict[str, Any]) -> dict[str, Any]:
             notification_ids=payload["notification_ids"],
         )
         if result.get("outcome") == "failed":
+            if result.get("reason") == "delivery_reserved":
+                # Another attempt is sending, or could not save its receipt. Nothing can be sent before it expires.
+                raise ClaimsJobError(
+                    "claims review notification delivery is reserved by another attempt",
+                    retryable=True,
+                    failure_code="claims_review_notification_reserved",
+                    backoff_seconds=CLAIMS_DELIVERY_RESERVATION_SECONDS,
+                )
             raise ClaimsJobError(
                 str(result.get("reason") or "claims review notification delivery failed"),
                 retryable=True,

@@ -14,6 +14,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import 
 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
+# How long an attempt that never saved its outcome keeps others from sending.
+CLAIMS_DELIVERY_RESERVATION_SECONDS = 900
+
 
 def insert_claim_notification(
     self,
@@ -114,7 +117,7 @@ def update_claims_delivery_receipts(
                 if accepted is None:
                     if previous and previous[1] > now:
                         continue
-                    receipts[destination] = [token, now + 900]
+                    receipts[destination] = [token, now + CLAIMS_DELIVERY_RESERVATION_SECONDS]
                     reserved.add(row_id)
                 elif previous and previous[0] == token:
                     if accepted:

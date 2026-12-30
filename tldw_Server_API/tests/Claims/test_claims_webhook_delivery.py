@@ -1,8 +1,15 @@
+import contextlib
 import json
+import sqlite3
 import types
 from contextlib import contextmanager
 
+import pytest
+from loguru import logger
+
 from tldw_Server_API.app.core.Claims_Extraction import claims_alert_delivery
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, MediaConnectionUnavailableError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 
@@ -293,4 +300,41 @@ def test_record_webhook_event_uses_managed_media_database(monkeypatch):
                 "suppress_close_exceptions": claims_alert_delivery._CLAIMS_ALERT_DELIVERY_NONCRITICAL_EXCEPTIONS,
             },
         }
+    ]
+
+
+@pytest.mark.parametrize(
+    "error", [MediaConnectionUnavailableError, DatabaseError, BackendDatabaseError, sqlite3.OperationalError]
+)
+def test_a_sent_alert_is_not_reported_as_failed_when_it_cannot_be_recorded(monkeypatch, error):
+    """Otherwise the job is retried and the receiver gets the alert again."""
+    posts = []
+    warnings = []
+
+    def failing_database(**_kwargs):
+        raise error("private")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.create_client", lambda **_kwargs: contextlib.nullcontext())
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.http_client.fetch",
+        lambda **kwargs: posts.append(kwargs["url"]) or types.SimpleNamespace(status_code=200),
+    )
+    monkeypatch.setattr(claims_alert_delivery, "managed_media_database", failing_database)
+
+    sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
+    try:
+        assert claims_alert_delivery.deliver_claims_alert_webhook(
+            url="https://example.com/webhook",
+            payload={},
+            channel="webhook",
+            db_path="unused.db",
+            user_id="1",
+            alert_id=42,
+            event_id=7,
+        )
+    finally:
+        logger.remove(sink)
+    assert posts == ["https://example.com/webhook"]
+    assert warnings == [
+        f"Claims alert was delivered but not recorded: alert_id=42 event_id=7 channel=webhook ({error.__name__})"
     ]
