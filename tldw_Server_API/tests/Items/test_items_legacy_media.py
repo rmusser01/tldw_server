@@ -113,8 +113,8 @@ def _seed_page_media(media: MediaDatabase, size: int) -> tuple[list[int], list[i
     )
     deleted = api.create_document_version(media, ids[1], "removed", analysis_content="removed")
     media.soft_delete_document_version(deleted["uuid"])
-    api.create_document_version(media, ids[2], "version", safe_metadata='{"date":"2025-02-03"}')
-    api.create_document_version(media, ids[3], "non-string-date", safe_metadata='{"published_at":12345}')
+    api.create_document_version(media, ids[2], "version", safe_metadata='{"published_at":12345,"date":"2025-02-03"}')
+    api.create_document_version(media, ids[3], "non-string-date", safe_metadata='{"published_at":"","date":""}')
     expected = [
         r["id"] for r in media.execute_query("SELECT id FROM Media ORDER BY last_modified DESC, id DESC").fetchall()
     ]
@@ -189,6 +189,9 @@ async def test_domain_scopes_count_pages_and_continuation(media, collections_sto
         assert [item.id for item in ipv6.items] == [ids[6]]  # nosec B101
         missing = await _list(media, collections_db, domain="absent.example")
         assert missing.total == 0 and missing.items == []  # nosec B101
+        for empty_like in ("[]", "   "):
+            empty_res = await _list(media, collections_db, domain=empty_like)
+            assert empty_res.total == 0 and empty_res.items == []  # nosec B101
         unfiltered = await _list(media, collections_db)
         assert unfiltered.total == len(ids) and unfiltered.items[0].domain == ""  # nosec B101
     finally:
@@ -258,3 +261,15 @@ async def test_output_template_routes_use_page_scoped_reads(media, collections_s
     assert blank["summary"] == "" and missing["published_at"] == fallback  # nosec B101
     assert non_string_pub["published_at"] == fallback  # nosec B101
     assert set(latest) == {"id", "title", "url", "domain", "summary", "published_at", "tags"}  # nosec B101
+
+
+async def test_output_template_context_degrades_gracefully_on_media_database_error(
+    media, monkeypatch
+):
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+
+    def _boom(*_args, **_kwargs):
+        raise DatabaseError("boom")
+
+    monkeypatch.setattr(media, "execute_query", _boom)
+    assert outputs_templates._build_items_context_from_media_ids(media, [1], 10) == []  # nosec B101

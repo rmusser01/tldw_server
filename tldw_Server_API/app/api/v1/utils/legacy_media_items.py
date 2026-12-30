@@ -47,8 +47,10 @@ def iter_media_item_fields(db: Any, rows: list[dict[str, Any]]) -> Iterator[tupl
             if isinstance(content, str) and content:
                 summary = content[:500] + "..." if len(content) > 500 else content
 
-        raw_published = metadata.get("published_at") or metadata.get("date")
-        published_at = raw_published if isinstance(raw_published, str) else None
+        published_at = next(
+            (val for key in ("published_at", "date") if isinstance(val := metadata.get(key), str) and val),
+            None,
+        )
 
         yield (
             row,

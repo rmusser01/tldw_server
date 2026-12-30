@@ -154,8 +154,15 @@ def _append_domain_filter(
     params: list[Any],
 ) -> None:
     """Append a case-insensitive hostname equality filter for SQLite or PostgreSQL."""
-    normalized = domain.strip().strip("[]").lower() if isinstance(domain, str) else ""
+    if not isinstance(domain, str) or not domain:
+        return
+    raw = domain.strip()
+    if raw.startswith("[") and raw.endswith("]"):
+        normalized = raw[1:-1].strip().lower()
+    else:
+        normalized = raw.lower()
     if not normalized:
+        conditions.append("1 = 0")
         return
     if backend_type == BackendType.SQLITE:
         conditions.append("media_hostname(m.url) = ?")
