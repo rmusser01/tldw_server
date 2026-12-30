@@ -19,7 +19,12 @@ export const isLocaleAsset = relativeDest =>
 export const isShippedLocaleAsset = relativeDest => {
   const segments = String(relativeDest).split(/[\\/]+/)
   return (
-    segments.length === 3 && segments[0] === LOCALES_DIR && segments[2] === CHROME_CATALOG
+    segments.length === 3 &&
+    segments[0] === LOCALES_DIR &&
+    segments[1] !== '' &&
+    segments[1] !== '.' &&
+    segments[1] !== '..' &&
+    segments[2] === CHROME_CATALOG
   )
 }
 

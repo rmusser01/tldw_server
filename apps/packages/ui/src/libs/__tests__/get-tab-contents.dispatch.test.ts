@@ -8,33 +8,33 @@ const harness = vi.hoisted(() => ({
   defaultExtractContent: vi.fn(() => "generic extract")
 }))
 
+const refusedModules = new Set<string>()
+
+const parserMockFactories: Record<string, () => Record<string, unknown>> = {
+  "@/parser/wiki": () => ({ parseWikipedia: harness.parseWikipedia }),
+  "@/parser/amazon": () => ({ parseAmazonWebsite: harness.parseAmazonWebsite }),
+  "@/parser/twitter": () => ({
+    parseTweetProfile: harness.parseTweetProfile,
+    parseTwitterTimeline: harness.parseTwitterTimeline
+  })
+}
+
 // Makes the next import of the parser fail. A module already loaded in this file would come
 // from the cache, so the registry is reset first and the factory has to run again.
 const refuseToLoad = (module: string) => {
+  refusedModules.add(module)
   vi.resetModules()
   vi.doMock(module, () => {
     throw new Error(`${module} was loaded`)
   })
 }
 
-// Today the predicates live in these modules, so the real ones are kept until the library
-// under test reads them elsewhere.
-vi.mock("@/parser/wiki", async () => {
-  const actual = await vi.importActual<typeof import("@/parser/wiki")>("@/parser/wiki")
-  return { ...actual, parseWikipedia: harness.parseWikipedia }
-})
-vi.mock("@/parser/amazon", async () => {
-  const actual = await vi.importActual<typeof import("@/parser/amazon")>("@/parser/amazon")
-  return { ...actual, parseAmazonWebsite: harness.parseAmazonWebsite }
-})
-vi.mock("@/parser/twitter", async () => {
-  const actual = await vi.importActual<typeof import("@/parser/twitter")>("@/parser/twitter")
-  return {
-    ...actual,
-    parseTweetProfile: harness.parseTweetProfile,
-    parseTwitterTimeline: harness.parseTwitterTimeline
-  }
-})
+vi.mock("@/parser/wiki", () => ({ parseWikipedia: harness.parseWikipedia }))
+vi.mock("@/parser/amazon", () => ({ parseAmazonWebsite: harness.parseAmazonWebsite }))
+vi.mock("@/parser/twitter", () => ({
+  parseTweetProfile: harness.parseTweetProfile,
+  parseTwitterTimeline: harness.parseTwitterTimeline
+}))
 vi.mock("@/parser/default", () => ({ defaultExtractContent: harness.defaultExtractContent }))
 vi.mock("@/services/kb", () => ({ getMaxContextSize: async () => 1_000_000 }))
 
@@ -56,6 +56,14 @@ describe("getTabContents parser choice", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    if (refusedModules.size > 0) {
+      vi.resetModules()
+      for (const module of refusedModules) {
+        const factory = parserMockFactories[module]
+        if (factory) vi.doMock(module, factory)
+      }
+      refusedModules.clear()
+    }
   })
 
   it("extracts a Wikipedia article with the Wikipedia parser", async () => {

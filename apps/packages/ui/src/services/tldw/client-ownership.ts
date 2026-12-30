@@ -4,14 +4,6 @@ export const WAVE5_IN_SCOPE_SLICES = [
   "presentations"
 ] as const
 
-export const DEFERRED_OVERLAP_DOMAINS = [
-  "models-audio",
-  "characters",
-  "collections",
-  "media",
-  "chat-rag"
-] as const
-
 /**
  * Names defined on both `TldwApiClientBase` and a domain mixin. One row per
  * mixin the composition root applies. The ownership guard

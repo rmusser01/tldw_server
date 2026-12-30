@@ -303,6 +303,30 @@ describe("provider status after a provider key changes", () => {
     expect(statusReads()).toBe(2)
   })
 
+  it("reads again after OpenAI OAuth is disconnected", async () => {
+    const { TldwApiClient } = await importClient()
+    const client = new TldwApiClient()
+
+    await client.updateConfig({ serverUrl: "https://tldw.test", authMode: "single-user", apiKey: "k" })
+    expect((await client.getProvidersStatus()).any_configured).toBe(false)
+    await client.disconnectOpenAIOAuth()
+
+    expect((await client.getProvidersStatus()).any_configured).toBe(true)
+    expect(statusReads()).toBe(2)
+  })
+
+  it("reads again after switching the OpenAI credential source", async () => {
+    const { TldwApiClient } = await importClient()
+    const client = new TldwApiClient()
+
+    await client.updateConfig({ serverUrl: "https://tldw.test", authMode: "single-user", apiKey: "k" })
+    expect((await client.getProvidersStatus()).any_configured).toBe(false)
+    await client.switchOpenAICredentialSource("api_key")
+
+    expect((await client.getProvidersStatus()).any_configured).toBe(true)
+    expect(statusReads()).toBe(2)
+  })
+
   it("keeps the cached value when saving the key fails", async () => {
     const { TldwApiClient } = await importClient()
     const client = new TldwApiClient()
@@ -314,6 +338,8 @@ describe("provider status after a provider key changes", () => {
       throw new Error("refused")
     })
     await expect(client.upsertUserProviderKey("openai", "sk-new")).rejects.toThrow()
+    await expect(client.disconnectOpenAIOAuth()).rejects.toThrow()
+    await expect(client.switchOpenAICredentialSource("api_key")).rejects.toThrow()
 
     expect((await client.getProvidersStatus()).any_configured).toBe(false)
     expect(statusReads()).toBe(1)

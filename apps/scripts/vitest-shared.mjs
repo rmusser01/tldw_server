@@ -17,13 +17,19 @@ export const uiSourceAliases = { '@': uiSource, '~': uiSource }
 /** The same, plus the package name the WebUI imports it under. */
 export const sharedUiAliases = { '@tldw/ui': uiSource, ...uiSourceAliases }
 
-const webUiPackageEntrypoints = {
+const webUiPackageEntrypoints = Object.assign(Object.create(null), {
   '@tanstack/react-virtual': '@tanstack/react-virtual/dist/esm/index.js'
-}
+})
 
 /** A package that is installed once, under the WebUI. */
 export const webUiPackage = name =>
-  path.join(webUiRoot, 'node_modules', webUiPackageEntrypoints[name] ?? name)
+  path.join(
+    webUiRoot,
+    'node_modules',
+    Object.hasOwn(webUiPackageEntrypoints, name)
+      ? webUiPackageEntrypoints[name]
+      : name
+  )
 
 /** Alias entries for packages that are installed once, under the WebUI. */
 export const webUiPackageAliases = names =>

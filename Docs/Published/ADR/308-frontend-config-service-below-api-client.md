@@ -76,6 +76,8 @@ This carries out the workaround-removal half of ADR-069's Stage 3 follow-up.
   first, an extraction the size of this one. Left as is until that is decided._
 - `getCurrentBrowserSurface` is still defined as a local copy in six other modules and
   `getQuickstartWebUiServerUrl` in four; only the client's copies moved.
+  _Done 2026-12-17 (PR #5847). The six modules import both helpers from `browser-networking.ts`
+  and a guard test keeps each helper to one definition._
 - Two WebUI routes (`routes/auth-magic-link.tsx`, `routes/link-connection.ts`) still load the
   client lazily only to call `getConfig` / `updateConfig`; they can now import the service
   directly. `routes/login.tsx` also needs `getFirstRunMetadata`, so it keeps the client.

@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
-const frontendRoot = process.cwd()
+const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const packagesUiRoot = path.resolve(frontendRoot, "../packages/ui/src")
 const sharedPublicFonts = path.join(packagesUiRoot, "public/fonts")
 const webPublicFonts = path.join(frontendRoot, "public/fonts")

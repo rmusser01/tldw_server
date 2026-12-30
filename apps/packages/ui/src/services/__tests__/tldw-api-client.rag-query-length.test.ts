@@ -372,7 +372,7 @@ describe("TldwApiClient RAG query length guard", () => {
     )
   })
 
-  it("sanitizes direct TldwApiClientBase ragSearchStream requests", async () => {
+  it("sanitizes direct ragSearchStream requests", async () => {
     mocks.bgStream.mockImplementation(async function* () {
       yield JSON.stringify({ type: "delta", text: "ok" })
     })

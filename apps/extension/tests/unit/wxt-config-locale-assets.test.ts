@@ -39,6 +39,8 @@ describe("which _locales files the extension package ships", () => {
       "_locales/en/messages.json.bak",
       "_locales/en/nested/messages.json",
       "_locales/messages.json",
+      "_locales/./messages.json",
+      "_locales/../messages.json",
       "_locales/README.md"
     ]) {
       expect(isShippedLocaleAsset(relativeDest)).toBe(false)

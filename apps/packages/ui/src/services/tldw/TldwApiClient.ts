@@ -2150,17 +2150,20 @@ export class TldwApiClientBase {
       path: "/api/v1/users/keys/openai/oauth",
       method: "DELETE"
     })
+    invalidateProvidersStatusCache()
   }
 
   async switchOpenAICredentialSource(
     authSource: "api_key" | "oauth"
   ): Promise<OpenAICredentialSourceSwitchResponse> {
-    return await this.request<OpenAICredentialSourceSwitchResponse>({
+    const switched = await this.request<OpenAICredentialSourceSwitchResponse>({
       path: "/api/v1/users/keys/openai/source",
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: { auth_source: authSource }
     })
+    invalidateProvidersStatusCache()
+    return switched
   }
 
   // ── BYOK Provider Keys ──────────────────────────────────────────────

@@ -6,9 +6,19 @@ const harness = vi.hoisted(() => ({
   defaultExtractContent: vi.fn(() => "generic extract")
 }))
 
+const refusedModules = new Set<string>()
+
+const parserMockFactories: Record<string, () => Record<string, unknown>> = {
+  "@/parser/twitter": () => ({
+    parseTweet: harness.parseTweet,
+    parseTwitterTimeline: harness.parseTwitterTimeline
+  })
+}
+
 // Makes the next import of the parser fail. A module already loaded in this file would come
 // from the cache, so the registry is reset first and the factory has to run again.
 const refuseToLoad = (module: string) => {
+  refusedModules.add(module)
   vi.resetModules()
   vi.doMock(module, () => {
     throw new Error(`${module} was loaded`)
@@ -17,17 +27,10 @@ const refuseToLoad = (module: string) => {
 
 vi.mock("@/config/platform", () => ({ isChromiumTarget: true, isFirefoxTarget: false }))
 vi.mock("@/parser/google-docs", () => ({ isGoogleDocs: () => false, parseGoogleDocs: vi.fn() }))
-
-// Today the predicates live in this module, so the real ones are kept until the library under
-// test reads them elsewhere.
-vi.mock("@/parser/twitter", async () => {
-  const actual = await vi.importActual<typeof import("@/parser/twitter")>("@/parser/twitter")
-  return {
-    ...actual,
-    parseTweet: harness.parseTweet,
-    parseTwitterTimeline: harness.parseTwitterTimeline
-  }
-})
+vi.mock("@/parser/twitter", () => ({
+  parseTweet: harness.parseTweet,
+  parseTwitterTimeline: harness.parseTwitterTimeline
+}))
 vi.mock("@/parser/default", () => ({ defaultExtractContent: harness.defaultExtractContent }))
 
 import { getDataFromCurrentTab } from "@/libs/get-html"
@@ -55,6 +58,14 @@ describe("getDataFromCurrentTab parser choice", () => {
 
   afterEach(() => {
     Reflect.deleteProperty(globalThis, "chrome")
+    if (refusedModules.size > 0) {
+      vi.resetModules()
+      for (const module of refusedModules) {
+        const factory = parserMockFactories[module]
+        if (factory) vi.doMock(module, factory)
+      }
+      refusedModules.clear()
+    }
   })
 
   it("extracts the home timeline with the timeline parser", async () => {
