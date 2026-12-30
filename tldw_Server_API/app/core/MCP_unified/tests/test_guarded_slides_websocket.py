@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-from collections.abc import AsyncIterator
+import subprocess
+import sys
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -47,7 +49,7 @@ class _EchoApplication:
 @asynccontextmanager
 async def _serve_websocket(
     app: _EchoApplication,
-    protocol_class: type[WebSocketsSansIOProtocol],
+    protocol_class: Callable[..., WebSocketsSansIOProtocol],
     *,
     path: str = "/api/v1/mcp/ws",
 ) -> AsyncIterator[str]:
@@ -201,7 +203,10 @@ async def test_guarded_websocket_rejects_before_html_value_and_redacts_logs(capl
 
 
 @pytest.mark.asyncio
-async def test_guarded_websocket_rejects_split_forbidden_content_kind_without_replay() -> None:
+@pytest.mark.parametrize("via_launcher", [False, True])
+async def test_guarded_websocket_rejects_split_forbidden_content_kind_without_replay(via_launcher: bool) -> None:
+    from tldw_Server_API.scripts.run_server_guarded_mcp import guarded_websocket
+
     guarded = _guarded_transport_module()
     app = _EchoApplication()
     first = (
@@ -210,7 +215,8 @@ async def test_guarded_websocket_rejects_split_forbidden_content_kind_without_re
     )
     second = 'html","title":"Never delivered"}}}'
 
-    async with _serve_websocket(app, guarded.GuardedSlidesWebSocketProtocol) as uri:
+    protocol = guarded_websocket if via_launcher else guarded.GuardedSlidesWebSocketProtocol
+    async with _serve_websocket(app, protocol) as uri:
         async with websockets.connect(uri, compression=None) as client:
             with pytest.raises(ConnectionClosed) as closed:
                 await client.send([first, second])
@@ -418,6 +424,19 @@ async def test_protocol_rejects_direct_slides_call_only_on_unguarded_websocket()
     assert calls == ["notes.search", "slides.presentations.list"]
 
 
+def test_guarded_launcher_spawn_does_not_preload_mcp() -> None:
+    """Spawn imports the launcher before the worker can respond to health checks."""
+    subprocess.run(
+        [
+            sys.executable, "-B", "-c",
+            "import sys; from tldw_Server_API.scripts import run_server_guarded_mcp; "
+            "assert 'tldw_Server_API.app.core.MCP_unified' not in sys.modules",
+        ],
+        check=True,
+        timeout=30,
+    )
+
+
 def test_guarded_launcher_uses_exact_protocol_and_disables_compression(monkeypatch) -> None:
     from tldw_Server_API.scripts import run_server_guarded_mcp
 
@@ -452,6 +471,7 @@ def test_guarded_launcher_uses_exact_protocol_and_disables_compression(monkeypat
         "log_level": "debug",
         "proxy_headers": False,
         "forwarded_allow_ips": "10.0.0.1",
-        "ws": run_server_guarded_mcp.GuardedSlidesWebSocketProtocol,
+        "ws": run_server_guarded_mcp.guarded_websocket,
+        "lifespan": "on",
         "ws_per_message_deflate": False,
     }

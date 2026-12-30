@@ -3,6 +3,8 @@
 import base64
 import hashlib
 import json
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -31,6 +33,28 @@ def private_store(monkeypatch, tmp_path):
 
     monkeypatch.setattr(DatabasePaths, "get_user_base_directory", staticmethod(base))
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
+
+
+def test_database_only_process_loads_studio_sources_lazily():
+    """Direct database clients receive working adapters without starting the HTTP server."""
+    script = """
+import sys
+import tldw_Server_API.app
+
+assert not any(name.startswith((
+    "tldw_Server_API.app.core.DB_Management",
+    "tldw_Server_API.app.core.Sync.",
+    "tldw_Server_API.app.core.Sync_Contracts.",
+    "tldw_Server_API.app.core.Slides",
+    "tldw_Server_API.app.services",
+)) for name in sys.modules)
+from tldw_Server_API.app.core.DB_Management import research_studio_native as native
+assert "tldw_Server_API.app.services.research_studio_sources" not in sys.modules
+assert native.native_sources().output_id("output:11") == 11
+assert "tldw_Server_API.app.services.storage_quota_service" not in sys.modules
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=90)
+    assert result.returncode == 0, result.stderr
 
 
 def _row(kind, **client):

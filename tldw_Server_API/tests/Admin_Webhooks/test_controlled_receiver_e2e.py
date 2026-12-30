@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -70,6 +71,7 @@ from tldw_Server_API.tests.Admin_Webhooks.test_recovery_backend_matrix import (
     _reconciler,
     _seed_worker_delivery,
     _worker_handler,
+    blocked_owners_read_before_the_claim,  # noqa: F401 - pytest primes the owner cache before the first claim
     matrix_jobs_pg_dsn,  # noqa: F401 - imported fixture is registered by pytest
 )
 
@@ -561,7 +563,9 @@ async def test_retry_and_terminal_classification_crosses_all_backend_pairs(
             clock,
             TokenSource(f"{label}-enqueue"),
         ).reconcile_enqueue_once() == 1
-        acquired = manager.acquire_next_job(
+        # A one-shot worker claim must wait for the first blocked-owner read off the event loop.
+        acquired = await asyncio.to_thread(
+            manager.acquire_next_job,
             domain="admin_webhooks",
             queue="delivery",
             job_type="admin_webhook_delivery",
@@ -591,7 +595,8 @@ async def test_retry_and_terminal_classification_crosses_all_backend_pairs(
             status="queued",
             set_now=True,
         ) == 1
-        acquired = manager.acquire_next_job(
+        acquired = await asyncio.to_thread(
+            manager.acquire_next_job,
             domain="admin_webhooks",
             queue="delivery",
             job_type="admin_webhook_delivery",
@@ -630,7 +635,8 @@ async def test_retry_and_terminal_classification_crosses_all_backend_pairs(
             clock,
             TokenSource(f"{label}-terminal-enqueue"),
         ).reconcile_enqueue_once() == 1
-        terminal_job = manager.acquire_next_job(
+        terminal_job = await asyncio.to_thread(
+            manager.acquire_next_job,
             domain="admin_webhooks",
             queue="delivery",
             job_type="admin_webhook_delivery",

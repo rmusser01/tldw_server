@@ -7,10 +7,13 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.services.lifecycle_workers import ShutdownPhase
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.services.personalization_consolidation import ConsolidationLifespan
 
 
 @dataclass(frozen=True)
@@ -25,6 +28,7 @@ class WorkerLifecycleContext:
     startup_guard_exceptions: tuple[type[BaseException], ...]
     import_exceptions: tuple[type[BaseException], ...]
     sidecar_mode: bool = False
+    consolidation_lifespan: ConsolidationLifespan | None = None
 
 
 StopEventWorkerFactory = Callable[

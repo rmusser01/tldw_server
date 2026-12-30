@@ -8,7 +8,24 @@ vi.mock("@plasmohq/storage/hook", () => ({
     React.useState(defaultValue)
 }))
 
-describe("Markdown github code block variant", () => {
+describe("Markdown code block variants", () => {
+  it.each(["plain", "compact", "github"] as const)(
+    "exposes preformatted %s code with its original source",
+    (codeBlockVariant) => {
+      const source = 'if ready:\n\n    print("<value>")\n'
+      render(
+        <Markdown
+          message={["```python", source, "```"].join("\n")}
+          codeBlockVariant={codeBlockVariant}
+        />
+      )
+
+      const code = screen.getByRole("code")
+      expect(code.parentElement?.tagName).toBe("PRE")
+      expect(code.textContent).toBe(source)
+    }
+  )
+
   it("renders fenced text and python blocks as inline markdown code sections", () => {
     const markdown = [
       "```text",

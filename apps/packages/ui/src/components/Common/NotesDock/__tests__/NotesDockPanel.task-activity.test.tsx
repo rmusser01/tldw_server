@@ -52,12 +52,18 @@ describe("NotesDockPanel task activity notice", () => {
       />
     )
 
-    expect(screen.getByTestId("notes-dock-task-activity-notice")).toHaveTextContent(
+    const notice = screen.getByTestId("notes-dock-task-activity-notice")
+    expect(notice).toHaveClass("text-caption")
+    expect(notice).toHaveTextContent(
       "agent-1 via notes.tasks.set_status changed 2 tasks in Dock task note."
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Inspect task activity" }))
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss task activity" }))
+    const inspect = screen.getByRole("button", { name: "Inspect task activity" })
+    const dismiss = screen.getByRole("button", { name: "Dismiss task activity" })
+    expect(inspect).toHaveClass("text-caption")
+    expect(dismiss).toHaveClass("text-caption")
+    fireEvent.click(inspect)
+    fireEvent.click(dismiss)
 
     expect(onInspect).toHaveBeenCalledTimes(1)
     expect(onDismiss).toHaveBeenCalledWith("event-1")

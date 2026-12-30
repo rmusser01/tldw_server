@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { ArrowLeft, RefreshCw } from "lucide-react"
 
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import FeatureEmptyState from "@/components/Common/FeatureEmptyState"
 import { useConnectionUxState } from "@/hooks/useConnectionState"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
@@ -353,7 +354,7 @@ export const CompanionPage = ({
           : null) ??
         document.getElementById(`companion-section-${deepLinkParams.section}`)
       if (target && typeof target.scrollIntoView === "function") {
-        target.scrollIntoView({ behavior: "smooth", block: "nearest" })
+        target.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
       }
     }
   }, [
@@ -652,7 +653,7 @@ export const CompanionPage = ({
           <p className="mt-2 max-w-2xl text-sm leading-6 text-text-muted">
             Personalization is scoped to derived Companion features: Reflections,
             Derived Goals, Knowledge Cards, and Proactive Nudges. Your Home
-            Action Center, Notifications, Automations, Reading List, Notes, and
+            Action Center, Notifications, Automations, Reading Lists, Notes, and
             Persona Roster work independently without opting in.
           </p>
           {error ? (

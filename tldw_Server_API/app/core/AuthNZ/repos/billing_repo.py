@@ -553,51 +553,42 @@ class AuthnzBillingRepo:
         result["effective_limits"] = {**result["plan_limits"], **result["custom_limits"]}
         return result
 
-    async def list_all_subscriptions(self) -> list[dict[str, Any]]:
-        """List all org subscriptions with plan details for analytics."""
-        try:
-            async with self.db_pool.acquire() as conn:
-                if self._is_postgres(conn):
-                    rows = await conn.fetch(
-                        """
-                        SELECT os.id, os.org_id, os.plan_id, os.stripe_customer_id,
-                               os.stripe_subscription_id, os.stripe_subscription_status,
-                               os.billing_cycle, os.current_period_start,
-                               os.current_period_end, os.status, os.trial_end,
-                               os.cancel_at_period_end, os.custom_limits_json,
-                               os.created_at,
-                               sp.name as plan_name, sp.display_name as plan_display_name,
-                               sp.price_usd_monthly, sp.price_usd_yearly,
-                               sp.limits_json as plan_limits_json
-                        FROM org_subscriptions os
-                        JOIN subscription_plans sp ON os.plan_id = sp.id
-                        ORDER BY os.created_at DESC
-                        """
-                    )
-                    return [self._subscription_row_to_dict(dict(r)) for r in rows]
-                else:
-                    cur = await conn.execute(
-                        """
-                        SELECT os.id, os.org_id, os.plan_id, os.stripe_customer_id,
-                               os.stripe_subscription_id, os.stripe_subscription_status,
-                               os.billing_cycle, os.current_period_start,
-                               os.current_period_end, os.status, os.trial_end,
-                               os.cancel_at_period_end, os.custom_limits_json,
-                               os.created_at,
-                               sp.name as plan_name, sp.display_name as plan_display_name,
-                               sp.price_usd_monthly, sp.price_usd_yearly,
-                               sp.limits_json as plan_limits_json
-                        FROM org_subscriptions os
-                        JOIN subscription_plans sp ON os.plan_id = sp.id
-                        ORDER BY os.created_at DESC
-                        """
-                    )
-                    rows = await cur.fetchall()
-                    row_dicts = self._rows_to_dicts(cur, rows)
-                    return [self._subscription_row_to_dict(rd) for rd in row_dicts]
-        except Exception as exc:
-            logger.error(f"AuthnzBillingRepo.list_all_subscriptions failed: {exc}")
-            raise
+    async def list_subscription_analytics(self) -> list[dict[str, Any]]:
+        """Return one row per plan and status without loading subscription details.
+
+        The newest subscription determines the order of equally popular labels.
+        Equal timestamps previously had no defined order. Break that last tie
+        using the smallest subscription ID in the group, regardless of its age.
+        Count yearly cycles separately so the route can round each unit price
+        before multiplying. Missing and unrecognized cycles remain monthly.
+        """
+        query = """
+            SELECT counts.status, counts.subscription_count, counts.yearly_count, counts.trial_count,
+                   sp.name AS plan_name, sp.display_name AS plan_display_name,
+                   sp.price_usd_monthly, sp.price_usd_yearly
+            FROM (
+                SELECT plan_id, status, COUNT(*) AS subscription_count,
+                       SUM(CASE WHEN LOWER(billing_cycle) = 'yearly' THEN 1 ELSE 0 END) AS yearly_count,
+                       COUNT(NULLIF(CAST(trial_end AS TEXT), '')) AS trial_count,
+                       MAX(created_at) AS newest, MIN(id) AS first_id
+                FROM org_subscriptions
+                GROUP BY plan_id, status
+            ) AS counts
+            JOIN subscription_plans sp ON sp.id = counts.plan_id
+            ORDER BY counts.newest DESC, counts.first_id
+        """
+        columns = (
+            "status",
+            "subscription_count",
+            "yearly_count",
+            "trial_count",
+            "plan_name",
+            "plan_display_name",
+            "price_usd_monthly",
+            "price_usd_yearly",
+        )
+        async with self.db_pool.acquire() as conn:
+            return await fetch_all(conn, self._is_postgres(conn), query, (), columns)
 
     async def list_subscriptions(
         self,
@@ -1195,8 +1186,39 @@ class AuthnzBillingRepo:
         """Only active, trialing, and canceling subscriptions retain plan limits."""
         if not subscription:
             return False
-        status = str(subscription.get("status", "active")).strip().lower()
-        return status in {"active", "trialing", "canceling"}
+        status = str(subscription.get("status", "")).strip().lower()
+        if status not in {"active", "trialing", "canceling"}:
+            return False
+
+        # A provider update can arrive after expiry. Only local active grants
+        # without a scheduled cancellation may have no end date.
+        period = subscription.get("current_period_end")
+        deadlines = [period] if period is not None else []
+        if status == "trialing":
+            deadlines.append(subscription.get("trial_end"))
+        if not deadlines:
+            return (
+                status == "active"
+                and not subscription.get("stripe_subscription_id")
+                and not subscription.get("cancel_at_period_end")
+            )
+
+        now = datetime.now(timezone.utc)
+        for deadline in deadlines:
+            if isinstance(deadline, str):
+                try:
+                    if deadline.endswith("Z"):
+                        deadline = deadline[:-1] + "+00:00"
+                    deadline = datetime.fromisoformat(deadline)
+                except ValueError:
+                    return False
+            if not isinstance(deadline, datetime):
+                return False
+            if deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=timezone.utc)
+            if deadline <= now:
+                return False
+        return True
 
     def _effective_org_limits(
         self,
@@ -1237,14 +1259,18 @@ class AuthnzBillingRepo:
             conn,
             postgres,
             """
-            SELECT os.status, sp.name AS plan_name, sp.limits_json AS plan_limits_json,
+            SELECT os.status, os.trial_end, os.current_period_end, os.stripe_subscription_id,
+                   os.cancel_at_period_end, sp.name AS plan_name, sp.limits_json AS plan_limits_json,
                    os.custom_limits_json
             FROM org_subscriptions os
             JOIN subscription_plans sp ON os.plan_id = sp.id
             WHERE os.org_id = ?
             """,
             (org_id,),
-            ("status", "plan_name", "plan_limits_json", "custom_limits_json"),
+            (
+                "status", "trial_end", "current_period_end", "stripe_subscription_id",
+                "cancel_at_period_end", "plan_name", "plan_limits_json", "custom_limits_json",
+            ),
         )
         subscription = self._subscription_row_to_dict(row) if row else None
         free_plan = None
@@ -1268,14 +1294,18 @@ class AuthnzBillingRepo:
         postgres = self._is_postgres(conn)
         placeholders = ", ".join("?" for _ in org_ids)
         query_template = """
-            SELECT os.org_id, os.status, sp.name AS plan_name, sp.display_name AS plan_display_name,
+            SELECT os.org_id, os.status, os.trial_end, os.current_period_end, os.stripe_subscription_id,
+                   os.cancel_at_period_end, sp.name AS plan_name, sp.display_name AS plan_display_name,
                    sp.limits_json AS plan_limits_json, os.custom_limits_json
             FROM org_subscriptions os JOIN subscription_plans sp ON sp.id = os.plan_id
             WHERE os.org_id IN ({placeholders})
         """
         # Format the number of placeholders. All organization IDs stay bound parameters.
         query = query_template.format(placeholders=placeholders)
-        columns = ("org_id", "status", "plan_name", "plan_display_name", "plan_limits_json", "custom_limits_json")
+        columns = (
+            "org_id", "status", "trial_end", "current_period_end", "stripe_subscription_id",
+            "cancel_at_period_end", "plan_name", "plan_display_name", "plan_limits_json", "custom_limits_json",
+        )
         rows = await fetch_all(conn, postgres, query, org_ids, columns)
         subscriptions = {row["org_id"]: self._subscription_row_to_dict(row) for row in rows}
         free_plan = {}

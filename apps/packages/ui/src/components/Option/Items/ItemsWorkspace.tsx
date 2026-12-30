@@ -22,6 +22,7 @@ import { safeExternalUrl } from "@/utils/safe-external-url"
 import { dedupeTags } from "@/utils/tag-identity"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
+import { describeUndoRequestError, UndoOutcomeError } from "@/utils/server-error-message"
 import {
   formatDateInputValue,
   formatDateOnlyLabel,
@@ -147,19 +148,22 @@ export const ItemsWorkspace: React.FC = () => {
   )
   // Bulk and undo actions can refresh after the active filters change.
   const itemsQueryRef = useRef<typeof itemsQuery | null>(null)
-  const itemsRequestIdRef = useRef(0)
+  const itemsRequestRef = useRef<AbortController | null>(null)
   const [settledItemsQuery, setSettledItemsQuery] = useState<typeof itemsQuery | null>(null)
   const itemsLoading = settledItemsQuery !== itemsQuery
 
   const fetchItems = useCallback(async () => {
     const query = itemsQueryRef.current
     if (!query) return
-    const requestId = ++itemsRequestIdRef.current
+    itemsRequestRef.current?.abort()
+    const request = new AbortController()
+    itemsRequestRef.current = request
+    const { signal } = request
     setSettledItemsQuery(null)
     setItemsError(null)
     try {
-      const response = await query.api.getItems(query.params)
-      if (requestId !== itemsRequestIdRef.current) return
+      const response = await query.api.getItems({ ...query.params, signal })
+      if (signal.aborted) return
       const nextItems = Array.isArray(response?.items) ? response.items : []
       setItems(nextItems)
       setItemsTotal(Number(response?.total || nextItems.length))
@@ -169,12 +173,13 @@ export const ItemsWorkspace: React.FC = () => {
       })
       setAvailableTags(Array.from(tagSet).sort())
     } catch (error: any) {
-      if (requestId !== itemsRequestIdRef.current) return
+      if (signal.aborted) return
       const msg = error?.message || ITEMS_LOAD_ERROR
       setItemsError(msg)
       message.error(msg)
     } finally {
-      if (requestId === itemsRequestIdRef.current) {
+      if (!signal.aborted) {
+        itemsRequestRef.current = null
         setSettledItemsQuery(query)
       }
     }
@@ -185,7 +190,8 @@ export const ItemsWorkspace: React.FC = () => {
     void fetchItems()
     return () => {
       itemsQueryRef.current = null
-      itemsRequestIdRef.current += 1
+      itemsRequestRef.current?.abort()
+      itemsRequestRef.current = null
     }
   }, [fetchItems, itemsQuery])
 
@@ -325,22 +331,33 @@ export const ItemsWorkspace: React.FC = () => {
         }
       })
 
+      let restored = 0
       let failed = 0
-      for (const [status, itemIds] of grouped.entries()) {
-        const response = await api.bulkUpdateItems({
-          item_ids: itemIds,
-          action: "set_status",
-          status
-        })
-        failed += response.failed
+      try {
+        for (const [status, itemIds] of grouped.entries()) {
+          const response = await api.bulkUpdateItems({ item_ids: itemIds, action: "set_status", status })
+          restored += response.succeeded
+          failed += response.failed
+        }
+      } catch (error) {
+        if (restored === 0) throw error
+        await fetchItems()
+        const summary = t("common:undo.restoreItemsUnconfirmed", { defaultValue: "Some items were restored. Could not confirm the rest." })
+        throw new UndoOutcomeError(describeUndoRequestError(error, t, summary), true)
       }
 
       await fetchItems()
       if (failed > 0) {
-        throw new Error(`Failed to restore ${failed} items`)
+        throw new UndoOutcomeError(
+          t("common:undo.restoreItemsFailed", {
+            defaultValue: failed === 1 ? "Could not restore {{count}} item." : "Could not restore {{count}} items.",
+            count: failed
+          }),
+          restored > 0
+        )
       }
     },
-    [api, fetchItems]
+    [api, fetchItems, t]
   )
 
   const executeBulkDelete = useCallback(

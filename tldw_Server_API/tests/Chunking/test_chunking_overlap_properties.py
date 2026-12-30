@@ -46,6 +46,8 @@ def test_words_overlap_property(total_words, max_size, overlap):
     ck = Chunker(config=cfg)
     chunks = ck.chunk_text(text, method=ChunkingMethod.WORDS.value, max_size=max_size, overlap=overlap)
 
+    assert list(ck.chunk_text_generator(text, method="words", max_size=max_size, overlap=overlap)) == chunks
+
     if len(chunks) <= 1 or overlap == 0:
         # Nothing to assert about overlap
         return

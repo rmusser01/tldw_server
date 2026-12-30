@@ -84,7 +84,7 @@ export const SlashPalette: React.FC<SlashPaletteProps> = ({
       role="listbox"
       aria-label="Composer slash commands"
     >
-      <div className="px-3.5 py-3 border-b border-border font-mono text-xs text-text">
+      <div className="px-3.5 py-3 border-b border-border font-mono text-caption text-text">
         <span className="text-primary mr-1">/</span>
         <span className="text-text">{query}</span>
         <span
@@ -94,7 +94,7 @@ export const SlashPalette: React.FC<SlashPaletteProps> = ({
       </div>
 
       {totalRows === 0 ? (
-        <div className="px-3.5 py-4 text-xs text-text-subtle">
+        <div className="px-3.5 py-4 text-caption text-text-subtle">
           {emptyLabel}
         </div>
       ) : (
@@ -103,14 +103,14 @@ export const SlashPalette: React.FC<SlashPaletteProps> = ({
             let runningIndex = 0
             return groups.map((group) => (
               <div key={group.id}>
-                <div className="px-2.5 pt-2 pb-1.5 font-mono text-[10px] text-text-subtle uppercase tracking-wider">
+                <div className="px-2.5 pt-2 pb-1.5 font-mono text-label text-text-subtle uppercase">
                   {group.label}
                 </div>
                 {group.rows.map((row) => {
                   const rowIndex = runningIndex++
                   const selected = rowIndex === activeIndex
                   const rowCls =
-                    "w-full flex items-center gap-2.5 px-3.5 py-2 cursor-pointer font-sans text-[13px] text-left transition-colors" +
+                    "w-full flex items-center gap-2.5 px-3.5 py-2 cursor-pointer font-sans text-caption text-left transition-colors" +
                     (selected
                       ? " bg-primary/10 [box-shadow:inset_2px_0_0_rgb(var(--color-primary))]"
                       : " hover:bg-primary/5")
@@ -127,22 +127,22 @@ export const SlashPalette: React.FC<SlashPaletteProps> = ({
                     >
                       {row.icon && (
                         <span
-                          className="inline-flex items-center justify-center w-[22px] h-[22px] font-mono text-[11px] text-primary border border-primary/30 rounded-sm flex-shrink-0"
+                          className="inline-flex items-center justify-center w-[22px] h-[22px] font-mono text-primary border border-primary/30 rounded-sm flex-shrink-0"
                           aria-hidden="true"
                         >
                           {row.icon}
                         </span>
                       )}
-                      <span className="font-mono text-xs text-text min-w-[130px]">
+                      <span className="font-mono text-text min-w-[130px]">
                         {row.command}
                       </span>
                       {row.hint && (
-                        <span className="text-text-muted flex-1 text-xs truncate">
+                        <span className="text-text-muted flex-1 truncate">
                           {row.hint}
                         </span>
                       )}
                       {row.kbd && (
-                        <span className="ml-auto font-mono text-[10px] text-text-subtle border border-border bg-surface px-1.5 py-0.5 rounded-sm">
+                        <span className="ml-auto font-mono text-text-subtle border border-border bg-surface px-1.5 py-0.5 rounded-sm">
                           {row.kbd}
                         </span>
                       )}
@@ -155,7 +155,7 @@ export const SlashPalette: React.FC<SlashPaletteProps> = ({
         </div>
       )}
 
-      <div className="flex gap-4 px-3 py-2 border-t border-border font-mono text-[10px] text-text-subtle uppercase tracking-wider">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 px-3 py-2 border-t border-border font-mono text-caption text-text-subtle uppercase tracking-wider">
         <span>↑↓ navigate</span>
         <span>↩ run</span>
         <span>⌘↩ run + send</span>

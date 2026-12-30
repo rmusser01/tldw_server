@@ -108,6 +108,7 @@ type Props = {
   messageId?: string
   serverMessageId?: string | null
   createdAt?: number | string
+  transcriptHeading?: string
   metadataExtra?: MessageMetadataExtra
   onDelete?: () => void
   editMode?: boolean
@@ -162,12 +163,15 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
     setActionsOpen(open)
     if (restoreFocus) actionTriggerRef.current?.focus()
   }
-  React.useEffect(() => {
+  // Not an effect on actionsOpen: the popup mounts its content after that runs.
+  const focusFirstAction = (open: boolean) => {
     const menu = actionMenuRef.current
-    if (!actionsOpen || !menu) return
+    if (!open || !menu) return
     scheduleFocusFirstVisibleElement("button:not(:disabled)", menu, () =>
-      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected)
-  }, [actionsOpen])
+      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected &&
+      // Keep an action the reader already reached while the menu was opening.
+      !menu.contains(document.activeElement))
+  }
   const showInlineActions = !props.isProcessing && !editMode
   React.useEffect(() => {
     if (!showInlineActions) setActionsOpen(false)
@@ -367,6 +371,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
       data-message-id={props.messageId}
       data-server-message-id={props.serverMessageId}
       className={`group gap-2 relative flex w-full max-w-5xl flex-col ${isAlignedView ? "items-start" : "items-end"} justify-center ${props.messageView ? "pb-4" : "pb-2"} md:px-4 text-text ${checkWideMode ? "max-w-none" : props.messageView === "transcript" ? "max-w-[72ch]" : ""}`}>
+      {props.transcriptHeading && <h2 className="sr-only">{props.transcriptHeading}</h2>}
       <div className={`flex w-full flex-wrap items-center ${isAlignedView ? "justify-start" : "justify-end"} gap-2`}>
         <div className="flex flex-wrap items-center gap-2">
           {isSystemMessage ? (
@@ -453,7 +458,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
             props.message_type && !editMode ? "italic" : ""
           }`}
           style={messageBubbleStyle}>
-          <HumanMessage message={props.message} />
+          <HumanMessage message={props.message} nestHeadings={Boolean(props.transcriptHeading)} />
         </div>
       )}
 
@@ -542,6 +547,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
           {showInlineActions && (isProMode || props.messageView === "research" ? actionControls : (
             <Popover
               open={actionsOpen}
+              afterOpenChange={focusFirstAction}
               onOpenChange={changeActionMenu}
               trigger="click"
               placement="bottomRight"

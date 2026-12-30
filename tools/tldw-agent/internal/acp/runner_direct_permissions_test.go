@@ -24,11 +24,7 @@ func directPermissionSession(t *testing.T) (*Runner, *Session) {
 	cfg.Execution.CustomCommands = []config.CustomCommand{{ID: "harmless_echo", Template: "echo UAT_DIRECT_PERMISSION"}}
 	ws := workspace.NewSession(cfg)
 	session := &Session{id: "owned-direct-session", workspace: ws, fsTools: tools.NewFSTools(cfg, ws), terminal: NewTerminalManager(cfg, ws)}
-	t.Cleanup(func() {
-		for id := range session.terminal.terminals {
-			_ = session.terminal.Release(id)
-		}
-	})
+	t.Cleanup(session.terminal.Close)
 	runner := NewRunner(cfg)
 	runner.sessionsMu.Lock()
 	runner.sessions[session.id] = session
@@ -119,17 +115,9 @@ func assertDirectEffect(t *testing.T, session *Session, method string, approved 
 		if err != nil || status.ExitCode == nil || *status.ExitCode != 0 {
 			t.Fatalf("harmless command exit: %+v, %v", status, err)
 		}
-		// Output pipe copying can finish just after process settlement.
-		deadline := time.Now().Add(time.Second)
-		for {
-			output, _, _, err := session.terminal.Output(id)
-			if err == nil && output == "UAT_DIRECT_PERMISSION\n" {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("harmless command output %q, %v", output, err)
-			}
-			time.Sleep(time.Millisecond)
+		output, _, _, err := session.terminal.Output(id)
+		if err != nil || output != "UAT_DIRECT_PERMISSION\n" {
+			t.Fatalf("harmless command output %q, %v", output, err)
 		}
 	}
 }

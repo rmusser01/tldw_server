@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import json as _json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
 import fastapi.encoders as _encoders
+from fastapi import HTTPException
 
 import tldw_Server_API.app.core.Character_Chat.modules.character_utils as _character_utils
 import tldw_Server_API.app.core.Chat.Chat_Deps as _Chat_Deps
 import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.LLM_Calls.provider_results as _provider_results
 import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
-import tldw_Server_API.app.core.Utils.cpu_bound_handler as _cpu_bound_handler
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.call_state import NonStreamCall
@@ -249,7 +248,7 @@ def validate_structured_choices(
     }
 
 
-def _refresh_primary_choice_state(cst: "NonStreamCall") -> None:
+def _refresh_primary_choice_state(cst: NonStreamCall) -> None:
     from tldw_Server_API.app.core.Chat.chat_service import _extract_text_from_content
 
     cst.first_choice = primary_choice(cst.processed_choices)
@@ -263,7 +262,7 @@ def _refresh_primary_choice_state(cst: "NonStreamCall") -> None:
 
 
 def _output_moderation_runtime(
-    cst: "NonStreamCall", *, require_policy_check: bool = False
+    cst: NonStreamCall, *, require_policy_check: bool = False
 ) -> _moderation_pipeline.OutputModerationRuntime:
     from tldw_Server_API.app.core.Chat.chat_service import (
         _capture_moderation_review_item_safely_async,
@@ -292,7 +291,7 @@ def _output_moderation_runtime(
     )
 
 
-async def approve_non_stream_moonshot_reasoning(cst: "NonStreamCall") -> str | None:
+async def approve_non_stream_moonshot_reasoning(cst: NonStreamCall) -> str | None:
     """Approve exact reasoning from the current official Moonshot reply for history."""
     if cst.first_choice is None or not _gateway.official_moonshot_chat_base_url(cst.selected_provider, cst.cleaned_args):
         return None
@@ -305,7 +304,7 @@ async def approve_non_stream_moonshot_reasoning(cst: "NonStreamCall") -> str | N
     )
 
 
-async def _apply_output_safety_to_current_choices(cst: "NonStreamCall") -> None:
+async def _apply_output_safety_to_current_choices(cst: NonStreamCall) -> None:
     result = await _moderation_pipeline.apply_output_safety_to_choices(
         choices=cst.processed_choices,
         fallback_content=cst.content_to_save,
@@ -317,27 +316,31 @@ async def _apply_output_safety_to_current_choices(cst: "NonStreamCall") -> None:
     _refresh_primary_choice_state(cst)
 
 
-async def collect_non_stream_reply(cst: "NonStreamCall") -> None:
+async def collect_non_stream_reply(cst: NonStreamCall) -> None:
     """Normalise the reply and collect its choices."""
     from tldw_Server_API.app.core.Chat.chat_service import (
         _emit_chat_run_first_completion_metric,
         _extract_text_from_content,
+        _validate_selected_durable_provider_result,
         _wrap_raw_string_response,
         should_force_normalize_string_responses,
     )
 
-    if isinstance(cst.llm_response, str) and should_force_normalize_string_responses():
+    if isinstance(cst.llm_response, str) and (
+        cst.selected_durable_text_only or cst.normalize_string_response or should_force_normalize_string_responses()
+    ):
         cst.llm_response = _wrap_raw_string_response(cst.llm_response, cst.model)
 
-    cst.processed_choices: list[NonStreamChoice] = collect_non_stream_choices(cst.llm_response)
+    cst.processed_choices = collect_non_stream_choices(cst.llm_response)
     cst.first_choice = primary_choice(cst.processed_choices)
-    cst.content_to_save: Any | None = cst.first_choice.content if cst.first_choice else None
-    cst.tool_calls_to_save: Any | None = cst.first_choice.tool_calls if cst.first_choice else None
-    cst.function_call_to_save: Any | None = cst.first_choice.function_call if cst.first_choice else None
-    cst.first_turn_tool_calls: Any | None = cst.tool_calls_to_save
-    cst.first_turn_function_call: Any | None = cst.function_call_to_save
+    cst.content_to_save = cst.first_choice.content if cst.first_choice else None
+    cst.tool_calls_to_save = cst.first_choice.tool_calls if cst.first_choice else None
+    cst.function_call_to_save = cst.first_choice.function_call if cst.first_choice else None
+    cst.first_turn_tool_calls = cst.tool_calls_to_save
+    cst.first_turn_function_call = cst.function_call_to_save
+    total = 0
     if cst.llm_response and isinstance(cst.llm_response, dict):
-        await _completion_pipeline._record_dict_response_usage(
+        total = await _completion_pipeline._record_dict_response_usage(
             cst,
             response=cst.llm_response,
             messages=cst.templated_llm_payload,
@@ -348,7 +351,7 @@ async def collect_non_stream_reply(cst: "NonStreamCall") -> None:
         )
     elif isinstance(cst.llm_response, str):
         cst.content_to_save = cst.llm_response
-        await _completion_pipeline._record_dict_response_usage(
+        total = await _completion_pipeline._record_dict_response_usage(
             cst,
             response={},
             messages=cst.templated_llm_payload,
@@ -365,11 +368,19 @@ async def collect_non_stream_reply(cst: "NonStreamCall") -> None:
         )
         raise _Chat_Deps.ChatProviderError(provider=cst.provider, message="Provider unavailable or returned no response", status_code=502)
 
+    if cst.selected_durable_text_only:
+        try:
+            _validate_selected_durable_provider_result(cst.llm_response)
+        except HTTPException:
+            if total > 0 and cst.on_projection_rejected is not None:
+                await cst.on_projection_rejected(total)
+            raise
+
     # Cache content text for moderation/usage when content is non-string
     cst.content_text_for_usage = _extract_text_from_content(cst.content_to_save)
 
 
-async def encode_non_stream_payload(cst: "NonStreamCall") -> None:
+async def encode_non_stream_payload(cst: NonStreamCall) -> None:
     """Run-first metrics, the assistant name, the encoding and the tldw_* metadata."""
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
@@ -399,12 +410,8 @@ async def encode_non_stream_payload(cst: "NonStreamCall") -> None:
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             pass
 
-    # Encode payload (large responses via CPU-bound handler)
-    if cst.llm_response and isinstance(cst.llm_response, dict) and len(str(cst.llm_response)) > 10000:
-        encoded_json = await _cpu_bound_handler.process_large_json_async(cst.llm_response)
-        cst.encoded_payload = _json.loads(encoded_json)
-    else:
-        cst.encoded_payload = await cst.current_loop.run_in_executor(None, _encoders.jsonable_encoder, cst.llm_response)
+    # Keep one JSON-compatible object for metadata until the HTTP layer renders it.
+    cst.encoded_payload = await cst.current_loop.run_in_executor(None, _encoders.jsonable_encoder, cst.llm_response)
 
     if isinstance(cst.encoded_payload, dict):
         if INJECT_ASSISTANT_NAME:

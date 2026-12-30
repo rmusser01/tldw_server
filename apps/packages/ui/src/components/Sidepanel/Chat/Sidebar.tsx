@@ -32,8 +32,8 @@ import { useServerChatHistory, type ServerChatHistoryItem } from "@/hooks/useSer
 import { PageAssistDatabase, watchOnDeviceHistoryChanges } from "@/db/dexie/chat"
 import type { HistoryInfo } from "@/db/dexie/types"
 import type { SidepanelChatOwner } from "@/hooks/useSidepanelChatOwner"
-import { useFolderStore } from "@/store/folder"
-import { useBulkChatOperations } from "@/hooks/useBulkChatOperations"
+import { useFolderStore, type FolderOperation } from "@/store/folder"
+import { runBulkDelete, useBulkChatOperations } from "@/hooks/useBulkChatOperations"
 import { useStorage } from "@plasmohq/storage/hook"
 import { useChatSurfaceCoordinatorStore } from "@/store/chat-surface-coordinator"
 import { ModeToggle } from "./ModeToggle"
@@ -41,12 +41,14 @@ import { ConversationContextMenu } from "./ConversationContextMenu"
 import { FolderPickerModal } from "./FolderPickerModal"
 import { exportTabToJSON, exportTabToMarkdown } from "@/utils/conversation-export"
 import { exportServerChat } from "@/services/chat-transcript-export"
-import { runChatExport } from "@/components/Common/chat-export-action"
+import { describeUnverifiedChatExport, runChatExport } from "@/components/Common/chat-export-action"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { toChatMatchPreview } from "@/utils/plain-text-preview"
 import { ConversationMenuButton } from "./ConversationMenuButton"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
+import { describeChatDeleteRequestErrors, describeChatRestoreRequestErrors, describeChatTitleDeviceCopyFailure, describeChatTitleRequestError, UndoOutcomeError } from "@/utils/server-error-message"
 import {
+  isSameTabConversation,
   moveServerChatToTrash,
   readTabConversationTitle,
   removeLocalCopyOfServerChat,
@@ -65,8 +67,18 @@ const clamp = (value: number, min: number, max: number) =>
 const BulkFolderPickerModal = React.lazy(() => import("./BulkFolderPickerModal"))
 const BulkTagPickerModal = React.lazy(() => import("./BulkTagPickerModal"))
 
+type TabOrganizationPicker = {
+  kind: "folder" | "bulk-folders" | "tags"
+  conversationIds: string[]
+  operation: FolderOperation
+}
+
 /** A saved chat that went to Trash from this panel, for its Undo (XP-17). */
 type TrashedTabChat = { chatId: string; label: string }
+type TabUndoOptions = {
+  partial?: { restored: number; total: number; recovery: string }
+  initiator?: Element | null
+}
 
 type SidebarGroup = {
   label: string
@@ -373,26 +385,35 @@ export const SidepanelChatSidebar = ({
   )
 
   const showTabUndo = tabUndo.show
+  const currentTabUndo = tabUndo.current
   const offerTabUndoRef = React.useRef<
-    (chats: TrashedTabChat[], options?: { partial?: { restored: number; total: number }; initiator?: Element | null }) => void
+    (chats: TrashedTabChat[], options?: TabUndoOptions) => void
   >(() => undefined)
 
   // Undo for Move to Trash, single or bulk: restores the chats and reopens
   // their tabs. When only some come back, the offer is replaced by one for
   // the rest (XP-17).
   const restoreTrashedChats = React.useCallback(
-    async (chats: TrashedTabChat[]): Promise<UndoOutcome> => {
+    async (chats: TrashedTabChat[], partial?: TabUndoOptions["partial"]): Promise<UndoOutcome> => {
+      const offer = currentTabUndo()
+      if (!offer) return false
       if (!owner?.isCurrent()) {
-        message.error(unverifiedAccountMessage)
+        dismissTabUndo()
         return false
       }
       const results = await Promise.allSettled(
         chats.map((chat) => restoreServerChatFromTrash(chat.chatId, owner.snapshot.requestScope))
       )
+      if (!mountedRef.current) return false
+      if (!owner.isCurrent()) {
+        if (currentTabUndo() === offer) dismissTabUndo()
+        return false
+      }
       const remaining = chats.filter((_chat, index) => results[index]?.status !== "fulfilled")
-      if (remaining.length < chats.length)
+      const restoredCount = chats.length - remaining.length
+      if (restoredCount > 0)
         void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
-      if (!owner.isCurrent() || !mountedRef.current) return false
+      if (currentTabUndo() !== offer) return false
       results.forEach((result, index) => {
         if (result.status !== "fulfilled") return
         const chat = chats[index]
@@ -405,25 +426,27 @@ export const SidepanelChatSidebar = ({
           createdAtMs: Number.isNaN(createdAtMs) ? Date.now() : createdAtMs
         })
       })
+      const total = partial?.total ?? chats.length
       if (remaining.length === 0)
-        return chats.length === 1
+        return total === 1
           ? t("common:chatRestored", "Chat restored.")
           : t("sidepanel:multiSelect.restoreSuccess", "Chats restored.")
-      console.error("[sidepanel] Failed to restore chat from Trash", results)
-      message.error(t("common:restoreChatError", "Failed to restore chat."))
-      if (remaining.length === chats.length) return false
+      const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : [])
+      const remainingTitle = remaining.length === 1 && total > 1 ? remaining[0].label : undefined
+      const recovery = describeChatRestoreRequestErrors(errors, t, { title: remainingTitle, undo: true })
+      if (restoredCount === 0) throw new UndoOutcomeError(recovery)
       offerTabUndoRef.current(remaining, {
-        partial: { restored: chats.length - remaining.length, total: chats.length }
+        partial: { restored: (partial?.restored ?? 0) + restoredCount, total, recovery }
       })
       return undefined
     },
-    [owner, queryClient, t, unverifiedAccountMessage]
+    [currentTabUndo, dismissTabUndo, owner, queryClient, t]
   )
 
   const offerTabUndo = React.useCallback(
     (
       chats: TrashedTabChat[],
-      options: { partial?: { restored: number; total: number }; initiator?: Element | null } = {}
+      { partial, initiator }: TabUndoOptions = {}
     ) => {
       const count = chats.length
       const label = chats[0]?.label?.trim()
@@ -434,78 +457,76 @@ export const SidepanelChatSidebar = ({
             defaultValue: count === 1 ? "Moved {{count}} chat to Trash." : "Moved {{count}} chats to Trash.",
             count
           }).replace("{{count}}", String(count))
-      const offerMessage = options.partial
-        ? [
-            t("common:chatSidebar.undoPartialRestored", {
-              defaultValue: "Restored {{restored}} of {{total}} chats.",
-              restored: options.partial.restored,
-              total: options.partial.total
-            })
-              .replace("{{restored}}", String(options.partial.restored))
-              .replace("{{total}}", String(options.partial.total)),
-            named
-              ? t("common:chatSidebar.stillInTrashNamed", { defaultValue: '"{{title}}" is still in Trash.', title: label })
-              : t("common:chatSidebar.stillInTrash", {
-                  defaultValue: count === 1 ? "{{count}} chat is still in Trash." : "{{count}} chats are still in Trash.",
-                  count
-                }).replace("{{count}}", String(count))
-          ].join(" ")
+      const offerMessage = partial
+        ? t("common:chatSidebar.undoPartialRestored", {
+            defaultValue: "Restored {{restored}} of {{total}} chats.",
+            restored: partial.restored,
+            total: partial.total
+          })
+            .replace("{{restored}}", String(partial.restored))
+            .replace("{{total}}", String(partial.total))
         : movedText
       showTabUndo({
         key: chats.map((chat) => chat.chatId).join(","),
         message: offerMessage,
-        initiator: options.initiator,
-        onUndo: () => restoreTrashedChats(chats)
+        recoveryMessage: partial?.recovery,
+        initiator,
+        onUndo: () => restoreTrashedChats(chats, partial)
       })
     },
     [restoreTrashedChats, showTabUndo, t]
   )
   offerTabUndoRef.current = offerTabUndo
 
+  const tabIsCurrent = React.useCallback((tab: SidepanelChatTab) =>
+    mountedRef.current &&
+    (!owner || owner.isCurrent()) &&
+    tabsRef.current.some((current) => isSameTabConversation(tab, current)), [owner])
+
   const handleLoadRenameTitle = React.useCallback(
     async (tabId: string): Promise<string | null> => {
       const tab = tabs.find((item) => item.id === tabId)
-      if (!tab) return null
-      return readTabConversationTitle(
+      if (!tab || !tabIsCurrent(tab)) return null
+      const title = await readTabConversationTitle(
         tab,
         owner?.isCurrent() ? owner.snapshot.requestScope : undefined
       )
+      return tabIsCurrent(tab) ? title : null
     },
-    [owner, tabs]
+    [owner, tabIsCurrent, tabs]
   )
 
   const handleRename = React.useCallback(
-    async (tabId: string, newLabel: string): Promise<boolean> => {
+    async (tabId: string, newLabel: string, editorIsMounted: () => boolean): Promise<boolean> => {
       const tab = tabs.find((item) => item.id === tabId)
       if (!tab) return true
-      if (tab.serverChatId && !owner?.isCurrent()) {
+      if ((tab.serverChatId || owner) && !owner?.isCurrent()) {
         message.error(unverifiedAccountMessage)
         return false
       }
+      const isCurrent = () => editorIsMounted() && tabIsCurrent(tab)
       try {
-        const title = await renameTabConversation(
+        const result = await renameTabConversation(
           tab,
           newLabel,
-          owner?.snapshot.requestScope
+          owner?.snapshot.requestScope,
+          isCurrent
         )
-        if (tab.serverChatId) {
-          void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
-          if (!owner?.isCurrent()) return true
-        }
-        renameTab(tabId, title)
+        if (!result || !isCurrent()) return true
+        renameTab(tabId, result.title)
+        if (result.deviceCopyFailed) message.warning(describeChatTitleDeviceCopyFailure(t))
         return true
       } catch (error) {
-        console.error("[sidepanel] Failed to rename chat", error)
-        message.error(
-          t(
-            "sidepanel:contextMenu.renameFailed",
-            "Couldn't rename this conversation. Its name is unchanged."
-          )
-        )
+        if (!isCurrent()) return true
+        message.error(describeChatTitleRequestError(error, t, Boolean(tab.serverChatId)))
         return false
+      } finally {
+        if (tab.serverChatId && owner?.isCurrent()) {
+          void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
+        }
       }
     },
-    [owner, queryClient, renameTab, t, tabs, unverifiedAccountMessage]
+    [owner, queryClient, renameTab, t, tabIsCurrent, tabs, unverifiedAccountMessage]
   )
 
   const handleDeleteTab = React.useCallback(
@@ -530,13 +551,7 @@ export const SidepanelChatSidebar = ({
           currentTab.historyId !== tab.historyId
         )
           return false
-        console.error("[sidepanel] Failed to move chat to Trash", error)
-        message.error(
-          t(
-            "sidepanel:contextMenu.moveToTrashFailed",
-            "Couldn't move this conversation to Trash. It is still saved."
-          )
-        )
+        message.error(describeChatDeleteRequestErrors([error], t, { title: tab.label }))
         return false
       }
       void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
@@ -589,9 +604,12 @@ export const SidepanelChatSidebar = ({
     [setStatus]
   )
 
-  // Folder picker modal state
-  const [folderPickerOpen, setFolderPickerOpen] = React.useState(false)
-  const [folderPickerTabId, setFolderPickerTabId] = React.useState<string | null>(null)
+  const [organizationPicker, setOrganizationPicker] = React.useState<TabOrganizationPicker | null>(null)
+  const organizationPickerRef = React.useRef<TabOrganizationPicker | null>(null)
+  const closeOrganizationPicker = React.useCallback(() => {
+    organizationPickerRef.current = null
+    setOrganizationPicker(null)
+  }, [])
 
   const debouncedSearchQuery = useDebounce(searchQuery, 250)
   const normalizedQuery = searchQuery.trim().toLowerCase()
@@ -732,8 +750,8 @@ export const SidepanelChatSidebar = ({
   // Bulk selection state
   const [selectionMode, setSelectionMode] = React.useState(false)
   const [selectedTabIds, setSelectedTabIds] = React.useState<string[]>([])
-  const [bulkFolderPickerOpen, setBulkFolderPickerOpen] = React.useState(false)
-  const [bulkTagPickerOpen, setBulkTagPickerOpen] = React.useState(false)
+  const selectedTabIdsRef = React.useRef(selectedTabIds)
+  selectedTabIdsRef.current = selectedTabIds
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = React.useState(false)
   const [isBulkDeleting, setIsBulkDeleting] = React.useState(false)
   const retireBulkAction = React.useCallback(() => {
@@ -748,50 +766,71 @@ export const SidepanelChatSidebar = ({
     shallow
   )
 
-  const handleAddToFolder = React.useCallback((tabId: string) => {
-    const tab = tabs.find((t) => t.id === tabId)
-    if (tab) {
-      setFolderPickerTabId(tab.serverChatId || tab.historyId)
-      setFolderPickerOpen(true)
+  const openOrganizationPicker = React.useCallback((
+    kind: TabOrganizationPicker["kind"],
+    targets: SidepanelChatTab[],
+    conversationIds: string[],
+    selectionIsCurrent: () => boolean = () => true
+  ) => {
+    if (!owner?.isCurrent()) {
+      message.error(unverifiedAccountMessage)
+      return
     }
-  }, [tabs])
+    if (!targets.every(tabIsCurrent)) return
+    const picker: TabOrganizationPicker = {
+      kind,
+      conversationIds,
+      operation: {
+        requestScope: owner.snapshot.requestScope,
+        isCurrent: () => organizationPickerRef.current === picker && targets.every(tabIsCurrent) && selectionIsCurrent()
+      }
+    }
+    organizationPickerRef.current = picker
+    setOrganizationPicker(picker)
+  }, [owner, tabIsCurrent, unverifiedAccountMessage])
 
-  const handleFolderPickerClose = React.useCallback(() => {
-    setFolderPickerOpen(false)
-  }, [])
+  const handleAddToFolder = React.useCallback((tabId: string) => {
+    const tab = tabs.find((item) => item.id === tabId)
+    if (!tab) return
+    const chatId = tab.serverChatId || tab.historyId
+    openOrganizationPicker("folder", [tab], chatId ? [chatId] : [])
+  }, [openOrganizationPicker, tabs])
 
   // CS-09: a tab bound to a server chat exports from the server, so a chat
   // saved only there (most chats since D7) can be exported; a device-only tab
   // exports its saved history.
   const exportTab = React.useCallback(
-    async (tabId: string, format: TranscriptFormat) => {
-      const tab = tabs.find((t) => t.id === tabId)
-      if (!tab?.serverChatId && !tab?.historyId) {
+    async (tabId: string, format: TranscriptFormat, menuIsMounted: () => boolean) => {
+      const tab = tabs.find((item) => item.id === tabId)
+      if (!tab || !menuIsMounted()) return
+      const { serverChatId, historyId } = tab
+      const chatId = serverChatId || historyId
+      if (!chatId) {
         showAnnouncedMessage(message, "error", t(
           "sidepanel:contextMenu.exportUnsaved",
           "This chat isn't saved yet, so there is nothing to export."
         ), announce)
         return
       }
-      const serverChatId = tab.serverChatId
-      const historyId = tab.historyId
+      const requestScope = owner?.isCurrent() ? owner.snapshot.requestScope : undefined
+      if (serverChatId && !requestScope) {
+        showAnnouncedMessage(message, "error", describeUnverifiedChatExport(t), announce)
+        return
+      }
+      const isCurrent = () => menuIsMounted() && tabIsCurrent(tab)
       await runChatExport({
-        chatId: serverChatId || historyId!,
+        chatId,
         t,
+        requestScope,
+        isCurrent,
         announce,
-        isCurrent: () => mountedRef.current && (owner?.isCurrent() ?? true),
         run: () => serverChatId
-          ? exportServerChat(serverChatId, format, {
-              title: tab.label,
-              requestScope: owner?.isCurrent() ? owner.snapshot.requestScope : undefined
-            })
-          : format === "json" ? exportTabToJSON(historyId) : exportTabToMarkdown(historyId)
+          ? exportServerChat(serverChatId, format, { title: tab.label, requestScope, isCurrent })
+          : format === "json" ? exportTabToJSON(historyId, isCurrent) : exportTabToMarkdown(historyId, isCurrent)
       })
     },
-    [announce, owner, tabs, t]
+    [announce, owner, tabIsCurrent, tabs, t]
   )
-  const handleExportJSON = React.useCallback((tabId: string) => void exportTab(tabId, "json"), [exportTab])
-  const handleExportMarkdown = React.useCallback((tabId: string) => void exportTab(tabId, "markdown"), [exportTab])
   const isPro = uiMode === "pro"
   const itemClass = isPro ? "px-2 py-1 text-caption" : "px-3 py-2 text-body"
   const groupGap = isPro ? "gap-1" : "gap-2"
@@ -902,15 +941,14 @@ export const SidepanelChatSidebar = ({
 
       return (
         <ConversationContextMenu
-          key={tab.id}
+          key={JSON.stringify([tab.id, tab.serverChatId, tab.historyId, owner?.ownerKey])}
           tab={tab}
           onRename={handleRename}
           loadRenameTitle={handleLoadRenameTitle}
           onTogglePin={togglePinned}
           onSetStatus={handleSetStatus}
           onAddToFolder={handleAddToFolder}
-          onExportJSON={handleExportJSON}
-          onExportMarkdown={handleExportMarkdown}
+          onExport={exportTab}
           onDelete={handleDeleteTab}
           onCloseTab={onCloseTab}
           currentStatus={tab.status}
@@ -924,6 +962,7 @@ export const SidepanelChatSidebar = ({
       itemClass,
       selectionMode,
       selectedTabIds,
+      owner?.ownerKey,
       t,
       togglePinned,
       toggleTabSelected,
@@ -934,8 +973,7 @@ export const SidepanelChatSidebar = ({
       handleLoadRenameTitle,
       handleSetStatus,
       handleAddToFolder,
-      handleExportJSON,
-      handleExportMarkdown
+      exportTab
     ]
   )
 
@@ -1090,18 +1128,31 @@ export const SidepanelChatSidebar = ({
     [selectedTabs]
   )
 
-  const { openBulkFolderPicker, openBulkTagPicker, applyBulkDelete } =
+  const setBulkOrganizationPickerOpen = React.useCallback((kind: "bulk-folders" | "tags", nextOpen: boolean) => {
+    if (!nextOpen) {
+      if (organizationPickerRef.current?.kind === kind) closeOrganizationPicker()
+      return
+    }
+    const revision = bulkActionRevisionRef.current
+    openOrganizationPicker(kind, selectedTabs, selectedConversationIds, () =>
+      selectedTabIdsRef.current === selectedTabIds && revision === bulkActionRevisionRef.current)
+  }, [closeOrganizationPicker, openOrganizationPicker, selectedConversationIds, selectedTabIds, selectedTabs])
+
+  const { openBulkFolderPicker, openBulkTagPicker } =
     useBulkChatOperations({
       selectedConversationIds,
       folderApiAvailable,
-      deleteConversation: (conversationId) => {
-        if (!owner?.isCurrent()) return Promise.reject(new Error("server_history_action_expired"))
-        return moveServerChatToTrash(conversationId, owner.snapshot.requestScope)
-      },
       t,
-      setBulkFolderPickerOpen,
-      setBulkTagPickerOpen
+      setBulkFolderPickerOpen: (open) => setBulkOrganizationPickerOpen("bulk-folders", open),
+      setBulkTagPickerOpen: (open) => setBulkOrganizationPickerOpen("tags", open)
     })
+
+  const activeOrganizationPicker = organizationPicker?.operation.isCurrent() ? organizationPicker : null
+  React.useLayoutEffect(() => {
+    if (organizationPicker && !activeOrganizationPicker && organizationPickerRef.current === organizationPicker) {
+      closeOrganizationPicker()
+    }
+  }, [activeOrganizationPicker, organizationPicker, closeOrganizationPicker])
 
   React.useEffect(() => {
     setSelectedTabIds((prev) => {
@@ -1115,11 +1166,10 @@ export const SidepanelChatSidebar = ({
       return unchanged ? prev : next
     })
     if (!selectionMode) {
-      setBulkFolderPickerOpen(false)
-      setBulkTagPickerOpen(false)
+      if (organizationPickerRef.current && organizationPickerRef.current.kind !== "folder") closeOrganizationPicker()
       setBulkDeleteConfirmOpen(false)
     }
-  }, [selectionMode, visibleTabIds])
+  }, [closeOrganizationPicker, selectionMode, visibleTabIds])
 
   const handleSelectAllVisible = React.useCallback(() => {
     retireBulkAction()
@@ -1130,6 +1180,11 @@ export const SidepanelChatSidebar = ({
     retireBulkAction()
     setSelectedTabIds([])
   }, [retireBulkAction])
+
+  const completeBulkOrganization = React.useCallback(() => {
+    closeOrganizationPicker()
+    clearSelection()
+  }, [clearSelection, closeOrganizationPicker])
 
   // Saved chats go to Trash at once with Undo; only a selection that would
   // close a local or Temporary tab, which can't be undone, asks first (XP-17).
@@ -1142,14 +1197,6 @@ export const SidepanelChatSidebar = ({
     }
     void handleBulkDelete(initiator)
   }
-
-  const handleBulkFolderPickerClose = React.useCallback(() => {
-    setBulkFolderPickerOpen(false)
-  }, [])
-
-  const handleBulkTagPickerClose = React.useCallback(() => {
-    setBulkTagPickerOpen(false)
-  }, [])
 
   const handleBulkDeleteConfirmClose = React.useCallback(() => {
     retireBulkAction()
@@ -1177,10 +1224,13 @@ export const SidepanelChatSidebar = ({
     try {
       const failedConversationIds = new Set<string>()
       if (selectedConversationIds.length > 0) {
-        const result = await applyBulkDelete(
-          () => isCurrent() && selectedTabs.every(targetIsCurrent),
-          { quietSuccess: true }
-        )
+        const result = await runBulkDelete({
+          selectedConversationIds,
+          deleteConversation: (id) => moveServerChatToTrash(id, owner.snapshot.requestScope),
+          t,
+          isCurrent: () => isCurrent() && selectedTabs.every(targetIsCurrent),
+          quietSuccess: true
+        })
         if (!result || !isCurrent() || !selectedTabs.every(targetIsCurrent))
           return
         result.failedConversationIds.forEach((id) =>
@@ -1605,27 +1655,32 @@ export const SidepanelChatSidebar = ({
         <ModeToggle />
       </div>
 
-      <FolderPickerModal
-        open={folderPickerOpen}
-        onClose={handleFolderPickerClose}
-        conversationId={folderPickerTabId}
-      />
+      {activeOrganizationPicker?.kind === "folder" && (
+        <FolderPickerModal
+          open
+          onClose={closeOrganizationPicker}
+          conversationId={activeOrganizationPicker.conversationIds[0] ?? null}
+          operation={activeOrganizationPicker.operation}
+        />
+      )}
 
       <React.Suspense fallback={null}>
-        {bulkFolderPickerOpen && (
+        {activeOrganizationPicker?.kind === "bulk-folders" && (
           <BulkFolderPickerModal
-            open={bulkFolderPickerOpen}
-            conversationIds={selectedConversationIds}
-            onClose={handleBulkFolderPickerClose}
-            onSuccess={clearSelection}
+            open
+            conversationIds={activeOrganizationPicker.conversationIds}
+            operation={activeOrganizationPicker.operation}
+            onClose={closeOrganizationPicker}
+            onSuccess={completeBulkOrganization}
           />
         )}
-        {bulkTagPickerOpen && (
+        {activeOrganizationPicker?.kind === "tags" && (
           <BulkTagPickerModal
-            open={bulkTagPickerOpen}
-            conversationIds={selectedConversationIds}
-            onClose={handleBulkTagPickerClose}
-            onSuccess={clearSelection}
+            open
+            conversationIds={activeOrganizationPicker.conversationIds}
+            operation={activeOrganizationPicker.operation}
+            onClose={closeOrganizationPicker}
+            onSuccess={completeBulkOrganization}
           />
         )}
       </React.Suspense>

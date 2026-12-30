@@ -16,12 +16,12 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Chat.visual_state_tool import is_reserved
 from tldw_Server_API.app.core.Tools.tool_executor import (
     ToolApprovalRequiredError,
     ToolExecutionError,
     ToolExecutor,
 )
-
 
 _TOOL_AUTOEXEC_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -219,7 +219,8 @@ async def execute_assistant_tool_calls(
     tool_executor: ToolExecutor | None = None,
 ) -> ToolExecutionBatchResult:
     """Execute assistant tool calls with policy checks and deterministic outcomes."""
-    raw_calls = tool_calls if isinstance(tool_calls, list) else []
+    # Reserve the presentation name before counting, approval and idempotency, even for non-stream callers.
+    raw_calls = [entry for entry in tool_calls if not is_reserved(entry)] if isinstance(tool_calls, list) else []
     requested = len(raw_calls)
     cap = max(1, int(max_tool_calls))
     selected = raw_calls[:cap]

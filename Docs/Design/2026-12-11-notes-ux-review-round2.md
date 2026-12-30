@@ -309,7 +309,7 @@ On 2026-12-11 the owner approved the four recommended defaults:
 - **Inspector closed by default** (R2-WRI-04): shipped.
 - **One Study menu** (R2-TSK-06): shipped.
 - **Sidebar regroup and naming** (R2-ORG-02/03): shipped, with two deviations:
-  - The page is named "Reading List", which every code default already used, instead of "Reading lists".
+  - The page was first named "Reading List", which every code default already used. On 2026-12-14 the owner chose "Reading Lists", and the page, nav and route labels now use it.
   - Saved filters stay out of the tag menu. They are already hidden in a collapsed section, so the move would save only that section's heading and help icon, and would mix tags with saved filters in one list (`p23`). The section is named "Saved filters" instead. The move can still be built if wanted.
 - **Chrome after first save** (R2-WRI-03): not taken as written. Measurement showed the shift came only from the header wrapping at 1280. Revealing after the first save would have moved that shift to the save, and hidden Study, Generate title and the outline from drafts that cannot save yet. The breakpoint fix removed the shift at every measured width. The after-save reveal is still available if wanted.
 
@@ -323,8 +323,8 @@ Still open:
 
 Every finding is shipped or closed except two, which are mitigated:
 
-1. **R2-WRI-01**: a Rich converter that round-trips tables, code fences and hard breaks. Until then the guard keeps those notes in Markdown, so nothing is lost. Horizon 1; no task yet.
-2. **R2-LNK-04**: the Graph opens on a linked neighbourhood, but its toolbar needs about 1,765 px against 564 px at 1024, so one row would mean dropping most labels. "All notes" is still capped at 500.
+1. **R2-WRI-01**: a Rich converter that round-trips tables, code fences and hard breaks. Until then the guard keeps those notes in Markdown, so nothing is lost. Horizon 1; TASK-16452.
+2. **R2-LNK-04**: the Graph opens on a linked neighbourhood, but its toolbar needs about 1,765 px against 564 px at 1024, so one row would mean dropping most labels. "All notes" is still capped at 500. TASK-16453.
 
 Seen along the way, both older than this work:
 - Graph ignores the sidebar's scope, tags and search.

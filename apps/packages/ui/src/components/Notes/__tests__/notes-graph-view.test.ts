@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   NOTES_GRAPH_TREE_LAYOUT_LIMIT,
+  graphTagPositions,
   keepLinkedNotes,
   resolveNotesGraphCanvasLayout
 } from "../notes-graph-view"
@@ -50,6 +51,39 @@ const graph = (nodes: string[], edges: NotesGraphEdge[]): NotesGraphResponse => 
   all_notes_note_cap: 500,
   all_notes_eligible: true,
   manual_link_authorized: false
+})
+
+describe("graphTagPositions", () => {
+  it("groups by the first tag regardless of response order, keeping all nodes distinct", () => {
+    const data = graph(
+      ["note:z", "note:a", "note:both", "tag:z", "tag:a", "note:free", "source:web"],
+      [
+        edge("note:both", "tag:z", "tag_membership"),
+        edge("note:both", "tag:a", "tag_membership"),
+        edge("note:a", "tag:a", "tag_membership"),
+        edge("note:z", "tag:z", "tag_membership"),
+        edge("note:free", "tag:missing", "tag_membership")
+      ]
+    )
+    const ids = data.nodes.map(n => n.id).concat("suggestion:1")
+    const positions = graphTagPositions(data, ids)
+    expect(Object.keys(positions).sort()).toEqual([...ids].sort())
+    expect(new Set(Object.values(positions).map(p => JSON.stringify(p))).size).toBe(ids.length)
+    const distance = (id: string, tag: string) => Math.hypot(
+      positions[id].x - positions[tag].x, positions[id].y - positions[tag].y
+    )
+    expect(distance("note:both", "tag:a")).toBeLessThan(distance("note:both", "tag:z"))
+    expect(distance("note:z", "tag:z")).toBeLessThan(distance("note:z", "tag:a"))
+    expect(graphTagPositions({
+      ...data, nodes: [...data.nodes].reverse(), edges: [...data.edges].reverse()
+    }, [...ids].reverse())).toEqual(positions)
+  })
+
+  it("packs a library with no tag data without dropping or overlapping notes", () => {
+    const ids = Array.from({ length: 500 }, (_, i) => `note:${i}`)
+    const positions = graphTagPositions(graph(ids, []), ids)
+    expect(new Set(Object.values(positions).map(p => JSON.stringify(p))).size).toBe(500)
+  })
 })
 
 const ALL_EDGES = new Set<NotesGraphEdgeType>([
@@ -101,6 +135,25 @@ describe("keepLinkedNotes (NL-11 'Linked notes only')", () => {
 
     expect(filtered.nodes.map((entry) => entry.id)).toContain("note:lonely")
     expect(filtered.nodes.map((entry) => entry.id)).toContain("tag:orphan-tag")
+  })
+
+  it("counts distinct neighboring notes before pruning, ignoring hidden and reciprocal links", () => {
+    const loaded = graph(
+      ["note:a", "note:b", "note:c", "note:d", "tag:work"],
+      [
+        edge("note:a", "note:b", "wikilink"),
+        edge("note:b", "note:a", "backlink"),
+        edge("note:c", "note:a", "manual"),
+        edge("note:b", "note:b", "manual"),
+        edge("note:b", "tag:work", "tag_membership"),
+        edge("note:a", "tag:work", "tag_membership")
+      ]
+    )
+    loaded.nodes[1].has_note_links = true
+    const result = keepLinkedNotes(loaded, ALL_EDGES, ["note:d"], 2)
+    expect(result.nodes.map(({ id }) => id)).toEqual(["note:a", "note:d", "tag:work"])
+    expect(result.edges.map(({ id }) => id)).toEqual(["tag_membership:note:a:tag:work"])
+    expect(keepLinkedNotes(loaded, new Set(["wikilink", "backlink"]), [], 2).nodes).toEqual([])
   })
 })
 

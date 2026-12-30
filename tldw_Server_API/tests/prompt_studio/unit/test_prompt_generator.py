@@ -176,6 +176,112 @@ class TestPromptGenerator:
         assert "bullet points" in result["instructions"]
         generator_with_db.db.create_prompt.assert_called_once()
 
+    @pytest.mark.parametrize(
+        ("method", "response", "user_text", "instructions", "template"),
+        [
+            (
+                "generate_prompt",
+                "SYSTEM_PROMPT: Stay helpful.\nUSER_PROMPT: Summarize {input}.\nINSTRUCTIONS: Be brief.",
+                "Summarize {input}.",
+                "Be brief.",
+                "default",
+            ),
+            (
+                "generate_chain_of_thought",
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": [
+                                    {"type": "text", "text": "### **SYSTEM_PROMPT:**\nStay helpful.\r\n  USER_"},
+                                    {
+                                        "type": "text",
+                                        "text": "PROMPT: Start here.\r\n\r\nKeep SYSTEM_PROMPT: inside prose.",
+                                    },
+                                ]
+                            }
+                        }
+                    ]
+                },
+                "Start here.\n\nKeep SYSTEM_PROMPT: inside prose.",
+                "",
+                "cot",
+            ),
+            (
+                "generate_react_prompt",
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "content": [
+                                    {
+                                        "text": "SYSTEM_PROMPT:\nStay helpful.\nUSER_PROMPT:\nExplain INSTRUCTIONS: in context.\n"
+                                    },
+                                    {"text": "INSTRUCTIONS: Check facts.\nKeep lines intact."},
+                                ]
+                            }
+                        }
+                    ]
+                },
+                "Explain INSTRUCTIONS: in context.",
+                "Check facts.\nKeep lines intact.",
+                "react",
+            ),
+        ],
+    )
+    def test_generated_sections_reach_storage(
+        self, tmp_path, monkeypatch, method, response, user_text, instructions, template
+    ):
+        from contextlib import closing
+
+        from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
+        from tldw_Server_API.app.core.Prompt_Management import prompt_studio
+        from tldw_Server_API.app.core.Prompt_Management.prompt_studio import gateway_call
+
+        provider_call = Mock(return_value=response)
+        monkeypatch.setattr(gateway_call, "perform_chat_api_call", provider_call)
+        with closing(PromptStudioDatabase(tmp_path / "generated.db", client_id="test-client")) as db:
+            project = db.create_project(name="Generated prompts", user_id="1")
+            generator = prompt_studio.PromptGenerator(db)
+            generated = getattr(generator, method)(project["id"], "Summarize a paper")
+            stored = db.get_prompt(generated["id"])
+            assert (stored["system_prompt"], stored["user_prompt"]) == ("Stay helpful.", user_text)
+            assert generated == {
+                "id": stored["id"],
+                "system_prompt": "Stay helpful.",
+                "user_prompt": user_text,
+                "instructions": instructions,
+                "template_used": template,
+            }
+        provider_call.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("method", "text", "section"),
+        [
+            ("generate_prompt", "USER_PROMPT: A user value.", "SYSTEM_PROMPT"),
+            ("generate_chain_of_thought", "SYSTEM_PROMPT: A system value.\nINSTRUCTIONS: Optional.", "USER_PROMPT"),
+            ("generate_react_prompt", "SYSTEM_PROMPT: \t\nUSER_PROMPT: A user value.", "SYSTEM_PROMPT"),
+            (
+                "generate_prompt",
+                "SYSTEM_PROMPT: A system value.\nUSER_PROMPT: \n\t\nINSTRUCTIONS: Optional.",
+                "USER_PROMPT",
+            ),
+            ("generate_prompt", "A sentence mentioning SYSTEM_PROMPT: and USER_PROMPT:.", "SYSTEM_PROMPT"),
+        ],
+    )
+    def test_missing_generated_section_never_creates_a_prompt(
+        self, generator_with_db, monkeypatch, method, text, section
+    ):
+        from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
+        from tldw_Server_API.app.core.Prompt_Management.prompt_studio import gateway_call
+
+        monkeypatch.setattr(
+            gateway_call, "perform_chat_api_call", lambda **kwargs: {"choices": [{"message": {"content": text}}]}
+        )
+        with pytest.raises(DatabaseError, match=section):
+            getattr(generator_with_db, method)(1, "Summarize a paper")
+        generator_with_db.db.create_prompt.assert_not_called()
+
     def test_generate_few_shot(self, generator):
 
         """Test generating few-shot prompt."""

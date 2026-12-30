@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 
 from .errors import SyncMaterializationContractError, SyncNoteAlreadyExistsError, SyncStoreError
 from .materializers.base import MaterializationResult
@@ -23,7 +23,12 @@ from .materializers.guarded_product_mutation import (
     ResearchNoteMembershipConflict,
     has_guard_required_routing_key,
 )
-from .materializers.notes import NotesMaterializer
+from .materializers.notes import (
+    NOTES_EXPECTED_PRODUCT_VERSION_KEY,
+    NOTES_WIKILINK_REWRITE_SOURCE,
+    NotesMaterializer,
+    _conflict_result,
+)
 from .models import (
     SyncDataset,
     SyncDomain,
@@ -162,7 +167,7 @@ def project_notes_provenance(
     cursors: list[int] = []
     for member in pair:
         if member.object_id is None or member.server_cursor is None or not member.payload_hash:
-            return MaterializationResult(status="failed", error_code="notes_provenance_projection_failed")
+            return MaterializationResult(status="failed", error_code="notes_provenance_projection_failed", product_unchanged=True)
         cursors.append(member.server_cursor)
         state = store.get_object_state(member.dataset_id, member.domain, member.object_id)
         if core._is_already_materialized(member, state):
@@ -195,14 +200,15 @@ def project_notes_provenance(
         if member.domain == "notes.note" and has_guard_required_routing_key(member.routing_metadata)
     ), None)
     if guarded_parent is not None:
-        if guarded_mutation is None or not guarded_mutation.supports_step(
+        if guarded_parent.object_id is None or guarded_mutation is None or not guarded_mutation.supports_step(
             "notes.note", guarded_parent.operation, guarded_parent.routing_metadata
         ):
             raise SyncMaterializationContractError()
         guarded_mutation.require_identity("notes.note", guarded_parent.object_id)
+    commit_started = False
     try:
         with note_db.savepoint_transaction() if guarded_parent is not None else note_db.transaction() as conn:
-            if guarded_parent is not None:
+            if guarded_parent is not None and guarded_mutation is not None:
                 guarded_mutation.before(conn)
             for member, projected_state in pending:
                 if is_notes_provenance_bootstrap(member, str(note_db.owner_user_id)):
@@ -235,9 +241,14 @@ def project_notes_provenance(
                         conn=conn,
                         restore=member.routing_metadata.get("restore_intent") is True,
                     )
-            if guarded_parent is not None and guarded_mutation.after is not None:
+            if (guarded_parent is not None and guarded_parent.object_id is not None
+                    and guarded_mutation is not None and guarded_mutation.after is not None):
                 guarded_mutation.after(conn, guarded_parent.object_id)
+            # A failure while leaving the context can be a lost acknowledgement after COMMIT.
+            commit_started = True
     except ResearchNoteMembershipConflict:
+        if guarded_parent is None or guarded_parent.server_cursor is None:
+            raise
         store.mark_envelope_apply_status(
             guarded_parent.server_cursor, apply_status="conflict", apply_error_code="research_note_membership_changed"
         )
@@ -249,7 +260,30 @@ def project_notes_provenance(
                 apply_error_code=exc.error_code, apply_error_message="Note already exists.",
             )
         return MaterializationResult(status="conflict", error_code=exc.error_code, message="Note already exists.")
-    except Exception:  # noqa: BLE001 - product rollback is replayable, never expose source bytes.
+    except Exception as exc:  # noqa: BLE001 - never expose product payload bytes.
+        if (
+            not commit_started
+            and isinstance(exc, ConflictError)
+            and member.domain == "notes.note"
+            and member.object_id is not None
+            and member.device_id == "server-origin"
+            and member.routing_metadata.get("source") == NOTES_WIKILINK_REWRITE_SOURCE
+        ):
+            conflict = _conflict_result(
+                reason="product_version_changed", envelope=member,
+                current_state=store.get_object_state(member.dataset_id, member.domain, member.object_id),
+            )
+            conflict.metadata["expected_product_version"] = member.routing_metadata.get(
+                NOTES_EXPECTED_PRODUCT_VERSION_KEY
+            )
+            for _, failed_state in pending:
+                store.mark_envelope_apply_status(
+                    failed_state.latest_server_cursor,
+                    apply_status="conflict",
+                    apply_error_code="whole_object_conflict",
+                    apply_error_message=conflict.message,
+                )
+            return conflict
         for _, projected_state in pending:
             store.mark_envelope_apply_status(
                 projected_state.latest_server_cursor,
@@ -257,7 +291,9 @@ def project_notes_provenance(
                 apply_error_code="notes_provenance_projection_failed",
                 apply_error_message="Notes provenance product projection failed",
             )
-        return MaterializationResult(status="failed", error_code="notes_provenance_projection_failed")
+        return MaterializationResult(
+            status="failed", error_code="notes_provenance_projection_failed", product_unchanged=not commit_started,
+        )
     try:
         for _, projected_state in pending:
             store.upsert_object_state(projected_state)

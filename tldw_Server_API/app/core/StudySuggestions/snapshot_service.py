@@ -420,7 +420,7 @@ def _load_live_source(
     if kind == "message":
         if owner_id is None:
             return None
-        conversation = note_db.get_conversation_by_id(source.locator["conversation_id"])
+        conversation = note_db.conversation_store.get_conversation_by_id(source.locator["conversation_id"])
         # The frozen source reference carries no workspace scope.
         if (
             conversation is None

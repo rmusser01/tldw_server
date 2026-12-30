@@ -580,12 +580,21 @@ const renderSettings = (client = createClient()) => ({
 
 const DelayedRouteLink = () => {
   const navigate = useNavigate()
+  const timers = React.useRef(new Set<number>())
+  React.useEffect(() => {
+    const owned = timers.current
+    return () => owned.forEach((timer) => window.clearTimeout(timer))
+  }, [])
   return (
     <a
       href="/settings/chat"
       onClick={(event) => {
         event.preventDefault()
-        window.setTimeout(() => navigate("/settings/chat"), 0)
+        const timer = window.setTimeout(() => {
+          timers.current.delete(timer)
+          navigate("/settings/chat")
+        }, 0)
+        timers.current.add(timer)
       }}
     >
       Delayed settings test route
@@ -609,13 +618,71 @@ const ProgrammaticSettingsNavigation = ({ destination }: {
   )
 }
 
-const openPrompt = async (name: string) => {
-  fireEvent.click(await screen.findByRole("button", { name }))
+let fixtureSignal: AbortSignal
+const pendingHistory = new Set<Promise<void>>()
+
+const traverseHistory = (
+  direction: "back" | "forward", events = 1, signal = fixtureSignal
+) => {
+  const operation = (async () => {
+    signal.throwIfAborted()
+    let received = 0
+    const arrivals = Array.from({ length: events }, () => deferred<void>())
+    void Promise.allSettled(arrivals.map((arrival) => arrival.promise))
+    const onPopstate = () => {
+      arrivals[received++]?.resolve(undefined)
+    }
+    const onAbort = () => arrivals.forEach((arrival) => arrival.reject(signal.reason))
+    window.addEventListener("popstate", onPopstate)
+    signal.addEventListener("abort", onAbort, { once: true })
+    try {
+      act(() => window.history[direction]())
+      for (const arrival of arrivals) {
+        await act(async () => { await arrival.promise })
+      }
+      signal.throwIfAborted()
+    } finally {
+      window.removeEventListener("popstate", onPopstate)
+      signal.removeEventListener("abort", onAbort)
+    }
+  })()
+  const settled = operation.then(() => undefined, () => undefined)
+  pendingHistory.add(settled)
+  void settled.then(() => pendingHistory.delete(settled))
+  return operation
+}
+
+const openPrompt = async (name: string, signal = fixtureSignal) => {
+  signal.throwIfAborted()
+  const label = await screen.findByText(name, { selector: "button > span" })
+  signal.throwIfAborted()
+  const button = label.closest("button")!
+  fireEvent.click(within(button.parentElement!).getByRole("button", { name }))
   await screen.findByRole("heading", { name })
+  signal.throwIfAborted()
+}
+
+// The URL is still the original URL until the first popstate. Wait for
+// the actual guard before asserting that the navigation has been reversed.
+const declineTraversal = async (direction: "back" | "forward") => {
+  const confirmations = vi.mocked(window.confirm).mock.calls.length
+  await traverseHistory(direction, 2)
+  await waitFor(() => expect(window.confirm).toHaveBeenCalledTimes(confirmations + 1))
+}
+
+// A history reversal can replace the editor after the URL changes. Check the
+// value and focus on the same live control instead of holding a detached node.
+const expectRestoredTemplate = async (value: string) => {
+  await waitFor(() => {
+    const editor = screen.getByRole("textbox", { name: "Template" })
+    expect(editor).toHaveValue(value)
+    expect(editor).toHaveFocus()
+  })
 }
 
 describe("ServicePromptsSettings", () => {
-  beforeEach(() => {
+  beforeEach(({ signal }) => {
+    fixtureSignal = signal
     vi.resetAllMocks()
     window.history.replaceState({}, "", "/settings/prompt")
     mocks.initialize.mockResolvedValue(undefined)
@@ -654,8 +721,123 @@ describe("ServicePromptsSettings", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true)
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.allSettled(pendingHistory)
     vi.restoreAllMocks()
+  })
+
+  it("waits for a history traversal before resolving its fixture operation", async () => {
+    vi.useFakeTimers()
+    const events: string[] = []
+    const onPopstate = () => events.push(window.location.pathname)
+    window.addEventListener("popstate", onPopstate)
+    try {
+      window.history.replaceState({}, "", "/settings/prompt")
+      window.history.pushState({}, "", "/settings/chat")
+      const moving = traverseHistory("back").then(() => events.push("complete"))
+      await vi.runAllTimersAsync()
+      await moving
+      expect(events).toEqual(["/settings/prompt", "complete"])
+    } finally {
+      window.removeEventListener("popstate", onPopstate)
+      vi.useRealTimers()
+    }
+  })
+
+  it("waits for both destination and reversal before resolving its fixture operation", async () => {
+    vi.useFakeTimers()
+    const events: string[] = []
+    const onPopstate = () => {
+      events.push(window.location.pathname)
+      if (events.length === 1) window.history.forward()
+    }
+    window.addEventListener("popstate", onPopstate)
+    try {
+      window.history.replaceState({}, "", "/settings/prompt")
+      window.history.pushState({}, "", "/settings/chat")
+      const moving = traverseHistory("back", 2).then(() => events.push("complete"))
+      await vi.runAllTimersAsync()
+      await moving
+      expect(events).toEqual(["/settings/prompt", "/settings/chat", "complete"])
+    } finally {
+      window.removeEventListener("popstate", onPopstate)
+      vi.useRealTimers()
+    }
+  })
+
+  it("cancels delayed fixture navigation when its link unmounts", () => {
+    vi.useFakeTimers()
+    try {
+      const view = render(<BrowserRouter><DelayedRouteLink /></BrowserRouter>)
+      fireEvent.click(screen.getByRole("link", { name: "Delayed settings test route" }))
+      view.unmount()
+      window.history.replaceState({}, "", "/settings/prompt?next-fixture=1")
+      act(() => vi.runOnlyPendingTimers())
+      expect(window.location.pathname + window.location.search)
+        .toBe("/settings/prompt?next-fixture=1")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("settles and removes its history listener when the fixture operation aborts", async ({ signal }) => {
+    const controller = new AbortController()
+    const reason = new Error("Expired history fixture")
+    const added = vi.spyOn(window, "addEventListener")
+    const removed = vi.spyOn(window, "removeEventListener")
+    vi.spyOn(window.history, "back").mockImplementation(() => {
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    })
+    const moving = traverseHistory("back", 2, controller.signal).then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    const release = () => window.dispatchEvent(new PopStateEvent("popstate"))
+    signal.addEventListener("abort", release, { once: true })
+    try {
+      controller.abort(reason)
+      const result = await moving
+      signal.throwIfAborted()
+      expect(result).toBe(reason)
+      const listener = added.mock.calls.find(([name]) => name === "popstate")![1]
+      expect(removed).toHaveBeenCalledWith("popstate", listener)
+      expect(pendingHistory.size).toBe(0)
+    } finally {
+      signal.removeEventListener("abort", release)
+    }
+  })
+
+  it("does not click a prompt after its fixture operation expires", async () => {
+    const clicked = vi.fn()
+    render(<button onClick={clicked}><span>RAG answer</span></button>)
+    const controller = new AbortController()
+    const opening = openPrompt("RAG answer", controller.signal)
+    controller.abort(new Error("Expired prompt fixture"))
+    await expect(opening).rejects.toThrow("Expired prompt fixture")
+    expect(clicked).not.toHaveBeenCalled()
+  })
+
+  it("drains the entire aborted history operation before fixture cleanup", async ({ signal }) => {
+    const controller = new AbortController()
+    const removed = vi.spyOn(window, "removeEventListener")
+    vi.spyOn(window.history, "back").mockImplementation(() => {
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    })
+    const moving = traverseHistory("back", 2, controller.signal)
+      .catch(() => undefined)
+    const release = () => window.dispatchEvent(new PopStateEvent("popstate"))
+    signal.addEventListener("abort", release, { once: true })
+    try {
+      controller.abort(new Error("Expired history fixture"))
+      await Promise.allSettled(pendingHistory)
+      signal.throwIfAborted()
+      expect(removed.mock.calls.some(([name]) => name === "popstate")).toBe(true)
+      expect(pendingHistory.size).toBe(0)
+    } finally {
+      signal.removeEventListener("abort", release)
+      release()
+      await moving
+    }
   })
 
   it("shows loading, a retryable disconnected error, and no migration probe on failure", async () => {
@@ -1038,10 +1220,7 @@ describe("ServicePromptsSettings", () => {
     expect(destinationToken).toEqual(expect.any(String))
     const historyLength = window.history.length
 
-    await act(async () => {
-      window.history.back()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await traverseHistory("back")
     await screen.findByRole("heading", { name: "RAG answer" })
     expect(window.history.state).toMatchObject({
       hostMarker: "hash-b",
@@ -1055,10 +1234,7 @@ describe("ServicePromptsSettings", () => {
     vi.mocked(window.confirm).mockReturnValue(false)
 
     const confirmationsBeforeBack = vi.mocked(window.confirm).mock.calls.length
-    await act(async () => {
-      window.history.back()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await traverseHistory("back", 2)
     await waitFor(() => {
       expect(window.confirm).toHaveBeenCalledTimes(confirmationsBeforeBack + 1)
     })
@@ -1070,10 +1246,7 @@ describe("ServicePromptsSettings", () => {
       .toHaveValue(authoredValue)
 
     const confirmationsBeforeForward = vi.mocked(window.confirm).mock.calls.length
-    await act(async () => {
-      window.history.forward()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await traverseHistory("forward", 2)
     await waitFor(() => {
       expect(window.confirm).toHaveBeenCalledTimes(confirmationsBeforeForward + 1)
     })
@@ -1081,9 +1254,7 @@ describe("ServicePromptsSettings", () => {
       expect(window.location.hash).toContain("#/settings/prompt")
     })
     await screen.findByRole("heading", { name: "RAG answer" })
-    const restored = screen.getByRole("textbox", { name: "Template" })
-    expect(restored).toHaveValue(authoredValue)
-    await waitFor(() => expect(restored).toHaveFocus())
+    await expectRestoredTemplate(authoredValue)
     expect(window.history.length).toBe(historyLength)
     expect(JSON.stringify(window.history.state)).not.toContain(authoredValue)
     for (const storage of [window.localStorage, window.sessionStorage]) {
@@ -1160,10 +1331,7 @@ describe("ServicePromptsSettings", () => {
       )
       const historyLength = window.history.length
 
-      await act(async () => {
-        window.history.back()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      })
+      await traverseHistory("back")
       await screen.findByRole("heading", { name: "RAG answer" })
       expect(window.history.state).toMatchObject({
         hostMarker: "programmatic-source",
@@ -1180,14 +1348,9 @@ describe("ServicePromptsSettings", () => {
       editor.focus()
       vi.mocked(window.confirm).mockReturnValue(false)
 
-      await act(async () => {
-        window.history.forward()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      })
+      await declineTraversal("forward")
       await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
-      const restored = await screen.findByRole("textbox", { name: "Template" })
-      expect(restored).toHaveValue(authoredValue)
-      await waitFor(() => expect(restored).toHaveFocus())
+      await expectRestoredTemplate(authoredValue)
       expect(window.history.length).toBe(historyLength)
       expect(JSON.stringify(window.history.state)).not.toContain(authoredValue)
       for (const storage of [window.localStorage, window.sessionStorage]) {
@@ -2493,10 +2656,7 @@ describe("ServicePromptsSettings", () => {
     editor.focus()
     vi.mocked(window.confirm).mockReturnValue(false)
 
-    await act(async () => {
-      window.history.back()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await traverseHistory("back", 2)
     await waitFor(() => {
       expect(window.confirm).toHaveBeenCalled()
       expect(window.location.pathname).toBe("/settings/prompt")
@@ -2541,15 +2701,10 @@ describe("ServicePromptsSettings", () => {
     editor.focus()
     vi.mocked(window.confirm).mockReturnValue(false)
 
-    await act(async () => {
-      window.history.back()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await declineTraversal("back")
     await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
     expect(window.history.length).toBe(historyLength)
-    const restored = await screen.findByRole("textbox", { name: "Template" })
-    expect(restored).toHaveValue("Back dirty {chat_history} {question}")
-    await waitFor(() => expect(restored).toHaveFocus())
+    await expectRestoredTemplate("Back dirty {chat_history} {question}")
   })
 
   it("restores a dirty Next-style prompt entry after declined Forward", async () => {
@@ -2564,10 +2719,7 @@ describe("ServicePromptsSettings", () => {
     await openPrompt("RAG follow-up rewrite")
     const historyLength = window.history.length
 
-    await act(async () => {
-      window.history.back()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await traverseHistory("back")
     await screen.findByRole("heading", { name: "RAG answer" })
     expect(window.history.state).toMatchObject({
       __N: true,
@@ -2584,15 +2736,10 @@ describe("ServicePromptsSettings", () => {
     editor.focus()
     vi.mocked(window.confirm).mockReturnValue(false)
 
-    await act(async () => {
-      window.history.forward()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await declineTraversal("forward")
     await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
     expect(window.history.length).toBe(historyLength)
-    const restored = await screen.findByRole("textbox", { name: "Template" })
-    expect(restored).toHaveValue("Forward dirty {context} {question}")
-    await waitFor(() => expect(restored).toHaveFocus())
+    await expectRestoredTemplate("Forward dirty {context} {question}")
   })
 
   it("stamps a delayed SPA destination during cleanup before declined reversal", async () => {
@@ -2634,10 +2781,7 @@ describe("ServicePromptsSettings", () => {
     expect(destinationToken).toEqual(expect.any(String))
     const historyLength = window.history.length
 
-    await act(async () => {
-      window.history.back()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await traverseHistory("back")
     await screen.findByRole("heading", { name: "RAG answer" })
     expect(window.history.state).toMatchObject({
       hostMarker: "preserved",
@@ -2651,15 +2795,10 @@ describe("ServicePromptsSettings", () => {
     editor.focus()
     vi.mocked(window.confirm).mockReturnValue(false)
 
-    await act(async () => {
-      window.history.forward()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await declineTraversal("forward")
     await screen.findByRole("heading", { name: "RAG answer" })
     await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
-    const restored = screen.getByRole("textbox", { name: "Template" })
-    expect(restored).toHaveValue(authoredValue)
-    await waitFor(() => expect(restored).toHaveFocus())
+    await expectRestoredTemplate(authoredValue)
     expect(window.history.length).toBe(historyLength)
     expect(JSON.stringify(window.history.state)).not.toContain(authoredValue)
     for (const storage of [window.localStorage, window.sessionStorage]) {
@@ -2716,10 +2855,7 @@ describe("ServicePromptsSettings", () => {
       const destinationToken = destinationState.servicePromptHistoryEntryToken
       const historyLength = window.history.length
 
-      await act(async () => {
-        window.history.back()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      })
+      await traverseHistory("back")
       await screen.findByRole("heading", { name: "RAG answer" })
       expect(window.history.state).toMatchObject({
         __N: true,
@@ -2734,26 +2870,20 @@ describe("ServicePromptsSettings", () => {
       editor.focus()
       vi.mocked(window.confirm).mockReturnValue(false)
 
-      await act(async () => {
-        window.history.back()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      })
+      await declineTraversal("back")
       await screen.findByRole("heading", { name: "RAG answer" })
       await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
-      expect(screen.getByRole("textbox", { name: "Template" }))
+      expect(await screen.findByRole("textbox", { name: "Template" }))
         .toHaveValue(authoredValue)
       expect(visitedStates).toContainEqual(expect.objectContaining({
         hostMarker: "outside-a"
       }))
 
-      await act(async () => {
-        window.history.forward()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      })
+      await declineTraversal("forward")
       await screen.findByRole("heading", { name: "RAG answer" })
       await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
       expect(window.history.length).toBe(historyLength)
-      expect(screen.getByRole("textbox", { name: "Template" }))
+      expect(await screen.findByRole("textbox", { name: "Template" }))
         .toHaveValue(authoredValue)
       expect(visitedStates).toContainEqual(expect.objectContaining({
         hostMarker: "preserved",
@@ -2809,10 +2939,7 @@ describe("ServicePromptsSettings", () => {
         name: "Chat settings test route"
       }))
       await screen.findByText("Outside workflow prompt route")
-      await act(async () => {
-        window.history.back()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      })
+      await traverseHistory("back")
       await screen.findByRole("heading", { name: "RAG answer" })
 
       const realSetTimeout = globalThis.setTimeout
@@ -2837,10 +2964,7 @@ describe("ServicePromptsSettings", () => {
       })
       vi.mocked(window.confirm).mockReturnValue(false)
 
-      await act(async () => {
-        window.history.forward()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      })
+      await traverseHistory("forward", 2)
       await waitFor(() => expect(mocks.resolveScope).toHaveBeenCalledTimes(3))
       expect(window.location.href).toBe(dirtyUrl)
       expect(capsuleTimerCount).toBe(1)
@@ -2909,10 +3033,7 @@ describe("ServicePromptsSettings", () => {
         name: "Chat settings test route"
       }))
       await screen.findByText("Outside workflow prompt route")
-      await act(async () => {
-        window.history.back()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      })
+      await traverseHistory("back")
       await screen.findByRole("heading", { name: "RAG answer" })
 
       const dirtyUrl = window.location.href
@@ -2922,10 +3043,7 @@ describe("ServicePromptsSettings", () => {
       })
       vi.mocked(window.confirm).mockReturnValue(false)
 
-      await act(async () => {
-        window.history.forward()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      })
+      await traverseHistory("forward", 2)
       expect(await screen.findByText(
         "Unable to resolve the connected server and account."
       )).toBeInTheDocument()
@@ -2936,10 +3054,17 @@ describe("ServicePromptsSettings", () => {
       expect(hiddenUnload.defaultPrevented).toBe(true)
 
       if (acceptsLeave) {
+        const confirmations = vi.mocked(window.confirm).mock.calls.length
         vi.mocked(window.confirm).mockReturnValue(true)
-        window.dispatchEvent(new PopStateEvent("popstate", {
-          state: window.history.state
-        }))
+        act(() => {
+          window.dispatchEvent(new PopStateEvent("popstate", {
+            state: window.history.state
+          }))
+        })
+        expect(window.confirm).toHaveBeenCalledTimes(confirmations + 1)
+        const acceptedUnload = new Event("beforeunload", { cancelable: true })
+        window.dispatchEvent(acceptedUnload)
+        expect(acceptedUnload.defaultPrevented).toBe(false)
       }
       fireEvent.click(screen.getByRole("button", { name: "Retry" }))
       const restored = await screen.findByRole("textbox", { name: "Template" })
@@ -2989,10 +3114,7 @@ describe("ServicePromptsSettings", () => {
     expect(window.history.state).not.toHaveProperty("idx")
     const historyLength = window.history.length
 
-    await act(async () => {
-      window.history.back()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await traverseHistory("back")
     await screen.findByRole("heading", { name: "RAG answer" })
     expect(window.history.state).toMatchObject({
       __N: true,
@@ -3025,10 +3147,7 @@ describe("ServicePromptsSettings", () => {
     }
     vi.mocked(window.confirm).mockReturnValue(false)
 
-    await act(async () => {
-      window.history.forward()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    await declineTraversal("forward")
     await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
     expect(window.history.length).toBe(historyLength)
     const restored = await screen.findByRole("textbox", { name: "Template" })
@@ -3045,6 +3164,27 @@ describe("ServicePromptsSettings", () => {
     }
     }
   )
+
+  it("does not move focus back to the detail region after the editor receives focus", async () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let id = 0
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => {
+      frames.set(++id, callback)
+      return id
+    })
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(key => {
+      frames.delete(key)
+    })
+    renderSettings()
+    await openPrompt("RAG answer")
+    const editor = await screen.findByRole("textbox", { name: "Template" })
+    editor.focus()
+    expect(frames.size).toBeGreaterThan(0)
+    act(() => {
+      for (const callback of Array.from(frames.values())) callback(performance.now())
+    })
+    expect(editor).toHaveFocus()
+  })
 
   it.each(["success", "error"] as const)(
     "focuses the shared narrow-layout detail target after explicit selection %s",

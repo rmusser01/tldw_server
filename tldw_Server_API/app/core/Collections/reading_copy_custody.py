@@ -12,6 +12,12 @@ from typing import BinaryIO
 from uuid import UUID, uuid4
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    _metadata as _metadata,
+)
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    explicit_archive_id as explicit_archive_id,
+)
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.Sync.v2.blob_store import (
     STREAM_CHUNK_SIZE,
@@ -43,14 +49,6 @@ def _fields(record: dict) -> dict:
     return {key: record[key] for key in ("media_type", "size", "digest")}
 
 
-def _metadata(raw: str | None) -> dict:
-    try:
-        parsed = json.loads(raw or "{}")
-    except (TypeError, ValueError, RecursionError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
 def _item_metadata(db, conn, item_id: int) -> dict:
     row = db.backend.execute(
         "SELECT metadata_json FROM content_items WHERE user_id=? AND id=? AND origin='reading'",
@@ -68,15 +66,6 @@ def _set_metadata(db, conn, item_id: int, metadata: dict) -> None:
         (json.dumps(metadata, ensure_ascii=False), db.user_id, item_id),
         connection=conn,
     )
-
-
-def explicit_archive_id(metadata: dict) -> int | None:
-    """Identify the native output selected explicitly by this Reading List item."""
-    output_id = metadata.get("kept_archive_output_id")
-    # Older saves already persisted the explicit choice and the archive it produced.
-    if output_id is None and metadata.get("archive_mode") == "always" and metadata.get("has_archive_copy") is True:
-        output_id = metadata.get("archive_output_id")
-    return output_id if type(output_id) is int and output_id > 0 else None
 
 
 def _archive(db, conn, item_id: int, metadata: dict):

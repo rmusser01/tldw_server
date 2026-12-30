@@ -226,7 +226,8 @@ def _compare_case(
 def _candidate_validation_errors(candidate_output: Mapping[str, Any]) -> list[str]:
     """Return bounded validation error keys for a candidate judge output."""
     errors: list[str] = []
-    if candidate_output.get("verdict") not in ALLOWED_VERDICTS:
+    verdict = candidate_output.get("verdict")
+    if not isinstance(verdict, str) or verdict not in ALLOWED_VERDICTS:
         errors.append("invalid_verdict")
 
     raw_flags = candidate_output.get("expected_flags")

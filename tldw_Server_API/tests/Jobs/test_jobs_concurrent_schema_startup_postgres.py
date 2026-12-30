@@ -9,6 +9,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management import jobs_transaction_helpers
+from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import ensure_retry_admission_index
+from tldw_Server_API.app.core.exceptions import JobsRetryAdmissionIndexError
 from tldw_Server_API.app.core.Jobs import pg_migrations
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
@@ -169,3 +172,31 @@ def test_contended_startup_times_out_and_external_workers_still_run(pg_temp_db, 
             _enqueue_and_claim(dsn)
         assert owner.execute("SELECT to_regclass('idx_jobs_archive_lookup_id')").fetchone()[0] is None
     _enqueue_and_claim(dsn)
+
+
+@pytest.mark.integration
+def test_disabled_retry_index_timeouts_use_bounded_thirty_second_fallback(
+    pg_temp_db: dict[str, object], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+) -> None:
+    """Real lock contention stays bounded without server timeouts or an AuthNZ lifespan."""
+    assert "jobs_pg_dsn" not in request.fixturenames
+    assert "isolated_test_environment" not in request.fixturenames
+    dsn = str(pg_temp_db["dsn"])
+    pg_migrations.ensure_jobs_tables_pg(dsn)
+    lock_key = "tldw.jobs.job_events.retry_admission_index.v1"
+    with psycopg.connect(dsn, autocommit=True) as leader:
+        leader.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock_key,))
+        with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+            cur.execute("SET lock_timeout=0")
+            cur.execute("SET statement_timeout=0")
+            # Advance only the Python wait budget, not PostgreSQL state or clocks.
+            ticks = iter([100.0, 129.99, 130.01])
+            sleeps: list[float] = []
+            with monkeypatch.context() as patch:
+                patch.setattr(jobs_transaction_helpers, "monotonic", ticks.__next__)
+                patch.setattr(jobs_transaction_helpers, "sleep", sleeps.append)
+                with pytest.raises(JobsRetryAdmissionIndexError, match="retry.admission.*advisory lock.*timeout"):
+                    ensure_retry_admission_index(cur, backend="postgres")
+            assert sleeps == pytest.approx([0.01])
+            leader.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (lock_key,))
+            ensure_retry_admission_index(cur, backend="postgres")

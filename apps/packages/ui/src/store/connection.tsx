@@ -1345,12 +1345,12 @@ if (typeof window !== "undefined") {
   })
 
   // Expose for Playwright tests and debugging only.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_useConnectionStore = useConnectionStore
 
   // Optional helper so tests can derive the UX state from a raw
   // ConnectionState snapshot without re‑implementing the logic.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_deriveUx = (state: any) => {
     try {
       return deriveConnectionUxState(state as ConnectionState)
@@ -1360,7 +1360,7 @@ if (typeof window !== "undefined") {
   }
 
   // Allow tests to flip the offline bypass without rebuilding the extension.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_enableOfflineBypass = async () => {
     try {
       await useConnectionStore.getState().enableOfflineBypass()
@@ -1370,7 +1370,7 @@ if (typeof window !== "undefined") {
     }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_disableOfflineBypass = async () => {
     try {
       await useConnectionStore.getState().disableOfflineBypass()
@@ -1381,7 +1381,7 @@ if (typeof window !== "undefined") {
   }
 
   // Allow tests to force the unconfigured/waiting state without network calls.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_forceUnconfigured = async () => {
     try {
       if (typeof chrome !== "undefined" && chrome?.storage?.local) {

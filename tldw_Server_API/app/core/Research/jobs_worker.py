@@ -271,7 +271,7 @@ async def main(stop_event: asyncio.Event | None = None) -> None:
     """Own standalone provider policy initialization and its event-loop resources."""
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
 
-    register_moderation_gateway_hooks()
+    await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
 
     pool = await get_db_pool()
     try:

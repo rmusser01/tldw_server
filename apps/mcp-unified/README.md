@@ -195,6 +195,12 @@ self-reported client identity as authorization.
 | `max_schema_validation_processes` | 4 | `schema_validation_timeout_seconds` | 5.0 |
 | `graceful_shutdown_timeout_seconds` | 5.0 | | |
 
+The smoke and federation stdio clients accept responses up to 1,048,576
+bytes per frame by default, including the newline when present. Set
+`StdioSubprocessTransport(response_max_bytes=...)` to adjust the smoke limit.
+An oversized frame ends the subprocess session with `response_too_large`.
+Reconnect before issuing another request.
+
 Schema compilation and instance validation run in disposable bounded child
 processes. On native Windows, the preflighted schema and complete validation
 instance are briefly stored in an owner-only file in the operating-system

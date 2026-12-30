@@ -469,6 +469,8 @@ async def chatbooks_health():
     """Lightweight health endpoint for the Chatbooks subsystem."""
     from datetime import datetime, timezone
 
+    from tldw_Server_API.app.core.exceptions import StoragePathValidationError
+
     health = {
         "service": "chatbooks",
         "status": "healthy",
@@ -477,30 +479,13 @@ async def chatbooks_health():
     }
 
     try:
-        base_data_dir = DatabasePaths.get_user_db_base_dir()
-
-        def _check_storage() -> tuple[bool, bool]:
-            _exists = base_data_dir.exists()
-            _writable = False
-            if _exists:
-                try:
-                    test_file = base_data_dir / ".chatbooks_health_check"
-                    test_file.parent.mkdir(parents=True, exist_ok=True)
-                    with open(test_file, "w") as f:
-                        f.write("ok")
-                    os.remove(test_file)
-                    _writable = True
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
-                    pass
-            return _exists, _writable
-
-        exists, writable = await asyncio.to_thread(_check_storage)
+        base_data_dir, exists, writable = await asyncio.to_thread(DatabasePaths.probe_user_db_storage)
 
         health["components"]["storage_base"] = {"path": str(base_data_dir), "exists": exists, "writable": writable}
 
         if not exists or not writable:
             health["status"] = "degraded"
-    except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
+    except (*_CHATBOOKS_NONCRITICAL_EXCEPTIONS, StoragePathValidationError):
         health["status"] = "unhealthy"
         health["error"] = "Chatbooks health check failed"
 
@@ -914,15 +899,15 @@ async def import_chatbook(
                 try:
                     # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                     temp_file.unlink()
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(
-                        f"Failed to remove invalid uploaded file during import: path={temp_file}, user={user.id}, error={e}"
+                except FileNotFoundError:
+                    pass  # Already removed.
+                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning("Failed to remove invalid import upload ({})", type(exc).__name__)
+                    _safe_increment_metric(
+                        "app_warning_events_total",
+                        labels={"component": "chatbooks", "event": "import_invalid_upload_cleanup_failed"},
+                        error_context="chatbooks import_invalid_upload_cleanup_failed",
                     )
-                _safe_increment_metric(
-                    "app_warning_events_total",
-                    labels={"component": "chatbooks", "event": "import_invalid_upload_cleanup_failed"},
-                    error_context="chatbooks import_invalid_upload_cleanup_failed",
-                )
                 raise HTTPException(status_code=400, detail=error)
 
         # Import chatbook
@@ -1132,15 +1117,15 @@ async def preview_chatbook(
                 try:
                     # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                     temp_file.unlink()
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(
-                        f"Failed to remove invalid uploaded file during preview: path={temp_file}, user={user.id}, error={e}"
+                except FileNotFoundError:
+                    pass  # Already removed.
+                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning("Failed to remove invalid preview upload ({})", type(exc).__name__)
+                    _safe_increment_metric(
+                        "app_warning_events_total",
+                        labels={"component": "chatbooks", "event": "preview_invalid_upload_cleanup_failed"},
+                        error_context="chatbooks preview_invalid_upload_cleanup_failed",
                     )
-                _safe_increment_metric(
-                    "app_warning_events_total",
-                    labels={"component": "chatbooks", "event": "preview_invalid_upload_cleanup_failed"},
-                    error_context="chatbooks preview_invalid_upload_cleanup_failed",
-                )
                 raise HTTPException(status_code=400, detail=err or "Invalid archive")
 
         if source_format == ChatbookImportSourceFormat.OPENWEBUI_JSON:

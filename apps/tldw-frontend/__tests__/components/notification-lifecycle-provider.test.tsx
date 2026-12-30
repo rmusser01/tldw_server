@@ -500,6 +500,22 @@ describe("NotificationLifecycleProvider", () => {
     vi.useRealTimers()
   })
 
+  it.each([
+    [401, "auth-required"],
+    [403, "unavailable"]
+  ] as const)("does not request counts or a stream after cursor HTTP %s", async (status, state) => {
+    vi.useFakeTimers()
+    mocks.listNotifications.mockRejectedValue(Object.assign(new Error("terminal"), { status }))
+    const view = renderProvider()
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
+    expect(view.latest().state).toBe(state)
+    expect(mocks.listNotifications).toHaveBeenCalledTimes(1)
+    expect(mocks.getUnreadCount).not.toHaveBeenCalled()
+    expect(mocks.subscribeNotificationsStream).not.toHaveBeenCalled()
+    view.unmount()
+    vi.useRealTimers()
+  })
+
   it("recovers unavailable only after explicit retry and leaves a failed retry unavailable", async () => {
     mocks.getUnreadCount
       .mockRejectedValueOnce(Object.assign(new Error("forbidden"), { status: 403 }))
@@ -935,6 +951,79 @@ describe("NotificationLifecycleProvider", () => {
       expect(view.latest().events.map(({ event }) => event.event)).toEqual([
         "notifications_coalesced", "reset_required"
       ])
+    })
+
+    it("takes the initial count after the cursor and stays quiet on the first heartbeat", async () => {
+      mocks.listNotifications.mockImplementationOnce(async () => {
+        // A new unread notification was included in the list watermark.
+        mocks.getUnreadCount.mockResolvedValue({ unread_count: 3 })
+        return { items: [{ id: 102 }], total: 3 }
+      })
+      const { view, stream } = await mountInbox()
+      expect(stream.after).toBe(102)
+      expect(view.latest().unreadCount).toBe(3)
+      act(() => stream.onEvent({ event: "heartbeat", payload: {} }))
+      await settle()
+      expect(view.latest().unreadCount).toBe(3)
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not use a manual count started before the initial cursor", async () => {
+      let resolveCursor!: (value: { items: Array<{ id: number }>; total: number }) => void
+      mocks.listNotifications.mockImplementationOnce(() => new Promise(resolve => { resolveCursor = resolve }))
+      const stale = unreadResponse()
+      mocks.getUnreadCount.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ unread_count: 3 })
+      const view = renderProvider()
+      await settle()
+      act(() => { void view.latest().refreshUnreadCount() })
+      await settle()
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(1)
+
+      await act(async () => resolveCursor({ items: [{ id: 102 }], total: 3 }))
+      expect(mocks.subscribeNotificationsStream).not.toHaveBeenCalled()
+      await act(async () => stale.respond(2))
+      expect(mocks.subscribeNotificationsStream).toHaveBeenCalledWith(expect.objectContaining({ after: 102 }))
+      expect(view.latest().unreadCount).toBe(3)
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2)
+    })
+
+    it("reconciles the count when the initial stream connection has to retry", async () => {
+      const view = renderProvider()
+      await settle()
+      const stream = mocks.subscribeNotificationsStream.mock.calls[0][0]
+      act(() => stream.onError(new TypeError("Connection failed before opening")))
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 1 })
+      act(() => {
+        stream.onOpen()
+        stream.onEvent({ event: "heartbeat", payload: {} })
+      })
+      await settle()
+      expect(view.latest().unreadCount).toBe(1)
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2)
+    })
+
+    it("refreshes at the reconnect heartbeat and stays quiet on keepalives", async () => {
+      const { view, stream } = await mountInbox()
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 3 })
+      act(() => {
+        stream.onError(new TypeError("Lost connection"))
+        stream.onOpen()
+        stream.onEvent({ event: "heartbeat", payload: {} })
+      })
+      await settle()
+      expect(view.latest().unreadCount).toBe(3)
+      act(() => {
+        stream.onEvent({ event: "message", payload: { heartbeat: true } })
+        stream.onEvent({ event: "message", payload: { heartbeat: true } })
+      })
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+      expect(view.latest().events).toEqual([])
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2)
+
+      // The SSE feed also contains already-read rows. Only the count endpoint knows.
+      act(() => stream.onEvent(notification(102)))
+      await settle()
+      expect(view.latest().unreadCount).toBe(3)
     })
 
     // #4270: the bootstrap reads the cursor, then the count, so every row the

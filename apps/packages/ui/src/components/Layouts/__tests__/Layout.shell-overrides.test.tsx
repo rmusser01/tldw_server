@@ -13,6 +13,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { HistorySelectionProvider, useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { WorkspaceChatRouteSearchContext } from "@/hooks/chat/useWorkspaceChatCheckpoint"
 import OptionLayout, { useOptionLayoutShellOverrides } from "../Layout"
 
 const storeMessageOptionMock = vi.hoisted(() =>
@@ -632,6 +633,30 @@ it.each(["/chat", "/settings"])("places the history validator above sidebar cons
   expect(view.getByTestId("selection-probe")).toHaveTextContent("present")
 })
 
+const workspaceChatEntry = "/chat?mode=workspace&workspace=workspace-1"
+const workspaceHistoryPaths = [workspaceChatEntry, "/research-workspace"]
+
+it.each(workspaceHistoryPaths)("places one fresh controller above %s", (path) => {
+  delete (globalThis as any).__tldwOptionShell
+  const seen: any[] = []
+  function Probe() {
+    const selection = useHistorySelectionContext()
+    const navigate = useNavigate()
+    seen.push(selection?.getReference ?? null)
+    return <><button onClick={() => navigate("/chat")}>Playground</button><button onClick={() => navigate(path)}>Workspace</button></>
+  }
+  const view = render(<MemoryRouter initialEntries={[path]}><OptionLayout><Probe /></OptionLayout></MemoryRouter>)
+  expect(view.getByTestId("header")).toHaveAttribute("data-history-controller", "present")
+  const first = seen.at(-1)
+  expect(first).toBeTypeOf("function")
+  fireEvent.click(view.getByText("Playground"))
+  expect(seen.at(-1)).not.toBe(first)
+  const playground = seen.at(-1)
+  fireEvent.click(view.getByText("Workspace"))
+  expect(seen.at(-1)).toBeTypeOf("function")
+  expect(seen.at(-1)).not.toBe(playground)
+})
+
 it("reuses the shell controller and gives chat route reentry a fresh lifetime", () => {
   delete (globalThis as any).__tldwOptionShell
   const seen: any[] = []
@@ -655,11 +680,39 @@ it("reuses the shell controller and gives chat route reentry a fresh lifetime", 
   fireEvent.click(view.getByText("Leave"))
   expect(seen.at(-1)).toBeTypeOf("function")
   expect(seen.at(-1)).not.toBe(first)
+  expect(seen.at(-1)()).toBeNull()
   fireEvent.click(view.getByText("Return"))
   expect(seen.at(-1)).toBeTypeOf("function")
   expect(seen.at(-1)).not.toBe(first)
 })
 
+it.each(workspaceHistoryPaths)("publishes reactive workspace route search on %s without replacing H1", path => {
+  delete (globalThis as typeof globalThis & { __tldwOptionShell?: unknown }).__tldwOptionShell
+  const seen: unknown[] = []
+  const url = new URL(path, "https://workspace.test")
+  const searchFor = (chatId: string) => {
+    const params = new URLSearchParams(url.search)
+    params.set("chatId", chatId)
+    return `?${params}`
+  }
+  function Probe() {
+    const search = React.useContext(WorkspaceChatRouteSearchContext)
+    const selection = useHistorySelectionContext()
+    const navigate = useNavigate()
+    seen.push(selection?.getReference)
+    return <><output aria-label="Workspace route search">{search}</output>
+      <button onClick={() => navigate(`${url.pathname}${searchFor("chat-C")}`)}>Next query</button></>
+  }
+  const view = render(<MemoryRouter initialEntries={[`${url.pathname}${searchFor("chat-B")}`]}><OptionLayout><Probe /></OptionLayout></MemoryRouter>)
+  expect(screen.getByLabelText("Workspace route search")).toHaveTextContent(searchFor("chat-B"))
+  const first = seen.at(-1)
+  expect(first).toBeTypeOf("function")
+  fireEvent.click(screen.getByRole("button", { name: "Next query" }))
+  expect(screen.getByLabelText("Workspace route search")).toHaveTextContent(searchFor("chat-C"))
+  expect(seen.at(-1)).toBe(first)
+  view.unmount()
+  delete (globalThis as typeof globalThis & { __tldwOptionShell?: unknown }).__tldwOptionShell
+})
 
 const capturePublication = vi.hoisted(() => ({
   callback: null as
@@ -963,14 +1016,17 @@ it.each([
 )
 
 
-it("shared shell demand-mounts its existing helper inside a cold real mobile Drawer", async () => {
+it.each([
+  { path: "/chat", rail: true },
+  { path: "/notes", rail: false }
+])("demand-mounts Quick Chat through the closed navigation drawer on $path", async ({ path, rail }) => {
   capabilityProbe.actualDrawer = true
-  sidebarState.enabled = true
+  sidebarState.enabled = rail
   sidebarState.mobile = true
   useQuickChatStore.getState().setIsOpen(false)
   try {
     render(
-      <MemoryRouter initialEntries={["/chat"]}>
+      <MemoryRouter initialEntries={[path]}>
         <OptionLayout>
           <textarea
             aria-label="Shared mobile draft"
@@ -994,6 +1050,8 @@ it("shared shell demand-mounts its existing helper inside a cold real mobile Dra
     ).not.toBeInTheDocument()
   } finally {
     capabilityProbe.actualDrawer = false
+    sidebarState.enabled = false
+    sidebarState.mobile = false
     useQuickChatStore.getState().setIsOpen(false)
   }
 })
@@ -1022,6 +1080,41 @@ it.each([
   } finally {
     capabilityProbe.actualDrawer = false
     sidebarState.enabled = false
+    sidebarState.mobile = false
+  }
+})
+
+it.each([
+  { path: "/notes", mobile: false },
+  { path: "/notes/", mobile: true }
+])("uses the Notes menu with the Chat sidebar disabled on $path", async ({ path, mobile }) => {
+  capabilityProbe.actualDrawer = true
+  sidebarState.enabled = false
+  sidebarState.mobile = mobile
+  function NavigateToChat() {
+    const navigate = useNavigate()
+    return <button onClick={() => navigate("/chat")}>Go to Chat</button>
+  }
+
+  try {
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <OptionLayout>
+          <NavigateToChat />
+        </OptionLayout>
+      </MemoryRouter>
+    )
+    act(() => window.dispatchEvent(new Event("tldw:open-chat-sidebar")))
+    const menu = await screen.findByRole("dialog", { name: "Menu" })
+    expect(within(menu).getByTestId("chat-sidebar")).toBeInTheDocument()
+    expect(screen.queryByText("Legacy conversations")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Go to Chat" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    act(() => window.dispatchEvent(new Event("tldw:open-chat-sidebar")))
+    expect(await screen.findByText("Legacy conversations")).toBeVisible()
+  } finally {
+    capabilityProbe.actualDrawer = false
     sidebarState.mobile = false
   }
 })

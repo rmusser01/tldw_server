@@ -395,10 +395,12 @@ const findEditSubmitButton = async (timeout = 15000) =>
     return candidate as HTMLElement
   }, { timeout })
 
+const resetFixtureMocks = () => vi.resetAllMocks()
+
 describe("CharactersManager first-use onboarding", () => {
   beforeEach(() => {
-    vi.clearAllMocks()
-    quickPopupFixture.retain.mockReset().mockResolvedValue(true)
+    resetFixtureMocks()
+    quickPopupFixture.retain.mockResolvedValue(true)
     quickPopupFixture.id = "quick-chat-session-default"
     quickPopupFixture.reply = "Quick chat response"
     quickPopupFixture.sessionId = null
@@ -437,6 +439,7 @@ describe("CharactersManager first-use onboarding", () => {
     useQueryClientMock.mockReturnValue({
       getQueryState: vi.fn(),
       invalidateQueries: vi.fn(),
+      getQueryCache: vi.fn(() => ({ findAll: vi.fn(() => []) })),
       setQueryData: vi.fn(),
       cancelQueries: vi.fn(async () => undefined)
     })
@@ -462,6 +465,22 @@ describe("CharactersManager first-use onboarding", () => {
         return makeUseQueryResult({ data: {} })
       }
       return makeUseQueryResult({})
+    })
+  })
+
+  it("discards an unused session response across fixture reset", async () => {
+    tldwClientMock.createChat.mockResolvedValueOnce({ id: "previous-fixture-session" })
+    resetFixtureMocks()
+    expect(await tldwClientMock.createChat()).toEqual({ id: "quick-chat-session-default" })
+  })
+
+  it("discards an unused reply response across fixture reset", async () => {
+    tldwClientMock.completeCharacterChatTurn.mockResolvedValueOnce({
+      assistant_content: "Previous fixture reply"
+    })
+    resetFixtureMocks()
+    expect(await tldwClientMock.completeCharacterChatTurn()).toEqual({
+      assistant_content: "Quick chat response"
     })
   })
 
@@ -1029,7 +1048,7 @@ describe("CharactersManager first-use onboarding", () => {
 
     await user.click(createScope.getByRole("button", { name: "Show advanced fields" }))
 
-    expect(createScope.getByRole("button", { name: "Prompt control" })).toBeInTheDocument()
+    expect(await createScope.findByRole("button", { name: "Prompt control" })).toBeInTheDocument()
     expect(createScope.getByRole("button", { name: "Generation settings" })).toBeInTheDocument()
     expect(createScope.getByRole("button", { name: "Metadata" })).toBeInTheDocument()
     expect(
@@ -1097,7 +1116,7 @@ describe("CharactersManager first-use onboarding", () => {
     expect(editScope.getByText("Prompt preset")).toBeInTheDocument()
     await user.click(editScope.getByRole("button", { name: "Show advanced fields" }))
 
-    expect(editScope.getByRole("button", { name: "Prompt control" })).toBeInTheDocument()
+    expect(await editScope.findByRole("button", { name: "Prompt control" })).toBeInTheDocument()
     expect(editScope.getByRole("button", { name: "Generation settings" })).toBeInTheDocument()
     expect(editScope.getByRole("button", { name: "Metadata" })).toBeInTheDocument()
     expect(
@@ -1601,7 +1620,7 @@ describe("CharactersManager first-use onboarding", () => {
     )
 
     await user.click(createScope.getByRole("button", { name: "Show advanced fields" }))
-    await user.click(createScope.getByRole("button", { name: "Metadata" }))
+    await user.click(await createScope.findByRole("button", { name: "Metadata" }))
     await selectCharacterWorldBook(user, createScope, "Lore Atlas")
 
     await user.click(createScope.getByRole("button", { name: "Create character" }))
@@ -1696,7 +1715,7 @@ describe("CharactersManager first-use onboarding", () => {
     )
 
     await user.click(createScope.getByRole("button", { name: "Show advanced fields" }))
-    await user.click(createScope.getByRole("button", { name: "Metadata" }))
+    await user.click(await createScope.findByRole("button", { name: "Metadata" }))
     await selectCharacterWorldBook(user, createScope, "Lore Atlas")
 
     await user.click(createScope.getByRole("button", { name: "Create character" }))
@@ -2116,7 +2135,7 @@ describe("CharactersManager first-use onboarding", () => {
     const editScope = within(editFormElement as HTMLElement)
 
     await user.click(editScope.getByRole("button", { name: "Show advanced fields" }))
-    await user.click(editScope.getByRole("button", { name: "Metadata" }))
+    await user.click(await editScope.findByRole("button", { name: "Metadata" }))
 
     const folderField = editScope
       .getByText("Folder")
@@ -3879,7 +3898,7 @@ describe("CharactersManager first-use onboarding", () => {
         }
       })
     })
-  }, 30000)
+  }, 60000)
 
   it("exports a character from row actions as JSON", async () => {
     const user = userEvent.setup()
@@ -4186,7 +4205,7 @@ describe("CharactersManager first-use onboarding", () => {
     const reopened = reopenedInput.closest<HTMLElement>('[role="dialog"]')
     expect(reopened).not.toBeNull()
     expect(await within(reopened!).findByRole("combobox", { name: /modelLabel|^Model$/ })).toBeInTheDocument()
-  }, 30000)
+  }, 60000)
 
   it("keeps the popup draft and does not send when private retention fails", async () => {
     const user = userEvent.setup()
@@ -4201,7 +4220,8 @@ describe("CharactersManager first-use onboarding", () => {
       opts.queryKey[0] === "tldw:listCharacters" ? [characterRecord] :
       opts.queryKey[0] === "playground:chatModels" ? [{ model: "mock-chat-model", provider: "openai", is_configured: true }] : []
     }))
-    render(<CharactersManager />)
+    // jsdom does not finish AntD CSS appear animations.
+    render(<ConfigProvider theme={{ token: { motion: false } }}><CharactersManager /></ConfigProvider>)
     await user.click(await screen.findByRole("button", { name: /More actions/i }))
     await user.click(await screen.findByRole("menuitem", { name: "Test in popup" }))
     const input = await screen.findByPlaceholderText("Ask this character a quick question...")

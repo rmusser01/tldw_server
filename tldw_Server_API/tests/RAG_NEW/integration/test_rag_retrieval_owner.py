@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -19,20 +20,36 @@ from tldw_Server_API.app.core.RAG.rag_service import agentic_chunker, unified_pi
 from tldw_Server_API.app.core.RAG.rag_service.request_resolution import resolve_rag_request
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+pytestmark = pytest.mark.integration
 
 
 def _request():
     return Request({"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b""})
 
 
-async def test_ablation_and_advanced_bind_each_concurrent_owner(monkeypatch, tmp_path):
+@pytest.fixture
+def single_user_fixed_id(monkeypatch):
+    monkeypatch.setattr(get_settings(), "SINGLE_USER_FIXED_ID", 42)
+    return 42
+
+
+@pytest.mark.asyncio
+async def test_ablation_and_advanced_bind_each_concurrent_owner(monkeypatch, single_user_fixed_id, tmp_path):
     standard_calls = []
     agentic_calls = []
+    agentic_contracts = []
+    run_agentic = agentic_chunker.agentic_rag_pipeline
 
     async def standard(config):
         standard_calls.append((config.scope.user_id, config.runtime.media_db_path, config.runtime.character_db_path))
         return unified_pipeline.UnifiedSearchResult(documents=[], query=config.request.query)
+
+    async def agentic(**kwargs):
+        resolved = kwargs.get("resolved_request")
+        agentic_contracts.append(
+            (getattr(resolved, "user_id", None), getattr(resolved, "feedback_user_id", None), "user_id" in kwargs)
+        )
+        return await run_agentic(**kwargs)
 
     class Retriever:
         def __init__(self, paths, *, user_id, **kwargs):
@@ -45,8 +62,7 @@ async def test_ablation_and_advanced_bind_each_concurrent_owner(monkeypatch, tmp
 
     monkeypatch.setattr(unified_pipeline, "run_rag_pipeline", standard)
     monkeypatch.setattr(agentic_chunker, "MultiDatabaseRetriever", Retriever)
-
-    monkeypatch.setattr(get_settings(), "SINGLE_USER_FIXED_ID", 42)
+    monkeypatch.setattr(agentic_chunker, "agentic_rag_pipeline", agentic)
 
     async def run(current_user):
         owner = current_user.id_str
@@ -64,6 +80,7 @@ async def test_ablation_and_advanced_bind_each_concurrent_owner(monkeypatch, tmp
         return (owner, media.db_path, notes.db_path)
 
     owners = await asyncio.gather(run(get_single_user_instance()), run(User(id=73, username="reader")))
+    assert Counter(agentic_contracts) == Counter({(owner, owner, False): 2 for owner, _, _ in owners})
     for owner, media_path, notes_path in owners:
         assert standard_calls.count((owner, media_path, notes_path)) == 3
         assert [
@@ -73,6 +90,7 @@ async def test_ablation_and_advanced_bind_each_concurrent_owner(monkeypatch, tmp
         ] == [(media_path, notes_path, f"user_{owner}_media_embeddings")] * 2
 
 
+@pytest.mark.asyncio
 async def test_agentic_search_builds_storage_plan_from_principal(monkeypatch):
     observed = []
 
@@ -101,7 +119,7 @@ async def test_agentic_search_builds_storage_plan_from_principal(monkeypatch):
     )
     ((owner, feedback, plan),) = observed
     assert owner == "42"
-    assert feedback == "feedback-label"
+    assert feedback == "42"
     assert plan.collection_names["media_db"] == "user_42_media_embeddings"
     assert plan.index_namespace == "approved-index"
 
@@ -124,12 +142,13 @@ def test_standard_request_bundle_binds_authenticated_owner_for_both_strategies(s
         chacha_db=None,
     )
     assert bundle.resolved_request.user_id == "42"
-    assert bundle.resolved_request.feedback_user_id == "feedback-label"
+    assert bundle.resolved_request.feedback_user_id == "42"
     assert bundle.retrieval_plan.collection_names["media_db"] == "user_42_media_embeddings"
     assert bundle.retrieval_plan.index_namespace == "approved-index"
 
 
 @pytest.mark.parametrize("endpoint", ["advanced", "ablate"])
+@pytest.mark.asyncio
 async def test_authenticated_retrieval_requires_an_owner(endpoint):
     with pytest.raises(HTTPException) as failure:
         if endpoint == "advanced":
@@ -141,6 +160,7 @@ async def test_authenticated_retrieval_requires_an_owner(endpoint):
     assert failure.value.status_code == 401
 
 
+@pytest.mark.asyncio
 async def test_agentic_ephemeral_cache_is_owner_and_namespace_local(monkeypatch):
     class Retriever:
         def __init__(self, paths, *, user_id, **kwargs):
@@ -172,6 +192,7 @@ async def test_agentic_ephemeral_cache_is_owner_and_namespace_local(monkeypatch)
         agentic_chunker.clear_agentic_caches()
 
 
+@pytest.mark.asyncio
 async def test_tuning_recipe_keeps_owner_and_planned_namespace(monkeypatch):
     seen = []
 
@@ -189,6 +210,7 @@ async def test_tuning_recipe_keeps_owner_and_planned_namespace(monkeypatch):
 
 
 @pytest.mark.parametrize("recipe", ["live", "tuning"])
+@pytest.mark.asyncio
 async def test_live_recipe_requires_owner_before_retrieving(recipe, monkeypatch):
     async def unexpected(config):
         pytest.fail("Ownerless retrieval ran")
