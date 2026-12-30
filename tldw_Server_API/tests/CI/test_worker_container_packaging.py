@@ -167,9 +167,11 @@ def test_embeddings_monitoring_mounts_the_shipped_files() -> None:
 @pytest.mark.unit
 def test_embeddings_monitoring_alert_queries_have_a_time_range() -> None:
     """Grafana refuses a data source query without one, and does not start when a provisioned rule is refused."""
+    alerts = list(_checkout_source("grafana", "/etc/grafana/provisioning/alerting").glob("*.yml"))
+    assert alerts
     refused = [
         (path.name, rule["uid"], query["refId"])
-        for path in _checkout_source("grafana", "/etc/grafana/provisioning/alerting").glob("*.yml")
+        for path in alerts
         for group in yaml.safe_load(path.read_text())["groups"] for rule in group["rules"] for query in rule["data"]
         if query["datasourceUid"] != "__expr__"
         and not query.get("relativeTimeRange", {}).get("from", 0) > query.get("relativeTimeRange", {}).get("to", 0)

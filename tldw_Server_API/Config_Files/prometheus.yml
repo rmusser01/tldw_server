@@ -4,9 +4,10 @@ global:
 
 scrape_configs:
   # The API of the same compose stack. Its metrics need a login: until you add credentials the target answers 401.
-  # This file is tracked by git, so add them in a copy and set TLDW_PROMETHEUS_CONFIG to its absolute path:
+  # This file is tracked by git, so add them in a copy and set TLDW_PROMETHEUS_CONFIG to its absolute path.
+  # The container runs as another user, who must be able to read the copy:
   #   authorization:
-  #     credentials: <API key>
+  #     credentials: <an administrator's API key>
   # For an API on the host use host.docker.internal:8000 (Docker Desktop).
   - job_name: 'tldw-server'
     metrics_path: /metrics

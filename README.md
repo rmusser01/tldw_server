@@ -948,7 +948,7 @@ Ports
 - Grafana: 3000 (this machine only)
 
 Prometheus config
-- `tldw_Server_API/Config_Files/prometheus.yml` scrapes the API of the stack. The API's metrics need a login, so the target answers 401 until you add credentials: copy the file out of the checkout, edit the copy and set `TLDW_PROMETHEUS_CONFIG` to its absolute path. Minimal self-scrape example:
+- `tldw_Server_API/Config_Files/prometheus.yml` scrapes the API when it runs in the same stack, and gets 401 until you add credentials. To change it, copy the file out of the checkout, edit the copy and set `TLDW_PROMETHEUS_CONFIG` to its absolute path. For an API on the host, use the target `host.docker.internal:8000` in your copy (Docker Desktop). Minimal self-scrape example:
 ```yaml
 global:
   scrape_interval: 15s
