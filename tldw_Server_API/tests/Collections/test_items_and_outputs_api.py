@@ -910,7 +910,7 @@ async def test_outputs_purge_enumerate_failure_log_is_sanitized(monkeypatch):
 
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.find_outputs_to_purge", _raise_enumerate_failure)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.iter_outputs_to_purge", _raise_enumerate_failure)
 
     result = await outputs_endpoint.purge_outputs(
         payload=outputs_endpoint.OutputsPurgeRequest(delete_files=False),
@@ -935,7 +935,7 @@ async def test_outputs_purge_db_delete_failure_log_is_sanitized(monkeypatch):
 
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.find_outputs_to_purge", lambda **_kwargs: {777: "output.md"})
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.iter_outputs_to_purge", lambda **_kwargs: {777: "output.md"})
     monkeypatch.setattr(outputs_endpoint, "purge_candidates", _raise_delete_failure)
 
     result = await outputs_endpoint.purge_outputs(

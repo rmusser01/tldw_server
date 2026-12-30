@@ -65,17 +65,9 @@ def _brief_payload(**overrides):
     return payload
 
 
-def test_validate_artifact_payload_rejects_non_mapping(tmp_path):
+def test_validate_artifact_payload_rejects_non_mapping():
     """Malformed artifact objects should fail validation without attribute errors."""
-    note_db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
-    note_db.workspace_store.upsert_workspace("workspace-alpha", "Alpha Workspace")
-
-    try:
-        assert (
-            _validate_artifact_payload(["not", "a", "mapping"], "workspace-alpha", note_db) == "invalid_artifact_format"
-        )
-    finally:
-        note_db.close_all_connections()
+    assert _validate_artifact_payload(["not", "a", "mapping"]) == "invalid_artifact_format"
 
 
 def test_promotes_accepted_acp_brief_with_traceable_metadata(tmp_path):

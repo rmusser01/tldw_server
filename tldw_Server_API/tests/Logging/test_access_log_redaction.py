@@ -31,15 +31,13 @@ def test_redacts_ticket_token_without_changing_other_paths() -> None:
 
 def test_redacts_ticket_token_in_uvicorn_access_message() -> None:
     message = (
-        '127.0.0.1:54000 - "GET '
-        '/api/v1/audio-studio/media-tickets/raw-secret-token-123?download=1 '
-        'HTTP/1.1" 206'
+        '127.0.0.1:54000 - "GET ' "/api/v1/audio-studio/media-tickets/raw-secret-token-123?download=1 " 'HTTP/1.1" 206'
     )
 
     redacted = redact_access_log_message(message)
 
     assert "raw-secret-token-123" not in redacted
-    assert "/api/v1/audio-studio/media-tickets/[REDACTED]?download=1" in redacted
+    assert "/api/v1/audio-studio/media-tickets/[REDACTED]?[REDACTED]" in redacted
     assert redacted.endswith('HTTP/1.1" 206')
 
 
@@ -49,9 +47,47 @@ def test_redacts_verification_query_from_uvicorn_request_target(path: str) -> No
     assert redact_access_log_message(message) == f'127.0.0.1 - "GET {path}?[REDACTED] HTTP/1.1" 200'
 
 
-def test_keeps_query_for_unrelated_route_with_similar_name() -> None:
+def test_drops_query_even_on_unlisted_routes() -> None:
     message = '127.0.0.1 - "GET /api/v1/auth/verify-email-status?detail=1 HTTP/1.1" 200'
-    assert redact_access_log_message(message) == message
+    assert redact_access_log_message(message) == message.replace("detail=1", "[REDACTED]")
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "sharing/public",
+        "chat/shared/conversations",
+        "chats/shared/conversations",
+        "websub/callback/123",
+        "audio-studio/media-tickets",
+    ],
+)
+def test_redacts_bearer_path_and_preserves_action(prefix: str) -> None:
+    path = f"/api/v1/{prefix}/private-fixture/verify"
+    expected = f"/api/v1/{prefix}/[REDACTED]/verify"
+    assert redact_access_log_path(path) == expected
+    message = f'client - "POST {path}?other=1&token=private-fixture HTTP/1.1" 403'
+    assert redact_access_log_message(message) == f'client - "POST {expected}?[REDACTED] HTTP/1.1" 403'
+
+
+def test_media_stream_query_is_dropped_from_access_record() -> None:
+    message = 'client - "GET /api/v1/media/7/stream?token=fixture&file_type=audio HTTP/1.1" 206'
+    assert redact_access_log_message(message) == 'client - "GET /api/v1/media/7/stream?[REDACTED] HTTP/1.1" 206'
+
+
+def test_access_log_redacts_share_even_when_route_is_missing() -> None:
+    app = FastAPI()
+    app.add_middleware(AccessLogMiddleware)
+    records = []
+    sink = logger.add(lambda message: records.append(message.record))
+    try:
+        with TestClient(app) as client:
+            client.get("/api/v1/sharing/public/private-fixture/verify")
+    finally:
+        logger.remove(sink)
+    access = [record for record in records if "path" in record["extra"]]
+    assert access and access[0]["extra"]["path"] == "/api/v1/sharing/public/[REDACTED]/verify"
+    assert "private-fixture" not in access[0]["message"]
 
 
 def test_intercept_handler_redacts_uvicorn_access_ticket_token(monkeypatch) -> None:

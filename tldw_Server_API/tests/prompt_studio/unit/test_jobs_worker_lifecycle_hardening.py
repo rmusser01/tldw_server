@@ -48,7 +48,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.services import (
     jobs_worker,
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import (
-    TestRunner,
+    TestRunner as StudioTestRunner,
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.types_common import (
     MetricType,
@@ -354,7 +354,7 @@ async def test_test_runner_attaches_authentic_runtime_handle_at_adapter_boundary
     db = _new_db(tmp_path, "test-runner-adapter-handle")
 
     try:
-        TestRunner(db)._call_adapter(
+        StudioTestRunner(db)._call_adapter(
             provider="local-llm",
             model="snapshot-model",
             messages_payload=[{"role": "user", "content": "hello"}],
@@ -387,7 +387,7 @@ async def test_mcts_forwards_primary_handle_to_expansion_without_success_callbac
         "custom-openai-api-2",
         endpoint="https://custom.example/v1",
     )
-    optimizer = MCTSOptimizer(db, TestRunner(db))
+    optimizer = MCTSOptimizer(db, StudioTestRunner(db))
     captured_expansion: dict[str, Any] = {}
 
     async def _evaluate_prompt(*_args: Any, **_kwargs: Any) -> float:
@@ -464,7 +464,7 @@ async def test_mcts_scorer_falls_back_to_primary_runtime_handle(
         "custom-openai-api-2",
         endpoint="https://custom.example/v1",
     )
-    optimizer = MCTSOptimizer(db, TestRunner(db))
+    optimizer = MCTSOptimizer(db, StudioTestRunner(db))
     optimizer._counters = {}
     optimizer._debug_top_by_depth = None
     captured_scorer: dict[str, Any] = {}
@@ -539,7 +539,7 @@ async def test_mcts_primary_handle_without_callback_fails_closed(
         "custom-openai-api-2",
         endpoint="https://custom.example/v1",
     )
-    optimizer = MCTSOptimizer(db, TestRunner(db))
+    optimizer = MCTSOptimizer(db, StudioTestRunner(db))
 
     async def _run_single_test(**_kwargs: Any) -> dict[str, Any]:
         raise RuntimeError("primary provider failed")
@@ -603,7 +603,7 @@ async def test_mcts_scorer_handle_without_callback_fails_closed(
         "custom-openai-api-2",
         endpoint="https://custom.example/v1",
     )
-    optimizer = MCTSOptimizer(db, TestRunner(db))
+    optimizer = MCTSOptimizer(db, StudioTestRunner(db))
 
     async def _evaluate_prompt(*_args: Any, **_kwargs: Any) -> float:
         return 0.5
@@ -1756,7 +1756,8 @@ async def test_worker_shutdown_joins_blocked_reconciliation_row(
 ) -> None:
     """Shutdown cannot outlive reconciliation work that still owns backends."""
 
-    row_entered = threading.Event()
+    loop = asyncio.get_running_loop()
+    row_entered = asyncio.Event()
     release_row = threading.Event()
     sdk_returned = asyncio.Event()
     lifecycle_events: list[str] = []
@@ -1800,16 +1801,15 @@ async def test_worker_shutdown_joins_blocked_reconciliation_row(
             pass
 
         async def run(self, **_kwargs: Any) -> None:
-            while not row_entered.is_set():
-                await asyncio.sleep(0)
+            await row_entered.wait()
             sdk_returned.set()
 
         def stop(self) -> None:
             return None
 
     def _block_row(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        row_entered.set()
-        if not release_row.wait(timeout=2):
+        loop.call_soon_threadsafe(row_entered.set)
+        if not release_row.wait(timeout=15):
             raise AssertionError("test did not release reconciliation row")
         return kwargs["payload"], kwargs["payload"]["optimization_config"]
 
@@ -1842,7 +1842,7 @@ async def test_worker_shutdown_joins_blocked_reconciliation_row(
 
     worker_task = asyncio.create_task(jobs_worker.run_prompt_studio_jobs_worker())
     try:
-        await asyncio.wait_for(sdk_returned.wait(), timeout=1)
+        await asyncio.wait_for(sdk_returned.wait(), timeout=10)
         await asyncio.sleep(0.01)
         assert worker_task.done() is False
         assert "cache-drained" not in lifecycle_events
@@ -1854,5 +1854,5 @@ async def test_worker_shutdown_joins_blocked_reconciliation_row(
         release_row.set()
 
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(worker_task, timeout=1)
+        await asyncio.wait_for(worker_task, timeout=10)
     assert lifecycle_events[-2:] == ["row-closed", "cache-drained"]

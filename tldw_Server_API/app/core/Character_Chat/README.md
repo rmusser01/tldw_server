@@ -1,6 +1,6 @@
 # Character_Chat Core Module
 
-Last updated: 2026-06-01
+Last updated: 2026-12-14
 
 `tldw_Server_API/app/core/Character_Chat/` contains the core helpers used by Character Cards, character-backed chat sessions, world books, chat dictionaries, prompt assembly, and character-chat rate/size guardrails.
 
@@ -82,6 +82,8 @@ The `lcs` diagnostic reports the best normalized longest common subsequence acro
 Persistence flows through `tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py`, primarily via `CharactersRAGDB`. Important data families include `character_cards`, `character_exemplars`, `conversations`, `messages`, message metadata, conversation settings, world books, world-book entries, character/world-book attachments, chat dictionaries, dictionary entries, dictionary activity, and dictionary revisions.
 
 The history loader in `Character_Chat_Lib_facade.py` accepts provider messages and legacy `history.internal` pairs. It joins structured content blocks in list order. A block with no recognized content is preserved as JSON in place, and recognized tool arguments are serialized once.
+
+After a nonempty history import succeeds, the loader refreshes conversation metadata and schedules topic tagging once for the database owner. Empty or failed imports skip both steps. Live posts keep their normal per-message updates. The background dispatcher runs at most four workers per process and serializes work for each owner and database. Repeated requests during a pass leave one follow-up per conversation for tagging or per client filter for clustering. The normal minimum of three new messages still applies to automatic tagging.
 
 ## Character Card Import And Export
 
