@@ -1469,3 +1469,116 @@ def test_manager_attaches_supervisor_and_uses_it_for_cleanup(monkeypatch: pytest
     assert manager.llamacpp_supervisor is not None
     assert supervisor_cleanup_called is True
     assert handler_cleanup_called is True
+
+
+def test_duplicate_profile_post_keeps_original_definition_and_runner(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from tldw_Server_API.tests.LLM_Local.test_llamacpp_runtime_api import _make_app_with_manager, _ManagerStub
+
+    supervisor, config, factory = make_supervisor(tmp_path)
+    first = str(make_model(config, "first.gguf"))
+    second = str(make_model(config, "second.gguf"))
+    url = "/api/v1/llamacpp/profiles"
+    with TestClient(_make_app_with_manager(_ManagerStub(supervisor))) as client:
+        payload = {"profile_id": "one", "name": "First", "model_path": first, "restart_policy": {"max_restarts": 3}}
+        created = client.post(url, json=payload)
+        assert created.status_code == 200, created.text
+        started = client.post(f"{url}/one/start")
+        assert started.status_code == 200, started.text
+        runner = factory.runners["one"]
+        original = supervisor.store.path.read_bytes()
+        duplicate = client.post(url, json={"profile_id": "one", "name": "Second", "model_path": second})
+        assert duplicate.status_code == 409, duplicate.text
+        assert supervisor.store.path.read_bytes() == original
+        assert factory.runners["one"] is runner and runner.stop_calls == 0
+        assert client.put(f"{url}/one", json={"name": "Renamed"}).json()["name"] == "Renamed"
+        generated = client.post(url, json={"name": "Generated", "model_path": second, "port": 8182})
+        assert generated.status_code == 200, generated.text
+        assert generated.json()["profile_id"] not in {"", "one"}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_profile_creates_have_one_winner(tmp_path: Path):
+    first, config, _ = make_supervisor(tmp_path)
+    other = LlamaCppSupervisor(config=config, store=JsonLlamaCppProfileStore(first.store.path))
+    model = str(make_model(config))
+    results = await asyncio.gather(
+        first.create_profile(LlamaCppProfileCreateRequest(profile_id="one", name="First", model_path=model)),
+        other.create_profile(LlamaCppProfileCreateRequest(profile_id="one", name="Second", model_path=model)),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(value, LlamaCppProfileConflictError) for value in results) == 1
+    assert [value for value in results if isinstance(value, LlamaCppProfile)] == first.list_profiles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "delete", "update"])
+async def test_independent_supervisors_preserve_overlapping_writes(tmp_path: Path, monkeypatch, operation: str):
+    first, config, _ = make_supervisor(tmp_path)
+    other = LlamaCppSupervisor(config=config, store=JsonLlamaCppProfileStore(first.store.path))
+    model = str(make_model(config))
+    await first.create_profile(LlamaCppProfileCreateRequest(profile_id="one", name="First", model_path=model))
+    entered = threading.Event()
+    release = threading.Event()
+    write = first.store._write_profiles
+
+    def hold_first_write(profiles):
+        entered.set()
+        if not release.wait(10):
+            raise TimeoutError("Test did not release the first writer")
+        write(profiles)
+
+    monkeypatch.setattr(first.store, "_write_profiles", hold_first_write)
+    if operation == "update":
+        first_action = first.update_profile("one", LlamaCppProfileUpdateRequest(name="Renamed"))
+        second_action = other.update_profile("one", LlamaCppProfileUpdateRequest(tags=["tag"]))
+    else:
+        first_action = first.create_profile(
+            LlamaCppProfileCreateRequest(profile_id="two", name="Second", model_path=model, port=8182)
+        )
+        second_action = (
+            other.delete_profile("one")
+            if operation == "delete"
+            else other.create_profile(
+                LlamaCppProfileCreateRequest(profile_id="three", name="Third", model_path=model, port=8183)
+            )
+        )
+    first_task = asyncio.create_task(first_action)
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        second_task = asyncio.create_task(second_action)
+        await asyncio.wait({second_task}, timeout=0.3)
+    finally:
+        release.set()
+    await asyncio.gather(first_task, second_task)
+    if operation == "update":
+        updated = first.store.get("one")
+        assert (updated.name, updated.tags) == ("Renamed", ["tag"])
+    else:
+        expected = {"two"} if operation == "delete" else {"one", "two", "three"}
+        assert {p.profile_id for p in first.list_profiles()} == expected
+
+
+@pytest.mark.asyncio
+async def test_successful_start_clears_only_observed_failure_and_preserves_later_edits(tmp_path: Path):
+    first, config, _ = make_supervisor(tmp_path)
+    factory = BlockingRunnerFactory()
+    first.runner_factory = factory
+    other = LlamaCppSupervisor(config=config, store=JsonLlamaCppProfileStore(first.store.path))
+    await first.ensure_default_profile_from_path(make_model(config), {})
+    await first.record_runtime_failure("default", error=RuntimeError("old"))
+    task = asyncio.create_task(first.start_profile("default"))
+    try:
+        await asyncio.wait_for(factory.started.wait(), timeout=5)
+        await other.update_profile("default", LlamaCppProfileUpdateRequest(name="Renamed"))
+        await other.record_runtime_failure("default", error=RuntimeError("new"))
+    finally:
+        factory.release.set()
+    await task
+    stored = first.store.get("default")
+    assert stored.name == "Renamed"
+    assert stored.last_runtime_failure["last_error"] == "new"
+    changed = await first.ensure_default_profile_from_path(make_model(config, "new.gguf"), {})
+    assert changed.name == "Renamed"
+    assert changed.last_runtime_failure == stored.last_runtime_failure

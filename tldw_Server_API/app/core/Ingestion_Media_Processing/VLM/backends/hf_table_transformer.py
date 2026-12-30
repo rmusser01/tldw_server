@@ -5,6 +5,7 @@ import os
 from typing import Any
 
 from ..base import VLMBackend, VLMDetection, VLMResult
+from ..resource_cache import use_resource
 
 
 class HFTableTransformerBackend(VLMBackend):
@@ -19,21 +20,17 @@ class HFTableTransformerBackend(VLMBackend):
     """
 
     name = "hf_table_transformer"
+    provider_modules = ("transformers", "PIL.Image")
 
-    def __init__(self, model_name: str | None = None, revision: str | None = None):
-        self._loaded = False
-        self._model_name = model_name or (  # default model
-            os.getenv("VLM_TABLE_MODEL_NAME", "microsoft/table-transformer-detection")
-        )
+    def __init__(self, model_name: str | None = None, revision: str | None = None) -> None:
+        model_name = model_name or os.getenv("VLM_TABLE_MODEL_NAME")
+        self._model_name = model_name if model_name is not None else "microsoft/table-transformer-detection"
         self._revision = revision or os.getenv("VLM_TABLE_REVISION")
         # Detection threshold: docs often use 0.9 for high precision
         try:
             self._threshold = float(os.getenv("VLM_TABLE_THRESHOLD", "0.9"))
         except (TypeError, ValueError):
             self._threshold = 0.9
-        self._processor = None
-        self._model = None
-        self._id2label: dict[int, str] = {}
 
     @classmethod
     def available(cls) -> bool:
@@ -43,36 +40,6 @@ class HFTableTransformerBackend(VLMBackend):
         except ImportError:
             return False
         return True
-
-    def _lazy_load(self):
-        if self._loaded:
-            return
-        from transformers import AutoImageProcessor
-        self._processor = AutoImageProcessor.from_pretrained(self._model_name, revision=self._revision)  # nosec B615
-
-        # Prefer the specific TableTransformerForObjectDetection class when available
-        try:
-            from transformers import TableTransformerForObjectDetection  # type: ignore
-
-            self._model = TableTransformerForObjectDetection.from_pretrained(  # nosec B615
-                self._model_name, revision=self._revision
-            )
-        except (ImportError, OSError, RuntimeError, TypeError, ValueError):
-            from transformers import AutoModelForObjectDetection  # fallback
-
-            self._model = AutoModelForObjectDetection.from_pretrained(  # nosec B615
-                self._model_name, revision=self._revision
-            )
-
-        try:
-            # Populate id2label mapping when present
-            cfg = getattr(self._model, "config", None)
-            if cfg and getattr(cfg, "id2label", None):
-                # Normalize to int keys -> str labels
-                self._id2label = {int(k): str(v) for k, v in cfg.id2label.items()}
-        except (AttributeError, TypeError, ValueError):
-            self._id2label = {}
-        self._loaded = True
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -90,8 +57,42 @@ class HFTableTransformerBackend(VLMBackend):
         mime_type: str | None = None,
         context: dict[str, Any] | None = None,
     ) -> VLMResult:
-        self._lazy_load()
+        key = (self.name, self._model_name, self._revision, self._threshold)
+        with use_resource(key, lambda: _Detector(self._model_name, self._revision, self._threshold)) as detector:
+            return detector.detect(image_bytes, context)
 
+
+class _Detector:
+    """Own a fully initialized model and processor for serialized inference."""
+
+    def __init__(self, model_name: str, revision: str | None, threshold: float) -> None:
+        self._threshold = threshold
+        self._id2label: dict[int, str] = {}
+        from transformers import AutoImageProcessor
+
+        # As before, the operator selects the revision for the processor and both model loaders.
+        self._processor = AutoImageProcessor.from_pretrained(model_name, revision=revision)  # nosec B615
+
+        # Prefer the specific TableTransformerForObjectDetection class when available
+        try:
+            from transformers import TableTransformerForObjectDetection
+
+            self._model = TableTransformerForObjectDetection.from_pretrained(model_name, revision=revision)  # nosec B615
+        except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+            from transformers import AutoModelForObjectDetection  # fallback
+
+            self._model = AutoModelForObjectDetection.from_pretrained(model_name, revision=revision)  # nosec B615
+
+        try:
+            # Populate id2label mapping when present
+            cfg = getattr(self._model, "config", None)
+            if cfg and getattr(cfg, "id2label", None):
+                # Normalize to int keys -> str labels
+                self._id2label = {int(k): str(v) for k, v in cfg.id2label.items()}
+        except (AttributeError, TypeError, ValueError):
+            self._id2label = {}
+
+    def detect(self, image_bytes: bytes, context: dict[str, Any] | None) -> VLMResult:
         # Load PIL image
         from PIL import Image
 

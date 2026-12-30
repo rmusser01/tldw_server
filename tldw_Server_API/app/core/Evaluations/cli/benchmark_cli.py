@@ -4,6 +4,9 @@ Benchmark evaluation commands for the CLI.
 
 import asyncio
 import json
+import sys
+from contextlib import closing
+from itertools import islice
 from pathlib import Path
 from typing import Any, Optional
 
@@ -12,7 +15,7 @@ import yaml
 from pydantic import ValidationError
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 
-from tldw_Server_API.app.core.Evaluations.benchmark_loaders import load_benchmark_dataset
+from tldw_Server_API.app.core.Evaluations.benchmark_loaders import iter_benchmark_dataset, load_benchmark_dataset
 from tldw_Server_API.app.core.Evaluations.benchmark_recipes import QARecipe, SimpleQARecipe, WordBenchRecipe
 from tldw_Server_API.app.core.Evaluations.benchmark_registry import BenchmarkConfig, get_registry
 from tldw_Server_API.app.core.Evaluations.benchmark_utils import format_benchmark_summary
@@ -110,7 +113,7 @@ def benchmark_info(ctx, benchmark_name):
             print(f"  {key}: {value}")
 
 
-def _read_config(path):
+def _read_config(path) -> BenchmarkConfig:
     try:
         return BenchmarkConfig.from_file(path)
     except ValidationError as exc:
@@ -128,24 +131,28 @@ def _read_config(path):
 @click.option('--model', '--api', '-m', help='Model provider to use for evaluation')
 @click.option('--api-key', help='API key for the model')
 @click.option('--limit', '-l', type=click.IntRange(min=1), help='Limit number of samples to evaluate')
+@click.option('--category', 'categories', multiple=True, help='Select a category, topic, or domain before limiting.')
 @click.option('--output', '-o', type=click.Path(), help='Output file for results')
 @click.option('--resume-from', type=click.Path(exists=True), help='Resume from previous results')
 @click.option('--parallel', '-p', type=click.IntRange(min=1), default=4, help='Number of parallel workers')
 @click.option('--save-progress', is_flag=True, help='Save progress after each batch')
 @click.pass_context
 def run_benchmark(ctx, benchmark_name, config_file, prompts, use_stdin, model, api_key, limit,
-                  output, resume_from, parallel, save_progress):
+                  output, resume_from, parallel, save_progress, categories):
     """Run a benchmark evaluation."""
     registry = get_registry()
     if not benchmark_name and not config_file:
         raise click.UsageError("Supply a benchmark name or --config-file.")
-    config = _read_config(config_file) if config_file else registry.get(benchmark_name)
+    config: BenchmarkConfig | None
     if config_file:
+        config = _read_config(config_file)
         if benchmark_name and benchmark_name != config.name:
             raise click.UsageError("The benchmark name must match the name in --config-file.")
         benchmark_name = config.name
         registry.register(config)
-    elif config is None and benchmark_name == "wordbench":
+    else:
+        config = registry.get(benchmark_name)
+    if config is None and benchmark_name == "wordbench":
         config = _read_config(Path(__file__).resolve().parents[1] / "configs" / "wordbench.yaml")
     if config is None:
         raise click.ClickException(f"Benchmark '{benchmark_name}' not found")
@@ -155,38 +162,36 @@ def run_benchmark(ctx, benchmark_name, config_file, prompts, use_stdin, model, a
     if recipe and (resume_from or save_progress):
         raise click.UsageError("Specialized benchmark files do not support --resume-from or --save-progress.")
     if isinstance(recipe, WordBenchRecipe):
+        if categories:
+            raise click.UsageError("WordBench prompts have no categories.")
         if prompts and use_stdin:
             raise click.UsageError("Choose one of --prompts and --stdin.")
         if ctx.get_parameter_source("parallel") == click.core.ParameterSource.COMMANDLINE:
             raise click.UsageError("WordBench analyzes its prompts sequentially and does not support --parallel.")
         from tldw_Server_API.app.core.Evaluations.wordbench_runner import WordBenchRunner
-        stream = click.get_text_stream("stdin") if use_stdin else prompts
-        items = [line.rstrip("\r\n") for line in stream if line.strip()] if stream is not None else recipe.example_prompts
+        stream = sys.stdin if use_stdin else prompts
+        prompts_iter = (line.rstrip("\r\n") for line in stream if line.strip()) if stream is not None else recipe.example_prompts
+        items = list(islice(prompts_iter, limit))
         if not items:
             raise click.UsageError("WordBench needs example_prompts, --prompts or --stdin.")
         params = recipe.evaluation_params
         runner = WordBenchRunner(model or "openai", api_key, top_k=params.top_k, max_tokens=params.max_tokens,
                                  temperature=params.temperature)
-        run_async_safely(runner.run_benchmark(items[:limit], output_file=output))
+        run_async_safely(runner.run_benchmark(items, output_file=output))
         return
     if prompts or use_stdin:
         raise click.UsageError("--prompts and --stdin apply only to WordBench.")
 
     print_info(f"Loading dataset for {benchmark_name}...")
     try:
-        source = None
-        if config_file and not recipe:
-            source = config.dataset_source
-            if config.dataset_format == "huggingface":
-                source = "huggingface://" + source.removeprefix("https://huggingface.co/datasets/").removeprefix("huggingface://")
-        dataset = load_benchmark_dataset(benchmark_name, source=source, limit=None if recipe else limit)
         if isinstance(recipe, (QARecipe, SimpleQARecipe)):
             from tldw_Server_API.app.core.Evaluations.qa_recipe_runner import (
                 evaluate_questions,
                 output_rows,
                 select_questions,
             )
-            dataset = select_questions(dataset, recipe, limit)
+            with closing(iter_benchmark_dataset(benchmark_name, config=config, filter_categories=categories)) as rows:
+                dataset = select_questions(rows, recipe, limit)
             if not dataset:
                 raise ValueError("no questions match the configured dataset and sampling filters")
             results = run_async_safely(evaluate_questions(benchmark_name, dataset, recipe, model or "openai", api_key, parallel))
@@ -194,6 +199,7 @@ def run_benchmark(ctx, benchmark_name, config_file, prompts, use_stdin, model, a
             if output:
                 _save_results(results, benchmark_name, output, saved_rows=output_rows(results, recipe))
             return
+        dataset = load_benchmark_dataset(benchmark_name, config=config, filter_categories=categories, limit=limit)
         if not dataset:
             raise ValueError("the dataset is empty or unavailable")
         print_success(f"Loaded {len(dataset)} samples")
@@ -412,6 +418,7 @@ async def _evaluate_batch(batch: list[dict[str, Any]], evaluator,
             evaluation_prompt=eval_data['evaluation_prompt'],
             input_data=eval_data['input_data'],
             scoring_criteria=eval_data['scoring_criteria'],
+            require_grade=eval_data.get("require_grade", False),
             api_name=model,
             api_key=api_key,
         )

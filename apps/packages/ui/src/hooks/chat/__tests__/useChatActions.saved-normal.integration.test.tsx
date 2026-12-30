@@ -65,6 +65,7 @@ const mocks = vi.hoisted(() => {
   realFormatter: false,
   realPersistence: false,
   ragSearch: vi.fn(),
+  request: vi.fn(),
   streamMessage: vi.fn(),
   saveHistory: vi.fn(),
   saveMessage: vi.fn(),
@@ -135,6 +136,7 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
     addChatMessage: mocks.addChatMessage,
     listChatMessages: mocks.listChatMessages,
     ragSearch: mocks.ragSearch,
+    request: mocks.request,
     listServicePrompts: async () => {
       const { ServicePromptApiError } = await import("@/services/tldw/domains/service-prompts")
       throw new ServicePromptApiError("Legacy server", { status: 404 })
@@ -882,6 +884,7 @@ describe("saved normal Chat pipeline with autosave", () => {
         boundary === "create" ? 0 : 1
       )
       expect(mocks.listChatMessages).not.toHaveBeenCalled()
+      expect(screen.getByText("Reconnect to the server, then retry saving this chat.")).toBeInTheDocument()
       rerender({ ready: true })
       fireEvent.click(screen.getByRole("button", { name: "Retry saving chat" }))
       await waitFor(() =>
@@ -950,6 +953,9 @@ describe("saved normal Chat pipeline with autosave", () => {
       expect(
         screen.getByRole("button", { name: "Retry saving chat" })
       ).toBeInTheDocument()
+      expect(screen.getByText(
+        "The saved chat history changed. Keep this chat and check the history on the server before trying again."
+      )).toBeInTheDocument()
     }
   )
 
@@ -1001,6 +1007,7 @@ describe("saved normal Chat pipeline with autosave", () => {
     mocks.injectActor.mockImplementation(async history => history)
     mocks.getModels.mockResolvedValue([])
     mocks.ragSearch.mockReset()
+    mocks.request.mockReset()
     mocks.getModel.mockResolvedValue({ id: "test-model", name: "Test model", capabilities: [] })
     mocks.researchAccount = null
     mocks.ocr.mockResolvedValue("Explicit OCR text")
@@ -1387,8 +1394,12 @@ describe("saved normal Chat pipeline with autosave", () => {
     view.unmount()
   })
 
-  it("uses the selected provider once for source-grounded completion and retrieves evidence only", async () => {
+  it.each([
+    { fixture: "without receipts", receipts: false },
+    { fixture: "with receipts", receipts: true }
+  ])("uses the selected provider once for source-grounded completion and keeps evidence unverified if verification fails ($fixture)", async ({ receipts }) => {
     mocks.realProviderResolution = true
+    mocks.request.mockRejectedValueOnce(new Error("Citation verification unavailable"))
     const actualModels =
       await vi.importActual<typeof import("@/models")>("@/models")
     mocks.pageAssistModel.mockImplementation(actualModels.pageAssistModel)
@@ -1412,18 +1423,20 @@ describe("saved normal Chat pipeline with autosave", () => {
     })
     mocks.streamMessage.mockImplementation(
       async function* (_messages, options, onChunk) {
-        const id = options.conversationId || "source-chat"
-        if (!mocks.serverRows.has(id)) mocks.serverRows.set(id, [])
-        const rows = mocks.serverRows.get(id)!
-        rows.push(
-          { id: "source-user", role: "user", content: "Use this source" },
-          { id: "source-answer", role: "assistant", content: "Grounded answer" }
-        )
-        onChunk({
-          tldw_conversation_id: id,
-          tldw_user_message_id: "source-user",
-          tldw_message_id: "source-answer"
-        })
+        if (receipts) {
+          const id = options.conversationId || "source-chat"
+          if (!mocks.serverRows.has(id)) mocks.serverRows.set(id, [])
+          const rows = mocks.serverRows.get(id)!
+          rows.push(
+            { id: "source-user", role: "user", content: "Use this source" },
+            { id: "source-answer", role: "assistant", content: "Grounded answer" }
+          )
+          onChunk({
+            tldw_conversation_id: id,
+            tldw_user_message_id: "source-user",
+            tldw_message_id: "source-answer"
+          })
+        }
         yield "Grounded answer"
       }
     )
@@ -1443,6 +1456,12 @@ describe("saved normal Chat pipeline with autosave", () => {
         image: ""
       })
     })
+    expect(mocks.ragSearch).toHaveBeenCalledTimes(1)
+    expect(mocks.pageAssistModel).toHaveBeenCalledTimes(1)
+    expect(mocks.pageAssistModel).toHaveBeenCalledWith(expect.objectContaining({
+      apiProvider: "custom-openai-api", model: "custom-openai-api:shared-model"
+    }))
+    expect(mocks.ragSearch.mock.invocationCallOrder[0]).toBeLessThan(mocks.pageAssistModel.mock.invocationCallOrder[0])
     // Retrieval supplies evidence; the selected provider generates the one streamed answer.
     expect(mocks.ragSearch).toHaveBeenCalledWith(
       "Use this source",
@@ -1470,11 +1489,16 @@ describe("saved normal Chat pipeline with autosave", () => {
     expect(view.result.current.state.messages.at(-1)?.message).toBe(
       "Grounded answer"
     )
+    expect(mocks.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      path: "/api/v1/rag/citations/verify"
+    }))
     expect(view.result.current.state.messages.at(-1)?.sources).toEqual([
       {
         name: "Distinctive media 42 evidence",
         type: "text",
         mode: "rag",
+        verification_status: "unverified",
         url: "https://sources.test/media-42-evidence",
         pageContent: "Evidence",
         metadata: {
@@ -1821,17 +1845,39 @@ describe("saved normal Chat pipeline with autosave", () => {
     view.unmount()
   })
 
-  it("rejects a multi-attachment user before changing the active draft or local mirror", async () => {
+  it("loads both user images into the transcript and conversation history", async () => {
+    mocks.withLoader = true
+    const images = ["data:image/png;base64,aW1hZ2U=", "data:image/png;base64,b3RoZXI="]
+    mocks.serverRows.set("chat-multi-image", [
+      { id: "multi-image-user", role: "user", content: "Two images", images }
+    ])
+    useStoreMessageOption.setState({ serverChatId: "chat-multi-image", serverChatMetaLoaded: false })
+    const view = renderWorkspace(false, true)
+    await waitFor(() => expect(view.result.current.state.serverChatLoadState).toBe("loaded"))
+    expect(view.result.current.state.messages).toMatchObject([
+      { serverMessageId: "multi-image-user", role: "user", message: "Two images", images }
+    ])
+    expect(view.result.current.state.history).toMatchObject([
+      { role: "user", content: "Two images", image: images[0], images }
+    ])
+    view.unmount()
+  })
+
+  it("rejects oversized image history before changing the active draft or local mirror", async () => {
     mocks.withLoader = true
     seedLocalDraft()
     const original = useStoreMessageOption.getState()
     const messages = original.messages
     const history = original.history
-    mocks.serverRows.set("chat-multi-image", [{ id: "multi-image-user", role: "user", content: "Two images", images: ["data:image/png;base64,aW1hZ2U=", "data:image/png;base64,b3RoZXI="] }])
-    useStoreMessageOption.setState({ serverChatId: "chat-multi-image", serverChatMetaLoaded: false })
+    // Each attachment fits individually, but together they exceed the 64 MiB history limit.
+    const image = "data:image/png;base64," + "A".repeat(32 * 1024 * 1024)
+    mocks.serverRows.set("chat-oversized", [
+      { id: "large-image-user", role: "user", content: "Two images", images: [image, image] }
+    ])
+    useStoreMessageOption.setState({ serverChatId: "chat-oversized", serverChatMetaLoaded: false })
     const view = renderWorkspace(false, true)
     await waitFor(() => expect(view.result.current.state.serverChatLoadState).toBe("failed"))
-    expect(view.result.current.state.serverChatLoadError).toMatch(/multiple.*image|one image/i)
+    expect(view.result.current.state.serverChatLoadError).toMatch(/image history limit/i)
     expect(view.result.current.state.messages).toEqual(messages)
     expect(view.result.current.state.history).toEqual(history)
     expect(mocks.ensureHistory).not.toHaveBeenCalled()
@@ -2452,8 +2498,10 @@ describe("saved normal Chat pipeline with autosave", () => {
         "Own draft",
         "Own answer"
       ])
-      expect(mocks.notifyError.mock.calls.at(-1)?.[0].description).toMatch(
-        /not fully saved/
+      expect(mocks.notifyError.mock.calls.at(-1)?.[0].description).toBe(
+        conflict === "read failure"
+          ? "Earlier messages still need to be saved. Try again."
+          : "The saved chat history changed. Keep this chat and check the history on the server before trying again."
       )
     }
   )

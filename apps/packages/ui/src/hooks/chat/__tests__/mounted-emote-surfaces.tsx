@@ -95,6 +95,13 @@ export async function mountEmoteSurfaces(conversationId: string, cue: string) {
   await screen.findByTestId("persona-visual-frame")
   return {
     unmount: view.unmount,
+    async expectLive(expression: string | null) {
+      await waitFor(() => {
+        expect(screen.getByTestId("visual-identity-stage").querySelector("img"))
+          .toHaveAttribute("src", "/art/" + (expression ?? "neutral"))
+        if (expression) expect(view.container.querySelectorAll('img[src="/art/' + expression + '"]')).toHaveLength(2)
+      })
+    },
     async expectResult(text: string, expression: string) {
       await waitFor(() => {
         expect(view.container).toHaveTextContent(text)

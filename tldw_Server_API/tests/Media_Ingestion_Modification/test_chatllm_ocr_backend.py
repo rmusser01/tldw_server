@@ -182,7 +182,7 @@ def test_chatllm_cli_json_output_falls_back_to_trailing_json_line(monkeypatch):
         json.dumps(["ocr", "--image", "{image_path}", "--prompt", "{prompt}"]),
     )
 
-    def fake_run(cmd, capture_output, text, check, timeout):
+    def fake_run(cmd, *, timeout):
         assert cmd[:2] == ["chatllm", "ocr"]  # nosec B101
         assert os.path.exists(cmd[3]) is True  # nosec B101
         assert timeout == 60  # nosec B101
@@ -191,7 +191,7 @@ def test_chatllm_cli_json_output_falls_back_to_trailing_json_line(monkeypatch):
             returncode=0,
         )
 
-    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.backends.chatllm_ocr.run_ocr_command", fake_run)
 
     result = ChatLLMOCRBackend().ocr_image_structured(
         b"png-bytes",
@@ -295,7 +295,7 @@ def test_chatllm_structured_preset_parses_json_without_json_output_format(monkey
         json.dumps(["ocr", "--image", "{image_path}", "--prompt", "{prompt}"]),
     )
 
-    def fake_run(cmd, capture_output, text, check, timeout):
+    def fake_run(cmd, *, timeout):
         assert timeout == 60  # nosec B101
         return types.SimpleNamespace(
             stdout=json.dumps(
@@ -307,7 +307,7 @@ def test_chatllm_structured_preset_parses_json_without_json_output_format(monkey
             returncode=0,
         )
 
-    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.backends.chatllm_ocr.run_ocr_command", fake_run)
 
     spotting_result = ChatLLMOCRBackend().ocr_image_structured(
         b"png-bytes",
@@ -339,11 +339,11 @@ def test_chatllm_cli_json_failure_degrades_with_warning(monkeypatch):
         json.dumps(["ocr", "--image", "{image_path}", "--prompt", "{prompt}"]),
     )
 
-    def fake_run(cmd, capture_output, text, check, timeout):
+    def fake_run(cmd, *, timeout):
         assert timeout == 60  # nosec B101
         return types.SimpleNamespace(stdout="plain extracted text", returncode=0)
 
-    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.backends.chatllm_ocr.run_ocr_command", fake_run)
 
     result = ChatLLMOCRBackend().ocr_image_structured(
         b"png-bytes",

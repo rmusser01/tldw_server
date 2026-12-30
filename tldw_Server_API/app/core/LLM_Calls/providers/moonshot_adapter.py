@@ -250,8 +250,9 @@ def _moonshot_request(
                     yield from iter_sse_lines_requests(response, decode_unicode=True, provider="moonshot")
                     yield from finalize_stream(None, done_already=False)
                 finally:
-                    with contextlib.suppress(Exception):
-                        response.close()
+                    if response is not None:
+                        with contextlib.suppress(Exception):
+                            response.close()
                     with contextlib.suppress(Exception):
                         session.close()
 

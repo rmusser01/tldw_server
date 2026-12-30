@@ -37,7 +37,7 @@ describe("ToolsModelToolsRow", () => {
     const option = screen.getByRole("button", { name: "Auto" })
     option.focus()
     fireEvent.keyDown(option, { key: "Escape" })
-    expect(screen.queryByRole("group", { name: "Model tools" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Auto" })).toBeNull()
     expect(screen.getByTestId("mcp-tools-toggle")).toHaveFocus()
   })
 
@@ -46,7 +46,7 @@ describe("ToolsModelToolsRow", () => {
     const trigger = screen.getByTestId("mcp-tools-toggle")
     trigger.focus()
     fireEvent.keyDown(trigger, { key: "Escape" })
-    expect(screen.queryByRole("group", { name: "Model tools" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Auto" })).toBeNull()
     expect(trigger).toHaveFocus()
   })
 
@@ -66,7 +66,9 @@ describe("ToolsModelToolsRow", () => {
   it("names the choices Off, Auto and Always and sends none, auto and required", () => {
     const p = props()
     render(<ToolsModelToolsRow {...p} />)
-    const choices = screen.getByRole("group", { name: "Model tools" })
+    const row = screen.getByRole("group", { name: "Model tools" })
+    const choices = within(row).getByRole("group", { name: "When to use tools" })
+    expect(choices).toHaveAccessibleDescription("Uses MCP tools configured on your server")
     expect(within(choices).getByRole("button", { name: "Off" })).toHaveAttribute("aria-pressed", "true")
     fireEvent.click(within(choices).getByRole("button", { name: "Always" }))
     expect(p.onChoiceChange).toHaveBeenCalledWith("required")
@@ -98,7 +100,8 @@ describe("ToolsModelToolsRow", () => {
 
   it("keeps Auto and Always off while there are no tools", () => {
     render(<ToolsModelToolsRow {...props({ toolCount: 0 })} />)
-    const choices = screen.getByRole("group", { name: "Model tools" })
+    const row = screen.getByRole("group", { name: "Model tools" })
+    const choices = within(row).getByRole("group", { name: "When to use tools" })
     expect(within(choices).getByRole("button", { name: "Auto" })).toBeDisabled()
     expect(within(choices).getByRole("button", { name: "Always" })).toBeDisabled()
   })
@@ -106,7 +109,8 @@ describe("ToolsModelToolsRow", () => {
   it("offers only Off in a character chat", () => {
     const p = props({ characterChat: true, choice: "auto" })
     render(<ToolsModelToolsRow {...p} />)
-    const choices = screen.getByRole("group", { name: "Model tools" })
+    const row = screen.getByRole("group", { name: "Model tools" })
+    const choices = within(row).getByRole("group", { name: "When to use tools" })
     expect(within(choices).getByRole("button", { name: "Auto" })).toBeDisabled()
     expect(within(choices).getByRole("button", { name: "Always" })).toBeDisabled()
     expect(screen.getByText("Character chats can't use model tools")).toBeInTheDocument()

@@ -178,12 +178,12 @@ class OllamaHandler(BaseLLMHandler):
             raise ModelDownloadError(msg)
 
         self.logger.info(f"Pulling Ollama model: {model_name}")
-        process = None
-        waiter = None
-        drain = None
+        process: asyncio.subprocess.Process | None = None
+        waiter: asyncio.Task[int] | None = None
+        drain: asyncio.Task[None] | None = None
         stderr = bytearray()
 
-        def adopt(child):
+        def adopt(child: asyncio.subprocess.Process) -> None:
             nonlocal process, waiter, drain
             process = child
             waiter = asyncio.create_task(child.wait())
@@ -195,6 +195,8 @@ class OllamaHandler(BaseLLMHandler):
                 {"stdout": asyncio.subprocess.DEVNULL, "stderr": asyncio.subprocess.PIPE},
                 adopt,
             ))
+            if process is None or waiter is None or drain is None:
+                raise ModelDownloadError("Ollama pull process was not adopted.")
             async with asyncio.timeout(timeout):
                 await asyncio.shield(waiter)
                 await asyncio.shield(drain)
@@ -213,9 +215,10 @@ class OllamaHandler(BaseLLMHandler):
                         if process.returncode is None:
                             await self._terminate_managed_process(process, waiter)
                     finally:
-                        if not drain.done():
-                            drain.cancel()
-                        await asyncio.gather(drain, return_exceptions=True)
+                        if drain is not None:
+                            if not drain.done():
+                                drain.cancel()
+                            await asyncio.gather(drain, return_exceptions=True)
 
                 await handler_utils.await_owned_worker(finish_pull())
 

@@ -2,7 +2,7 @@
 # Optimization and job queue schemas for Prompt Studio
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Annotated, Any, Literal, Optional, Self
 
 from pydantic import (
     AliasChoices,
@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.Prompt_Management.optimization_model_config import
     normalize_durable_optimization_config,
     normalize_optimization_strategy,
 )
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_config import effective_model_config
 
 from .prompt_studio_base import (
     DEFAULT_MAX_TEST_CASES,
@@ -160,8 +161,61 @@ class BootstrapPreviewResponse(StandardResponse):
     data: BootstrapPreview
 
 
+_StudioId = Annotated[int, Field(gt=0, le=2**63 - 1)]
+
+
+class AblationPreviewRequest(BaseModel):
+    """A single authorized pair of clean saved versions and a bounded case selection."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", serialize_by_alias=True)
+    project_id: _StudioId
+    initial_prompt_id: _StudioId
+    rewrite_prompt_id: _StudioId
+    test_case_ids: list[_StudioId] = Field(min_length=1, max_length=DEFAULT_MAX_TEST_CASES)
+    max_examples: int = Field(default=3, ge=1, le=20)
+    target_metric: Literal["aggregate_score"]
+    effective_model: dict[str, Any] = Field(alias="model_config")
+
+    @model_validator(mode="after")
+    def check_selection(self) -> Self:
+        """Normalize only the settings that the experiment actually sends."""
+        if self.initial_prompt_id == self.rewrite_prompt_id or len(set(self.test_case_ids)) != len(self.test_case_ids):
+            raise ValueError("Ablation requires distinct versions and unique cases")
+        self.effective_model = effective_model_config(self.effective_model)
+        return self
+
+
+class AblationCreateRequest(AblationPreviewRequest):
+    """One launch bound to both the split and explicit example approval."""
+
+    preview_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approved_examples_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class AblationPreview(BootstrapPreview):
+    """Only information visible to the reviewer, excluding the execution snapshot."""
+
+    protocol: Literal["studio_ablation_v1"]
+    initial_prompt_id: int
+    rewrite_prompt_id: int
+    reason: str | None = None
+    max_examples: int
+    examples_digest: str | None
+    example_ids: list[int]
+    examples: list[dict[str, Any]]
+    skipped_training: list[dict[str, Any]]
+    evaluation_count: int
+
+
+class AblationPreviewResponse(StandardResponse):
+    """Review the split and proposed demonstrations without launching a job."""
+
+    data: AblationPreview
+
+
 class OptimizationResponse(TimestampMixin, UUIDMixin):
     """Optimization response model"""
+
     id: int
     project_id: int
     name: Optional[str] = None

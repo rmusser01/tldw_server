@@ -67,7 +67,13 @@ async def test_restart_and_repeat_recover_one_continuation(stores, monkeypatch, 
     db, peer = stores
     source = ResearchSessionsDB(tmp_path / "research.db")
     session = source.create_session(
-        owner_user_id="1", query="fixture", source_policy="web", autonomy_mode="supervised", limits_json={}
+        owner_user_id="1",
+        query="fixture",
+        source_policy="web",
+        autonomy_mode="supervised",
+        limits_json={},
+        phase="awaiting_source_review",
+        status="waiting_human",
     )
     checkpoint = source.create_checkpoint(session_id=session.id, checkpoint_type="sources_review", proposed_payload={})
     source.resolve_checkpoint(checkpoint.id, resolution="approved")
@@ -79,8 +85,8 @@ async def test_restart_and_repeat_recover_one_continuation(stores, monkeypatch, 
     scheduler._research_wait_cursor = None
     effects = []
 
-    async def adapter(self, kind, config, context, last, run_id, **kwargs):
-        effects.append((run_id, context["user_id"]))
+    async def adapter(self, kind, config, context, last, run, **kwargs):
+        effects.append((run.run_id, context["user_id"]))
         return {"ok": True}
 
     monkeypatch.setattr(WorkflowEngine, "_run_step_adapter", adapter)
@@ -158,8 +164,8 @@ async def test_notification_matches_owner_and_tenant_before_admission(stores, mo
     seed(db, run="other-user", user="2")
     effects = []
 
-    async def adapter(self, kind, config, context, last, run_id, **kwargs):
-        effects.append((run_id, context["tenant_id"], context["user_id"]))
+    async def adapter(self, kind, config, context, last, run, **kwargs):
+        effects.append((run.run_id, context["tenant_id"], context["user_id"]))
         return {}
 
     monkeypatch.setattr(WorkflowEngine, "_run_step_adapter", adapter)
@@ -179,7 +185,13 @@ async def test_recovery_rotates_past_unresolved_checkpoints(stores, tmp_path, mo
     db, peer = stores
     source = ResearchSessionsDB(tmp_path / "research.db")
     session = source.create_session(
-        owner_user_id="1", query="fixture", source_policy="web", autonomy_mode="supervised", limits_json={}
+        owner_user_id="1",
+        query="fixture",
+        source_policy="web",
+        autonomy_mode="supervised",
+        limits_json={},
+        phase="awaiting_source_review",
+        status="waiting_human",
     )
     pending = source.create_checkpoint(session_id=session.id, checkpoint_type="sources_review", proposed_payload={})
     approved = source.create_checkpoint(session_id=session.id, checkpoint_type="sources_review", proposed_payload={})
@@ -203,8 +215,8 @@ async def test_recovery_rotates_past_unresolved_checkpoints(stores, tmp_path, mo
     monkeypatch.setattr(bridge, "_build_workflows_db", lambda: WorkflowsDatabase(db.db_path, backend=db.backend))
     seen = []
 
-    async def adapter(self, kind, config, context, last, run_id, **kwargs):
-        seen.append(run_id)
+    async def adapter(self, kind, config, context, last, run, **kwargs):
+        seen.append(run.run_id)
         return {}
 
     monkeypatch.setattr(WorkflowEngine, "_run_step_adapter", adapter)

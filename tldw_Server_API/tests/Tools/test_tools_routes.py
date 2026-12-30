@@ -51,8 +51,10 @@ def test_tools_execute_dry_run_when_available(client_user_only):
         return
 
     picked = None
+    schema = {}
     for t in tools:
-        if isinstance(t, dict) and t.get("name"):
+        if isinstance(t, dict) and t.get("name") and t.get("canExecute"):
+            schema = t.get("inputSchema") or {}
             picked = t["name"]
             break
 
@@ -61,6 +63,11 @@ def test_tools_execute_dry_run_when_available(client_user_only):
             "/api/v1/tools/execute",
             json={"tool_name": picked, "arguments": {}, "dry_run": True},
         )
+        # A listed tool can require arguments even when the caller may run it.
+        if schema.get("type") == "object" and schema.get("required"):
+            assert resp.status_code == 422, resp.text
+            assert resp.json()["detail"] == "Invalid tool name or arguments"
+            return
         assert resp.status_code == 200, resp.text
         payload = resp.json()
         assert payload.get("ok") is True

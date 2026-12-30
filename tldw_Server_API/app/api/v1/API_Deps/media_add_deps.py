@@ -26,7 +26,7 @@ except AttributeError:  # Starlette < 0.27
 
 def _raise_add_media_validation_error(exc: ValidationError) -> NoReturn:
     errors = exc.errors()
-    field_errors = set()
+    field_errors: set[tuple[int | str, str]] = set()
     for error in errors:
         ctx = error.get("ctx")
         if isinstance(ctx, dict):

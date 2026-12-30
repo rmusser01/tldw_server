@@ -30,6 +30,20 @@ def test_frontend_required_enforces_strict_shared_security_boundaries() -> None:
     assert "../packages/ui/src/utils/api-key.ts" in strict_project["include"]
 
 
+def test_frontend_required_enforces_strict_ts_ratchet_on_new_files() -> None:
+    """Newly added frontend TS/TSX files must pass strict: true checks."""
+    data = yaml.safe_load(Path(".github/workflows/frontend-required.yml").read_text())
+    step = next(
+        step
+        for step in data["jobs"]["frontend-required"]["steps"]
+        if step.get("name") == "Run strict TypeScript ratchet on new frontend files"
+    )
+    assert step["if"] == "inputs.tldw_frontend_changed == 'true'"
+    assert step["working-directory"] == "apps/tldw-frontend"
+    assert not step.get("continue-on-error", False)
+    assert 'node scripts/check-strict-ts-ratchet.mjs --base "$BASE_SHA" --head "$HEAD_SHA"' in step["run"]
+
+
 def test_frontend_required_gates_webui_typecheck() -> None:
     data = yaml.safe_load(Path(".github/workflows/frontend-required.yml").read_text())
     step = next(

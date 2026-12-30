@@ -65,6 +65,22 @@ def _sandbox_clear_config_cache():
 
 
 @pytest.fixture(autouse=True)
+def _sandbox_clear_store_cache():
+    """Reset cached SandboxStore instances between tests to prevent memory-store state leaks."""
+    try:
+        from tldw_Server_API.app.core.Sandbox.store import clear_store_cache
+        clear_store_cache()
+    except Exception:
+        pass
+    yield
+    try:
+        from tldw_Server_API.app.core.Sandbox.store import clear_store_cache
+        clear_store_cache()
+    except Exception:
+        pass
+
+
+@pytest.fixture(autouse=True)
 def _sandbox_reset_stream_hub():
     """Clear stale event loop references from the stream hub between tests."""
     yield

@@ -357,8 +357,9 @@ vi.mock("antd", () => {
         ))}
       </select>
     ),
-    Switch: ({ checked, onChange, disabled, "aria-label": ariaLabel, "data-testid": dataTestId }: any) => (
+    Switch: ({ checked, onChange, disabled, "aria-label": ariaLabel, "aria-describedby": describedBy, "data-testid": dataTestId }: any) => (
       <button type="button" role="switch" aria-checked={Boolean(checked)} aria-label={ariaLabel}
+        aria-describedby={describedBy}
         data-testid={dataTestId} disabled={disabled} onClick={() => onChange?.(!checked)} />
     ),
     Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>
@@ -2079,7 +2080,7 @@ describe("PlaygroundForm OpenUI mode", () => {
   it("keeps OpenUI reselected while the earlier send is pending", async () => {
     const held=defer<unknown>();onSubmitMock.mockImplementationOnce(()=>held.promise as never)
     const user=userEvent.setup();render(<PlaygroundForm droppedFiles={[]} />)
-    const toggle=screen.getByRole("switch", { name: "Interactive response" })
+    const toggle=screen.getByRole("switch", { name: "Interactive answer" })
     await user.click(toggle);await user.type(screen.getByTestId("composer-textarea"),"Original UI")
     await user.click(screen.getAllByRole("button",{name:"Send"})[0])
     await waitFor(()=>expect(onSubmitMock).toHaveBeenCalledOnce())
@@ -2092,7 +2093,7 @@ describe("PlaygroundForm OpenUI mode", () => {
   it.each(["failed","skipped"])("retains OpenUI intent for a handled %s send", async status => {
     const held=defer<unknown>();onSubmitMock.mockImplementationOnce(()=>held.promise as never)
     const user=userEvent.setup();render(<PlaygroundForm droppedFiles={[]} />)
-    const toggle=screen.getByRole("switch", { name: "Interactive response" })
+    const toggle=screen.getByRole("switch", { name: "Interactive answer" })
     await user.click(toggle);await user.type(screen.getByTestId("composer-textarea"),"Retry this UI")
     await user.click(screen.getAllByRole("button",{name:"Send"})[0])
     await waitFor(()=>expect(onSubmitMock).toHaveBeenCalledOnce())
@@ -2104,8 +2105,8 @@ describe("PlaygroundForm OpenUI mode", () => {
     const user = userEvent.setup()
     renderForm(<PlaygroundForm droppedFiles={[]} />)
 
-    const openUIButton = screen.getByRole("switch", { name: "Interactive response" })
-    expect(openUIButton).toBeInTheDocument()
+    const openUIButton = screen.getByRole("switch", { name: "Interactive answer" })
+    expect(openUIButton).toHaveAccessibleDescription("Reply with buttons and forms where useful")
 
     await user.click(openUIButton)
     await user.type(screen.getByTestId("composer-textarea"), "Build a settings form")
@@ -2121,7 +2122,7 @@ describe("PlaygroundForm OpenUI mode", () => {
       })
     )
     await waitFor(() =>
-      expect(screen.getByRole("switch", { name: "Interactive response" })).toHaveAttribute(
+      expect(screen.getByRole("switch", { name: "Interactive answer" })).toHaveAttribute(
         "aria-checked",
         "false"
       )

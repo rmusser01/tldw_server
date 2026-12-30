@@ -86,6 +86,14 @@ import Testing
         guestBridge: ReadyGuestBridge()
     )
 
+    // A still-registered machine cannot be replaced, even when its caller lost the reply.
+    #expect(throws: VZLinuxVMManagerError.self) {
+        try manager.createVM(
+            vmID: "vm-reused-resource-snapshot", templatePath: "/tmp/template.img",
+            workspacePath: "/tmp/workspace", readinessTimeoutSeconds: 5
+        )
+    }
+    #expect(try manager.terminateVM(vmID: "vm-reused-resource-snapshot"))
     _ = try manager.createVM(
         vmID: "vm-reused-resource-snapshot",
         templatePath: "/tmp/template.img",

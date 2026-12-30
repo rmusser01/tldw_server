@@ -12,6 +12,7 @@ import {
   type PersonaVisualAssetHandle
 } from "@/services/persona-visual-assets"
 
+import { PersonaVisualRequestContext } from "./PersonaVisualRequestContext"
 import { usePersonaVisualAssetUrls } from "./usePersonaVisualAssetUrls"
 
 import { normalizeFrames, resolveSpriteAnimationForState } from "./personaVisualAssets"
@@ -203,6 +204,7 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
   onFailure,
   onComplete
 }) => {
+  const { requestScope, decodeFrames } = React.useContext(PersonaVisualRequestContext)
   const clipPathId = React.useId()
   const companionMode = requestedState !== undefined
   const visualState = requestedState ?? state ?? "idle"
@@ -288,15 +290,25 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
     const request = ++requestRef.current
     const controller = new AbortController()
     let acquired: PersonaVisualAssetHandle | null = null
-    void acquirePersonaVisualAsset(asset, { signal: controller.signal })
-      .then((handle) => {
+    void acquirePersonaVisualAsset(asset, {
+      signal: controller.signal,
+      stillPngOnly: reducedMotion && !!requestScope,
+      requestScope
+    })
+      .then(async (handle) => {
         acquired = handle
+        if (decodeFrames && !controller.signal.aborted) {
+          const image = new Image()
+          image.src = handle.url
+          await image.decode()
+        }
         if (
           controller.signal.aborted
           || request !== requestRef.current
           || generation !== generationRef.current
         ) {
-          handle.release()
+          acquired?.release()
+          acquired = null
           return
         }
         const previous = handleRef.current
@@ -310,6 +322,8 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
       })
       .catch(() => {
         if (controller.signal.aborted || request !== requestRef.current) return
+        acquired?.release()
+        acquired = null
         setLoadError("asset_load_failed")
         const failureKey = `${generation}:asset_load_failed`
         if (reportedFailureRef.current !== failureKey) {
@@ -320,8 +334,9 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
     return () => {
       controller.abort()
       acquired?.release()
+      acquired = null
     }
-  }, [asset, companionMode, frame, generation, onFailure, onReady, reducedMotion, structuralError])
+  }, [asset, companionMode, decodeFrames, frame, generation, onFailure, onReady, reducedMotion, requestScope, structuralError])
 
   React.useEffect(() => () => {
     requestRef.current += 1
