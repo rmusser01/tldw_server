@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import threading
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -168,20 +169,32 @@ class WorkflowsSchedulerDB:
             cfg.pg_user,
         )
 
+    _SHARED_POSTGRES_DBS: list[WorkflowsSchedulerDB] = []
+    _SHARED_POSTGRES_LOCK = threading.Lock()
+
+    @classmethod
+    def register_shared_postgres_db(cls, db: WorkflowsSchedulerDB) -> None:
+        with cls._SHARED_POSTGRES_LOCK:
+            if db not in cls._SHARED_POSTGRES_DBS:
+                cls._SHARED_POSTGRES_DBS.append(db)
+
+    @classmethod
+    def unregister_shared_postgres_db(cls, db: WorkflowsSchedulerDB) -> None:
+        with cls._SHARED_POSTGRES_LOCK:
+            cls._SHARED_POSTGRES_DBS = [entry for entry in cls._SHARED_POSTGRES_DBS if entry is not db]
+
     @classmethod
     def _shared_postgres_db_for_worker(cls, cfg: DatabaseConfig) -> WorkflowsSchedulerDB | None:
-        try:
-            from tldw_Server_API.app.services import workflows_scheduler as wf_sched_mod
-        except ImportError:
-            return None
-        svc = getattr(wf_sched_mod, "_INSTANCE", None)
-        shared_db = getattr(svc, "_db", None)
-        shared_cfg = getattr(getattr(shared_db, "backend", None), "config", None)
-        if isinstance(shared_db, cls) and shared_cfg is not None and cls._pg_target_key(shared_cfg) == cls._pg_target_key(cfg):
-            pool = getattr(shared_db.backend, "_pool", None)
-            if pool is not None and (getattr(pool, "closed", False) or getattr(pool, "_closed", False)):
-                return None
-            return shared_db
+        target = cls._pg_target_key(cfg)
+        with cls._SHARED_POSTGRES_LOCK:
+            candidates = list(reversed(cls._SHARED_POSTGRES_DBS))
+        for shared_db in candidates:
+            shared_cfg = getattr(getattr(shared_db, "backend", None), "config", None)
+            if isinstance(shared_db, cls) and shared_cfg is not None and cls._pg_target_key(shared_cfg) == target:
+                pool = getattr(shared_db.backend, "_pool", None)
+                if pool is not None and (getattr(pool, "closed", False) or getattr(pool, "_closed", False)):
+                    continue
+                return shared_db
         return None
 
     @classmethod

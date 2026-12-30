@@ -29,6 +29,7 @@ Remediate Important retroactive code review findings across Jobs and Workflows S
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Pre-push review (3ef3bbbd) fixes: switched _shared_postgres_db_for_worker lookup to workflows_scheduler._INSTANCE with closed-pool guard; guarded _AuditWorker.run() backoff recording on _WORKER_THREAD is self and reset backoff post-join in shutdown_jobs_audit_bridge(); isolated env vars in test_jobs_secret_hygiene.py; added PG shared-pool reuse/closed/mismatch tests and audit backoff recovery + snapshot truncation tests. Re-verified 81/81 tests + ruff diff-ratchet 0 new + guard PASS.
+PR #6021 review fixes: inverted WorkflowsSchedulerDB -> workflows_scheduler import via register_shared_postgres_db/unregister_shared_postgres_db (clears layering & db_management_logic_imports ratchets), moved audit_bridge backoff counters into _InitBackoffState dataclass (keeps globals at 2/2) and guarded stale-worker reset with _WORKER_THREAD is self, moved lookup_for_worker unit tests into pytest.mark.unit test_workflows_scheduler_db_worker_lookup.py (clears mock_density), and verified audit_bridge recovery counters before shutdown().
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -97,9 +97,14 @@ def test_audit_bridge_applies_restart_cooldown_on_init_failure(monkeypatch):
             )
         time.sleep(0.05)
         assert init_calls == 2
-        assert audit_bridge._COOLDOWN_DROPPED == 10
+        assert audit_bridge._INIT_BACKOFF.cooldown_dropped == 10
 
-        # Once cooldown expires and sink recovers, backoff counters reset cleanly
+        # Once cooldown expires and sink recovers, backoff counters reset cleanly before shutdown
+        import threading
+
+        delivered = threading.Event()
+        logged_metadata: list[dict] = []
+
         class RecoveringAuditService:
             def __init__(self, **kwargs):
                 self.kwargs = kwargs
@@ -109,7 +114,8 @@ def test_audit_bridge_applies_restart_cooldown_on_init_failure(monkeypatch):
                 init_calls += 1
 
             async def log_event(self, **kwargs):
-                return None
+                logged_metadata.append(dict(kwargs.get("metadata") or {}))
+                delivered.set()
 
             async def flush(self):
                 return None
@@ -118,16 +124,20 @@ def test_audit_bridge_applies_restart_cooldown_on_init_failure(monkeypatch):
                 return None
 
         monkeypatch.setattr(audit_bridge, "UnifiedAuditService", RecoveringAuditService)
-        monkeypatch.setattr(audit_bridge, "_NEXT_START_AT", 0.0)
+        audit_bridge._INIT_BACKOFF.next_start_at = 0.0
         audit_bridge.submit_job_audit_event(
             "job.created",
             job={"id": 99, "domain": "d", "queue": "q", "job_type": "t"},
             attrs={"idempotent": True, "reason": "x" * (audit_bridge._MAX_SNAPSHOT_STR_LEN + 100)},
         )
-        shutdown()
+        assert delivered.wait(timeout=2.0)
         assert init_calls == 3
-        assert audit_bridge._CONSECUTIVE_INIT_FAILURES == 0
-        assert audit_bridge._COOLDOWN_DROPPED == 0
+        assert audit_bridge._INIT_BACKOFF.consecutive_failures == 0
+        assert audit_bridge._INIT_BACKOFF.cooldown_dropped == 0
+        assert len(logged_metadata) == 1
+        assert logged_metadata[0]["idempotent"] is True
+        assert len(logged_metadata[0]["reason"]) == audit_bridge._MAX_SNAPSHOT_STR_LEN
+        shutdown()
 
         snap = audit_bridge._snapshot(
             {"reason": "a" * (audit_bridge._MAX_SNAPSHOT_STR_LEN + 50), "idempotent": True},

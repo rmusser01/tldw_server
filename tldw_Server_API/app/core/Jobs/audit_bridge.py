@@ -5,12 +5,14 @@ import contextlib
 import os
 import threading
 import time
+from dataclasses import dataclass
 from queue import Empty, Full, Queue
 from sqlite3 import Error as SQLiteError
 from typing import Any
 from uuid import uuid4
 
 from loguru import logger
+
 from tldw_Server_API.app.core.testing import is_truthy
 
 try:
@@ -88,11 +90,16 @@ def _parse_float_env(name: str, default: float, *, min_value: float | None = Non
         value = min(max_value, value)
     return value
 
+@dataclass
+class _InitBackoffState:
+    consecutive_failures: int = 0
+    next_start_at: float = 0.0
+    cooldown_dropped: int = 0
+
+
 _WORKER_THREAD: _AuditWorker | None = None
 _WORKER_LOCK = threading.Lock()
-_CONSECUTIVE_INIT_FAILURES: int = 0
-_NEXT_START_AT: float = 0.0
-_COOLDOWN_DROPPED: int = 0
+_INIT_BACKOFF = _InitBackoffState()
 _INIT_BACKOFF_BASE_SECONDS: float = 0.5
 _INIT_BACKOFF_MAX_SECONDS: float = 30.0
 _MAX_SNAPSHOT_STR_LEN: int = 2048
@@ -139,23 +146,21 @@ def _snapshot(source: dict[str, Any] | None, fields: tuple[str, ...]) -> dict[st
 
 def _record_init_failure_locked() -> None:
     """Advance bounded exponential restart backoff after consecutive sink init/start failures."""
-    global _CONSECUTIVE_INIT_FAILURES, _NEXT_START_AT
-    _CONSECUTIVE_INIT_FAILURES += 1
-    if _CONSECUTIVE_INIT_FAILURES < 2:
+    _INIT_BACKOFF.consecutive_failures += 1
+    if _INIT_BACKOFF.consecutive_failures < 2:
         # Allow one immediate retry for a single transient startup error;
         # throttle persistent sink failures to avoid thread-spawn storms.
-        _NEXT_START_AT = 0.0
+        _INIT_BACKOFF.next_start_at = 0.0
         return
-    exponent = min(_CONSECUTIVE_INIT_FAILURES - 2, 10)
+    exponent = min(_INIT_BACKOFF.consecutive_failures - 2, 10)
     delay = min(_INIT_BACKOFF_MAX_SECONDS, _INIT_BACKOFF_BASE_SECONDS * (2 ** exponent))
-    _NEXT_START_AT = time.monotonic() + delay
+    _INIT_BACKOFF.next_start_at = time.monotonic() + delay
 
 
 def _reset_init_backoff_locked() -> None:
-    global _CONSECUTIVE_INIT_FAILURES, _NEXT_START_AT, _COOLDOWN_DROPPED
-    _CONSECUTIVE_INIT_FAILURES = 0
-    _NEXT_START_AT = 0.0
-    _COOLDOWN_DROPPED = 0
+    _INIT_BACKOFF.consecutive_failures = 0
+    _INIT_BACKOFF.next_start_at = 0.0
+    _INIT_BACKOFF.cooldown_dropped = 0
 
 
 class _AuditWorker(threading.Thread):
@@ -206,7 +211,8 @@ class _AuditWorker(threading.Thread):
             await service.initialize()
             self.initialized = True
             with _WORKER_LOCK:
-                _reset_init_backoff_locked()
+                if _WORKER_THREAD is self:
+                    _reset_init_backoff_locked()
             while not self.stopping.is_set() or not self.events.empty():
                 try:
                     event, job, attrs = await asyncio.to_thread(self.events.get, timeout=0.1)
@@ -225,7 +231,7 @@ class _AuditWorker(threading.Thread):
 
 def submit_job_audit_event(event: str, *, job: dict[str, Any] | None, attrs: dict[str, Any] | None) -> None:
     """Offer one small snapshot without waiting for sink startup, space or shutdown."""
-    global _WORKER_THREAD, _COOLDOWN_DROPPED
+    global _WORKER_THREAD
     if event not in _AUDIT_EVENT_MAP or not _audit_enabled():
         return
     item = (event, _snapshot(job, _JOB_FIELDS), _snapshot(attrs, _ATTR_FIELDS))
@@ -234,9 +240,9 @@ def submit_job_audit_event(event: str, *, job: dict[str, Any] | None, attrs: dic
     with _WORKER_LOCK:
         worker = _WORKER_THREAD
         if worker is None or not worker.is_alive():
-            if time.monotonic() < _NEXT_START_AT:
-                _COOLDOWN_DROPPED += 1
-                cooldown_dropped = _COOLDOWN_DROPPED
+            if time.monotonic() < _INIT_BACKOFF.next_start_at:
+                _INIT_BACKOFF.cooldown_dropped += 1
+                cooldown_dropped = _INIT_BACKOFF.cooldown_dropped
             else:
                 worker = _AuditWorker()
                 worker.events.put_nowait(item)
