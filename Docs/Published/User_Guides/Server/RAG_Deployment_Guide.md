@@ -236,6 +236,10 @@ Group=tldw
 WorkingDirectory=/opt/tldw
 Environment="PATH=/opt/tldw/venv/bin"
 EnvironmentFile=/etc/tldw/environment
+# The workers add up their Prometheus counters here; systemd empties it at every start
+RuntimeDirectory=tldw-metrics
+RuntimeDirectoryMode=0700
+Environment="TLDW_METRICS_WORKER_DIR=/run/tldw-metrics"
 ExecStart=/opt/tldw/venv/bin/gunicorn \
     -w 4 \
     -k uvicorn.workers.UvicornWorker \
@@ -467,8 +471,8 @@ ENV LOG_PATH=/data/logs
 
 EXPOSE 8000
 
-CMD ["gunicorn", "-w", "4", "-k", "uvicorn.workers.UvicornWorker", \
-     "--bind", "0.0.0.0:8000", "tldw_Server_API.app.main:app"]
+# The workers add up their Prometheus counters in the shared directory
+CMD ["sh", "-c", "TLDW_METRICS_WORKER_DIR=$(mktemp -d) exec gunicorn -w 4 -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:8000 tldw_Server_API.app.main:app"]
 ```
 
 ### Docker Compose

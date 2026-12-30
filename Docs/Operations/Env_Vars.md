@@ -795,6 +795,7 @@ Operator notes:
 - Prometheus scraping
   - The ASGI server serves `/metrics` and `/api/v1/metrics/text` on its configured host and port. Point the scraper at this address and provide credentials with the `system.logs` permission.
   - `PROMETHEUS_HOST` and `PROMETHEUS_PORT` are legacy telemetry configuration values. Configure the app listener with the ASGI server's host and port options.
+  - `TLDW_METRICS_WORKER_DIR`: Directory where several API workers of one server share their counters, so that a scrape returns the sum. `run_server_guarded_mcp` (the Docker image) sets it itself. With another launcher, set it to a private directory that all workers can write to and that is empty when the server starts, for example `$(mktemp -d)`.
 
 - OTLP (push exporters for traces/metrics)
   - `OTEL_EXPORTER_OTLP_ENDPOINT`: e.g., `http://otel-collector:4317`.

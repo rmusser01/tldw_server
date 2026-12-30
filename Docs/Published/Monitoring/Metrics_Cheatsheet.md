@@ -8,6 +8,8 @@ The server exports metrics across HTTP, DB, LLM, RAG, embeddings, uploads, syste
 - Chat metrics (JSON): `GET /api/v1/metrics/chat` (includes `token_costs`)
 - Reset metrics: `POST /api/v1/metrics/reset` (admin-only; clears in-memory counters; enforced by AuthNZ)
 
+With several API workers the text format, also that of MCP, adds up the counters and histograms of all workers; see the notes in `Alerts/README.md`. The JSON routes, the reset and all gauges cover only the worker that answers.
+
 ## HTTP
 - `http_requests_total{method,endpoint,status}`: Counter of HTTP requests.
 - `http_request_duration_seconds{method,endpoint}`: Histogram of request latency.

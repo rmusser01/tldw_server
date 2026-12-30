@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any
 
 import uvicorn
@@ -50,10 +52,30 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+@contextmanager
+def _shared_metrics_dir(workers: int) -> Iterator[None]:
+    """Give several workers one private directory to add up their Prometheus counters (ADR-375)."""
+    name = "TLDW_METRICS_WORKER_DIR"  # worker_snapshots.WORKER_DIR_ENV; importing it here would load the app
+    if workers < 2 or os.getenv(name):
+        yield
+        return
+    with tempfile.TemporaryDirectory(prefix="tldw-metrics-", ignore_cleanup_errors=True) as directory:
+        os.environ[name] = directory
+        try:
+            yield
+        finally:
+            del os.environ[name]
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Parse supported deployment options and start the guarded server."""
 
     args = _parser().parse_args(argv)
+    with _shared_metrics_dir(args.workers):
+        _run(args)
+
+
+def _run(args: argparse.Namespace) -> None:
     uvicorn.run(
         "tldw_Server_API.app.main:app",
         host=args.host,

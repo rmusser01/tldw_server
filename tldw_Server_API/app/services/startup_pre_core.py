@@ -74,6 +74,7 @@ async def prepare_startup_pre_core(
         logger=logger,
         startup_guard_exceptions=startup_guard_exceptions,
     )
+    _start_worker_metrics_snapshots()
     _initialize_startup_sentry(
         logger=logger,
         startup_guard_exceptions=startup_guard_exceptions,
@@ -184,6 +185,29 @@ def _initialize_startup_telemetry(**kwargs) -> None:
                 telemetry._telemetry_manager = previous
 
         on_startup_failure(release_telemetry)
+
+
+def _start_worker_metrics_snapshots() -> None:
+    """Share this worker's counters with the other API workers of the server (ADR-375)."""
+    from tldw_Server_API.app.core.Metrics import worker_snapshots
+
+    directory = worker_snapshots.shared_directory()
+    if not directory:
+        return
+    from tldw_Server_API.app.core.MCP_unified.monitoring.metrics import get_metrics_collector
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure
+
+    collector = get_metrics_collector()  # here, not in the thread: creating the singleton takes no lock
+    stop = worker_snapshots.start(
+        directory,
+        {
+            "app": worker_snapshots.render_own_metrics,
+            "mcp": lambda: collector.get_prometheus_metrics().decode("utf-8"),
+        },
+    )
+    app_services().stop_metrics_snapshots = stop
+    on_startup_failure(stop)
 
 
 def _initialize_startup_sentry(**kwargs) -> None:

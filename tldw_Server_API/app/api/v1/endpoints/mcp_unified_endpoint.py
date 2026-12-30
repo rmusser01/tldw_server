@@ -9,6 +9,7 @@ Environment:
       via the multi-user API key manager path regardless of AUTH_MODE/PROFILE.
 """
 
+import asyncio
 import contextlib
 import ipaddress
 import os
@@ -68,6 +69,7 @@ from tldw_Server_API.app.core.MCP_unified.monitoring.metrics import get_metrics_
 from tldw_Server_API.app.core.MCP_unified.protocol import _trusted_compat_claims_metadata
 from tldw_Server_API.app.core.MCP_unified.protocol_types import AuthenticatedExecutionScope
 from tldw_Server_API.app.core.MCP_unified.security.request_guards import enforce_http_security
+from tldw_Server_API.app.core.Metrics import worker_snapshots
 from tldw_Server_API.app.core.Security.standalone_html_request_guard import (
     match_standalone_request_route,
     standalone_request_validation_response,
@@ -1227,7 +1229,9 @@ async def get_prometheus_metrics(
     additional network-level access controls.
     """
     collector = get_metrics_collector()
-    content = collector.get_prometheus_metrics()
+    content = await asyncio.to_thread(
+        worker_snapshots.export, "mcp", lambda: collector.get_prometheus_metrics().decode("utf-8")
+    )
     # Use standard Prometheus content type regardless of availability
     return Response(content=content, media_type="text/plain; version=0.0.4; charset=utf-8")
 
