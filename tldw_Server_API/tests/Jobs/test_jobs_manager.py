@@ -185,6 +185,8 @@ def test_pg_ensure_ignores_optional_index_psycopg_error_after_required_indexes(
             elif query.startswith("SELECT attname FROM pg_attribute WHERE attrelid='jobs'::regclass"):
                 # Already-migrated claim_count: no prior-claim seeding reads follow.
                 self.rows = [("claim_count",), ("failure_timeline",)]
+            elif query.startswith("SELECT (SELECT oid FROM pg_database"):
+                self.rows = [(1, 2, 3)]
             elif query.startswith("SELECT set_config(") and params is not None:
                 self.rows = [(params[0],)]
             elif query.startswith("SELECT CASE WHEN i.indexrelid IS NULL") and (

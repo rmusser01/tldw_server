@@ -486,6 +486,7 @@ When upgrading a deployment with multiple Jobs writers, stop the old writers, ru
   - On startup, `ensure_jobs_tables_pg()` creates tables and performs safe, idempotent forward migrations for missing columns used by the Jobs module (e.g., `completion_token`, `failure_streak_code/count`, `quarantined_at`, `progress_percent/message`, `error_code/class/stack`).
   - It also creates hot-path indexes concurrently, including the acquisition-order index: `(priority, COALESCE(available_at, created_at), id) WHERE status='queued'`.
   - Application-managed startup serializes installers on one PostgreSQL session per worker. The lock covers transactional DDL and concurrent indexes. Workers wait up to the configured migration lock or statement timeout, whichever expires first.
+  - Each process installs the schema once per connection URL. Later `JobManager` instances only run a read that confirms it is still the same database. They install again after a failed attempt, when the database or its Jobs tables were recreated, when `JOBS_PG_RLS_ENABLE` or `JOBS_PG_RLS_ROLE` changed, or while a Slides reconciliation diagnostic is open. Calling `ensure_jobs_tables_pg()` directly always runs the full installation; restart the process or call it to restore a dropped index or column.
   - For transaction-pooling deployments or externally managed schema changes, run `ensure_jobs_tables_pg()` over a direct or session-pooled connection before starting workers with `JOBS_PG_SKIP_SCHEMA_INIT=true`.
 ### Integrity Sweep (optional)
 
