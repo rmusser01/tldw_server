@@ -1590,9 +1590,16 @@ class SyncV2Store:
         *,
         limit: int,
         max_cursor: int | None = None,
+        max_cursors: Mapping[str, int] | None = None,
     ) -> list[SyncEnvelope]:
         return self.db.list_restore_object_heads(
-            dataset_id, versions, object_ids, limit=limit, max_cursor=max_cursor, connection=self._connection,
+            dataset_id,
+            versions,
+            object_ids,
+            limit=limit,
+            max_cursor=max_cursor,
+            max_cursors=max_cursors,
+            connection=self._connection,
         )
 
     def restore_object_states(

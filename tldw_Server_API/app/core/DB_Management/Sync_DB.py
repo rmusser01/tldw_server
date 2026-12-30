@@ -9485,6 +9485,15 @@ class SyncDatabase:
             return "SELECT value->>0, value->>1 FROM jsonb_array_elements(CAST(? AS jsonb))"
         return "SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?)"
 
+    def _restore_key_triples_sql(self) -> str:
+        """Expand a single bound JSON array of (domain, version, max_cursor) triples."""
+        if self.backend_type == BackendType.POSTGRESQL:
+            return "SELECT value->>0, value->>1, value->>2 FROM jsonb_array_elements(CAST(? AS jsonb))"
+        return (
+            "SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]'), json_extract(value,'$[2]') "
+            "FROM json_each(?)"
+        )
+
     def restore_candidate_ranges(
         self, dataset_id: str, versions: Mapping[SyncDomain, Sequence[int]], *, connection: Any = None,
     ) -> dict[SyncDomain, SyncRestoreCandidateRange]:
@@ -9533,11 +9542,25 @@ class SyncDatabase:
         }
 
     def list_restore_object_heads(
-        self, dataset_id: str, versions: Mapping[SyncDomain, Sequence[int]], object_ids: set[str],
-        *, limit: int, max_cursor: int | None = None, connection: Any = None,
+        self,
+        dataset_id: str,
+        versions: Mapping[SyncDomain, Sequence[int]],
+        object_ids: set[str],
+        *,
+        limit: int,
+        max_cursor: int | None = None,
+        max_cursors: Mapping[str, int] | None = None,
+        connection: Any = None,
     ) -> list[SyncEnvelope]:
         """Pick eligible heads by cursor before loading fields required to order the selected actions."""
-        keys = [(domain, version) for domain, allowed in versions.items() for version in allowed]
+        if max_cursors is not None:
+            keys: list[tuple[Any, ...]] = [
+                (domain, version, int(max_cursors[domain]) if domain in max_cursors else None)
+                for domain, allowed in versions.items()
+                for version in allowed
+            ]
+        else:
+            keys = [(domain, version) for domain, allowed in versions.items() for version in allowed]
         if not keys:
             return []
         params: list[Any] = [json.dumps(keys), dataset_id]
@@ -9545,6 +9568,13 @@ class SyncDatabase:
         if max_cursor is not None:
             cursor_sql = " AND e.server_sequence <= ?"
             params.append(int(max_cursor))
+        if max_cursors is not None:
+            allowed_cte = f"allowed(domain, version, max_cursor) AS ({self._restore_key_triples_sql()})"
+            cast_type = "BIGINT" if self.backend_type == BackendType.POSTGRESQL else "INTEGER"
+            domain_cursor_sql = f" AND (a.max_cursor IS NULL OR e.server_sequence <= CAST(a.max_cursor AS {cast_type}))"
+        else:
+            allowed_cte = f"allowed(domain, version) AS ({self._restore_key_pairs_sql()})"
+            domain_cursor_sql = ""
         selected_sql = ""
         if object_ids:
             if self.backend_type == BackendType.POSTGRESQL:
@@ -9563,12 +9593,12 @@ class SyncDatabase:
         # Other domains may supply relationship IDs inside their payload.
         needs_payload = "e.domain NOT IN ('notes.note','chat.conversation','chat.message','media.item','source_cache.entry')"
         sql = f"""
-            WITH allowed(domain, version) AS ({self._restore_key_pairs_sql()}),
+            WITH {allowed_cte},
             heads AS (
                 SELECT MAX(e.server_sequence) AS seq
                   FROM sync_envelopes e JOIN allowed a
                     ON a.domain=e.domain AND CAST(a.version AS INTEGER)=e.adapter_version
-                 WHERE e.dataset_id=? AND e.status='accepted' AND e.server_sequence>0{cursor_sql}
+                 WHERE e.dataset_id=? AND e.status='accepted' AND e.server_sequence>0{cursor_sql}{domain_cursor_sql}
                    AND COALESCE(e.apply_status,'pending') <> 'superseded' {selected_sql}
                  GROUP BY e.domain,e.entity_id
                  ORDER BY seq LIMIT ?

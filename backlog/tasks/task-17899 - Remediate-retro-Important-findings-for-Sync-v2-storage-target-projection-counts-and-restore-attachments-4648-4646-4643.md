@@ -26,6 +26,7 @@ Batch remediation of 8 live Important findings from retroactive Carbon code revi
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Neon review fixes: extracted _append_restore_preview_attachments out of SyncV2Service.restore_preview (<=593 lines), added per-domain max_cursors CTE fencing to list_restore_object_heads (SQLite & PG) and passed latest_cursors from restore_preview, canonicalized SQLite file: URIs in SyncStorageTarget.database_config(), preserved #fragment and merged mixed-case duplicate query keys in sync_storage_target.py, added regression tests. Verified pytest, guard=0, ruff=0, TQT=None.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -6,7 +6,7 @@ import os
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 from uuid import uuid4
 from weakref import finalize
 
@@ -33,19 +33,23 @@ def canonicalize_sqlite_file_uri(location: str) -> str:
     """Normalize a SQLite ``file:`` URI so SQLite's case-sensitive parser honors scheme and query flags."""
     if not is_sqlite_file_uri(location):
         return location
-    body = location[5:]
+    body, frag_sep, fragment = location[5:].partition("#")
+    frag_suffix = f"#{fragment}" if frag_sep else ""
     base, sep, query = body.partition("?")
     if not sep:
-        return f"file:{base}"
+        return f"file:{base}{frag_suffix}"
     normalized_pairs = [
         (k.lower(), v.lower()) if k.lower() in _SQLITE_LOWERCASE_QUERY_KEYS else (k, v)
         for k, v in parse_qsl(query, keep_blank_values=True)
     ]
-    return f"file:{base}?{urlencode(normalized_pairs)}"
+    return f"file:{base}?{urlencode(normalized_pairs)}{frag_suffix}"
 
 
 def _uri_query_lower(query: str) -> dict[str, list[str]]:
-    return {key.lower(): [val.lower() for val in vals] for key, vals in parse_qs(query).items()}
+    merged: dict[str, list[str]] = {}
+    for key, val in parse_qsl(query, keep_blank_values=True):
+        merged.setdefault(key.lower(), []).append(val.lower())
+    return merged
 
 
 def is_sqlite_memory_location(location: str) -> bool:
@@ -106,7 +110,12 @@ class SyncStorageTarget:
                 pg_user=url.username or None,
                 pg_password=url.password or None,
             )
-        return DatabaseConfig(backend_type=self.backend, sqlite_path=self.location)
+        sqlite_path = (
+            canonicalize_sqlite_file_uri(self.location)
+            if is_sqlite_file_uri(self.location)
+            else self.location
+        )
+        return DatabaseConfig(backend_type=self.backend, sqlite_path=sqlite_path)
 
     def open_backend(self) -> DatabaseBackend:
         """Open the configured backend, keeping anonymous SQLite data alive across worker threads."""

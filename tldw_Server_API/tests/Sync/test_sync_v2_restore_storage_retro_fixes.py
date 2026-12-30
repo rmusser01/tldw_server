@@ -45,6 +45,12 @@ def test_storage_target_unquotes_file_uri_and_preserves_query_params(tmp_path: P
     assert target.available() is True
     assert sqlite_file_path(target.location) == db_file.resolve()
 
+    # Direct SyncStorageTarget.database_config() canonicalizes uppercase file: URIs, fragments, and duplicate keys.
+    raw_uri = f"FILE://{db_file.as_uri()[5:]}?MODE=RO&mode=ro#frag"
+    direct_target = SyncStorageTarget(BackendType.SQLITE, raw_uri, True)
+    assert direct_target.database_config().sqlite_path == f"file://{db_file.as_uri()[5:]}?mode=ro&mode=ro#frag"
+    assert is_sqlite_memory_location("FILE:dup?MODE=MEMORY&mode=ro") is True
+
     # Plain file: URI without query unquotes to a plain filesystem path.
     plain = parse_sync_storage_target(db_file.as_uri(), "", default)
     assert plain.location == str(db_file)
@@ -351,6 +357,29 @@ def test_restore_candidate_ranges_handles_malformed_json_and_null_apply_status_a
         # max_cursor bounds list_restore_object_heads to cursor <= 1 so concurrent writes > 1 are excluded.
         heads = db.list_restore_object_heads("ds1", {"notes.note": [1]}, set(), limit=10, max_cursor=1)
         assert [h.entity_id for h in heads] == ["n1"]
+
+        # Per-domain max_cursors fences domain A at cursor 1 even while domain B advances past cursor 2.
+        db.execute(
+            """
+            INSERT INTO sync_envelopes (
+                server_sequence, dataset_id, device_id, domain, entity_id, operation,
+                client_envelope_id, server_timestamp, status, apply_status, adapter_version, schema_version
+            ) VALUES (5, 'ds1', 'dev1', 'chat.conversation', 'c1', 'upsert',
+                      'cid-chat-5', '2026-12-01', 'accepted', 'applied', 1, 1)
+            """
+        )
+        fenced = db.list_restore_object_heads(
+            "ds1",
+            {"notes.note": [1], "chat.conversation": [1]},
+            set(),
+            limit=10,
+            max_cursor=5,
+            max_cursors={"notes.note": 1, "chat.conversation": 5},
+        )
+        assert [(h.domain, h.entity_id) for h in fenced] == [
+            ("notes.note", "n1"),
+            ("chat.conversation", "c1"),
+        ]
 
         # Seed attachment.ref envelopes at cursors 3 and 4 to verify max_cursor bounds attachment heads too.
         for seq, eid in ((3, "att-1"), (4, "att-2")):
