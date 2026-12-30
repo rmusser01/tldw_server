@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 import chromadb
-from chromadb.config import Settings
 from loguru import logger
+
+from tldw_Server_API.app.core.Embeddings.chroma_settings import embedded_chroma_settings
 
 
 @dataclass
@@ -165,7 +166,7 @@ class EmbeddingShardManager:
             # Create ChromaDB client for this shard
             client = chromadb.PersistentClient(
                 path=str(shard_path),
-                settings=Settings(
+                settings=embedded_chroma_settings(
                     anonymized_telemetry=False,
                     allow_reset=True
                 )
@@ -363,7 +364,7 @@ class EmbeddingShardManager:
 
         new_client = chromadb.PersistentClient(
             path=str(new_shard_path),
-            settings=Settings(
+            settings=embedded_chroma_settings(
                 anonymized_telemetry=False,
                 allow_reset=True
             )

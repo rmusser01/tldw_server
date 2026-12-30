@@ -827,9 +827,11 @@ def performance_metrics():
 # =====================================================================
 
 @pytest.fixture
-def test_client(test_env_vars):
-    """Create a test client for the FastAPI app, ensuring cleanup."""
+def test_client(test_env_vars, monkeypatch):
+    """Give each client a fresh library even when the app and DB root are session-wide."""
     from tldw_Server_API.app.main import app
+
+    monkeypatch.setattr(app.state, "prompts_db_salt", uuid.uuid4().hex, raising=False)
     with TestClient(app) as client:
         yield client
 
