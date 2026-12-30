@@ -12,8 +12,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import threading
 import time
+import uuid
 import warnings
 import weakref
 from functools import partial, wraps
@@ -1690,7 +1692,8 @@ class ONNXEmbedder:
                 config.model_name_or_path.split("/")[-1],
             )
         os.makedirs(self.model_specific_onnx_dir, exist_ok=True)
-        self.onnx_model_file_path = os.path.join(self.model_specific_onnx_dir, "model.onnx")  # Standard name by optimum
+        self.onnx_export_dir = os.path.join(self.model_specific_onnx_dir, "onnx_export")
+        self.onnx_model_file_path = os.path.join(self.onnx_export_dir, "model.onnx")  # Standard name by optimum
 
         # Initialize critical attributes early so __del__/finalizers are safe even if setup fails
         self.session: ort.InferenceSession | None = None
@@ -1711,7 +1714,17 @@ class ONNXEmbedder:
         logger.info(f"ONNXEmbedder initialized for {model_identifier} (model: {config.model_name_or_path})")
 
     def _ensure_model_converted_and_ready(self) -> None:
-        # This method is called from load_model, which holds the instance lock.
+        """Export the model if no process has done so yet.
+
+        Called from load_model, which holds the instance lock. That lock does not reach other
+        processes sharing the directory, so the export is written to a temporary directory and
+        renamed into place: others see all of its files or none, and the first to publish wins.
+        """
+        published = os.path.join(self.onnx_export_dir, "model.onnx")
+        earlier_release = os.path.join(self.model_specific_onnx_dir, "model.onnx")
+        self.onnx_model_file_path = published
+        if not os.path.exists(published) and os.path.exists(earlier_release):
+            self.onnx_model_file_path = earlier_release
         if os.path.exists(self.onnx_model_file_path):
             logger.debug(f"ONNX model file already exists at {self.onnx_model_file_path} for {self.model_identifier}")
             return
@@ -1725,11 +1738,12 @@ class ONNXEmbedder:
 
         logger.warning(
             f"ONNX model file not found at {self.onnx_model_file_path} for {self.model_identifier}. "
-            f"Attempting to convert '{self.config.model_name_or_path}' and save to '{self.model_specific_onnx_dir}'."
+            f"Attempting to convert '{self.config.model_name_or_path}' and save to '{self.onnx_export_dir}'."
         )
 
         _ensure_hf_revision(self.config.model_name_or_path, self.revision)
 
+        staged_dir = os.path.join(self.model_specific_onnx_dir, f".onnx_export-{uuid.uuid4().hex}")
         try:
             # ORTModelForFeatureExtraction.from_pretrained with export=True downloads the PyTorch model,
             # converts it, and then save_pretrained saves it to disk.
@@ -1745,25 +1759,31 @@ class ONNXEmbedder:
                 cache_dir=self.model_specific_onnx_dir,  # For downloading original HF model before conversion
             )
 
-            logger.info(f"Saving converted ONNX model to {self.model_specific_onnx_dir}...")
-            ort_model.save_pretrained(self.model_specific_onnx_dir)  # Saves model.onnx, config.json, etc.
+            logger.info(f"Saving converted ONNX model to {self.onnx_export_dir}...")
+            ort_model.save_pretrained(staged_dir)  # Saves model.onnx, external data, config.json, etc.
 
-            if not os.path.exists(self.onnx_model_file_path):
-                raise FileNotFoundError(
-                    f"ONNX 'model.onnx' (expected at {self.onnx_model_file_path}) was not found in "
-                    f"{self.model_specific_onnx_dir} after export and save attempt."
-                )
+            if not os.path.exists(os.path.join(staged_dir, "model.onnx")):
+                raise FileNotFoundError(f"ONNX 'model.onnx' was not found in {staged_dir} after export.")
+            os.rename(staged_dir, self.onnx_export_dir)  # Fails if another process published first
+            # Remove what killed exports left. A running one that loses its files here uses the published model.
+            for leftover in Path(self.model_specific_onnx_dir).glob(".onnx_export-*"):
+                shutil.rmtree(leftover, ignore_errors=True)
             logger.info(
                 f"ONNX model for {self.config.model_name_or_path} (ID: {self.model_identifier}) "
-                f"successfully exported and saved to {self.model_specific_onnx_dir}"
+                f"successfully exported and saved to {self.onnx_export_dir}"
             )
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-            logger.exception(f"Failed to export/download ONNX model for {self.model_identifier}: {e}")
-            # Basic cleanup: if model.onnx was partially created, remove it.
+        except Exception as e:  # noqa: BLE001 - onnxruntime errors derive from Exception directly
             if os.path.exists(self.onnx_model_file_path):
-                with contextlib.suppress(OSError):
-                    os.remove(self.onnx_model_file_path)
-            raise RuntimeError(f"ONNX model conversion failed for {self.model_identifier}.") from e
+                logger.info(
+                    f"Using the ONNX model another process published at {self.onnx_export_dir} for "
+                    f"{self.model_identifier}; this process's export ended with: {e}"
+                )
+                return
+            logger.exception(f"Failed to export/download ONNX model for {self.model_identifier}: {e}")
+            hint = f" Delete {self.onnx_export_dir} to export again." if os.path.exists(self.onnx_export_dir) else ""
+            raise RuntimeError(f"ONNX model conversion failed for {self.model_identifier}.{hint}") from e
+        finally:
+            shutil.rmtree(staged_dir, ignore_errors=True)
 
     def _reset_timer(self) -> None:
         # This method must be thread-safe
