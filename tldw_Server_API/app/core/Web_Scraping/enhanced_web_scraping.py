@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 import uuid
 import warnings
@@ -507,9 +508,10 @@ class ContentDeduplicator:
     def _load_legacy(path: Path, allow_pickle: bool) -> dict[str, dict[str, str]] | None:
         """Keep legacy files intact, preferring JSON over the opt-in pickle."""
         try:
+            legacy_json = path.with_suffix(".json") if path.suffix == ".sqlite3" else path
             legacy_pickle = path.with_suffix(".pkl")
-            if path.suffix not in {".pkl", ".sqlite3"} and path.exists():
-                with path.open(encoding="utf-8") as handle:
+            if legacy_json.suffix != ".pkl" and legacy_json.exists():
+                with legacy_json.open(encoding="utf-8") as handle:
                     loaded = json.load(handle)
             elif legacy_pickle.exists():
                 if not allow_pickle:
@@ -518,7 +520,7 @@ class ContentDeduplicator:
                 loaded = safe_pickle_loads(legacy_pickle.read_bytes())
             else:
                 return {}
-        except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS as exc:
+        except (EOFError, *_WEBSCRAPE_NONCRITICAL_EXCEPTIONS) as exc:
             logger.warning("Cannot import legacy scraper history ({})", exception_type_for_log(exc))
             return None
 
@@ -537,7 +539,7 @@ class ContentDeduplicator:
                 continue
             valid[digest] = {
                 "url": row["url"],
-                "title": str(row.get("title", "")),
+                "title": "" if row.get("title") is None else str(row["title"]),
                 "first_seen": row["first_seen"],
                 "last_seen": row["last_seen"],
             }
@@ -932,7 +934,12 @@ class EnhancedWebScraper:
         title = data.get("title", "") or ""
         if owner is None:
             owner = _queue_owner.get()
-        if self.deduplicator.check_and_record(url, content, title, owner=owner):
+        try:
+            is_dup = self.deduplicator.check_and_record(url, content, title, owner=owner)
+        except (sqlite3.Error, OSError) as exc:
+            logger.error("Failed to check/record scraper fingerprint ({})", exception_type_for_log(exc))
+            return data
+        if is_dup:
             return {
                 "url": url,
                 "error": "Duplicate content",
@@ -2091,7 +2098,9 @@ class EnhancedWebScraper:
                 },
                 hooks=CrawlHooks(url_filter=url_filter, on_progress=progress),
                 queue=self.job_queue,
-                transform=partial(self._apply_dedup, owner=user_id) if user_id is not None else self._apply_dedup,
+                transform=(
+                    partial(self._apply_dedup, owner=str(user_id)) if user_id is not None else self._apply_dedup
+                ),
                 browser_http_fallback=self._browser_http_fallback,
                 page_dependencies=self._controlled_dependencies,
             )

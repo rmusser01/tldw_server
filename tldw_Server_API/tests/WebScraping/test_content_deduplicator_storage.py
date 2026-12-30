@@ -256,3 +256,33 @@ def test_deferred_import_after_evictions_retains_the_newest_legacy_entry(tmp_pat
     assert reopened.lookup("older") is None
     assert reopened.lookup("newer") == row
     assert all(reopened.is_duplicate("other", page) for page in ("d", "e", "f"))
+
+
+def test_sqlite_path_migrates_sibling_json_and_handles_truncated_pickle(tmp_path, monkeypatch):
+    """Passing a .sqlite3 path still imports sibling .json, and truncated .pkl fails safely."""
+    json_path = tmp_path / "content_hashes.json"
+    sqlite_path = tmp_path / "content_hashes.sqlite3"
+    row = _sample_hash_map()["deadbeef"]
+    json_path.write_text(json.dumps({"deadbeef": {**row, "title": None}}), encoding="utf-8")
+
+    cache = ContentDeduplicator(sqlite_path)
+    loaded = cache.lookup("deadbeef")
+    assert loaded is not None and loaded["title"] == ""
+
+    monkeypatch.setenv("WEBSCRAPER_ALLOW_LEGACY_PICKLE_HASHES", "true")
+    truncated = tmp_path / "broken.pkl"
+    truncated.write_bytes(b"")
+    broken_cache = ContentDeduplicator(tmp_path / "broken.json")
+    assert broken_cache.lookup("deadbeef") is None
+
+
+def test_apply_dedup_fails_open_on_corrupt_sqlite_cache(tmp_path):
+    """A corrupt disposable fingerprint cache must not break enhanced article extraction."""
+    from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
+
+    corrupt_db = tmp_path / "content_hashes.sqlite3"
+    corrupt_db.write_bytes(b"not a valid sqlite database header")
+    scraper = object.__new__(EnhancedWebScraper)
+    scraper.deduplicator = ContentDeduplicator(corrupt_db)
+    article = {"url": "https://example.com/a", "content": "hello", "title": "A", "extraction_successful": True}
+    assert scraper._apply_dedup("https://example.com/a", article, owner="1") is article
