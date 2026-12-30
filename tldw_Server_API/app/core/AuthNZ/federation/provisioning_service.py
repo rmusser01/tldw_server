@@ -217,15 +217,6 @@ class FederationProvisioningService:
                 "warnings": ["Federated identity link points to a missing local user"],
             }
 
-        if email and (allow_email_account_linking or jit_create) and mapped_claims.get("email_verified") is not True:
-            return {
-                "provisioning_action": "deny_unverified_email",
-                "matched_user_id": None,
-                "identity_link_found": False,
-                "email_match_found": False,
-                "warnings": ["The provider must verify the mapped email address"],
-            }
-
         if email and (allow_email_account_linking or jit_create) and not email_claim_trusted(provider, mapped_claims):
             return {
                 "provisioning_action": "deny_unverified_email",

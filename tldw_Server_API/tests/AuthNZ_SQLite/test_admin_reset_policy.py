@@ -16,24 +16,25 @@ pytestmark = pytest.mark.asyncio
 PROFILE = "/api/v1/users/me/profile"
 RESET = "/api/v1/auth/reset-password"
 TEMP = "Fixture-A7!temp-change"
+TEMP_SECOND = "Fixture-B9!temp-second"
 NEW = "Fixture-K8!replacement"
 
 
-def _reset(ctx: SessionsCtx, headers: dict, force: bool = True):
+def _reset(ctx: SessionsCtx, headers: dict, force: bool = True, temporary_password: str = TEMP):
     return ctx.client.post(
         f"/api/v1/admin/users/{ctx.alice_id}/reset-password",
         headers=headers,
         json={
             "reason": "owner requested help",
             "admin_password": ctx.password,
-            "temporary_password": TEMP,
+            "temporary_password": temporary_password,
             "force_password_change": force,
         },
     )
 
 
-def _change_only(ctx: SessionsCtx) -> str:
-    response = ctx.client.post("/api/v1/auth/login", data={"username": "alice", "password": TEMP})
+def _change_only(ctx: SessionsCtx, password: str = TEMP) -> str:
+    response = ctx.client.post("/api/v1/auth/login", data={"username": "alice", "password": password})
     assert response.status_code == 202
     body = response.json()
     assert body["password_change_required"] is True
@@ -120,10 +121,10 @@ async def test_fresh_connection_and_repeated_reset_reject_the_prior_challenge(ad
     assert _reset(ctx, admin).status_code == 200
     await reset_db_pool()
     prior = _change_only(ctx)
-    assert _reset(ctx, admin).status_code == 200
+    assert _reset(ctx, admin, temporary_password=TEMP_SECOND).status_code == 200
     assert ctx.client.post(RESET, json={"token": prior, "new_password": NEW}).status_code == 400
     assert (await _metadata(ctx))["force_password_change"] is True
-    assert _change_only(ctx) != prior
+    assert _change_only(ctx, password=TEMP_SECOND) != prior
 
 
 async def test_rejected_admin_step_up_leaves_password_and_session_unchanged(admin_client):

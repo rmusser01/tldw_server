@@ -432,7 +432,7 @@ def test_federation_callback_respects_auth_resource_governor_limits(
     assert response.headers["Retry-After"] == "13"
 
 
-@pytest.mark.parametrize("verified", [True, False, None, "true"])
+@pytest.mark.parametrize("verified", [True, "true", False, None, "false", 1])
 def test_federation_callback_links_existing_user_and_returns_tokens(
     federation_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -529,7 +529,7 @@ def test_federation_callback_links_existing_user_and_returns_tokens(
     callback_response = federation_client.get(
         f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123",
     )
-    if verified is not True:
+    if not (verified is True or verified == "true"):
         assert callback_response.status_code == 403
         assert "access_token" not in callback_response.json()
         return
