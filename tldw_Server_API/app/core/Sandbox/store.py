@@ -1847,6 +1847,25 @@ class SQLiteStore(_SQLSandboxStore):
                     ON workspace_volumes(workspace_id);
                 """
             )
+            # Only recreate the partial unique index if missing or legacy (avoids unconditional
+            # DROP INDEX DDL on every worker startup).
+            idx_row = con.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_workspace_volumes_idempotency'"
+            ).fetchone()
+            idx_sql = " ".join(str(idx_row[0] or "").lower().split()) if idx_row else ""
+            if (
+                "unique" not in idx_sql
+                or "workspace_id" not in idx_sql
+                or "user_id" not in idx_sql
+                or "where" not in idx_sql
+                or "idempotency_key is not null" not in idx_sql
+            ):
+                con.execute("DROP INDEX IF EXISTS idx_workspace_volumes_idempotency")
+                con.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency "
+                    "ON workspace_volumes(workspace_id, user_id, idempotency_key) "
+                    "WHERE idempotency_key IS NOT NULL"
+                )
             # Backfill migrations for older schemas.
             def _ensure_sqlite_column(table: str, column: str, coltype: str) -> None:
                 try:
@@ -3403,13 +3422,13 @@ class PostgresStore(_SQLSandboxStore):
                     cur.execute(
                         """
                             SELECT 1 FROM information_schema.columns
-                            WHERE table_schema=current_schema() AND table_name=%s AND column_name=%s
+                            WHERE table_schema = current_schema() AND table_name=%s AND column_name=%s
                             """,
                         (table, col),
                     )
                     if cur.fetchone():
                         return
-                    cur.execute(f"ALTER TABLE {table} ADD COLUMN {col} {coltype}")
+                    cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {coltype}")
                 except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS as exc:
                     logger.exception(f"Postgres migration failed while adding {table}.{col}")
                     raise ClusterStoreUnavailable(

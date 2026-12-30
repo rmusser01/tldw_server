@@ -173,12 +173,18 @@ def collect_limited_artifacts(
         if stat.S_ISLNK(original.st_mode):
             _increment_artifact_skip(counters, "artifact_skip_symlink")
             return ArtifactLimitResult(artifacts={}, counters=counters)
+        if not stat.S_ISDIR(original.st_mode):
+            reason = "artifact_skip_invalid" if stat.S_ISREG(original.st_mode) else "artifact_skip_nonregular"
+            _increment_artifact_skip(counters, reason)
+            return ArtifactLimitResult(artifacts={}, counters=counters)
         workspace_root = workspace_path.resolve(strict=True)
+        visited_root = False
         for root, dirs, files, directory_fd in _artifact_directories(workspace_root):
             root_path = Path(root)
             if root_path == workspace_root:
+                visited_root = True
                 opened = os.fstat(directory_fd) if directory_fd is not None else root_path.lstat()
-                if not os.path.samestat(original, opened):
+                if not stat.S_ISDIR(opened.st_mode) or not os.path.samestat(original, opened):
                     _increment_artifact_skip(counters, "artifact_skip_invalid")
                     break
             if not _path_within_root(workspace_root, root_path.resolve(strict=False)):
@@ -200,6 +206,8 @@ def collect_limited_artifacts(
                 artifacts[rel_posix] = data
                 counters["artifact_files_collected"] += 1
                 counters["artifact_bytes_collected"] += len(data)
+        if not visited_root:
+            _increment_artifact_skip(counters, "artifact_skip_invalid")
     except OSError:
         _increment_artifact_skip(counters, "artifact_skip_read_error")
 
@@ -289,9 +297,48 @@ def _artifact_read_limit(*, max_file: int, max_total: int, bytes_collected: int)
 
 
 def _artifact_directories(root: Path) -> Iterator[tuple[str, list[str], list[str], int | None]]:
-    """Pin each parent directory for descriptor-relative opens where available."""
-    if hasattr(os, "fwalk"):
-        yield from os.fwalk(root, follow_symlinks=False)
+    """Pin each parent directory with O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK where supported."""
+    dir_flags = getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if hasattr(os, "fwalk") and hasattr(os, "O_DIRECTORY"):
+        open_flags = os.O_RDONLY | dir_flags
+
+        def _walk_fd(current: Path, dir_fd: int) -> Iterator[tuple[str, list[str], list[str], int | None]]:
+            dirs: list[str] = []
+            files: list[str] = []
+            try:
+                names = os.listdir(dir_fd)
+            except OSError:
+                return
+            for name in names:
+                try:
+                    entry_stat = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(entry_stat.st_mode):
+                    dirs.append(name)
+                else:
+                    # Include regular files, symlinks, and special nodes in files so matching
+                    # patterns hit _read_artifact_bytes and increment skip counters accurately.
+                    files.append(name)
+            yield str(current), dirs, files, dir_fd
+            for dirname in list(dirs):
+                try:
+                    child_fd = os.open(dirname, open_flags, dir_fd=dir_fd)
+                except OSError:
+                    continue
+                try:
+                    yield from _walk_fd(current / dirname, child_fd)
+                finally:
+                    os.close(child_fd)
+
+        try:
+            root_fd = os.open(root, open_flags)
+        except OSError:
+            return
+        try:
+            yield from _walk_fd(root, root_fd)
+        finally:
+            os.close(root_fd)
     else:
         for directory, dirs, files in os.walk(root):
             yield directory, dirs, files, None
