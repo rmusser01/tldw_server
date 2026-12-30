@@ -58,12 +58,27 @@ def test_evals_cli_audit_health_does_not_create_missing_db_and_504_maps_to_timeo
     from tldw_Server_API.cli.evals_cli import main as evals_main
 
     cli_missing_db = tmp_path / "cli_uncreated_dir" / "evals.db"
+    isolated_cfg = tmp_path / "evals_cfg.yaml"
+    isolated_cfg.write_text(
+        f"security:\n  audit:\n    db_path: {missing_audit}\n",
+        encoding="utf-8",
+    )
     cli_res = CliRunner().invoke(
         evals_main,
-        ["--db-path", str(cli_missing_db), "health", "check", "--format", "json"],
+        [
+            "--config",
+            str(isolated_cfg),
+            "--db-path",
+            str(cli_missing_db),
+            "health",
+            "check",
+            "--format",
+            "json",
+        ],
     )
     assert cli_res.exit_code == 1
     assert not cli_missing_db.parent.exists()
+    assert not missing_audit.exists()
 
     # HTTP 504 from admin_llm_providers_service.test_provider classifies as TIMEOUT.
     async def _raise_504(*_a: Any, **_kw: Any) -> Any:
@@ -277,9 +292,10 @@ def test_media_module_window_bounds_and_anchor_helper_hardening(monkeypatch: pyt
     monkeypatch.setattr(mod, "_open_media_db", lambda _ctx: SimpleNamespace())
     monkeypatch.setattr(mod, "_assert_media_access", lambda *_a, **_kw: None)
     monkeypatch.setattr(mod, "_get_latest_description", lambda *_a, **_kw: None)
+    long_content = "Alpha beta gamma delta " * 40
     monkeypatch.setattr(
         "tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module.get_media_by_id",
-        lambda *_a, **_kw: {"id": 1, "title": "Doc", "content": "Alpha beta gamma delta"},
+        lambda *_a, **_kw: {"id": 1, "title": "Doc", "content": long_content},
     )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.MCP_unified.modules.implementations.media_module.has_unvectorized_chunks",
@@ -297,6 +313,8 @@ def test_media_module_window_bounds_and_anchor_helper_hardening(monkeypatch: pyt
         1, retrieval={"mode": "auto", "max_tokens": -10}
     )
     assert res_neg_auto["content"] == res_neg_auto["meta"]["snippet"]
+    assert len(res_neg_auto["content"]) < len(long_content)
+    assert res_neg_auto["meta"]["loc"] is None
 
     # Invalid DB handle raises TypeError instead of returning {}.
     with pytest.raises(TypeError, match="Media DB read contract"):

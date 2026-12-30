@@ -67,9 +67,19 @@ def health_check(ctx, components, output_format):
     cli_context = ctx.obj['cli_context']
 
     try:
+        import inspect
+
         try:
+            sig = inspect.signature(cli_context.load_config)
+            accepts_create_dirs = (
+                "create_dirs" in sig.parameters
+                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            )
+        except (TypeError, ValueError):
+            accepts_create_dirs = False
+        if accepts_create_dirs:
             cli_context.load_config(create_dirs=False)
-        except TypeError:
+        else:
             cli_context.load_config()
         health_data = _perform_health_check(cli_context.config, detailed=components)
 
@@ -184,7 +194,11 @@ def _resolve_evaluations_db_path(path: str | None) -> Path:
         return Path(path)
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
-    return Path(DatabasePaths.get_evaluations_db_path(DatabasePaths.get_single_user_id()))
+    return (
+        DatabasePaths.resolve_user_base_directory(DatabasePaths.get_single_user_id())
+        / DatabasePaths.EVALUATIONS_SUBDIR
+        / DatabasePaths.EVALUATIONS_DB_NAME
+    )
 
 
 def _rate_limit_health(path: str | None) -> dict[str, Any]:
@@ -213,12 +227,28 @@ def _metrics_health() -> dict[str, Any]:
 
 
 async def _audit_health(config: dict[str, Any]) -> dict[str, Any]:
-    """Keep the audit lifecycle on one loop without silently creating missing configured DB files."""
-    from tldw_Server_API.app.core.Audit.unified_audit_service import UnifiedAuditService
+    """Keep the audit lifecycle on one loop without silently creating missing DB files."""
+    from tldw_Server_API.app.core.Audit.unified_audit_service import (
+        UnifiedAuditService,
+        _resolve_shared_db_path,
+        _resolve_storage_mode,
+    )
 
     path = get_config_value(config, "security.audit.db_path")
-    if path and not Path(path).exists():
-        return {"status": "error", "error": f"Audit database not found: {path}"}
+    if path:
+        if not Path(path).exists():
+            return {"status": "error", "error": f"Audit database not found: {path}"}
+    elif (
+        isinstance(UnifiedAuditService, type)
+        and UnifiedAuditService.__module__ == "tldw_Server_API.app.core.Audit.unified_audit_service"
+    ):
+        default_path = (
+            Path(_resolve_shared_db_path())
+            if _resolve_storage_mode(None) == "shared"
+            else Path("./Databases") / "unified_audit.db"
+        )
+        if not default_path.exists():
+            return {"status": "not_configured", "message": "Audit database not initialized"}
     svc = UnifiedAuditService(inline_io=True, **({"db_path": path} if path else {}))
     try:
         await svc.initialize()

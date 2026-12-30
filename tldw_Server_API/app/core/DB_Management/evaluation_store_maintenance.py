@@ -70,7 +70,7 @@ def evaluation_webhook_status(db_path: Path) -> dict[str, str | int]:
                 return {
                     "status": "not_configured",
                     "registrations": 0,
-                    "message": "Registration storage readable. Delivery not tested.",
+                    "message": "Webhook registration table not initialized",
                 }
             row = conn.execute("SELECT COUNT(*) FROM webhook_registrations").fetchone()
             count = int(row[0]) if row else 0

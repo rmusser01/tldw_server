@@ -1006,12 +1006,11 @@ class MediaModule(BaseModule):
             body = content
             return {"meta": item, "content": body, "attachments": None}
 
+        if mode == "auto":
+            mode = "chunk_with_siblings" if budget else "snippet"
+
         # If chunking modes requested:
-        if mode in {"chunk", "chunk_with_siblings", "auto"}:
-            if mode == "auto" and budget:
-                mode = "chunk_with_siblings"
-            elif mode == "auto":
-                mode = "snippet"
+        if mode in {"chunk", "chunk_with_siblings"}:
 
             # With a budget but no explicit window, expand as far as the budget permits.
             # Every chunk costs at least one token, including the anchor.

@@ -74,7 +74,7 @@ def load_cli_config(
         config['database']['path'] = db_path_override
 
     # Set defaults
-    config = _apply_defaults(config)
+    config = _apply_defaults(config, create_dirs=create_dirs)
 
     # Validate configuration
     _validate_config(config, create_dirs=create_dirs)
@@ -143,13 +143,24 @@ def _find_main_config() -> Optional[Path]:
     return None
 
 
-def _apply_defaults(config: dict[str, Any]) -> dict[str, Any]:
+def _apply_defaults(config: dict[str, Any], *, create_dirs: bool = True) -> dict[str, Any]:
     """Apply default configuration values."""
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths as _DP
+
+    if config.get('database', {}).get('path'):
+        default_db_path = str(config['database']['path'])
+    elif create_dirs:
+        default_db_path = str(_DP.get_evaluations_db_path(_DP.get_single_user_id()))
+    else:
+        default_db_path = str(
+            _DP.resolve_user_base_directory(_DP.get_single_user_id())
+            / _DP.EVALUATIONS_SUBDIR
+            / _DP.EVALUATIONS_DB_NAME
+        )
     defaults = {
         'database': {
             # Default to per-user evaluations DB (single-user ID)
-            'path': str(_DP.get_evaluations_db_path(_DP.get_single_user_id())),
+            'path': default_db_path,
             'connection': {
                 'pool_size': 10,
                 'max_overflow': 20,
