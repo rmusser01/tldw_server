@@ -8,8 +8,10 @@ groups:
       # HTTP 5xx ratio > 5% for 5 minutes
       - uid: tldw_app_http_5xx_ratio
         title: HTTP 5xx ratio high
-        condition: C
+        condition: D
         for: 5m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'HTTP 5xx ratio > 5%'
         labels:
@@ -20,10 +22,10 @@ groups:
             model:
               editorMode: code
               expr: sum(rate(http_requests_total{status=~"5.."}[5m]))
-              instant: false
+              instant: true
               interval: ""
               legendFormat: "5xx"
-              range: true
+              range: false
               refId: A
             relativeTimeRange:
               from: 300
@@ -33,10 +35,10 @@ groups:
             model:
               editorMode: code
               expr: sum(rate(http_requests_total[5m]))
-              instant: false
+              instant: true
               interval: ""
               legendFormat: "all"
-              range: true
+              range: false
               refId: B
             relativeTimeRange:
               from: 300
@@ -45,20 +47,26 @@ groups:
             datasourceUid: __expr__
             model:
               type: math
-              expression: A / B
+              expression: $A / $B
               refId: C
           - refId: D
             datasourceUid: __expr__
             model:
               type: threshold
-              params:
-                - 0.05
+              expression: C
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0.05
               refId: D
       # HTTP p95 latency > 1.0s for 10 minutes
       - uid: tldw_app_http_p95_high
         title: HTTP p95 latency high
         condition: B
         for: 10m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'HTTP p95 latency > 1.0s'
         labels:
@@ -69,10 +77,10 @@ groups:
             model:
               editorMode: code
               expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))
-              instant: false
+              instant: true
               interval: ""
               legendFormat: "p95"
-              range: true
+              range: false
               refId: A
             relativeTimeRange:
               from: 300
@@ -81,6 +89,10 @@ groups:
             datasourceUid: __expr__
             model:
               type: threshold
-              params:
-                - 1
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 1
               refId: B

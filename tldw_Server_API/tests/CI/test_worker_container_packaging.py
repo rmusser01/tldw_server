@@ -179,6 +179,54 @@ def test_embeddings_monitoring_alert_queries_have_a_time_range() -> None:
     assert refused == []
 
 
+GRAFANA_MATH_FUNCTIONS = {
+    "abs", "log", "nan", "is_nan", "inf", "infn", "is_inf", "null", "is_null", "is_number", "round", "ceil", "floor",
+}
+
+
+def _grafana_rule_faults(rule: dict) -> list[str]:
+    """Reasons why Grafana cannot evaluate a rule, or evaluates less than the rule says."""
+    steps = {step["refId"]: step for step in rule["data"]}
+    used, faults = {rule["condition"]}, []
+    for ref, step in steps.items():
+        model = step["model"]
+        if step["datasourceUid"] != "__expr__":
+            if not model.get("instant") or model.get("range"):
+                faults.append(f"{ref}: a condition needs one number per series, so an instant query")
+        elif model["type"] == "math":
+            used.update(re.findall(r"\$\{?(\w+)", model["expression"]))
+            names = set(re.findall(r"(?<![${\w.])[A-Za-z_]\w*", model["expression"]))
+            faults += [f"{ref}: {name} is no Grafana function, a query is $NAME" for name in names - GRAFANA_MATH_FUNCTIONS]
+        elif model["type"] == "threshold":
+            used.add(model.get("expression"))
+            evaluators = [condition.get("evaluator", {}) for condition in model.get("conditions", ())]
+            if len(evaluators) != 1 or not evaluators[0].get("type") or not evaluators[0].get("params"):
+                faults.append(f"{ref}: a threshold needs exactly one condition, with an evaluator type and params")
+        else:
+            faults.append(f"{ref}: this test does not know the type {model['type']}")
+    if rule.get("execErrState") != "Error":
+        faults.append("without execErrState Error, the rule fires when Prometheus cannot be reached")
+    if steps.get(rule["condition"], {}).get("model", {}).get("type") != "threshold":
+        faults.append("the condition is no threshold, so NaN from an idle server would fire")
+    if used != set(steps):
+        faults.append(f"steps {sorted(steps)}, but the condition and the expressions use {sorted(map(str, used))}")
+    return faults
+
+
+@pytest.mark.unit
+def test_embeddings_monitoring_alert_rules_can_be_evaluated() -> None:
+    """Grafana starts with a rule it cannot evaluate, and then raises an error or a false alarm for it."""
+    alerts = list(_checkout_source("grafana", "/etc/grafana/provisioning/alerting").glob("*.yml"))
+    assert alerts
+    faults = {
+        f"{path.name} {rule['uid']}": found
+        for path in alerts
+        for group in yaml.safe_load(path.read_text())["groups"] for rule in group["rules"]
+        if (found := _grafana_rule_faults(rule))
+    }
+    assert faults == {}
+
+
 @pytest.mark.unit
 def test_embeddings_compose_does_not_expose_redis_to_the_network() -> None:
     """Redis has no password, and the tools that reach it have none or a default one.
