@@ -39,7 +39,7 @@ def build_source_status_projection(
     # Preview projects one row, but a legacy identifier must be unique across the workspace.
     job_index = _build_job_index(
         workspace_id,
-        workspace_sources or sources,
+        sources if workspace_sources is None else workspace_sources,
         jobs or [],
         min_strength=3 if exact_job_match_only else 1,
     )
@@ -573,8 +573,8 @@ def workspace_job_fields(job: dict[str, Any]) -> tuple[set[str], dict[str, Any],
 
 
 def _job_match(
-    by_key: dict[tuple[str, str], str | None], payload: dict[str, Any], result: dict[str, Any]
-) -> tuple[int, str] | None:
+    by_key: dict[tuple[str, str], tuple[str, ...] | None], payload: dict[str, Any], result: dict[str, Any]
+) -> tuple[int, tuple[str, ...]] | None:
     """Resolve only the strongest supplied identity, never a weaker key after an ID mismatch."""
     for strength, field, aliases in (
         (4, "id", ("workspace_source_id", "source_id")),
@@ -594,24 +594,32 @@ def _job_match(
         candidates = {by_key[field, value] for value in values if (field, value) in by_key}
         if len(candidates) != 1 or None in candidates:
             return None
-        source_id = candidates.pop()
-        return (strength, source_id) if source_id is not None else None
+        source_ids = candidates.pop()
+        return (strength, source_ids) if source_ids else None
     return None
 
 
 def _matching_workspace_jobs(
     workspace_id: str, sources: list[dict[str, Any]], jobs: list[dict[str, Any]]
-) -> Iterator[tuple[dict[str, Any], bool, int, str]]:
+) -> Iterator[tuple[dict[str, Any], bool, int, tuple[str, ...]]]:
     """Resolve each job against the same identities for source status and context."""
     if not jobs or not sources:
         return
-    by_key: dict[tuple[str, str], str | None] = {}
+    by_key: dict[tuple[str, str], tuple[str, ...] | None] = {}
+    media_sources: dict[str, list[str]] = {}
     for source in sources:
-        for field in ("id", "media_id", "url", "title"):
-            value = _positive_media_id(source) if field == "media_id" else source.get(field)
-            if key := str(value or "").strip():
-                # A repeated key cannot identify one source.
-                by_key[field, key] = None if (field, key) in by_key else source["id"]
+        source_id = source["id"]
+        if (media_id := _positive_media_id(source)) is not None:
+            bucket = media_sources.setdefault(str(media_id), [])
+            if source_id not in bucket:
+                bucket.append(source_id)
+        for field in ("id", "url", "title"):
+            if key := str(source.get(field) or "").strip():
+                # A repeated weak key cannot identify one source.
+                by_key[field, key] = None if (field, key) in by_key else (source_id,)
+    for media_key, matched_ids in media_sources.items():
+        # Media ID is the exact Media DB primary key; one job applies to every source referencing it.
+        by_key["media_id", media_key] = tuple(matched_ids)
 
     for job in jobs:
         scopes, payload, result = workspace_job_fields(job)
@@ -620,14 +628,14 @@ def _matching_workspace_jobs(
         match = _job_match(by_key, payload, result)
         if match is None:
             continue
-        strength, source_id = match
-        yield job, bool(scopes), strength, source_id
+        strength, source_ids = match
+        yield job, bool(scopes), strength, source_ids
 
 
 def active_workspace_jobs(
     workspace_id: str, sources: list[dict[str, Any]], jobs: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Context lists only explicitly scoped jobs with a unique source or media ID."""
+    """Context lists only explicitly scoped jobs with a source or media ID."""
     return [
         job
         for job, scoped, strength, _ in _matching_workspace_jobs(workspace_id, sources, jobs)
@@ -645,17 +653,18 @@ def _build_job_index(
     """Prefer exact identifiers, then explicit workspace scope, then the latest attempt."""
     index: dict[str, dict[str, Any]] = {}
     ranks: dict[str, tuple[int, bool, str, int, str]] = {}
-    for job, scoped, strength, source_id in _matching_workspace_jobs(workspace_id, sources, jobs):
+    for job, scoped, strength, source_ids in _matching_workspace_jobs(workspace_id, sources, jobs):
         if strength < min_strength:
             continue
         rank = (strength, scoped, *_job_sort_value(job), str(job.get("uuid") or ""))
-        previous = ranks.get(source_id)
-        if previous and not scoped and strength <= 2 and previous[:2] == rank[:2]:
-            # Several unscoped jobs share this URL/title. None is attributable.
-            index.pop(source_id, None)
-        elif previous is None or rank > previous:
-            ranks[source_id] = rank
-            index[source_id] = job
+        for source_id in source_ids:
+            previous = ranks.get(source_id)
+            if previous and not scoped and strength <= 2 and previous[:2] == rank[:2]:
+                # Several unscoped jobs share this URL/title. None is attributable.
+                index.pop(source_id, None)
+            elif previous is None or rank > previous:
+                ranks[source_id] = rank
+                index[source_id] = job
     return index
 
 

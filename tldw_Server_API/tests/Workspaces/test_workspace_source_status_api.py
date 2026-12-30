@@ -1062,3 +1062,34 @@ def test_malformed_media_ids_cannot_inherit_another_sources_readiness():
     media = _MediaStatusDB({1: {"id": 1, "has_content": True, "vector_processing": 1}})
     rows = build_source_status_projection(workspace_id="ws", sources=sources, media_db=media)["sources"]
     assert [row["state"] for row in rows] == ["missing_media", "missing_media", "queryable", "missing_media"]
+
+
+@pytest.mark.unit
+def test_repeated_media_id_across_sources_matches_media_job_consistently():
+    from tldw_Server_API.app.core.Workspaces.status_projection import (
+        active_workspace_jobs,
+        build_source_status_projection,
+    )
+
+    sources = [
+        {"id": "src-a", "workspace_id": "ws", "media_id": 42, "title": "Paper copy A"},
+        {"id": "src-b", "workspace_id": "ws", "media_id": 42, "title": "Paper copy B"},
+    ]
+    jobs = [
+        {"id": 99, "status": "processing", "payload": {"workspace_id": "ws", "media_id": 42}},
+    ]
+    full_rows = build_source_status_projection(workspace_id="ws", sources=sources, jobs=jobs)["sources"]
+    preview_row = build_source_status_projection(
+        workspace_id="ws",
+        sources=[sources[0]],
+        jobs=jobs,
+        exact_job_match_only=True,
+    )["sources"][0]
+    active = active_workspace_jobs("ws", sources, jobs)
+
+    assert [(row["id"], row["state"], (row["job"] or {}).get("id")) for row in full_rows] == [
+        ("src-a", "ingesting", 99),
+        ("src-b", "ingesting", 99),
+    ]
+    assert (preview_row["state"], (preview_row["job"] or {}).get("id")) == ("ingesting", 99)
+    assert [job["id"] for job in active] == [99]

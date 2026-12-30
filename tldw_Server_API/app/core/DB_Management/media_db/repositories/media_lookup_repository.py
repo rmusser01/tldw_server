@@ -149,7 +149,7 @@ class MediaLookupRepository:
     def _reference_media_filter(self) -> tuple[str, tuple[str, ...]]:
         """Scope a connector lookup to active media in its owner's catalog."""
         where = "m.deleted = 0 AND m.is_trash = 0 AND m.system_operation_id IS NULL"
-        if self.session.backend_type == BackendType.POSTGRESQL:
+        if getattr(self.session, "backend_type", None) == BackendType.POSTGRESQL:
             where += " AND COALESCE(CAST(m.owner_user_id AS TEXT), m.client_id) = ?"
             return where, (media_owner_identity(self.session.client_id),)
         return where, ()
@@ -263,10 +263,13 @@ class MediaLookupRepository:
 
     def status_by_ids(self, media_ids: Sequence[int]) -> dict[int, dict[str, Any]]:
         """Read lightweight, active media in bounded owner-scoped batches."""
+        clean_ids = list(dict.fromkeys(mid for mid in media_ids if type(mid) is int and 0 < mid < 2**63))
+        if not clean_ids:
+            return {}
         where, params = self._reference_media_filter()
         result: dict[int, dict[str, Any]] = {}
-        for start in range(0, len(media_ids), _STATUS_BATCH_SIZE):
-            batch = media_ids[start : start + _STATUS_BATCH_SIZE]
+        for start in range(0, len(clean_ids), _STATUS_BATCH_SIZE):
+            batch = clean_ids[start : start + _STATUS_BATCH_SIZE]
             placeholders = ", ".join("?" for _ in batch)
             query = _STATUS_COLUMNS + f"FROM Media m WHERE m.id IN ({placeholders}) AND {where}"
             try:
