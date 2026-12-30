@@ -39,10 +39,11 @@ async def test_rollout_tracks_edits_and_metric_switches(
     [case_id] = options["test_case_ids"]
     runner = StudioRunner(db)
     provider = Mock(return_value="ok 0")
+    def _fake_eval(*_args: Any, **_kwargs: Any) -> EvalResult:
+        return EvalResult(success=True, reward=4.0, metrics={}, return_code=0)
+
     monkeypatch.setattr(runner, "_call_adapter", provider)
-    monkeypatch.setattr(
-        ProgramEvaluator, "evaluate", Mock(return_value=EvalResult(success=True, reward=4.0, metrics={}, return_code=0))
-    )
+    monkeypatch.setattr(ProgramEvaluator, "evaluate", _fake_eval)
     optimizer = MCTSOptimizer(db, runner)
 
     async def check(expected: float, calls: int) -> None:
@@ -116,3 +117,54 @@ async def test_rollout_ignores_legacy_persisted_scores(
     fresh, _ = await optimizer._evaluate_with_feedback(**options)
     assert fresh == 1.0
     provider.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_rollout_invalidates_when_linked_signature_changes(
+    isolated_db: PromptStudioDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Editing a linked signature or evaluating without cases must never reuse stale scores."""
+    db = isolated_db
+    options = _rollout_options(db)
+    project_id = options["base_prompt"]["project_id"]
+    signature = db.create_signature(
+        project_id,
+        "sig-v1",
+        input_schema=[{"name": "q", "type": "string"}],
+        output_schema=[{"name": "response", "type": "string"}],
+        constraints={"style": "concise"},
+    )
+    linked_prompt = db.create_prompt(
+        project_id,
+        "Signed prompt",
+        signature_id=signature["id"],
+        system_prompt="System",
+        user_prompt="Respond {q}",
+    )
+    options["base_prompt"] = linked_prompt
+    runner = StudioRunner(db)
+    provider = Mock(side_effect=["ok 0", "different"])
+    monkeypatch.setattr(runner, "_call_adapter", provider)
+    optimizer = MCTSOptimizer(db, runner)
+
+    first, _ = await optimizer._evaluate_with_feedback(**options)
+    assert first == 1.0
+    assert provider.call_count == 1
+    # Same signature hits both in-memory and durable SQLite caches.
+    cached, _ = await MCTSOptimizer(db, runner)._evaluate_with_feedback(**options)
+    assert cached == 1.0
+    assert provider.call_count == 1
+
+    # Editing the signature must invalidate both in-memory and durable caches.
+    db.update_signature(signature["id"], {"constraints": {"style": "detailed"}})
+    second, _ = await optimizer._evaluate_with_feedback(**options)
+    assert second == 0.0
+    assert provider.call_count == 2
+    reused_after_edit, _ = await MCTSOptimizer(db, runner)._evaluate_with_feedback(**options)
+    assert reused_after_edit == 0.0
+    assert provider.call_count == 2
+
+    # Uncacheable empty test_case_ids must bypass cache key construction cleanly.
+    uncacheable = dict(options, test_case_ids=[])
+    score, _ = await optimizer._evaluate_with_feedback(**uncacheable)
+    assert score == 0.0
