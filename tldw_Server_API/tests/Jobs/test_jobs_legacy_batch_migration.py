@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints import jobs_admin
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.Jobs import pg_migrations
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.migrations import ensure_jobs_tables
 
@@ -40,7 +41,9 @@ def connect(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.
 
 
 @pytest.mark.parametrize("old_archive", [True, False], ids=["populated-archive", "no-archive"])
-def test_first_manager_upgrades_legacy_batch_storage(connect: Callable[[], Any], old_archive: bool) -> None:
+def test_first_manager_upgrades_legacy_batch_storage(
+    connect: Callable[[], Any], old_archive: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Restore indexing, replay and durable events on the first use after an upgrade."""
     with closing(connect()) as conn, conn:
         conn.execute(
@@ -61,6 +64,8 @@ def test_first_manager_upgrades_legacy_batch_storage(connect: Callable[[], Any],
         conn.execute("DROP INDEX IF EXISTS idx_jobs_idempotent")
         conn.execute("DROP INDEX IF EXISTS idx_jobs_idempotent_unique")
 
+    # The upgrade happens in a process that has not installed yet.
+    monkeypatch.setattr(pg_migrations, "_INSTALLED_JOBS_SCHEMAS", {})
     manager = JobManager()
     # Inspect committed schema before any operation can run the SQLite request-local repair.
     with closing(connect()) as conn, conn:
@@ -149,7 +154,9 @@ def test_sqlite_workers_retry_a_failed_batch_index_upgrade(tmp_path: Path) -> No
 
 
 @pytest.mark.pg_jobs
-def test_postgres_rolls_back_batch_upgrade_if_later_ddl_fails(jobs_pg_dsn: str) -> None:
+def test_postgres_rolls_back_batch_upgrade_if_later_ddl_fails(
+    jobs_pg_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Leave the old schema and its jobs intact until the bootstrap transaction succeeds."""
     import psycopg
 
@@ -160,6 +167,8 @@ def test_postgres_rolls_back_batch_upgrade_if_later_ddl_fails(jobs_pg_dsn: str) 
         conn.execute("DROP TABLE job_events")
         conn.execute("CREATE TABLE job_events (id BIGINT PRIMARY KEY)")
 
+    # The upgrade happens in a process that has not installed yet.
+    monkeypatch.setattr(pg_migrations, "_INSTALLED_JOBS_SCHEMAS", {})
     with pytest.raises(psycopg.errors.UndefinedColumn, match="job_id"):
         JobManager(backend="postgres", db_url=jobs_pg_dsn)
     with psycopg.connect(jobs_pg_dsn) as conn:

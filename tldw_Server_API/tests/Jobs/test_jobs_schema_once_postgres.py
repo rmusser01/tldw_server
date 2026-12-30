@@ -86,9 +86,11 @@ def test_read_then_update_does_not_deadlock_with_manager_construction(dsn):
                 worker.rollback()
                 worker.execute(read, (job["id"],))
             time.sleep(0.002)
+        finished_during_read = construction.done()
         worker.execute("UPDATE jobs SET status='failed' WHERE id=%s", (job["id"],))
         worker.commit()
         construction.result(timeout=30)
+    assert finished_during_read
 
 
 def test_second_manager_issues_no_ddl(dsn, ddl):
@@ -164,19 +166,49 @@ def test_failed_optional_columns_are_retried_by_the_next_manager(dsn, ddl):
         assert ddl() == []
 
 
-def test_repaired_slides_diagnostic_is_cleared_by_the_next_manager(dsn, ddl):
-    """The installer audits Slides rows, so an open diagnostic still needs another run."""
-    manager = _manager(dsn)
+def _reported(manager: JobManager) -> tuple[bool, str | None]:
+    readiness = manager.get_slides_generation_readiness()
+    return readiness["ready"], readiness["diagnostic_code"]
+
+
+def test_slides_rows_are_audited_again_without_ddl(dsn, ddl):
+    """Managers report legacy rows, and their repair, without touching the jobs schema."""
+    _manager(dsn)
+    legacy = "ambiguous_generation_legacy_row"
     with psycopg.connect(dsn, autocommit=True) as admin:
         admin.execute(
-            "UPDATE slides_standalone_reconciliation SET diagnostic_code='ambiguous_generation_legacy_row', "
-            "diagnostic_count=1, diagnostic_at=NOW()"
+            "INSERT INTO jobs(uuid,domain,queue,job_type,status) "
+            "VALUES ('legacy','slides','default','presentation.generate','completed')"
         )
-    assert manager.get_slides_generation_readiness()["ready"] is False
-    assert _manager(dsn).get_slides_generation_readiness()["ready"] is True
-    ddl()
-    _manager(dsn)
+        admin.execute(
+            "UPDATE slides_standalone_reconciliation SET diagnostic_code=%s, diagnostic_count=1, "
+            "diagnostic_at=NOW()",
+            (legacy,),
+        )
+        ddl()
+        assert _reported(_manager(dsn)) == (False, legacy)
+        admin.execute("DELETE FROM jobs")
+        assert _reported(_manager(dsn)) == (True, None)
     assert ddl() == []
+
+
+def test_repaired_duplicate_archive_uuids_get_their_index(dsn, ddl):
+    """The unique index waits for the repair, so the next manager installs it."""
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        _manager(dsn)
+        admin.execute("DROP INDEX idx_jobs_archive_uuid_unique")
+        for number in (1, 2):
+            admin.execute(
+                "INSERT INTO jobs_archive(id,uuid,domain,queue,job_type,status) "
+                "VALUES (%s,'same','media','default','probe','completed')",
+                (number,),
+            )
+        ensure_jobs_tables_pg(dsn)
+        ddl()
+        assert _reported(_manager(dsn)) == (False, "duplicate_archive_uuid")
+        assert ddl() == []
+        admin.execute("DELETE FROM jobs_archive WHERE id=2")
+        assert _reported(_manager(dsn)) == (True, None)
 
 
 @pytest.mark.parametrize("recreate", ["database", "schema"])
@@ -202,6 +234,15 @@ def test_enabling_rls_later_in_the_process_installs_it(dsn, monkeypatch):
     _manager(dsn)
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT relforcerowsecurity FROM pg_class WHERE oid='jobs'::regclass").fetchone()[0]
+
+
+def test_changing_the_rls_role_installs_again(dsn, ddl, monkeypatch):
+    monkeypatch.delenv("JOBS_PG_RLS_ENABLE", raising=False)
+    _manager(dsn)
+    ddl()
+    monkeypatch.setenv("JOBS_PG_RLS_ROLE", "jobs_schema_once_probe")
+    _manager(dsn)
+    assert ddl() != []
 
 
 def test_skip_setting_still_installs_nothing(dsn, ddl, monkeypatch):

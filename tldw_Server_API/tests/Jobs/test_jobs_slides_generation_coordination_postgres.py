@@ -347,12 +347,14 @@ def test_postgres_audit_locks_before_scans_and_normalizes_compressed_rows():
         "# Audit before creating the standalone archive indexes.",
         1,
     )[0]
-    audit_block = ensure_source.split(
+    audit_step = ensure_source.split(
         "# Audit before creating the standalone archive indexes.",
         1,
     )[1].split(
         "# Create hot-path indexes", 1
     )[0]
+    assert "_refresh_slides_audit_pg(conn)" in audit_step
+    audit_block = inspect.getsource(jobs_pg_migrations._refresh_slides_audit_pg)
 
     assert source.index("FOR UPDATE") < source.index("SELECT COALESCE(SUM(candidate_count), 0)")
     assert "normalize_slides_archive_projection" in source
