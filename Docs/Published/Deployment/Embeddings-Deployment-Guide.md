@@ -250,7 +250,7 @@ version: '3.8'
 services:
   redis:
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]  # no password, so this host only; the containers use redis:6379
 
   api:
     build: .
@@ -284,6 +284,10 @@ services:
       - ./Databases:/app/Databases
       - ./models/embedding_models_data:/app/models/embedding_models_data
 ```
+
+To run the worker on another machine or connect to Redis from one, see
+[Application instances on other hosts](horizontal-scaling.md#application-instances-on-other-hosts) and
+[Database ports](https://github.com/rmusser01/tldw_server/blob/dev/Dockerfiles/README.md#database-ports).
 
 ### Kubernetes (example)
 Deploy API and Redis worker as separate Deployments. Ensure both reach the same Redis and the same Jobs DB (shared SQLite volume, or the same Postgres `JOBS_DB_URL`). Health probes should use `GET /api/v1/embeddings/health` on the API.

@@ -5,6 +5,7 @@ set -euo pipefail
 # - Reuses an existing container if present; starts it if stopped; creates it if missing.
 # - Waits for readiness and ensures the expected databases exist.
 # - Prints convenient DSNs to export for the app/tests.
+# - Publishes the port on 127.0.0.1 only: the default password is public.
 #
 # Defaults can be overridden via env vars:
 #   PG_CONTAINER   (default: tldw_postgres_dev)
@@ -53,8 +54,22 @@ start_container() {
       -e POSTGRES_USER="${PG_USER}" \
       -e POSTGRES_PASSWORD="${PG_PASSWORD}" \
       -e POSTGRES_DB="${PG_DB_PRIMARY}" \
-      -p "${PG_PORT}:5432" \
+      -p "127.0.0.1:${PG_PORT}:5432" \
       "${PG_IMAGE}" >/dev/null
+  fi
+}
+
+# An existing container keeps the address it was created with.
+warn_if_exposed() {
+  if docker port "${PG_CONTAINER}" 5432 2>/dev/null | grep -v '^127\.0\.0\.1:' >/dev/null; then
+    cat >&2 <<EOF
+Warning: '${PG_CONTAINER}' is reachable from other machines. This script now publishes on 127.0.0.1 only,
+but an existing container keeps its old address. Removing it loses its databases, so first save what
+you need (docker exec ${PG_CONTAINER} pg_dumpall -U ${PG_USER} > backup.sql), then run
+'docker rm -f ${PG_CONTAINER}' and this script again. To restore, run
+'docker exec -i ${PG_CONTAINER} psql -U ${PG_USER} -d postgres < backup.sql'; it reports the role and
+databases that this script has already created as existing, which is harmless.
+EOF
   fi
 }
 
@@ -109,6 +124,7 @@ EOF
 
 # ---- main ----
 start_container
+warn_if_exposed
 wait_for_ready
 # Ensure both primary (jobs/outbox) and AuthNZ databases exist
 ensure_database "${PG_DB_PRIMARY}"
