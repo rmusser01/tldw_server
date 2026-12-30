@@ -1,6 +1,6 @@
 """Owner-scoped ChaCha reads and cooldown claims for live dictionary processing."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 
@@ -63,8 +63,9 @@ def claim_cooldown(conn: Any, entry_id: int, count: int, now: datetime, seconds:
     Both backends store UTC without a timezone. Bind the same sortable format as
     SQLite CURRENT_TIMESTAMP with extra precision for subsecond boundaries.
     """
+    now_utc = now.astimezone(timezone.utc) if now.tzinfo is not None else now
     try:
-        cutoff = now - timedelta(seconds=seconds)
+        cutoff = now_utc - timedelta(seconds=seconds)
     except OverflowError:
         cutoff = datetime.min
     cursor = conn.execute(
@@ -75,7 +76,7 @@ def claim_cooldown(conn: Any, entry_id: int, count: int, now: datetime, seconds:
           AND (last_used_at IS NULL OR last_used_at <= ?)
         """,
         (
-            now.replace(tzinfo=None).isoformat(" ", timespec="microseconds"),
+            now_utc.replace(tzinfo=None).isoformat(" ", timespec="microseconds"),
             count,
             entry_id,
             True,

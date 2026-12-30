@@ -596,11 +596,23 @@ class _ProcessingBatch:
             for row in self.rows.get(dictionary_id, []):
                 entry = ChatDictionaryEntry.from_dict(row)
                 entry.dictionary_id = dictionary_id
-                if entry.timed_effects.get("cooldown"):
+                if entry.timed_effects.get("cooldown") or entry.timed_effects.get("delay"):
                     entry.last_triggered = self.triggered.get(row["id"])
-                    if entry.last_triggered is None and row["last_used_at"]:
-                        timestamp = datetime.fromisoformat(str(row["last_used_at"]))
-                        entry.last_triggered = timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc)
+                    if entry.last_triggered is None and row.get("last_used_at"):
+                        raw_last_used = row["last_used_at"]
+                        try:
+                            if isinstance(raw_last_used, datetime):
+                                timestamp = raw_last_used
+                            else:
+                                timestamp = datetime.fromisoformat(str(raw_last_used).replace("Z", "+00:00"))
+                            entry.last_triggered = (
+                                timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc)
+                            )
+                        except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS:
+                            logger.warning(
+                                "Ignoring malformed stored last_used_at for dictionary entry {}",
+                                row.get("id"),
+                            )
                 entries.append(entry)
         return entries
 
@@ -2297,21 +2309,27 @@ class ChatDictionaryService:
         """Read the graph once and fetch entries for the union of all passes."""
         if not dictionary_ids:
             return _ProcessingBatch({}, {}, {})
-        with self._connection() as conn:
-            catalog = dictionary_processing.load_catalog(conn)
-            active = {key: row for key, row in catalog.items() if row.get("is_active", True)}
-            includes = {
-                key: [
-                    child
-                    for child in self._normalize_included_dictionary_ids(row.get("included_dictionary_ids"))
-                    if child in active
-                ]
-                for key, row in active.items()
-            }
-            orders = {root: self._resolve_processing_dictionary_order(root, includes) for root in dictionary_ids}
-            members = sorted({member for order in orders.values() for member in order})
-            rows = dictionary_processing.load_entries(conn, members, group)
-        return _ProcessingBatch(catalog, orders, rows)
+        try:
+            with self._connection() as conn:
+                catalog = dictionary_processing.load_catalog(conn)
+                active = {key: row for key, row in catalog.items() if row.get("is_active", True)}
+                includes = {
+                    key: [
+                        child
+                        for child in self._normalize_included_dictionary_ids(row.get("included_dictionary_ids"))
+                        if child in active
+                    ]
+                    for key, row in active.items()
+                }
+                orders = {root: self._resolve_processing_dictionary_order(root, includes) for root in dictionary_ids}
+                members = sorted({member for order in orders.values() for member in order})
+                rows = dictionary_processing.load_entries(conn, members, group)
+            return _ProcessingBatch(catalog, orders, rows)
+        except InputError:
+            raise
+        except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
+            logger.error(f"Error preparing dictionary processing batch: {e}")
+            raise CharactersRAGDBError(f"Error preparing dictionary processing batch: {e}") from e
 
     @staticmethod
     def _resolve_processing_dictionary_order(dictionary_id: int | None, include_map: dict[int, list[int]]) -> list[int]:
@@ -3135,10 +3153,14 @@ class ChatDictionaryService:
                 cooldown = entry.timed_effects.get("cooldown", 0)
                 if cooldown:
                     # Commit usage and eligibility together, only after budget approval.
-                    with self.db.transaction() as conn:
-                        now = datetime.now(timezone.utc)
-                        if not dictionary_processing.claim_cooldown(conn, entry.entry_id, count, now, cooldown):
-                            return False
+                    try:
+                        with self.db.transaction() as conn:
+                            now = datetime.now(timezone.utc)
+                            if not dictionary_processing.claim_cooldown(conn, entry.entry_id, count, now, cooldown):
+                                return False
+                    except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
+                        logger.error(f"Error claiming dictionary entry cooldown: {e}")
+                        raise CharactersRAGDBError(f"Error claiming dictionary entry cooldown: {e}") from e
                     batch.triggered[entry.entry_id] = now
                 else:
                     entry_usage_increments[entry.entry_id] = entry_usage_increments.get(entry.entry_id, 0) + count

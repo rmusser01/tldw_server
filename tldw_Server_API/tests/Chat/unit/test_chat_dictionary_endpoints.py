@@ -1560,9 +1560,15 @@ def test_contending_dictionary_replacements_have_one_winner(chacha_db, monkeypat
         barrier.wait(timeout=10)
         return result
 
+    def _run_worker(svc):
+        try:
+            return svc.process_text("hello", root, chat_id="same")
+        finally:
+            chacha_db.close_connection()
+
     monkeypatch.setattr(ChatDictionaryEntry, "apply_replacement", race)
     with ThreadPoolExecutor(max_workers=2) as executor:
-        replies = list(executor.map(lambda s: s.process_text("hello", root, chat_id="same"), services))
+        replies = list(executor.map(_run_worker, services))
     assert sorted(replies) == ["hello", "hi"]  # nosec B101
     used = services[0].get_entry(entry)
     assert used and used["usage_count"] == 1  # nosec B101
@@ -1574,6 +1580,8 @@ async def test_dictionary_processing_batches_reads_including_setup(chacha_db, mo
     """Twenty dictionaries use one catalog read and a bounded entry batch."""
     service = ChatDictionaryService(chacha_db)
     ids = [service.create_dictionary(f"Member {i:02}") for i in range(20)]
+    inactive = service.create_dictionary("Inactive member", is_active=False)
+    service.add_entry(inactive, "seed", "wrong", group="chosen")
     service.add_entry(ids[0], "seed", "wrong", group="other")
     service.add_entry(ids[0], "seed", "wrong", group="chosen", enabled=False)
     for i, dictionary_id in enumerate(ids):
@@ -1581,10 +1589,14 @@ async def test_dictionary_processing_batches_reads_including_setup(chacha_db, mo
 
     request = {"text": "seed", "group": "chosen", "max_iterations": 1}
     if mode == "includes":
-        service.update_dictionary(ids[-1], included_dictionary_ids=ids[:-1], update_included_dictionary_ids=True)
+        service.update_dictionary(
+            ids[-1],
+            included_dictionary_ids=[inactive, *ids[:-1]],
+            update_included_dictionary_ids=True,
+        )
         request["dictionary_id"] = ids[-1]
     elif mode == "explicit":
-        request["dictionary_ids"] = [ids[1], ids[0], *ids[2:]]
+        request["dictionary_ids"] = [inactive, ids[1], ids[0], *ids[2:]]
 
     statements: list[str] = []
     conn = chacha_db.get_connection()
@@ -1609,6 +1621,8 @@ async def test_dictionary_processing_batches_reads_including_setup(chacha_db, mo
     for dictionary_id in ids:
         record = service.get_dictionary(dictionary_id)
         assert record and record["usage_count"] == 1  # nosec B101
+    inactive_record = service.get_dictionary(inactive)
+    assert inactive_record and inactive_record["usage_count"] == 0  # nosec B101
 
 
 def test_ordered_shared_include_retains_usage_and_active_cooldown(chacha_db):
@@ -1627,3 +1641,23 @@ def test_ordered_shared_include_retains_usage_and_active_cooldown(chacha_db):
     assert result == "green"  # nosec B101
     usage = service.get_dictionary(shared)
     assert usage and usage["usage_count"] == 2  # nosec B101
+
+
+def test_delay_only_entry_hydrates_last_used_and_ignores_malformed_timestamp(chacha_db):
+    """Delay-only entries hydrate last_used_at safely and ignore malformed timestamps."""
+    service = ChatDictionaryService(chacha_db)
+    root = service.create_dictionary("Delay hydration")
+    entry_id = service.add_entry(root, "seed", "sprout", timed_effects={"delay": 3600})
+    with chacha_db.transaction() as conn:
+        conn.execute(
+            "UPDATE dictionary_entries SET last_used_at = ? WHERE id = ?",
+            ("2025-01-01 00:00:00.000000", entry_id),
+        )
+    assert service.process_text("seed", root) == "sprout"  # nosec B101
+
+    with chacha_db.transaction() as conn:
+        conn.execute(
+            "UPDATE dictionary_entries SET last_used_at = ? WHERE id = ?",
+            ("not-a-timestamp", entry_id),
+        )
+    assert service.process_text("seed", root) == "seed"  # nosec B101
