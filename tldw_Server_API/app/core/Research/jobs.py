@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, TypedDict
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
 from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
 from tldw_Server_API.app.core.Research.broker import ResearchBroker
@@ -970,16 +972,23 @@ async def _handle_packaging_phase(
         completed_at=_utc_now(),
     )
     if transition.get("phase") == "completed":
-        try:
-            deliver_research_chat_handoff(
-                db=db,
-                artifact_store=artifact_store,
-                session_id=session.id,
-            )
-        except Exception as exc:
-            handoff = db.get_chat_handoff(session.id)
-            if handoff is not None and handoff.handoff_status == "pending":
-                db.mark_chat_handoff_failed(session.id, last_error=str(exc))
+        # Packaging is terminal. Retry an interrupted, reserved effect once here
+        # without running the phase again or turning a completed run into a failure.
+        for attempt in range(2):
+            try:
+                deliver_research_chat_handoff(db=db, artifact_store=artifact_store, session_id=session.id)
+                break
+            except Exception as exc:
+                handoff = db.get_chat_handoff(session.id)
+                if handoff is None:
+                    break
+                if handoff.handoff_status == "pending":
+                    db.mark_chat_handoff_failed(session.id, last_error=str(exc))
+                    break
+                if handoff.handoff_status not in {"pending_chat", "pending_notification"}:
+                    break
+                if attempt == 1:
+                    logger.warning("Research handoff still pending for session {} ({})", session.id, type(exc).__name__)
     return transition
 
 

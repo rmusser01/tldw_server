@@ -2226,7 +2226,7 @@ async def test_complete_v2_dispatch_keeps_one_static_credential_snapshot(
     monkeypatch.setattr(
         config_llm_providers,
         "get_api_keys",
-        lambda: {"local-llm": current_key["value"]},
+        lambda **_: {"local-llm": current_key["value"]},
     )
     monkeypatch.setattr(
         character_chat_sessions,

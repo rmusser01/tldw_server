@@ -15,9 +15,10 @@ from mcp_unified.interfaces.storage import (
     CredentialGrantAlreadyExistsError,
     CredentialGrantStore,
     ExternalRegistryStore,
+    GatewayPatchConflictError,
     ProfileStore,
 )
-from mcp_unified.storage.models import AuditEvent, CredentialGrant
+from mcp_unified.storage.models import AuditEvent, CredentialGrant, ExternalServerDefinition
 
 _PATCH_FIELDS = frozenset(
     {
@@ -79,6 +80,17 @@ class GatewayCredentialGrantManagementError(RuntimeError):
         if self.external_server_id is not None:
             payload["external_server_id"] = self.external_server_id
         return payload
+
+
+def credential_slot_missing(
+    server: ExternalServerDefinition,
+    credential_slot: str,
+) -> bool:
+    """A bound grant must refer to a slot declared by its server."""
+    slots = server.credential_slots
+    if not isinstance(slots, list | tuple | set):
+        return True
+    return not slots or credential_slot not in slots
 
 
 class GatewayCredentialGrantManager:
@@ -200,9 +212,21 @@ class GatewayCredentialGrantManager:
         patch = self._validate_patch_document(patch_document)
         current = await self._get_grant_for_mutation(normalized_grant_id)
         updated, changed_fields = self._apply_patch(current, patch)
-        await self._validate_references(updated)
+        await self._validate_references(updated, patch=True)
         try:
-            stored = await self.credential_grant_store.upsert_grant(updated)
+            stored = await self.credential_grant_store.upsert_grant(updated, expected=current)
+        except GatewayPatchConflictError as exc:
+            await self._append_audit_event(
+                "credential_grant.patch_failed",
+                target_id=normalized_grant_id,
+                profile_id=current.profile_id,
+                payload={"reason_code": "credential_grant_patch_conflict"},
+            )
+            raise self._error(
+                "Credential grant changed during patch. Reload and retry.",
+                reason_code="credential_grant_patch_conflict",
+                grant_id=normalized_grant_id,
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             logger.opt(exception=True).warning(
                 "Gateway credential grant patch failed",
@@ -395,7 +419,7 @@ class GatewayCredentialGrantManager:
             deep=True,
         )
 
-    async def _validate_references(self, grant: CredentialGrant) -> None:
+    async def _validate_references(self, grant: CredentialGrant, *, patch: bool = False) -> None:
         if self.profile_store is not None:
             try:
                 profile = await self.profile_store.get_profile(grant.profile_id)
@@ -430,6 +454,15 @@ class GatewayCredentialGrantManager:
                 raise self._error(
                     f"External server not found: {grant.external_server_id}",
                     reason_code="external_server_not_found",
+                    grant_id=grant.id,
+                    external_server_id=grant.external_server_id,
+                )
+            if credential_slot_missing(server, grant.credential_slot):
+                raise self._error(
+                    "Credential grant references a missing external server slot",
+                    reason_code=(
+                        "invalid_credential_grant_patch" if patch else "invalid_credential_grant_request"
+                    ),
                     grant_id=grant.id,
                     external_server_id=grant.external_server_id,
                 )
