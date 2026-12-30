@@ -22,6 +22,7 @@ TASK-15685 #3 indexed the previous-address lookup (idx_users_previous_email_lowe
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Covered by TASK-15721.1763 (#5734), which adds idx_users_username_lower and idx_users_email_lower; PR D dropped its duplicate (dry run D, 2026-12-18).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
