@@ -13,6 +13,7 @@ from tldw_Server_API.app.api.v1.endpoints import media_embeddings
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
 from tldw_Server_API.app.api.v1.endpoints.media import reprocess
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.Chunking import chunker as chunker_mod
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
@@ -454,7 +455,7 @@ def generated_media(library, monkeypatch):
     async def embed(texts, *_args):
         return [[1.0, 2.0] for _ in texts]
 
-    monkeypatch.setattr(routes._chunker.Chunker, "chunk_text_generator", lambda *a, **kw: chunks)
+    monkeypatch.setattr(chunker_mod.Chunker, "chunk_text_generator", lambda *a, **kw: chunks)
     monkeypatch.setattr(routes, "_count_tokens", lambda text, model: 1)
     monkeypatch.setattr(routes, "_embed_texts", embed)
     monkeypatch.setitem(routes.settings, "ALLOWED_EMBEDDING_MODELS", ["permitted"])
@@ -475,14 +476,16 @@ def test_media_preflight_rejects_before_first_write_or_provider_call(generated_m
 
     with monkeypatch.context() as patch:
         patch.setattr(routes, "_embed_texts", embed)
-        if reason == "blank":
-            patch.setattr(routes._chunker.Chunker, "chunk_text_generator", lambda *a, **kw: ["  "])
-        elif reason == "provider":
-            patch.setitem(routes.settings, "ALLOWED_EMBEDDING_PROVIDERS", ["other"])
-        elif reason == "model":
-            patch.setitem(routes.settings, "ALLOWED_EMBEDDING_MODELS", ["other"])
+        if reason in {"provider", "model"}:
+            key = "ALLOWED_EMBEDDING_PROVIDERS" if reason == "provider" else "ALLOWED_EMBEDDING_MODELS"
+            patch.setitem(routes.settings, key, ["other"])
         else:
-            patch.setattr(routes, "_count_tokens", lambda text, model: 9000 if text == chunks[64] else 1)
+            target, attr, replacement = (
+                (chunker_mod.Chunker, "chunk_text_generator", lambda *a, **kw: ["  "])
+                if reason == "blank"
+                else (routes, "_count_tokens", lambda text, model: 9000 if text == chunks[64] else 1)
+            )
+            patch.setattr(target, attr, replacement)
         response = client.post(f"{PREFIX}/create_from_media", json=payload)
     assert response.status_code == (403 if reason in {"provider", "model"} else 400), response.text  # nosec B101
     if reason == "oversized":

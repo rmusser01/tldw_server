@@ -9,6 +9,9 @@ import pytest
 
 from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
+from tldw_Server_API.app.core.Chunking import chunker as chunker_mod
+from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.Embeddings import vector_store_batches_db
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -80,11 +83,11 @@ def importer(monkeypatch):
     monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", get_adapter)
     monkeypatch.setattr(routes, "_embed_texts", embed)
     monkeypatch.setattr(routes, "_count_tokens", lambda *_: 1)
-    monkeypatch.setattr(routes, "_get_model_max_tokens", lambda *_: 10000)
-    monkeypatch.setattr(routes, "_allowed_models", lambda: None)
-    monkeypatch.setattr(routes, "_allowed_providers", lambda: None)
+    monkeypatch.setitem(settings, "EMBEDDING_MODEL_MAX_TOKENS", {"openai:text-embedding-3-small": 10000})
+    monkeypatch.setitem(settings, "ALLOWED_EMBEDDING_MODELS", [])
+    monkeypatch.setitem(settings, "ALLOWED_EMBEDDING_PROVIDERS", [])
     for name in ("init_db", "create_batch", "update_batch"):
-        monkeypatch.setattr(routes._vector_store_batches_db, name, lambda *a, **kw: None)
+        monkeypatch.setattr(vector_store_batches_db, name, lambda *a, **kw: None)
 
     async def run(db, **fields):
         recorded.clear()
@@ -108,7 +111,7 @@ async def test_keyword_import_reaches_every_match_and_skips_deleted(media_db, im
         def chunk_text_generator(self, text, **options):
             yield text
 
-    monkeypatch.setattr(routes._chunker, "Chunker", SingleChunk)
+    monkeypatch.setattr(chunker_mod, "Chunker", SingleChunk)
     total = 10008
     _seed(media_db, total)
     for mode, selected in (("any", range(1, total + 1)), ("all", range(2, total - 1))):
@@ -189,7 +192,7 @@ async def test_ordered_id_batches_and_lazy_chunks_do_not_block_the_event_loop(me
         return await real_embed(texts, *args)
 
     monkeypatch.setattr(media_db, "execute_query", query)
-    monkeypatch.setattr(routes._chunker, "Chunker", ProbeChunker)
+    monkeypatch.setattr(chunker_mod, "Chunker", ProbeChunker)
     monkeypatch.setattr(routes, "_embed_texts", embed)
     result = await importer(media_db, media_ids=ids, keywords=["ignored"])
     assert result == [f"media_{media_id}_chunk_{index}" for media_id in expected for index in range(75)]
@@ -291,11 +294,11 @@ async def test_late_failure_records_acknowledged_slice_and_closes_adapter(media_
             raise asyncio.CancelledError
         return await existing_embed(texts, *args)
 
-    monkeypatch.setattr(routes._chunker, "Chunker", Chunks)
+    monkeypatch.setattr(chunker_mod, "Chunker", Chunks)
     monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", get_adapter)
     monkeypatch.setattr(routes, "_embed_texts", embed)
     monkeypatch.setattr(routes, "_count_tokens", lambda text, _: 10001 if reason == "token" and text == "last" else 1)
-    monkeypatch.setattr(routes._vector_store_batches_db, "update_batch", lambda *args, **kw: batch_updates.append(kw))
+    monkeypatch.setattr(vector_store_batches_db, "update_batch", lambda *args, **kw: batch_updates.append(kw))
     with pytest.raises(asyncio.CancelledError if reason == "cancelled" else HTTPException) as exc:
         await importer(media_db, media_ids=[1])
     if reason == "token":

@@ -6,8 +6,9 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
+from tldw_Server_API.app.api.v1.API_Deps import auth_deps, vector_store_deps
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as api
+from tldw_Server_API.app.core.Embeddings import vector_store_catalog as catalog
 from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as meta
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -84,7 +85,7 @@ def provider(monkeypatch, tmp_path):
         return adapter
 
     monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _get_adapter)
-    monkeypatch.setattr(api._auth_deps, "resolve_user_id_for_request", lambda *a, **k: "7")
+    monkeypatch.setattr(auth_deps, "resolve_user_id_for_request", lambda *a, **k: "7")
     return adapter
 
 
@@ -406,17 +407,17 @@ async def test_copy_checks_stored_count_before_publication(provider, monkeypatch
 async def test_patch_refuses_to_publish_a_stale_snapshot(provider, monkeypatch):
     """Another worker can finish a rename in the gap before claim acquisition."""
     store = await create("start")
-    reserve = api._catalog.reserve_store
+    reserve = catalog.reserve_store
 
     def interleaved(uid, sid, name, **kwargs):
         reserve(uid, sid, "winner", creating=False)
         committed = {**store.metadata, "name": "winner", "tag": "kept"}
         provider.collections[sid] = committed.copy()
-        api._catalog.publish_store(uid, sid, committed)
+        catalog.publish_store(uid, sid, committed)
         reserve(uid, sid, name, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(api._catalog, "reserve_store", interleaved)
+        patch.setattr(catalog, "reserve_store", interleaved)
         with pytest.raises(HTTPException) as error:
             await api.update_vector_store(store.id, api.VectorStoreUpdate(metadata={"edit": 1}), USER)
         assert error.value.status_code == 409
@@ -441,18 +442,18 @@ async def test_failed_rename_keeps_writer_claim_until_provider_rollback(provider
         def modify(*, metadata):
             if metadata["name"] == "before":
                 try:
-                    api._catalog.reserve_store("7", sid, "other", creating=False)
-                except api._catalog.NameConflict:
+                    catalog.reserve_store("7", sid, "other", creating=False)
+                except catalog.NameConflict:
                     admitted.append(False)
                 else:
                     admitted.append(True)
-                    api._catalog.release_store("7", sid)
+                    catalog.release_store("7", sid)
             target.modify(metadata=metadata)
 
         return SimpleNamespace(modify=modify)
 
     with monkeypatch.context() as patch:
-        patch.setattr(api._catalog, "publish_store", fail)
+        patch.setattr(catalog, "publish_store", fail)
         patch.setattr(provider, "get_or_create_collection", collection)
         with pytest.raises(HTTPException) as error:
             await api.update_vector_store(store.id, api.VectorStoreUpdate(name="after"), USER)

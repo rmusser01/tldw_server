@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
+from tldw_Server_API.app.api.v1.API_Deps import auth_deps, vector_store_deps
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as api
 from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as meta
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
@@ -28,8 +28,12 @@ async def test_duplicate_retains_pgvector_rows_and_width(pgvector_dsn, tmp_path,
     async def _get_adapter(*_args, **_kwargs):
         return adapter
 
+    async def _noop_close():
+        return None
+
+    adapter.close = _noop_close
     monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _get_adapter)
-    monkeypatch.setattr(api._auth_deps, "resolve_user_id_for_request", lambda *a, **k: "7")
+    monkeypatch.setattr(auth_deps, "resolve_user_id_for_request", lambda *a, **k: "7")
     allocated = []
     await adapter.initialize()
     try:
@@ -53,4 +57,4 @@ async def test_duplicate_retains_pgvector_rows_and_width(pgvector_dsn, tmp_path,
             for sid in allocated:
                 await adapter.delete_collection(sid)
         finally:
-            await adapter.close()
+            await PGVectorAdapter.close(adapter)

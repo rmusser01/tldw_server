@@ -42,7 +42,7 @@ from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMIS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chunking.base import ChunkerConfig, ChunkingMethod
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.DB_Management import vector_store_catalog as _catalog
+from tldw_Server_API.app.core.Embeddings import vector_store_catalog as _catalog
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_import_selection import (
     MediaImportSelection,
@@ -312,6 +312,14 @@ def _require_visible(uid: str, store_id: str) -> None:
         _visible_details(uid, store_id)
 
 
+async def _close_adapter(adapter: Any) -> None:
+    """Close adapter resources (such as PGVector pools) when supported."""
+    close = getattr(adapter, "close", None)
+    if callable(close):
+        with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
+            await close()
+
+
 async def _prepare_catalog(uid: str, adapter: VectorStoreAdapter) -> None:
     """Discover unregistered legacy names once before allowing new reservations."""
     if not _catalog.needs_discovery(uid):
@@ -323,7 +331,10 @@ async def _prepare_catalog(uid: str, adapter: VectorStoreAdapter) -> None:
         for sid in await listing():
             if sid in known or _MANAGED_ID.fullmatch(sid):
                 continue
-            stats = await adapter.get_collection_stats(sid)
+            try:
+                stats = await adapter.get_collection_stats(sid)
+            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
+                continue
             md = stats.get("metadata") or {}
             legacy.append((sid, md.get("name") or sid, _as_int(md.get("created_at")) or _now_ts()))
     _catalog.finish_discovery(uid, legacy)
@@ -376,50 +387,65 @@ def _restore_metadata(modify: Callable[..., Any], before: dict[str, Any], store_
 async def _staged_store(payload: VectorStoreCreate, current_user: User) -> AsyncIterator[VectorStoreObject]:
     """Create an unpublished collection and compensate failed or cancelled writes."""
     uid = _owner(current_user)
+    if payload.name is not None and not payload.name.strip():
+        raise HTTPException(400, detail="Store name cannot be blank")
     adapter = await vector_store_deps.get_adapter_for_user(current_user, payload.dimensions)
-    await adapter.initialize()
-    await _prepare_catalog(uid, adapter)
-    sid = _vs_id()
-    name = payload.name or sid
-    created = _now_ts()
-    metadata = {
-        **(payload.metadata or {}),
-        "openai_id": sid, "name": name, "created_at": created, "owner": uid,
-        "embedding_model": payload.embedding_model or "", "embedding_dimension": payload.dimensions,
-    }
-    claimed = False
     try:
-        with _claim(uid, sid, metadata, creating=True):
-            claimed = True
-            create = getattr(adapter, "create_collection", None)
-            if create is not None:
-                await create(sid, metadata=metadata.copy())
-            else:
-                manager = getattr(adapter, "manager", None)
-                if manager is None:
-                    raise RuntimeError("Provider cannot create a collection")
-                collection = manager.get_or_create_collection(sid)
-                if hasattr(collection, "set_metadata"):
-                    collection.set_metadata(metadata.copy())
-            store = VectorStoreObject(
-                id=sid,
-                name=name,
-                created_at=created,
-                metadata=metadata,
-                dimensions=payload.dimensions,
-            )
-            yield store
-            # An empty Chroma destination can adopt the first media vectors' width.
-            metadata["embedding_dimension"] = store.dimensions
-    except BaseException:
-        if claimed:
-            try:
-                with anyio.CancelScope(shield=True):
-                    await adapter.delete_collection(sid)
-            except Exception:  # noqa: BLE001 - preserve the original failure, keep the orphan hidden
-                logger.error("Failed to remove unpublished vector store {}", sid)
-        raise
-    _STORE_DIMENSIONS[sid] = store.dimensions
+        await adapter.initialize()
+        await _prepare_catalog(uid, adapter)
+        sid = _vs_id()
+        name = payload.name.strip() if payload.name else sid
+        created = _now_ts()
+        metadata = {
+            **(payload.metadata or {}),
+            "openai_id": sid, "name": name, "created_at": created, "owner": uid,
+            "embedding_model": payload.embedding_model or "", "embedding_dimension": payload.dimensions,
+        }
+        claimed = False
+        try:
+            with _claim(uid, sid, metadata, creating=True):
+                claimed = True
+                create = getattr(adapter, "create_collection", None)
+                if create is not None:
+                    await create(sid, metadata=metadata.copy())
+                else:
+                    manager = getattr(adapter, "manager", None)
+                    if manager is None:
+                        raise RuntimeError("Provider cannot create a collection")
+                    collection = manager.get_or_create_collection(sid)
+                    if hasattr(collection, "set_metadata"):
+                        collection.set_metadata(metadata.copy())
+                store = VectorStoreObject(
+                    id=sid,
+                    name=name,
+                    created_at=created,
+                    metadata=metadata,
+                    dimensions=payload.dimensions,
+                )
+                yield store
+                # An empty Chroma destination can adopt the first media vectors' width.
+                if store.dimensions != payload.dimensions:
+                    metadata["embedding_dimension"] = store.dimensions
+                    manager = getattr(adapter, "manager", None)
+                    if manager is not None:
+                        collection = manager.get_or_create_collection(sid)
+                        modify = getattr(collection, "modify", None)
+                        if callable(modify):
+                            modify(metadata=metadata.copy())
+                        elif hasattr(collection, "set_metadata"):
+                            collection.set_metadata(metadata.copy())
+        except BaseException:
+            if claimed:
+                try:
+                    with anyio.CancelScope(shield=True):
+                        await adapter.delete_collection(sid)
+                except Exception:  # noqa: BLE001 - preserve the original failure, keep the orphan hidden
+                    logger.error("Failed to remove unpublished vector store {}", sid)
+            raise
+        _STORE_DIMENSIONS[sid] = store.dimensions
+    finally:
+        with anyio.CancelScope(shield=True):
+            await _close_adapter(adapter)
 
 
 @router.post("/vector_stores", response_model=VectorStoreObject)
@@ -583,13 +609,15 @@ async def update_vector_store(
         raise HTTPException(404, detail="Vector store not found") from exc
     if payload.metadata and {"embedding_model", "embedding_provider"} & payload.metadata.keys():
         raise HTTPException(400, detail="Vector store embedding identity is read-only")
+    if payload.name is not None and not payload.name.strip():
+        raise HTTPException(400, detail="Store name cannot be blank")
     saved = _catalog.details(uid, store_id)
     original = _projection(store_id, stats, saved)
     before = original["metadata"]
     md = {
         **before,
         **{k: v for k, v in (payload.metadata or {}).items() if k not in _MANAGED_KEYS},
-        "name": payload.name or original["name"],
+        "name": payload.name.strip() if payload.name is not None else original["name"],
         "openai_id": store_id,
         "created_at": original["created_at"],
         "embedding_dimension": original["dimensions"],
@@ -643,7 +671,7 @@ async def upsert_vectors(
     payload: UpsertVectorsRequest = Body(...),
     current_user: User = Depends(get_request_user)
 ):
-    _require_visible(_owner(current_user), store_id)
+    saved_details = _visible_details(_owner(current_user), store_id)
     # Pre-scan records for first provided values length (helps infer dim for empty stores)
     first_values_len: int | None = None
     for rec in (payload.records or []):
@@ -651,8 +679,14 @@ async def upsert_vectors(
             first_values_len = len(rec.values)
             break
 
-    # Resolve known store dimension from in-memory registry first
+    # Resolve known store dimension from in-memory registry or published catalog first
     registry_dim = _as_int(_STORE_DIMENSIONS.get(store_id))
+    if registry_dim is None and saved_details:
+        saved_dim = _as_int(saved_details.get("embedding_dimension"))
+        if saved_dim and saved_dim > 0:
+            registry_dim = saved_dim
+            with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
+                _STORE_DIMENSIONS[store_id] = saved_dim
 
     # Initialize adapter preferring the known/store dimension when available
     adapter = await vector_store_deps.get_adapter_for_user(current_user, (registry_dim or first_values_len or 1536))
@@ -833,27 +867,31 @@ async def duplicate_vector_store(
         raise HTTPException(400, detail="new_name is required")
     saved = _visible_details(uid, store_id)
     adapter = await vector_store_deps.get_adapter_for_user(current_user, payload.dimensions or 1536)
-    await adapter.initialize()
     try:
-        src_stats = await adapter.get_collection_stats(store_id)
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
-        raise HTTPException(404, detail="Source store not found") from exc
-    source = _projection(store_id, src_stats, saved)
-    dim = source["dimensions"]
-    if payload.dimensions is not None and payload.dimensions != dim:
-        raise HTTPException(400, detail="Destination dimensions must match the source")
-    md = source["metadata"]
-    create_payload = VectorStoreCreate(
-        name=payload.new_name,
-        metadata={**md, "duplicated_from": store_id},
-        embedding_model=md.get("embedding_model"),
-        dimensions=dim,
-    )
-    async with _staged_store(create_payload, current_user) as dest:
-        upserted, total = await _copy_vector_pages(
-            adapter, store_id, dest.id, current_user, dim, _as_int(src_stats.get("count")),
+        await adapter.initialize()
+        try:
+            src_stats = await adapter.get_collection_stats(store_id)
+        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+            raise HTTPException(404, detail="Source store not found") from exc
+        source = _projection(store_id, src_stats, saved)
+        dim = source["dimensions"]
+        if payload.dimensions is not None and payload.dimensions != dim:
+            raise HTTPException(400, detail="Destination dimensions must match the source")
+        md = source["metadata"]
+        create_payload = VectorStoreCreate(
+            name=payload.new_name,
+            metadata={**md, "duplicated_from": store_id},
+            embedding_model=md.get("embedding_model"),
+            dimensions=dim,
         )
-        return {"source_id": store_id, "destination_id": dest.id, "upserted": upserted, "estimated_total": total}
+        async with _staged_store(create_payload, current_user) as dest:
+            upserted, total = await _copy_vector_pages(
+                adapter, store_id, dest.id, current_user, dim, _as_int(src_stats.get("count")),
+            )
+            return {"source_id": store_id, "destination_id": dest.id, "upserted": upserted, "estimated_total": total}
+    finally:
+        with anyio.CancelScope(shield=True):
+            await _close_adapter(adapter)
 
 
 async def _copy_vector_pages(
@@ -863,62 +901,70 @@ async def _copy_vector_pages(
     offset = 0
     step = 1000
     upserted = 0
+    dest_adapter: VectorStoreAdapter = adapter
+    owned_dest_adapter: VectorStoreAdapter | None = None
     # Prefer adapter helper that returns vectors (works for PG + Chroma)
     dup_fn = getattr(adapter, 'list_vectors_with_embeddings_paginated', None)
-    while True:
-        try:
-            if callable(dup_fn):
-                page = await dup_fn(store_id, step, offset, None)
-                page_total = page.get("total")
-                items = page["items"]
-            else:
-                manager = getattr(adapter, "manager", None)
-                if manager is None:
-                    raise AttributeError("Adapter does not expose a collection manager")
-                collection = manager.get_or_create_collection(store_id)
-                page_total = collection.count()
-                result = collection.get(limit=step, offset=offset, include=["embeddings", "documents", "metadatas"])
-                items = vector_page_items(result)
-            if page_total is not None:
-                observed = int(page_total)
-                if total is not None and total != observed:
-                    raise ValueError("Source count changed during copy")
-                total = observed
-            if not items:
-                break
-            if total is not None and offset + len(items) > total:
-                raise ValueError("Source page exceeds the declared count")
-            ids_list = [item["id"] for item in items]
-            emb_list = [item["vector"] for item in items]
-            if any(not isinstance(vector, list) or len(vector) != dim for vector in emb_list):
-                raise ValueError("Missing source embedding")
-            doc_list = [item.get("content") or "" for item in items]
-            meta_list_existing = [item.get("metadata") or {} for item in items]
-        except HTTPException:
-            raise
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
-            raise HTTPException(500, detail="Could not read source vector page") from exc
-        if dim != adapter.config.embedding_dim:
-            adapter = await vector_store_deps.get_adapter_for_user(current_user, dim)
-            await adapter.initialize()
-        await adapter.upsert_vectors(dest_id, ids=ids_list, vectors=emb_list, documents=doc_list, metadatas=meta_list_existing)
-        upserted += len(emb_list)
-        offset += len(ids_list)
-        # Some adapters return shorter intermediate pages, even when more rows remain.
-        if offset == total:
-            break
-
-    if total is not None and upserted != total:
-        raise HTTPException(500, detail="Incomplete source vector pages")
-    # Upsert acknowledgements count attempts. Overlapping pages can overwrite an
-    # earlier ID, so verify the stored cardinality before publishing the name.
     try:
-        destination = await adapter.get_collection_stats(dest_id)
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
-        raise HTTPException(500, detail="Could not verify destination vector count") from exc
-    if _as_int(destination.get("count")) != upserted:
-        raise HTTPException(500, detail="Incomplete destination vector store")
-    return upserted, upserted if total is None else total
+        while True:
+            try:
+                if callable(dup_fn):
+                    page = await dup_fn(store_id, step, offset, None)
+                    page_total = page.get("total")
+                    items = page["items"]
+                else:
+                    manager = getattr(adapter, "manager", None)
+                    if manager is None:
+                        raise AttributeError("Adapter does not expose a collection manager")
+                    collection = manager.get_or_create_collection(store_id)
+                    page_total = collection.count()
+                    result = collection.get(limit=step, offset=offset, include=["embeddings", "documents", "metadatas"])
+                    items = vector_page_items(result)
+                if page_total is not None:
+                    observed = int(page_total)
+                    if total is not None and total != observed:
+                        raise ValueError("Source count changed during copy")
+                    total = observed
+                if not items:
+                    break
+                if total is not None and offset + len(items) > total:
+                    raise ValueError("Source page exceeds the declared count")
+                ids_list = [item["id"] for item in items]
+                emb_list = [item["vector"] for item in items]
+                if any(not isinstance(vector, list) or len(vector) != dim for vector in emb_list):
+                    raise ValueError("Missing source embedding")
+                doc_list = [item.get("content") or "" for item in items]
+                meta_list_existing = [item.get("metadata") or {} for item in items]
+            except HTTPException:
+                raise
+            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+                raise HTTPException(500, detail="Could not read source vector page") from exc
+            if dim != dest_adapter.config.embedding_dim:
+                owned_dest_adapter = await vector_store_deps.get_adapter_for_user(current_user, dim)
+                await owned_dest_adapter.initialize()
+                dest_adapter = owned_dest_adapter
+            await dest_adapter.upsert_vectors(dest_id, ids=ids_list, vectors=emb_list, documents=doc_list, metadatas=meta_list_existing)
+            upserted += len(emb_list)
+            offset += len(ids_list)
+            # Some adapters return shorter intermediate pages, even when more rows remain.
+            if offset == total:
+                break
+
+        if total is not None and upserted != total:
+            raise HTTPException(500, detail="Incomplete source vector pages")
+        # Upsert acknowledgements count attempts. Overlapping pages can overwrite an
+        # earlier ID, so verify the stored cardinality before publishing the name.
+        try:
+            destination = await dest_adapter.get_collection_stats(dest_id)
+        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+            raise HTTPException(500, detail="Could not verify destination vector count") from exc
+        if _as_int(destination.get("count")) != upserted:
+            raise HTTPException(500, detail="Incomplete destination vector store")
+        return upserted, upserted if total is None else total
+    finally:
+        if owned_dest_adapter is not None:
+            with anyio.CancelScope(shield=True):
+                await _close_adapter(owned_dest_adapter)
 
 
 class HNSWEfSearchRequest(BaseModel):
@@ -1612,6 +1658,7 @@ class _MediaImportBatch:
         self.refresh = refresh
         self.meta = {"source": "create_from_media", "items": items, "destination": "existing" if refresh else "new"}
         self.cancelled = threading.Event()
+        self.created = False
 
     def acknowledge(self, count: int) -> None:
         """Keep the confirmed count even if writing progress fails."""
@@ -1646,13 +1693,16 @@ class _MediaImportBatch:
             "upserted": self.upserted,
             "meta": {**self.meta, "applied": self.upserted if self.refresh else 0},
         }
-        try:
-            _vector_store_batches_db.update_batch(self.id, **fields)
-        except Exception:  # noqa: BLE001 - replace the same batch, preserving its original creation time
+        if self.created:
             try:
-                _vector_store_batches_db.create_batch(self.id, store_id=self.store_id, **fields)
-            except Exception:  # noqa: BLE001 - do not mask cancellation or the original failure
-                logger.error("Could not persist failure for media import batch {}", self.id)
+                _vector_store_batches_db.update_batch(self.id, **fields)
+                return
+            except Exception:  # noqa: BLE001 - replace the same batch, preserving its original creation time
+                pass
+        try:
+            _vector_store_batches_db.create_batch(self.id, store_id=self.store_id, **fields)
+        except Exception:  # noqa: BLE001 - do not mask cancellation or the original failure
+            logger.error("Could not persist failure for media import batch {}", self.id)
 
 
 async def _import_existing_media_embeddings(
@@ -1821,6 +1871,7 @@ async def _write_media_selection(
                 _vector_store_batches_db.create_batch, batch.id, store_id=store_id, user_id=uid, meta=batch.meta,
             )
             await await_owned_worker(anyio.to_thread.run_sync(create_batch))
+            batch.created = True
             if copying:
                 selected_ids = (row["id"] for page in selection.pages() for row in page)
                 await _copy_media_embeddings(db, current_user, batch, selected_ids, dimension)
