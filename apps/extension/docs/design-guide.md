@@ -221,7 +221,7 @@ module.exports = {
 - Illustrations: minimal, geometric shapes; keep shadows soft and colors within palette.
 
 ## Implementation Checklist
-- [ ] Use self-hosted fonts (`src/assets/fonts`), load via `src/assets/tailwind.css`; no external font CDNs.
+- [ ] Use self-hosted fonts: WOFF2 files in `src/public/fonts`, named by the `@font-face` rules in `src/assets/tailwind-shared.css`, which `src/assets/tailwind.css` imports. No external font CDNs.
 - [ ] Extend `tailwind.config.js` with tokens from this guide.
 - [ ] Apply button/input/badge/toggle utility classes to shared components (sidebar, options, dialogs).
 - [ ] Wire mode badges and offline banners to actual state (Light/Heavy, connectivity).

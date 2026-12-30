@@ -6,7 +6,7 @@ vi.mock("@/utils/safe-storage", () => ({
   safeStorageSerde: { serialize: (value: unknown) => value, deserialize: (value: unknown) => value }
 }))
 vi.mock("@/services/tldw/runtime-auth-override", () => ({ getRuntimeSingleUserApiKeyOverride: () => null, isCookieSessionConfigInvalidated: () => false }))
-import { TldwApiClient, TldwApiClientBase, tldwClient, type TldwConfig } from "../tldw/TldwApiClient"
+import { TldwApiClient, tldwClient, type TldwConfig } from "../tldw/TldwApiClient"
 import { characterMethods } from "../tldw/domains/characters"
 import { chatRagMethods } from "../tldw/domains/chat-rag"
 const config = (user = 1, serverUrl = "https://chat.test") => ({ serverUrl, authMode: "multi-user" as const, accessToken: `test.${btoa(JSON.stringify({ sub: String(user) }))}.signature` })
@@ -61,15 +61,14 @@ describe("saved Chat profile request authority", () => {
     expect((await bob).name).toBe("Bob Cedar")
     expect(await alice).toMatchObject({ status: 412 })
   })
-  describe.each(["public", "base", "domain"] as const)("%s real transport cache fencing", adapter => {
+  // No "base" adapter: getCharacter and listChatMessages exist on the domain mixins only.
+  describe.each(["public", "domain"] as const)("%s real transport cache fencing", adapter => {
     it.each(["character", "messages"] as const)("does not join another API-key owner's %s transport", async resource => {
       current = { serverUrl: "https://chat.test", authMode: "single-user", apiKey: "synthetic-key-a",
         authSource: "manual", credentialSource: "manual", apiKeyPersistence: "device", apiKeyServerOrigin: "https://chat.test" }
       const read = () => resource === "character"
-        ? adapter === "base" ? TldwApiClientBase.prototype.getCharacter.call(client, 7)
-          : adapter === "domain" ? characterMethods.getCharacter.call(client, 7) : client.getCharacter(7)
-        : adapter === "base" ? TldwApiClientBase.prototype.listChatMessages.call(client, "7")
-          : adapter === "domain" ? chatRagMethods.listChatMessages.call(client, "7") : client.listChatMessages("7")
+        ? adapter === "domain" ? characterMethods.getCharacter.call(client, 7) : client.getCharacter(7)
+        : adapter === "domain" ? chatRagMethods.listChatMessages.call(client, "7") : client.listChatMessages("7")
       const response = (owner: string) => new Response(JSON.stringify(resource === "character"
         ? { id: 7, name: owner }
         : [{ id: "message-7", sender: "user", content: owner }]), {

@@ -18,8 +18,14 @@ vi.mock('next/router', () => ({
   useRouter: () => mockRouter,
 }));
 
+vi.mock('@/services/tldw/config-service', () => ({
+  tldwConfigService: { getConfig: mockGetConfig },
+}));
+// The page resolves its target from config alone. First-run discovery is its one call that may load the API client, and these cases never reach it.
 vi.mock('@/services/tldw/TldwApiClient', () => ({
-  tldwClient: { getConfig: mockGetConfig },
+  get tldwClient() {
+    throw new Error('login must read its config through tldwConfigService');
+  },
 }));
 
 vi.mock('next/link', () => ({
