@@ -658,13 +658,16 @@ class ChatWorkflowsDatabase:
 
             # Check both unique identities under BEGIN IMMEDIATE. A different
             # message or key cannot take over even an expired attempt.
-            existing = conn.execute(
+            rows = conn.execute(
                 """
                 SELECT * FROM chat_workflow_rounds
                 WHERE run_id = ? AND ((step_index = ? AND round_index = ?) OR idempotency_key = ?)
                 """,
                 (run_id, step_index, round_index, idempotency_key),
-            ).fetchone()
+            ).fetchall()
+            if len(rows) > 1:
+                return {"outcome": "conflict", "round": dict(rows[0]), "run": dict(run_row)}
+            existing = rows[0] if rows else None
             # A matching request can finish after the caller read the run but
             # before this transaction. Only a keyed completion may replay here.
             current = (

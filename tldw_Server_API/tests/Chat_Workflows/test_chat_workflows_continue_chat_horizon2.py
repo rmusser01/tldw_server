@@ -295,14 +295,15 @@ def test_concurrent_handoff_across_independent_connections(tmp_path, monkeypatch
     url = f"/api/v1/chat-workflows/runs/{run_id}/continue-chat"
     chat_workflows_mod.ensure_default_character(chats[0])
     ready = threading.Barrier(2, timeout=10)
-    project = chat_workflows_mod._project_transcript_messages
+    for workflow in workflows:
+        list_answers = workflow.list_answers
 
-    async def synchronize_projection(**kwargs):
-        messages = await project(**kwargs)
-        ready.wait()
-        return messages
+        def synchronize_answers(run_id_arg: str, _orig=list_answers):
+            answers = _orig(run_id_arg)
+            ready.wait()
+            return answers
 
-    monkeypatch.setattr(chat_workflows_mod, "_project_transcript_messages", synchronize_projection)
+        monkeypatch.setattr(workflow, "list_answers", synchronize_answers)
 
     def handoff(index: int) -> str:
         with TestClient(_build_app(workflows[index], chats[index])) as client:

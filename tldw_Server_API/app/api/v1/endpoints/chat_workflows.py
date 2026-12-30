@@ -863,7 +863,10 @@ async def continue_chat(
         user_context=user_context,
     )
     # Even an administrator must not link a run to another user's Chat store.
-    if str(run["user_id"]) != str(user_context["user_id"]) or run["tenant_id"] != _tenant_id_for(user_context):
+    if (
+        str(run["user_id"]) != str(user_context["user_id"])
+        or str(run.get("tenant_id") or "default") != _tenant_id_for(user_context)
+    ):
         raise HTTPException(status_code=404, detail="Run not found")
     if run.get("status") != "completed":
         raise HTTPException(

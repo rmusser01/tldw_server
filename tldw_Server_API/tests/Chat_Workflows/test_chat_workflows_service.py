@@ -669,6 +669,76 @@ async def test_long_provider_call_renews_claim_before_expiry(fake_chat_workflows
 
 
 @pytest.mark.asyncio
+async def test_keyed_replay_reloads_run_when_completion_lands_before_key_lookup(fake_chat_workflows_db, monkeypatch):
+    """A keyed retry that read an active run before another worker completed it returns the fresh completed run."""
+    db = fake_chat_workflows_db
+
+    class InstantDialogue:
+        async def run_round(self, **kwargs):
+            return {
+                "debate_llm_message": "Counterargument",
+                "moderator_decision": "finish",
+                "moderator_summary": "Done.",
+                "next_user_prompt": None,
+            }
+
+    service, request = _start_dialogue(db, InstantDialogue())
+    other_db = ChatWorkflowsDatabase(db.db_path, client_id="completer")
+    other = ChatWorkflowService(db=other_db, question_renderer=None, dialogue_orchestrator=InstantDialogue())
+    orig_db_call = service._db_call_async
+    triggered = False
+
+    async def complete_before_key_lookup(method, *args, **kwargs):
+        nonlocal triggered
+        if method == "get_round_by_idempotency_key" and not triggered:
+            triggered = True
+            await other.respond_to_round(**request)
+        return await orig_db_call(method, *args, **kwargs)
+
+    monkeypatch.setattr(service, "_db_call_async", complete_before_key_lookup)
+    try:
+        projected = await service.respond_to_round(**request)
+    finally:
+        other_db.close()
+    assert projected["status"] == "completed"
+    assert projected["completed_at"] is not None
+
+
+def test_begin_dialogue_round_returns_conflict_when_position_and_key_hit_distinct_rows(fake_chat_workflows_db):
+    db = fake_chat_workflows_db
+    service, request = _start_dialogue(db, _PausedDialogue())
+    run_id = request["run_id"]
+    first = db.begin_dialogue_round(
+        run_id=run_id, step_index=0, round_index=0, user_message="msg-0", idempotency_key="key-0"
+    )
+    assert first["outcome"] == "claimed"
+    assert db.complete_dialogue_round(
+        run_id=run_id,
+        step_index=0,
+        round_index=0,
+        claim_token=first["claim_token"],
+        debate_llm_message="reply-0",
+        moderator_decision="continue",
+        moderator_summary="continue",
+        next_user_prompt="next",
+        next_round_index=1,
+        next_step_index=0,
+        next_status="active",
+        completed_at=None,
+    )["outcome"] == "completed"
+    second = db.begin_dialogue_round(
+        run_id=run_id, step_index=0, round_index=1, user_message="msg-1", idempotency_key="key-1"
+    )
+    assert second["outcome"] == "claimed"
+
+    # Position (0, 0) matches the completed row while idempotency_key='key-1' matches the pending round 1 row.
+    dual = db.begin_dialogue_round(
+        run_id=run_id, step_index=0, round_index=0, user_message="msg-0", idempotency_key="key-1"
+    )
+    assert dual["outcome"] == "conflict"
+
+
+@pytest.mark.asyncio
 async def test_respond_to_round_continues_same_step(fake_chat_workflows_db):
     class FakeDialogueOrchestrator:
         async def run_round(self, **kwargs):

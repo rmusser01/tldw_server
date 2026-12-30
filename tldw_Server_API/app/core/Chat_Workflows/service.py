@@ -340,6 +340,12 @@ class ChatWorkflowService:
                     user_message=normalized_user_message,
                 )
                 if existing_by_key["status"] == "completed":
+                    if (
+                        run.get("status") == "active"
+                        and int(run["current_step_index"]) == int(existing_by_key["step_index"])
+                        and int(run.get("active_round_index", 0)) == int(existing_by_key["round_index"])
+                    ):
+                        run = await self._require_run_async(run_id)
                     return await self.project_run(run)
 
         if run.get("status") != "active":
@@ -505,6 +511,8 @@ class ChatWorkflowService:
             if not provider.done():
                 provider.cancel()
                 await asyncio.gather(provider, return_exceptions=True)
+            elif not provider.cancelled():
+                _ = provider.exception()
 
     def _normalize_template(self, template: dict[str, Any]) -> dict[str, Any]:
         normalized_steps: list[dict[str, Any]] = []
