@@ -74,13 +74,16 @@ async def _exercise_polling(pool: DatabasePool, path: Path, monkeypatch: pytest.
     assert loader.get_policy("low") is None
 
     # Replace and remove the overlay with the database clock ahead of it.
+    reads.reset_mock()
     path.write_text("route_map: {by_tag: {a: file}}", encoding="utf-8")
     os.utime(path, (10, 10))
     await loader._maybe_reload()
     assert loader.get_snapshot().route_map["by_tag"] == {"a": "file", "b": "high"}
+    reads.assert_not_awaited()
     path.unlink()
     await loader._maybe_reload()
     assert loader.get_snapshot().route_map["by_tag"] == {"a": "low", "b": "high"}
+    reads.assert_not_awaited()
 
     await admin.delete_policy("high")
     await admin.delete_policy("route_map")
@@ -210,6 +213,44 @@ async def test_policy_change_between_revision_and_read_is_not_cached_under_old_r
     assert loader.get_snapshot().policies == {}
 
 
+async def test_forced_reload_retries_and_publishes_fresh_policy_on_concurrent_write(tmp_path: Path) -> None:
+    class RacingStore:
+        def __init__(self, *, always_race: bool = False) -> None:
+            self.revision = b"v1"
+            self.body: dict[str, dict] = {"first": {}}
+            self.race_once = not always_race
+            self.always_race = always_race
+            self.counter = 1
+
+        async def get_policy_revision(self) -> bytes:
+            return self.revision
+
+        async def get_latest_policy(self):
+            if self.always_race or self.race_once:
+                self.race_once = False
+                self.counter += 1
+                self.revision = f"v{self.counter}".encode()
+                self.body = {f"p{self.counter}": {}}
+            return 1, dict(self.body), {}, 10.0
+
+    # Transient concurrent write: load_once retries and publishes fresh policy with cached revision.
+    transient = RacingStore(always_race=False)
+    loader = PolicyLoader(tmp_path / "none", store=transient)
+    await loader.load_once()
+    assert loader.get_snapshot().policies == {"p2": {}}
+    transient.race_once = True
+    snap = await loader.load_once()
+    assert snap.policies == {"p3": {}}
+
+    # Persistent concurrent writes: load_once still publishes fresh data rather than stale snapshot.
+    persistent = RacingStore(always_race=True)
+    loader2 = PolicyLoader(tmp_path / "none", store=persistent)
+    first = await loader2.load_once()
+    second = await loader2.load_once()
+    assert second is not first
+    assert second.policies != first.policies
+
+
 async def test_db_and_yaml_errors_wrap_as_noncritical_for_endpoint_and_startup_callers(
     sqlite_pool: DatabasePool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -245,6 +286,21 @@ async def test_db_and_yaml_errors_wrap_as_noncritical_for_endpoint_and_startup_c
             assert isinstance(exc_info.value, _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS)
             assert isinstance(exc_info.value, _STARTUP_GUARD_EXCEPTIONS)
             assert isinstance(exc_info.value, _IMPORT_EXCEPTIONS)
+
+    # Also verify AuthNZPolicyStore() with no injected pool wraps get_db_pool() failures.
+    default_store = AuthNZPolicyStore()
+    with monkeypatch.context() as ctx:
+        ctx.setattr(
+            authnz_policy_store,
+            "get_db_pool",
+            AsyncMock(side_effect=AuthNZDatabaseError("pool init failed")),
+        )
+        with pytest.raises(RuntimeError) as exc_info:
+            await default_store.get_policy_revision()
+        assert isinstance(exc_info.value, _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS)
+        with pytest.raises(RuntimeError) as exc_info:
+            await default_store.get_latest_policy()
+        assert isinstance(exc_info.value, _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS)
 
     bad_yaml = tmp_path / "broken.yaml"
     bad_yaml.write_text("route_map: [", encoding="utf-8")

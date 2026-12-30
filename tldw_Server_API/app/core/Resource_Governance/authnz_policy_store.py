@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 from sqlite3 import OperationalError
 from typing import Any
 
-from asyncpg import UndefinedTableError
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
@@ -22,8 +21,12 @@ try:
         asyncpg.PostgresError,
         asyncpg.InterfaceError,
     )
+    _UNDEFINED_TABLE_ERRORS: tuple[type[BaseException], ...] = (
+        asyncpg.UndefinedTableError,
+    )
 except ImportError:
     _ASYNCPG_ERRORS = ()
+    _UNDEFINED_TABLE_ERRORS = ()
 
 _STORE_BACKEND_ERRORS: tuple[type[BaseException], ...] = (
     sqlite3.Error,
@@ -60,10 +63,10 @@ class AuthNZPolicyStore:
 
     async def get_policy_revision(self) -> bytes:
         """Read the change token without transferring or decoding any policy payloads."""
-        pool = self._pool or await get_db_pool()
         try:
+            pool = self._pool or await get_db_pool()
             return await read_policy_revision(pool)
-        except UndefinedTableError as exc:
+        except _UNDEFINED_TABLE_ERRORS as exc:
             raise PolicyStoreNotInitialized("Missing rg_policies") from exc
         except OperationalError as exc:
             if str(exc) == "no such table: rg_policies":
@@ -79,8 +82,8 @@ class AuthNZPolicyStore:
         | tuple[int, dict[str, Any], dict[str, Any], dict[str, Any], float]
     ):
         """Read a complete snapshot. Only a successful query may report an empty store."""
-        pool = self._pool or await get_db_pool()
         try:
+            pool = self._pool or await get_db_pool()
             rows = await pool.fetchall("SELECT id, payload, version, updated_at FROM rg_policies ORDER BY updated_at DESC")
         except _STORE_BACKEND_ERRORS as exc:
             raise RuntimeError(f"Policy store unavailable: {exc}") from exc

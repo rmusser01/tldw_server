@@ -66,6 +66,7 @@ class PolicyLoader:
         self._store: PolicyStoreProtocol | None = store
         self._store_revision: bytes | None = None
         self._store_data: _PolicyData | None = None
+        self._store_initialized: bool = False
         self._overlay_stamp: tuple[int, int, int] | None = None
 
     def add_on_change(self, func: Callable[[PolicySnapshot], None]) -> None:
@@ -85,15 +86,19 @@ class PolicyLoader:
                 stat = None
             stamp = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size) if stat else None
             revision_reader = getattr(self._store, "get_policy_revision", None)
+            store_ready = False
             try:
                 revision = await revision_reader() if revision_reader is not None else None
             except PolicyStoreNotInitialized:
-                if self._snapshot is not None:
+                if self._store_initialized:
                     raise
-                # On first boot only, keep file routes active until the store is seeded.
+                if not force and self._snapshot is not None and stamp == self._overlay_stamp:
+                    return self.get_snapshot()
+                # Before the store is seeded, keep file routes active.
                 revision = None
                 res: _PolicyData = (1, {}, {}, 0.0)
             else:
+                store_ready = True
                 if (
                     not force
                     and revision is not None
@@ -105,11 +110,15 @@ class PolicyLoader:
                     res = self._store_data
                 else:
                     # Reuse the poll result for stores with no revision support.
-                    res = await self._store.get_latest_policy()
-                    # A write between the two reads can pair the wrong revision with this data.
-                    # Keep the last good snapshot and retry, or leave a first load uncached.
-                    if revision_reader is not None and await revision_reader() != revision:
-                        if self._snapshot is not None:
+                    # On forced reloads, retry briefly if a write races between revision and read.
+                    attempts = 3 if (force and revision_reader is not None) else 1
+                    for attempt in range(attempts):
+                        if attempt > 0 and revision_reader is not None:
+                            revision = await revision_reader()
+                        res = await self._store.get_latest_policy()
+                        if revision_reader is None or await revision_reader() == revision:
+                            break
+                        if not force and self._snapshot is not None:
                             return self._snapshot
                         revision = None
                     if not force and revision is None and stamp == self._overlay_stamp and res == self._store_data:
@@ -190,6 +199,8 @@ class PolicyLoader:
             self._store_revision = revision
             self._store_data = res
             self._overlay_stamp = stamp
+            if store_ready:
+                self._store_initialized = True
         self._snapshot = snap
         logger.info(
             "ResourceGovernor policy loaded: version={}, policies={}, path={}",
@@ -245,7 +256,7 @@ class PolicyLoader:
                     await self._load(force=False)
                 except Exception as exc:
                     logger.warning("Resource policy reload failed, retaining prior snapshot: {}", type(exc).__name__)
-            elif self._snapshot is None or self._path.stat().st_mtime > self._snapshot.mtime:
+            elif self._snapshot is None or (self._path.stat().st_mtime if self._path.exists() else 0) > self._snapshot.mtime:
                 await self._load(force=False)
 
     async def shutdown(self) -> None:

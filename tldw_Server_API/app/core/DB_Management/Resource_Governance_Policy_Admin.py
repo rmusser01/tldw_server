@@ -10,7 +10,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 
-__all__ = ["AuthNZPolicyAdmin", "PolicyVersionConflictError"]
+__all__ = ["AuthNZPolicyAdmin", "PolicyVersionConflictError", "read_policy_revision"]
 
 
 async def read_policy_revision(pool: DatabasePool) -> bytes:
