@@ -55,7 +55,7 @@ def history_families(db: Any, conn: Any, project_id: int, family: str | None) ->
         conn,
         """
         SELECT peer.family_uuid, peer.version_number, peer.uuid, peer.lineage_error,
-               peer.id, MIN(child.id), MIN(child.version_number)
+               peer.id, MIN(child.id) AS first_child_id, MIN(child.version_number) AS lowest_child_version
         FROM prompt_studio_prompts root
         JOIN prompt_studio_prompts peer ON peer.project_id = root.project_id AND peer.name = root.name
         LEFT JOIN prompt_studio_prompts child ON child.project_id = peer.project_id
@@ -81,8 +81,7 @@ def history_families(db: Any, conn: Any, project_id: int, family: str | None) ->
             or error
             or str(identity).replace("-", "").lower() != str(prompt_uuid).replace("-", "").lower()
             or (
-                number < len(rows)
-                and first_child_id is not None
+                first_child_id is not None
                 and (first_child_id <= last_root_id or lowest_child_version <= len(rows))
             )
         ):

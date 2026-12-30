@@ -46,6 +46,7 @@ class _History:
 
     project_id: int
     families: tuple[str, ...]
+    family: str = ""
 
     @property
     def where(self) -> str:
@@ -156,7 +157,7 @@ class PromptVersionsRepository:
                 conn, "SELECT id FROM prompt_studio_projects WHERE id = ? FOR NO KEY UPDATE", (project_id,)
             ).fetchone()
         family = inherited_family(db, conn, project_id, current["id"])
-        return _History(project_id, history_families(db, conn, project_id, family))
+        return _History(project_id, history_families(db, conn, project_id, family), family)
 
     def _next_history_version(self, conn: Any, scope: _History) -> int:
         """Keep deleted versions reserved, as required by the storage uniqueness constraint."""
@@ -166,6 +167,76 @@ class PromptVersionsRepository:
             scope.params,
         ).fetchone()
         return int(row[0]) + 1
+
+    def _next_named_branch_version(self, conn: Any, project_id: int, target_name: str) -> int:
+        """Allocate a fresh version number for an explicit named side branch."""
+        row = self.session._cursor_exec(
+            conn,
+            "SELECT MAX(version_number) FROM prompt_studio_prompts WHERE project_id = ? AND name = ?",
+            (project_id, target_name),
+        ).fetchone()
+        return int(row[0]) + 1 if row and row[0] is not None else 1
+
+    def _next_branch_version(self, conn: Any, scope: _History, current: dict[str, Any]) -> int:
+        """Allocate on current's linear branch without colliding with named side-branch variants."""
+        rows = self.session._cursor_exec(
+            conn,
+            f"SELECT id, parent_version_id, version_number FROM prompt_studio_prompts WHERE {scope.where}",  # nosec B608 # Fixed predicate and bound UUIDs.
+            scope.params,
+        ).fetchall()
+        by_id: dict[int, tuple[int | None, int]] = {}
+        children: dict[int, list[int]] = {}
+        roots: list[int] = []
+        for row in rows:
+            pid = int(row[0])
+            parent_id = int(row[1]) if row[1] is not None else None
+            ver = int(row[2])
+            by_id[pid] = (parent_id, ver)
+            if parent_id is None:
+                roots.append(pid)
+            else:
+                children.setdefault(parent_id, []).append(pid)
+        orphans = [
+            pid for pid, (parent_id, ver) in by_id.items() if parent_id is not None and parent_id not in by_id and ver > 1
+        ]
+        cur_id = int(current["id"])
+        branch_root = cur_id
+        visited: set[int] = set()
+        on_root_branch = False
+        while branch_root not in visited:
+            visited.add(branch_root)
+            entry = by_id.get(branch_root)
+            if entry is None:
+                on_root_branch = True
+                break
+            parent_id, ver = entry
+            if parent_id is None:
+                on_root_branch = True
+                break
+            if ver <= 1:
+                break
+            if parent_id not in by_id:
+                on_root_branch = True
+                break
+            branch_root = parent_id
+        stack = [*roots, *orphans] if on_root_branch else [branch_root]
+        if branch_root not in stack:
+            stack.append(branch_root)
+        seen: set[int] = set()
+        max_ver = int(current["version_number"])
+        while stack:
+            node = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            entry = by_id.get(node)
+            if entry is not None:
+                max_ver = max(max_ver, entry[1])
+            for child_id in children.get(node, ()):
+                child_entry = by_id.get(child_id)
+                if child_entry is not None and child_entry[1] > 1:
+                    stack.append(child_id)
+        return max_ver + 1
 
     def _insert(
         self,
@@ -177,6 +248,7 @@ class PromptVersionsRepository:
         few_shot_examples: Any,
         modules_config: Any,
         parent: dict[str, Any],
+        family_uuid: str,
         change_description: str,
         client_id: str,
         name: str | None = None,
@@ -201,7 +273,7 @@ class PromptVersionsRepository:
                 parent["id"],
                 change_description,
                 client_id,
-                parent["family_uuid"],
+                family_uuid,
             ),
         )
         return db._row_to_dict(cursor, cursor.fetchone()) or {}
@@ -244,7 +316,12 @@ class PromptVersionsRepository:
             with db._write_lock, db.transaction() as conn:
                 current = self._load_live_prompt(conn, prompt_id, expected_version=expected_version)
                 scope = self._lock_history(conn, current)
-                version = self._next_history_version(conn, scope)
+                # Experimental / historical named side branches keep the parent's family_uuid
+                # for lineage without advancing the authored prompt's linear version counter.
+                if allow_historical_parent and name is not None and name != current["name"]:
+                    version = self._next_named_branch_version(conn, current["project_id"], name)
+                else:
+                    version = self._next_branch_version(conn, scope, current)
                 # The lower-level API permits explicit named branches from older
                 # versions. Interactive edits and improvements supply a revision.
                 branch = expected_version is None and name is not None and name != current["name"]
@@ -287,6 +364,7 @@ class PromptVersionsRepository:
                     ),
                     modules_config=modules_config if modules_config is not None else current.get("modules_config"),
                     parent=current,
+                    family_uuid=scope.family,
                     change_description=change_description,
                     client_id=client_id or current.get("client_id") or db.client_id,
                 )
@@ -342,6 +420,7 @@ class PromptVersionsRepository:
                     few_shot_examples=target.get("few_shot_examples"),
                     modules_config=target.get("modules_config"),
                     parent=current,
+                    family_uuid=scope.family,
                     change_description=f"Reverted to version {target_version}",
                     client_id=client_id or current.get("client_id") or db.client_id,
                 )
@@ -386,7 +465,7 @@ class PromptVersionsRepository:
             ).fetchall()
             if not anchors:
                 return []
-            if any(row[1] for row in anchors):
+            if any(not row[0] or row[1] for row in anchors):
                 raise InputError("Prompt has no verified family.")
             scope = _History(project_id, history_families(db, conn, project_id, anchors[0][0]))
             if not {row[0] for row in anchors}.issubset(scope.families):

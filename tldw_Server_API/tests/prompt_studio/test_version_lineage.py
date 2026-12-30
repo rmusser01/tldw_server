@@ -257,9 +257,23 @@ def test_new_same_name_root_does_not_absorb_preexisting_branch(studio):
 def test_later_explicit_branch_overlapping_legacy_versions_stays_separate(studio):
     """Matching revision numbers make a legacy join ambiguous regardless of insertion order."""
     db, project = studio
+    # Create prior rows so last_root_id > version_number (exercises distinct MIN aliases on PG).
+    for idx in range(3):
+        db.create_prompt(project, f"Spacer-{idx}", user_prompt="x")
     root = db.create_prompt(project, "Shared", user_prompt="First")
     other = db.create_prompt(project, "Shared", version_number=2, user_prompt="Other")
     branch = db.create_prompt(project, "Fork", version_number=2, parent_version_id=root["id"])
     with _client(db, "1") as client:
         assert _history(client, root["id"]) == [branch["id"], root["id"]]
         assert _history(client, other["id"]) == [other["id"]]
+
+
+def test_overlapping_branch_on_last_legacy_root_stays_separate(studio):
+    """A branch overlapping the legacy run on the final root must also stay separate."""
+    db, project = studio
+    first = db.create_prompt(project, "LegacyLast", user_prompt="First")
+    second = db.create_prompt(project, "LegacyLast", version_number=2, user_prompt="Second")
+    branch = db.create_prompt(project, "ForkLast", version_number=1, parent_version_id=second["id"])
+    with _client(db, "1") as client:
+        assert _history(client, second["id"]) == [second["id"], branch["id"]]
+        assert _history(client, first["id"]) == [first["id"]]
