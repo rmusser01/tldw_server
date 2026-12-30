@@ -205,3 +205,15 @@ def test_direct_onnx_exports_ignore_unversioned_artifacts(local, tmp_path):
         assert model.session.value == 10 + int(revision[1:])
         model.unload_model()
     assert old.read_text() == "41"
+
+
+def test_onnx_interrupted_export_marker_triggers_clean_reexport(local, tmp_path):
+    spec = engine.ONNXModelCfg(model_name_or_path="org/a", revision="v1", unload_timeout_seconds=0)
+    model = engine.ONNXEmbedder("alias", spec, str(tmp_path), model_storage_dir=str(tmp_path))
+    artifact_dir = Path(model.model_specific_onnx_dir)
+    (artifact_dir / "model.onnx").write_text("999")
+    (artifact_dir / ".export.in_progress").write_text("interrupted\n", encoding="utf-8")
+    model.load_model()
+    assert model.session.value == 11
+    assert not (artifact_dir / ".export.in_progress").exists()
+    model.unload_model()

@@ -1740,14 +1740,23 @@ class ONNXEmbedder:
         # Different execution providers can share a single export across wrappers and processes.
         from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 
-        with FileLock(Path(self.model_specific_onnx_dir) / ".export.lock"):
+        with FileLock(Path(self.model_specific_onnx_dir) / ".export.lock", timeout=600):
             self._ensure_export_locked()
 
     def _ensure_export_locked(self) -> None:
         """Check and publish this revision while holding its artifact lock."""
-        if os.path.exists(self.onnx_model_file_path):
+        in_progress_path = Path(self.model_specific_onnx_dir) / ".export.in_progress"
+        if os.path.exists(self.onnx_model_file_path) and not in_progress_path.exists():
             logger.debug(f"ONNX model file already exists at {self.onnx_model_file_path} for {self.model_identifier}")
             return
+
+        if in_progress_path.exists() and os.path.exists(self.onnx_model_file_path):
+            logger.warning(
+                "Removing incomplete ONNX artifact at {} left by an interrupted export",
+                self.onnx_model_file_path,
+            )
+            with contextlib.suppress(OSError):
+                os.remove(self.onnx_model_file_path)
 
         try:
             ORTModelForFeatureExtraction = _import_optimum_ort_model()
@@ -1764,6 +1773,7 @@ class ONNXEmbedder:
         _ensure_hf_revision(self.config.model_name_or_path, self.revision)
 
         try:
+            in_progress_path.write_text("exporting\n", encoding="utf-8")
             # ORTModelForFeatureExtraction.from_pretrained with export=True downloads the PyTorch model,
             # converts it, and then save_pretrained saves it to disk.
             # The `cache_dir` for from_pretrained here is where the *original* HF PyTorch model parts are downloaded.
@@ -1786,6 +1796,8 @@ class ONNXEmbedder:
                     f"ONNX 'model.onnx' (expected at {self.onnx_model_file_path}) was not found in "
                     f"{self.model_specific_onnx_dir} after export and save attempt."
                 )
+            with contextlib.suppress(OSError):
+                in_progress_path.unlink()
             logger.info(
                 f"ONNX model for {self.config.model_name_or_path} (ID: {self.model_identifier}) "
                 f"successfully exported and saved to {self.model_specific_onnx_dir}"
@@ -2170,6 +2182,7 @@ def create_embeddings_batch(
                                 f"Embeddings model cache at capacity and no evictable models are available for '{model_id_to_use}'."
                             )
 
+                    os.makedirs(onnx_model_path, exist_ok=True)
                     embedding_models[key] = ONNXEmbedder(
                         key,
                         model_spec,
