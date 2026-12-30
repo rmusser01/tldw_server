@@ -7,6 +7,8 @@ export SINGLE_USER_API_KEY
 SINGLE_USER_API_KEY=$(openssl rand -hex 32)
 run=(docker run --rm --pull=never --network none --cap-drop ALL --security-opt no-new-privileges
      -e SINGLE_USER_API_KEY -e AUTO_DOWNLOAD_MODELS=false)
+# The start script changes to the API's user and keeps root's write access; Docker grants these three by default.
+switch=(--cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE)
 probe='for dir in /app/Config_Files /app/tldw_Server_API/Config_Files; do
     test -s "$dir/config.txt" && test -s "$dir/.env.example" || exit 1
 done
@@ -32,11 +34,13 @@ app_data=$(docker volume create)
 chroma_data=""
 trap 'docker volume rm "$app_data" ${chroma_data:+"$chroma_data"} >/dev/null' EXIT
 chroma_data=$(docker volume create)
-# The start script reads what an initialized API leaves in its volume.
+# The start script reads what an initialized API, user 10001 of Dockerfile.prod, leaves in its volume.
 # shellcheck disable=SC2016
-"${run[@]}" --mount "type=volume,source=$app_data,target=/app/Databases" "$image" sh -ec '
+"${run[@]}" --cap-add CHOWN --mount "type=volume,source=$app_data,target=/app/Databases" "$image" sh -ec '
     printf "AUTH_MODE=single_user\nSINGLE_USER_API_KEY=%s\n" "$SINGLE_USER_API_KEY" >/app/Databases/.single-user.env
-    echo single_user >/app/Databases/.auth_mode'
+    echo single_user >/app/Databases/.auth_mode
+    chmod 600 /app/Databases/.single-user.env
+    chown -R 10001:10001 /app/Databases'
 for stage in chunking embedding storage content; do
     service=$(jq -e --arg name "$stage-workers" '.services[$name] | select(.volumes_from == ["app"])' <<<"$config")
     mounts=()
@@ -52,5 +56,10 @@ for stage in chunking embedding storage content; do
         esac
     done < <(jq -r --argjson app "$(jq '.services.app.volumes' <<<"$config")" \
         '($app + .volumes)[] | [.type, .source, .target] | @tsv' <<<"$service")
-    run_probe "${mounts[@]}" < <(jq -r '(.entrypoint + .command)[]' <<<"$service")
+    run_probe "${switch[@]}" "${mounts[@]}" < <(jq -r '(.entrypoint + .command)[]' <<<"$service")
 done
+# What a worker creates must belong to the API's user. The mounts are those of the last stage.
+# shellcheck disable=SC2016
+"${run[@]}" "${switch[@]}" "${mounts[@]}" "$image" sh /app/entrypoints/embeddings-worker.sh sh -ec '
+    touch /app/Databases/smoke-owner
+    test "$(stat -c %u /app/Databases/smoke-owner)" = 10001'

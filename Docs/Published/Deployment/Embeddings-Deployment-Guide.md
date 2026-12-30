@@ -208,6 +208,14 @@ docker compose -f Dockerfiles/docker-compose.multi-user-postgres.yml \
 
 The workers take the API's data mounts (`volumes_from`), start once the API is healthy, and resolve its auth mode,
 databases and keys with the API's own start script. The API image must be as new as the compose files, hence `--build`.
+They also run as the API's user, so that the API can open the files they create. Workers of an older version ran as
+root. If any of them used this storage, give its files to the API once after upgrading, with the same `-f` files.
+Otherwise the API fails on those vectors with `PermissionError`, `readonly database` or another Chroma error:
+
+```bash
+docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml \
+  run --rm --no-deps --user root --entrypoint chown app -R appuser:appuser /app/Databases
+```
 
 The file also points the API at its `redis` service. With `docker-compose.yml`, whose API otherwise finds no Redis, the
 API then also keeps its session and token revocation caches and MFA login state there. Rate limits stay in each API

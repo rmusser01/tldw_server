@@ -10,11 +10,22 @@ if [ ! -f "$databases/.auth_mode" ]; then
   echo "[embeddings-worker] Start the API of this stack first; rebuild an older API image with 'up -d --build'." >&2
   exit 1
 fi
+
+# Run as the user the API runs as, which wrote that file. Whichever process opens a user's vector store first creates a
+# private lock file, and root's would lock the API out. Keep only root's write access: the mounted checkout and models/
+# belong to the host's user.
+if [ "$(id -u)" = 0 ]; then
+  owner="$(stat -c '%u:%g' "$databases/.auth_mode")"
+  if [ "${owner%:*}" != 0 ]; then
+    exec setpriv "--reuid=${owner%:*}" "--regid=${owner#*:}" --clear-groups \
+      --inh-caps=-all,+dac_override --ambient-caps=-all,+dac_override sh "$0" "$@"
+  fi
+fi
+
 AUTH_MODE="$(cat "$databases/.auth_mode")"
 export AUTH_MODE
 
-# Work on a private copy: the API's script rewrites its env file, and one rewritten by this container's root user
-# would be unreadable for the API.
+# Work on a private copy: the API's script rewrites its env file.
 private="${TMPDIR:-/tmp}/tldw-embeddings-worker"
 mkdir -p -m 700 "$private"
 export TLDW_ENV_FILE="$private/api.env"
