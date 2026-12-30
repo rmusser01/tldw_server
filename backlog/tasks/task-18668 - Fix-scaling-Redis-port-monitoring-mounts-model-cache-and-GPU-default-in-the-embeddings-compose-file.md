@@ -18,18 +18,24 @@ Five older faults in Dockerfiles/docker-compose.embeddings.yml, found by the rev
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 No worker service has a fixed container name, and Compose accepts the documented --scale command
-- [ ] #2 The embeddings file publishes no Redis port of its own and no unauthenticated Redis UI beyond loopback
-- [ ] #3 Every checkout path the embeddings file mounts exists, the Prometheus and Grafana ones included
-- [ ] #4 Each worker that loads embedding models keeps them in the checkout's models directory
-- [ ] #5 The stack has no GPU reservation unless docker-compose.embeddings-gpu.yml is added
-- [ ] #6 docker compose config resolves with each of the four API files, with and without the GPU file
-- [ ] #7 The compose header, READMEs, deployment guide with its published copy, and changelog describe the new behavior
+- [x] #1 No worker service has a fixed container name, and Compose accepts the documented --scale command
+- [x] #2 The embeddings file publishes no Redis port of its own and no unauthenticated Redis UI beyond loopback
+- [x] #3 Every checkout path the embeddings file mounts exists, the Prometheus and Grafana ones included
+- [x] #4 Each worker that loads embedding models keeps them in the checkout's models directory
+- [x] #5 The stack has no GPU reservation unless docker-compose.embeddings-gpu.yml is added
+- [x] #6 docker compose config resolves with each of the four API files, with and without the GPU file
+- [x] #7 The compose header, READMEs, deployment guide with its published copy, and changelog describe the new behavior
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: no. Deployment configuration follows existing contracts; no new decision.
+All five faults are real. Scaling: Compose's dry run refused the documented command because of the custom container name; it now creates all seven worker containers. Redis: Compose adds port lists up, so a loopback binding here would clash with the public one of docker-compose.yml; the port is dropped instead. No script or document needs it from the host with this file. Model cache: the content workers embed too and had no model mount at all; both now mount models/ at /app/models, and Dockerfile.worker creates that directory. GPU: docker-compose.embeddings-gpu.yml.
+Found on the way, same faults: Grafana mounted ../Samples, which does not exist. Redis Commander (no login) and Grafana (admin/admin) could reach Redis from the network; every port this file publishes is now on 127.0.0.1. Prometheus could not reach the API on Linux; it now joins the API's network and scrapes app:8000. The metrics route answers 401 without a login (checked with a request), so the operator adds credentials in an untracked copy (TLDW_PROMETHEUS_CONFIG). Five queries in rag-slo-alerts.yml had no relativeTimeRange, which Grafana refuses at start according to its source; not run in Grafana.
+Not verified: no container was started (Docker's disk is read-only). The checks are docker compose config for the four API files with and without the GPU file, the scale dry run, and the smoke script with a stand-in for docker run.
+Left alone: docker-compose.yml and docker-compose.host-storage.yml publish Redis and PostgreSQL on all interfaces; two containers that export the same ONNX model for the first time can read each other's unfinished file, now that the store is shared; the math expressions in rag-slo-alerts.yml.
+Bandit: not run, no product Python changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -40,9 +46,9 @@ Five older faults in Dockerfiles/docker-compose.embeddings.yml, found by the rev
 ## Definition of Done
 <!-- DOD:BEGIN -->
 - [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
 - [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
