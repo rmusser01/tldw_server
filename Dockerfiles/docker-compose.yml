@@ -29,6 +29,9 @@ services:
       # Jobs module backend (optional): set to Postgres DSN to use the postgres service
       # Example: postgresql://tldw_user:TestPassword123!@postgres:5432/tldw_users
       - JOBS_DB_URL=${JOBS_DB_URL:-}
+      # Clients the MCP routes accept, also for a Prometheus container
+      # (Docs/Deployment/Monitoring/Metrics_Cheatsheet.md, "MCP Unified").
+      - MCP_ALLOWED_IPS=${MCP_ALLOWED_IPS:-127.0.0.1,::1}
       # Optional OpenTelemetry envs can be passed through here
       # Worker count. Default 4. Set to 1-2 for machines with <4GB RAM.
       - UVICORN_WORKERS=${UVICORN_WORKERS:-4}
