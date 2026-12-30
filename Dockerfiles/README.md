@@ -193,10 +193,10 @@ still publishes 8000. These overlays do not change database or Redis ports.
 
 - Postgres (basic standalone): `Dockerfiles/docker-compose.postgres.yml`
   - Start standalone Postgres for advanced/custom stacks.
-  - Public multi-user profile overrides belong in `tldw_Server_API/Config_Files/.env`:
-    - `TLDW_DATABASE_URL_OVERRIDE=postgresql://tldw_user:generated-password@localhost:5432/tldw_users`
-    - `TLDW_JOBS_DB_URL_OVERRIDE=postgresql://tldw_user:generated-password@localhost:5432/tldw_jobs`
-  - Start the helper database with `docker compose -f Dockerfiles/docker-compose.postgres.yml up -d`.
+  - Start the helper database with `docker compose -f Dockerfiles/docker-compose.postgres.yml up -d`. An API that runs on the host reaches it at `localhost:5432`.
+  - The public multi-user profile has its own PostgreSQL. To use an external one, set overrides in `tldw_Server_API/Config_Files/.env`, with an address that the API's container can reach (`localhost` is the container itself):
+    - `TLDW_DATABASE_URL_OVERRIDE=postgresql://tldw_user:generated-password@your-host:5432/tldw_users`
+    - `TLDW_JOBS_DB_URL_OVERRIDE=postgresql://tldw_user:generated-password@your-host:5432/tldw_jobs`
 
 - Postgres + pgvector + pgbouncer (dev): `Dockerfiles/docker-compose.pg.yml`
   - `docker compose -f Dockerfiles/docker-compose.pg.yml up -d`
@@ -237,15 +237,18 @@ still publishes 8000. These overlays do not change database or Redis ports.
 publish PostgreSQL (5432), Redis (6379) and PgBouncer (6432) on `127.0.0.1` only. Redis has no password, and the
 fallback PostgreSQL passwords are public. Programs on the Docker host connect to `localhost` as before.
 
+On Linux, Docker Engine before 28.0.0 still lets hosts on the same network segment reach such ports; upgrade it.
+
 To connect from another machine, use an SSH tunnel, for example for PostgreSQL:
 
 ```bash
 ssh -N -L 5432:127.0.0.1:5432 you@docker-host
 ```
 
-To publish a port on a private network instead, first set your own password (`POSTGRES_PASSWORD` applies only to a new
-database volume; use `ALTER USER` on an existing one, and give Redis a password too). Then add a compose file with the
-host's private address after the others:
+PostgreSQL can be published on a private network instead, but not with `docker-compose.pg.yml`, whose passwords are fixed.
+Keep that file and Redis, which has no password setting here, on the tunnel. First set your own `POSTGRES_PASSWORD`. It
+applies only to a new database volume; on an existing one, use `ALTER USER`. Put the new password in `DATABASE_URL` and
+`JOBS_DB_URL` if they point to this database. Then add a compose file with the host's private address after the others:
 
 ```yaml
 services:
