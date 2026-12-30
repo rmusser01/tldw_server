@@ -105,8 +105,10 @@ else
     end
     if #KEYS == 4 then redis.call('XADD', KEYS[4], '*', unpack(ARGV, 5)) end
     redis.call('XACK', KEYS[1], ARGV[1], ARGV[3])
+    -- The entry carries the user's text and nothing reads it again.
+    local removed = redis.pcall('XDEL', KEYS[1], ARGV[3])
     local cleanup = redis.pcall('DEL', KEYS[2], KEYS[3])
-    if type(cleanup) == 'table' and cleanup.err then return {2} end
+    if (type(cleanup) == 'table' and cleanup.err) or (type(removed) == 'table' and removed.err) then return {2} end
 end
 return {1}
 """
@@ -141,7 +143,7 @@ class _Delivery:
         response = await self.client.eval(_DELIVERY, len(keys), *keys, self.group, self.owner,
                                           self.message_id, action, *args)
         if response[0] == 2:
-            logger.warning("Embeddings entry {} settled but Redis denied checkpoint cleanup", self.message_id)
+            logger.warning("Embeddings entry {} settled but Redis denied removing it or its checkpoint", self.message_id)
         if not response[0]:
             raise RuntimeError("Redis embedding delivery is no longer owned")
         return response[1] if len(response) > 1 else None
@@ -443,6 +445,8 @@ async def _process_batch(
                                             streams=streams, delivery=delivery)
             except Exception as exc:
                 logger.warning("Embeddings Redis delivery pending stage={} id={}: {}", stage, mid, exc)
+            if delivery is None:
+                await client.xdel(stream, mid)  # The in-memory stub never redelivers.
     finally:
         if heartbeat:
             stop.set()
@@ -472,6 +476,24 @@ async def _reclaim(client: Any, stream: str, group: str, owner: str, idle_ms: in
     return next_cursor, claimed, False
 
 
+async def _remove_handled(client: Any, stream: str, group: str) -> None:
+    """Delete entries that were acknowledged but left in the stream, as versions before ADR-374 did.
+
+    Everything up to the last delivered entry is either pending or handled, and a handled entry never
+    becomes pending again, so reading and deleting need not be one step.
+    """
+    (state,) = [entry for entry in await client.xinfo_groups(stream) if entry["name"] == group]
+    start = "-"
+    while page := await client.xrange(stream, start, state["last-delivered-id"], count=100):
+        first, last = page[0][0], page[-1][0]
+        # Pending entries can outnumber the page, because deleted entries stay pending.
+        entries = await client.xpending_range(stream, group, first, last, max(1, state["pending"]))
+        pending = {entry["message_id"] for entry in entries}
+        if handled := [mid for mid, _ in page if mid not in pending]:
+            await client.xdel(stream, *handled)
+        start = redis_pipeline.next_stream_id(last)
+
+
 async def _worker_loop(stage: str, worker_id: str, stop_event: asyncio.Event) -> None:
     streams = redis_pipeline.load_queues()
     stream, group = streams.streams[stage], streams.groups[stage]
@@ -487,6 +509,11 @@ async def _worker_loop(stage: str, worker_id: str, stop_event: asyncio.Event) ->
     auto = True
     try:
         await _ensure_group(client, stream=stream, group=group)
+        if native:
+            try:
+                await _remove_handled(client, stream, group)
+            except Exception as exc:
+                logger.warning("Handled embeddings messages were not removed stage={}: {}", stage, exc)
         while not stop_event.is_set():
             try:
                 claimed: list = []

@@ -12,6 +12,15 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def no_shared_job_copies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep an erasure in these tests away from the developer's own Redis and Jobs audit file."""
+    from tldw_Server_API.app.core.Embeddings import redis_pipeline
+
+    monkeypatch.setattr(redis_pipeline, "erase_subject_messages", lambda *_args, **_kwargs: 0)
+    monkeypatch.setenv("JOBS_AUDIT_DB_PATH", str(tmp_path / "jobs_audit.db"))
+
+
 @pytest.fixture
 def backup_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """Own an isolated backup workspace and clear cached settings at both boundaries."""

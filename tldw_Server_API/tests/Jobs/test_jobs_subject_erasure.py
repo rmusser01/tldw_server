@@ -1,6 +1,7 @@
 """Data-subject erasure must remove the subject's personal rows from the Jobs database (ADR-374)."""
 
 import json
+import sqlite3
 from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
@@ -9,10 +10,12 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management import jobs_subject_erasure as erasure
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Embeddings import redis_pipeline
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
     hold_staged_upload,
     upload_staging_directory,
 )
+from tldw_Server_API.app.core.Jobs.audit_bridge import shutdown_jobs_audit_bridge, submit_job_audit_event
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services import admin_data_subject_requests_service as service
 from tldw_Server_API.app.services.media_ingest_jobs_worker import _should_cancel
@@ -405,6 +408,9 @@ def request_service(tmp_path, monkeypatch):
     for name in list(service._ERASURE_HANDLERS):
         if name != "background_jobs":
             monkeypatch.setitem(service._ERASURE_HANDLERS, name, recorder(name))
+    # Never the developer's own Redis. The real one is tested in tests/Embeddings/test_embeddings_stream_erasure.py.
+    monkeypatch.setattr(redis_pipeline, "erase_subject_messages", MagicMock(return_value=0))
+    monkeypatch.setenv("JOBS_AUDIT_DB_PATH", str(tmp_path / "jobs_audit.db"))
     repo = MagicMock()
     repo.erasure_guard.return_value = nullcontext()
     repo.update_request_status = AsyncMock(return_value={})
@@ -476,3 +482,113 @@ async def test_preview_counts_background_jobs(request_service):
     _create(JobManager(), "7")
     summary = await service._build_summary_for_user(user_id=7, selected_categories=["background_jobs"])
     assert summary == [{"key": "background_jobs", "label": "Background jobs", "count": 1}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("single_user", [False, True])
+async def test_queued_messages_are_erased_after_the_jobs(request_service, monkeypatch, single_user):
+    """A cancelled job is what stops an operator or a worker from bringing a message back meanwhile."""
+    execute, _, _ = request_service
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.AuthNZ.User_DB_Handling.resolve_user_id_value",
+        lambda *_a, **_k: 7 if single_user else None,
+    )
+    _create(JobManager(), "7")
+    seen = []
+    monkeypatch.setattr(
+        redis_pipeline, "erase_subject_messages",
+        lambda user_id, **options: seen.append((user_id, options, len(_rows(JobManager(), "jobs")))),
+    )
+    result = await execute(["background_jobs", "notes"])
+    assert result["status"] == "completed"
+    assert seen == [(7, {"include_unowned": single_user}, 0)]
+
+
+@pytest.mark.asyncio
+async def test_content_is_kept_when_queued_messages_cannot_be_erased(request_service, monkeypatch):
+    execute, calls, _ = request_service
+    monkeypatch.setattr(redis_pipeline, "erase_subject_messages", MagicMock(side_effect=ConnectionError("down")))
+    result = await execute(["background_jobs", "notes"])
+    assert result["status"] == "failed"
+    assert set(result["errors"]) == {"background_jobs"}
+    assert calls == []
+
+
+# --- The optional audit trail of the Jobs module ---------------------------------------------------
+
+
+@pytest.fixture
+def audit(tmp_path, monkeypatch):
+    """The real audit bridge, writing to its own file."""
+    monkeypatch.setenv("JOBS_AUDIT_ENABLED", "1")
+    monkeypatch.setenv("JOBS_AUDIT_DB_PATH", str(tmp_path / "jobs_audit.db"))
+    shutdown_jobs_audit_bridge()
+
+    def owners():
+        shutdown_jobs_audit_bridge()
+        with sqlite3.connect(tmp_path / "jobs_audit.db") as conn:
+            return sorted(conn.execute(
+                "SELECT COALESCE(context_user_id, '-'), json_extract(metadata, '$.domain') FROM audit_events"
+            ).fetchall())
+
+    yield owners
+    shutdown_jobs_audit_bridge()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("still_enabled", [True, False])
+async def test_erasure_clears_the_subject_from_the_jobs_audit(request_service, audit, monkeypatch, still_enabled):
+    execute, _, _ = request_service
+    jobs = JobManager()
+    for owner in ("7", "77", "8", None):
+        _create(jobs, owner)
+    assert audit() == [("-", "media_ingest"), ("7", "media_ingest"), ("77", "media_ingest"), ("8", "media_ingest")]
+    if not still_enabled:
+        monkeypatch.delenv("JOBS_AUDIT_ENABLED")
+
+    assert (await execute(["background_jobs"]))["status"] == "completed"
+    assert audit() == [("-", "media_ingest"), ("77", "media_ingest"), ("8", "media_ingest")]
+
+
+def test_audit_entries_without_an_owner_belong_only_to_a_single_user_account(audit):
+    for domain in ("media_ingest", "admin_webhooks"):
+        submit_job_audit_event("job.created", job={"id": 1, "domain": domain}, attrs=None)
+    # Some events name the owner only in their attributes.
+    submit_job_audit_event("job.created", job={"id": 2, "domain": "slides"}, attrs={"owner_user_id": "7"})
+    submit_job_audit_event("job.created", job={"id": 3, "domain": "slides"}, attrs={"owner_user_id": "8"})
+    assert len(audit()) == 4
+    assert erasure.erase_subject_job_audit("7") == 1
+    assert audit() == [("-", "admin_webhooks"), ("-", "media_ingest"), ("-", "slides")]
+    assert erasure.erase_subject_job_audit("7", include_unowned=True) == 1
+    assert audit() == [("-", "admin_webhooks"), ("-", "slides")]
+
+
+def test_other_entries_in_a_shared_audit_file_are_kept(audit, tmp_path):
+    """The path can name the server's main audit log, whose entries are a category of their own."""
+    submit_job_audit_event("job.created", job={"id": 1, "domain": "d", "owner_user_id": "7"}, attrs=None)
+    audit()
+    with sqlite3.connect(tmp_path / "jobs_audit.db") as conn:
+        conn.execute("UPDATE audit_events SET resource_type = 'note'")
+    assert erasure.erase_subject_job_audit("7") == 0
+    assert len(audit()) == 1
+
+
+def test_audit_entries_waiting_for_a_retry_are_erased(audit, tmp_path):
+    """Entries that could not be stored wait in a file and would return to the database later."""
+    queue = tmp_path / "audit_fallback_queue.jsonl"
+    entries = [
+        {"context_user_id": "7", "resource_type": "job", "metadata": "{}"},
+        {"context_user_id": "8", "resource_type": "job", "metadata": "{}"},
+        {"context_user_id": "7", "resource_type": "note", "metadata": "{}"},
+        {"context_user_id": None, "resource_type": "job", "metadata": json.dumps({"owner_user_id": "7"})},
+    ]
+    queue.write_text("".join(json.dumps(entry) + "\n" for entry in entries) + "damaged\n", encoding="utf-8")
+    assert erasure.erase_subject_job_audit("7") == 2
+    kept = [json.dumps(entries[1]), json.dumps(entries[2]), "damaged"]
+    assert queue.read_text(encoding="utf-8").splitlines() == kept
+
+
+def test_erasure_without_a_jobs_audit_creates_none(monkeypatch, tmp_path):
+    monkeypatch.setenv("JOBS_AUDIT_DB_PATH", str(tmp_path / "absent" / "jobs_audit.db"))
+    assert erasure.erase_subject_job_audit("7") == 0
+    assert not (tmp_path / "absent").exists()

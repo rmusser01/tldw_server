@@ -308,22 +308,38 @@ async def _count_audit_events(user_id: int) -> int:
     return await _sqlite_count(path, "SELECT COUNT(*) FROM audit_events")
 
 
-def _subject_jobs(user_id: int, action: str) -> int:
-    """Count or erase the user's rows in the Jobs database."""
-    from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+def _owns_unowned_jobs(user_id: int) -> bool:
+    """Only a single-user server resolves a missing owner, and then to its one account."""
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
-    from tldw_Server_API.app.core.DB_Management import jobs_subject_erasure
 
-    # Only a single-user server resolves a missing owner, and then to its one account.
-    unowned_account = resolve_user_id_value(None, allow_none=True)
-    return int(getattr(jobs_subject_erasure, action)(
-        get_job_manager(), user_id, include_unowned=str(unowned_account) == str(user_id),
-    ))
+    return str(resolve_user_id_value(None, allow_none=True)) == str(user_id)
+
+
+def _count_subject_jobs(user_id: int) -> int:
+    """Count the user's rows in the Jobs database."""
+    from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+    from tldw_Server_API.app.core.DB_Management.jobs_subject_erasure import count_subject_jobs
+
+    return count_subject_jobs(get_job_manager(), user_id, include_unowned=_owns_unowned_jobs(user_id))
+
+
+def _erase_subject_jobs(user_id: int) -> int:
+    """Erase the user's job records, then the copies in Redis and in the Jobs audit trail."""
+    from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+    from tldw_Server_API.app.core.DB_Management import jobs_subject_erasure
+    from tldw_Server_API.app.core.Embeddings import redis_pipeline
+
+    unowned = _owns_unowned_jobs(user_id)
+    erased = jobs_subject_erasure.erase_subject_jobs(get_job_manager(), user_id, include_unowned=unowned)
+    # Second, because a cancelled job is what stops a requeued message.
+    redis_pipeline.erase_subject_messages(user_id, include_unowned=unowned)
+    jobs_subject_erasure.erase_subject_job_audit(user_id, include_unowned=unowned)
+    return erased
 
 
 async def _count_background_jobs(user_id: int) -> int:
     try:
-        return await asyncio.to_thread(_subject_jobs, user_id, "count_subject_jobs")
+        return await asyncio.to_thread(_count_subject_jobs, user_id)
     except Exception as exc:
         raise DataSubjectRequestCoverageUnavailableError("DSR jobs storage unavailable") from exc
 
@@ -713,8 +729,8 @@ async def _erase_audit_events(user_id: int) -> int:
 
 
 async def _erase_background_jobs(user_id: int) -> int:
-    """Delete the user's job records and cancel the jobs that are running."""
-    return await asyncio.to_thread(_subject_jobs, user_id, "erase_subject_jobs")
+    """Delete the user's job records and their copies, and cancel the jobs that are running."""
+    return await asyncio.to_thread(_erase_subject_jobs, user_id)
 
 
 def lacks_job_erasure(categories: list[str]) -> bool:

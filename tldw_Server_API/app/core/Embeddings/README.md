@@ -77,7 +77,7 @@ The stage workers support Redis 6 and later. The producer publishes a root/stage
 `EMBEDDINGS_REDIS_IDEMPOTENCY_TTL` (seconds, default 86400). A forced request publishes a new entry.
 Retrying a failed keyed dispatch readmits its Jobs root under the existing identity, queue and quota
 rules. A pre-upgrade bare marker is reconciled against its retained stage stream
-in pages of 100 entries. Keep that stream history while retrying old dispatches.
+in pages of 100 entries. An entry that was already handled is gone, so such a dispatch runs again.
 
 Each worker alternates idle pending and fresh batches. `EMBEDDINGS_REDIS_BATCH_SIZE` defaults to
 one and is capped at 100. `EMBEDDINGS_REDIS_RECLAIM_IDLE_MS` defaults to 300000 milliseconds.
@@ -90,6 +90,10 @@ A pending entry retains its stage decision until its successor, retry or dead-le
 acknowledgement succeed. Jobs owns the durable terminal status. Providers and local artifacts may
 run again if the process dies before saving the stage result. Configure Redis persistence for the
 deployment's durability requirements and retain unacknowledged stream entries.
+
+A handled entry is deleted from its stream, because it carries the user's text. Workers delete those that
+earlier versions left behind when they start. Failed entries stay in the dead-letter stream until they are
+requeued, or until the user's data is erased (ADR-374).
 
 The default dead-letter stream for each stage is its live stream plus `:dlq`. The worker and
 admin requeue routes honor `EMBEDDINGS_REDIS_DLQ_PREFIX` as an explicit prefix followed by the

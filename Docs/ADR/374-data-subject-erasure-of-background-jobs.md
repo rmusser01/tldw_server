@@ -3,8 +3,8 @@
 **Status:** Accepted
 **Date:** 2026-12-29
 **Backfilled from:** not backfilled
-**Decision owner:** rmusser01 (chose what is deleted, what happens to running jobs and the automatic selection on 2026-12-29)
-**Related task:** TASK-18620
+**Decision owner:** rmusser01 (chose what is deleted, what happens to running jobs, the automatic selection and the deletion of failed embeddings messages on 2026-12-29)
+**Related task:** TASK-18620, TASK-18660 (points 8 to 10)
 **Related spec/plan:** `Docs/superpowers/plans/2026-12-29-dsr-background-jobs-erasure.md`
 
 ## Decision
@@ -50,6 +50,18 @@ carries the text, and its workers never looked at the job at all.
    named as not personal. The two workspace vector tables of PR 5993 are already listed.
 7. **Jobs without an owner** belong to the account of a single-user server and are erased with it, except admin
    webhooks. On a multi-user server they stay.
+8. **Embeddings messages in Redis.** A worker deletes a message once it is handled. When a worker starts, it also
+   deletes the handled messages that earlier versions left behind. After the jobs, an erasure deletes the user's
+   messages from the live and the dead-letter streams, with their checkpoints, operator notes and requeue keys. It
+   takes each message away from the worker that holds it, so that worker cannot pass the text on. Operators can no
+   longer retry the user's failed messages. A retry would be refused anyway, because the job is cancelled. Failed
+   messages of other users stay. Messages without an owner follow point 7.
+9. **The Jobs audit trail.** The user's job entries in `jobs_audit.db` are deleted, also when `JOBS_AUDIT_ENABLED` is
+   off by now, and so are those that wait in `audit_fallback_queue.jsonl` beside it. If point 8 or 9 fails, the
+   category fails, and the next attempt repeats it. The reported count is still the number of jobs.
+10. **Redis is optional.** When only the local default address was tried and nothing answers there, the erasure skips
+    the streams. When a Redis is set up (`REDIS_URL`, `EMBEDDINGS_REDIS_URL`, `REDIS_ENABLED` or another host) and
+    cannot be used, the erasure fails, because the text may still be there.
 
 ## Alternatives considered
 
@@ -60,6 +72,8 @@ carries the text, and its workers never looked at the job at all.
 | Wait for running jobs to finish | A job can run for hours or hang, and it would keep adding content. |
 | Find tables by their owner column | Could delete from another store in a shared PostgreSQL schema. |
 | Stop queued embeddings work when its job is missing | The shipped multi-user Docker setup gives embeddings workers another Jobs database, so all their work would be lost. |
+| Keep failed embeddings messages for a retry | Redis cannot blank a message, so the text would stay for as long as the stream does. |
+| Limit the length or age of the streams | Would also drop waiting work, and handled text would stay until the limit is reached. |
 | Leave jobs as a choice the admin must tick | An admin could erase media and leave its titles and URLs readable. |
 
 ## Consequences
@@ -70,18 +84,22 @@ carries the text, and its workers never looked at the job at all.
 - Cancelling an embeddings job that runs from Redis now stops its remaining stages. Before, it did not.
 - Features that show a job's progress can keep showing an erased job as waiting or failed.
 - A worker in the middle of a step can still save the output of that step. Running the erasure again removes it.
-- Embeddings workers must use the Jobs database of the API. Otherwise an erasure cannot stop work that is already in
-  Redis, and the worker logs a warning for each message. `Dockerfiles/docker-compose.embeddings.yml` does not set this
-  up.
+- Embeddings workers must use the Jobs database of the API. Otherwise a worker cannot see that a job was cancelled and
+  logs a warning for each message. An erasure still deletes the messages that are in Redis.
+  `Dockerfiles/docker-compose.embeddings.yml` does not set this up.
+- The length and age of a live stream now describe waiting work. Before, handled messages counted too, also for the
+  limits that refuse new embeddings requests.
+- A Redis account with restricted rights needs `XDEL` and `XINFO` for the workers. Without them the work still runs, a
+  warning is logged and the text stays. The API's account also needs `SCAN`, `XRANGE` and `XACK`, or erasures fail.
+- For one day after an upgrade from a version without enqueue receipts, a repeated request can run the first stage
+  again, because the message that proved it had run is gone.
 - Not covered: jobs created while the erasure runs, a worker that kept running after its job was given to another
-  worker, Slack and Discord jobs recorded under an outside user id, attachments whose job was pruned earlier, the
-  optional `jobs_audit.db`, text in the embeddings Redis streams (handled messages are never trimmed), temporary files
-  of the audio pipeline and unfinished audiobook output, which their jobs already leave behind, copies in domain stores
-  without an erasure category, and backups.
+  worker, Slack and Discord jobs recorded under an outside user id, attachments whose job was pruned earlier,
+  an audit entry that a process has not written yet, dead letters of a multi-user server that name no owner, temporary
+  files of the audio pipeline and unfinished audiobook output, which their jobs already leave behind, copies in domain
+  stores without an erasure category, and backups, including Redis's own files until it rewrites them.
 
 ## Follow-up
 
-- Erase the user's entries in `jobs_audit.db`, which exists when `JOBS_AUDIT_ENABLED` is on.
 - Give the workers in `docker-compose.embeddings.yml` the Jobs database of the API.
-- Remove handled and failed messages from the embeddings Redis streams, and erase a user's messages on request.
 - Remove the audio pipeline's downloaded and converted files when its jobs end.

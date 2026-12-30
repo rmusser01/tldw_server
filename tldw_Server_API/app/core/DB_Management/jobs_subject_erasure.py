@@ -1,4 +1,4 @@
-"""Count and erase one person's rows in the Jobs database (ADR-374).
+"""Count and erase one person's rows in the Jobs database and in its audit trail (ADR-374).
 
 Everything happens in one transaction, so an interrupted erasure changes nothing and can be
 run again. Finished and waiting jobs are deleted. A job that a worker holds is cancelled and its
@@ -7,18 +7,21 @@ row stays without content, because workers learn about a cancellation from that 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
+import sqlite3
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import erase_staged_upload
 
 if TYPE_CHECKING:
@@ -250,6 +253,71 @@ def erase_subject_jobs(manager: JobManager, user_id: int | str, *, include_unown
     _remove_folder(user_folder / DatabasePaths.READING_IMPORTS_SUBDIR)
     _remove_folder(user_folder / DatabasePaths.VECTOR_STORE_SUBDIR / "embeddings_jobs")
     return erased
+
+
+# The bridge writes a job's owner into the entry's context, and some events name it only in their attributes.
+_AUDIT_SUBJECT = (
+    "resource_type = 'job' AND (COALESCE(context_user_id, json_extract(metadata, '$.owner_user_id')) = :owner "
+    "OR (:unowned AND COALESCE(context_user_id, json_extract(metadata, '$.owner_user_id')) IS NULL "
+    "AND COALESCE(json_extract(metadata, '$.domain'), '') <> 'admin_webhooks'))"
+)
+
+
+def erase_subject_job_audit(user_id: int | str, *, include_unowned: bool = False) -> int:
+    """Delete the user's entries in the optional audit trail of the Jobs module.
+
+    Args:
+        user_id: The account whose entries are erased.
+        include_unowned: Also erase entries without an owner. Only for the account of a single-user server.
+
+    Returns:
+        How many entries were deleted.
+
+    Raises:
+        Exception: Any failure. Running it again finishes.
+    """
+    from tldw_Server_API.app.core.Jobs.audit_bridge import jobs_audit_db_path
+
+    path = Path(jobs_audit_db_path()).resolve()
+    subject = {"owner": str(user_id), "unowned": include_unowned}
+    # Entries that could not be stored return from this file later, so it comes first.
+    erased = asyncio.run(_erase_waiting_audit(path.parent / "audit_fallback_queue.jsonl", subject))
+    if path.exists():
+        with closing(sqlite3.connect(path)) as conn, conn:
+            configure_sqlite_connection(conn, use_wal=False, synchronous=None)
+            erased += conn.execute(f"DELETE FROM audit_events WHERE {_AUDIT_SUBJECT}", subject).rowcount  # nosec B608
+    return erased
+
+
+async def _erase_waiting_audit(queue: Path, subject: dict[str, Any]) -> int:
+    """Remove the user's job entries from the file of entries that wait to be stored again."""
+    if not queue.exists():
+        return 0
+    from tldw_Server_API.app.core.Audit.unified_audit_service import _fallback_queue_lock
+
+    async with _fallback_queue_lock(queue):
+        lines = queue.read_text(encoding="utf-8").splitlines(keepends=True) if queue.exists() else []
+        kept = [line for line in lines if not _is_subject_audit(line, subject)]
+        if len(kept) < len(lines):
+            replacement = queue.with_suffix(".erasure.tmp")
+            replacement.write_text("".join(kept), encoding="utf-8")
+            replacement.replace(queue)
+    return len(lines) - len(kept)
+
+
+def _is_subject_audit(line: str, subject: dict[str, Any]) -> bool:
+    """Apply the database condition to one line of the file."""
+    try:
+        entry = json.loads(line)
+        metadata = json.loads(entry.get("metadata") or "{}")
+    except (AttributeError, TypeError, ValueError):
+        return False  # Never stored again: the audit service sets damaged lines aside.
+    if entry.get("resource_type") != "job":
+        return False
+    owner = entry.get("context_user_id") or metadata.get("owner_user_id")
+    if owner is None:
+        return bool(subject["unowned"]) and metadata.get("domain") != "admin_webhooks"
+    return str(owner) == subject["owner"]
 
 
 def _remove_folder(folder: Path) -> None:

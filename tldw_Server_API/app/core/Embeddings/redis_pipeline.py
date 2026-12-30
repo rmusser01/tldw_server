@@ -8,10 +8,17 @@ import json
 import os
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from loguru import logger
+from redis.exceptions import ConnectionError as RedisConnectionError
 
-from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemorySyncRedis, create_sync_redis_client
+from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.Infrastructure.redis_factory import (
+    InMemorySyncRedis,
+    _resolve_url,
+    create_sync_redis_client,
+)
 from tldw_Server_API.app.core.testing import is_truthy
 
 _STAGE_STREAM_DEFAULTS = {
@@ -311,6 +318,94 @@ def enqueue_content_job(
                          force_regenerate=force_regenerate, redis_client=redis_client, require_redis=require_redis)
 
 
+def _redis_is_set_up() -> bool:
+    """Whether this server names a Redis, rather than only trying the local default."""
+    return bool(
+        os.getenv("EMBEDDINGS_REDIS_URL")
+        or os.getenv("REDIS_URL")
+        or is_truthy(str(settings.get("REDIS_ENABLED") or ""))
+        or urlsplit(_resolve_url()).hostname not in {"localhost", "127.0.0.1", "::1"}
+    )
+
+
+def _record_owner(record: Any) -> str:
+    """The user a message, checkpoint or requeue key belongs to, or an empty string when it names nobody."""
+    if isinstance(record, str):
+        try:
+            record = json.loads(record)
+        except (ValueError, RecursionError):
+            return ""
+    if not isinstance(record, dict):
+        return ""
+    owner = record.get("user_id") or record.get("owner")
+    # Older dead letters and the checkpoint of a retry name the owner only inside the message they hold.
+    return str(owner).strip() if owner else _record_owner(record.get("payload")) or _record_owner(record.get("result"))
+
+
+def erase_subject_messages(user_id: int | str, *, include_unowned: bool = False) -> int:
+    """Delete one user's messages, dead letters, checkpoints and requeue keys from Redis (ADR-374).
+
+    Cancel the user's jobs first. Otherwise an operator could requeue a dead letter meanwhile.
+
+    Args:
+        user_id: The account whose messages are erased.
+        include_unowned: Also erase messages that name no owner. Only for the account of a single-user server.
+
+    Returns:
+        How many messages were deleted.
+
+    Raises:
+        Exception: Redis is set up but cannot be read or written. Running it again finishes.
+    """
+    owners = {str(user_id), ""} if include_unowned else {str(user_id)}
+    try:
+        client = create_sync_redis_client(context="embeddings-redis-erasure")
+    except RedisConnectionError as exc:
+        # Subclasses mean that a server answered, such as one that wants a password.
+        if type(exc) is not RedisConnectionError or _redis_is_set_up():
+            logger.error("Erasure stopped: Redis is set up but does not answer, and it can hold embeddings text. "
+                         "Start it, or remove its settings if this server has none.")
+            raise
+        logger.info("Erasure skipped the embeddings streams, because no Redis is set up")
+        return 0
+    queues = load_queues()
+    erased = 0
+    try:
+        # A message can move between streams meanwhile, so finish with a pass that finds nothing.
+        while found := sum(_erase_stream(client, queues, stage, owners) for stage in queues.streams):
+            erased += found
+        # Afterwards, because a worker cannot write a checkpoint for a message it no longer owns.
+        prefixes = tuple(f"{stream}:embedding-" for stream in queues.streams.values())
+        for key in client.scan_iter(match="*:embedding-*", count=1000):
+            if key.startswith(prefixes) and (value := client.get(key)):
+                # A requeue key holds an entry ID before its record.
+                if _record_owner(value[value.find("{"):]) in owners:
+                    client.delete(key)
+    finally:
+        client.close()
+    logger.info("Data-subject erasure removed {} embeddings messages from Redis", erased)
+    return erased
+
+
+def _erase_stream(client: Any, queues: RedisEmbeddingsQueues, stage: str, owners: set[str]) -> int:
+    """Delete the owners' entries from one live stream and its dead-letter stream."""
+    erased = 0
+    for stream in (queues.streams[stage], queues.dlq_stream(stage)):
+        start = "-"
+        while page := client.xrange(stream, start, "+", count=100):
+            for mid, fields in page:
+                if _record_owner(fields) in owners:
+                    with client.pipeline(transaction=True) as step:
+                        # Without its claim, a worker that is busy with the message cannot pass the text on.
+                        step.xack(stream, queues.groups[stage], mid)
+                        step.xdel(stream, mid)
+                        # What operators noted about a dead letter, and the receipt of its requeue.
+                        step.delete(f"dlqstate:{stream}:{mid}", f"dlqrequeue:{stream}:{mid}")
+                        erased += step.execute()[1]
+            start = next_stream_id(page[-1][0])
+    return erased
+
+
 __all__ = [
     "RedisEmbeddingsQueues",
     "allow_stub",
@@ -318,6 +413,7 @@ __all__ = [
     "enqueue_chunking_job",
     "enqueue_content_job",
     "enqueue_stage",
+    "erase_subject_messages",
     "group_name",
     "load_queues",
     "stream_name",
