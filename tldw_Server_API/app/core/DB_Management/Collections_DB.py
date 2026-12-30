@@ -219,7 +219,7 @@ def _count_row_total(row: Any) -> int:
 
 
 def _utcnow_iso() -> str:
-    return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _output_instant(value: object) -> datetime | None:
@@ -2506,6 +2506,326 @@ class CollectionsDatabase:
             "CREATE INDEX IF NOT EXISTS idx_audiobook_settings_id ON audiobook_projects(user_id, settings_project_key, id)"
         )
 
+    @staticmethod
+    def _audio_studio_ddl_postgres() -> str:
+        """Audio Studio DDL tail, appended verbatim to the schema DDL."""
+        return """CREATE TABLE IF NOT EXISTS audio_studio_projects (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                status TEXT NOT NULL,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT,
+                retention_until TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_projects_user_project_id
+                ON audio_studio_projects(user_id, project_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_projects_user_updated
+                ON audio_studio_projects(user_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_project_revisions (
+                id BIGSERIAL PRIMARY KEY,
+                revision_id TEXT NOT NULL,
+                project_row_id BIGINT NOT NULL,
+                user_id TEXT NOT NULL,
+                parent_revision_id TEXT,
+                mutation_kind TEXT NOT NULL,
+                resource_kind TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_revisions_user_revision_id
+                ON audio_studio_project_revisions(user_id, revision_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_revisions_project
+                ON audio_studio_project_revisions(project_row_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_sections (
+                id BIGSERIAL PRIMARY KEY,
+                project_row_id BIGINT NOT NULL,
+                section_id TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                title TEXT,
+                body_text TEXT,
+                speaker_id TEXT,
+                order_index INTEGER NOT NULL,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_sections_project_section
+                ON audio_studio_sections(project_row_id, section_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_tracks (
+                id BIGSERIAL PRIMARY KEY,
+                project_row_id BIGINT NOT NULL,
+                track_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                order_index INTEGER NOT NULL,
+                muted BOOLEAN NOT NULL DEFAULT FALSE,
+                solo BOOLEAN NOT NULL DEFAULT FALSE,
+                volume DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_tracks_project_track
+                ON audio_studio_tracks(project_row_id, track_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_clips (
+                id BIGSERIAL PRIMARY KEY,
+                project_row_id BIGINT NOT NULL,
+                clip_id TEXT NOT NULL,
+                section_id TEXT,
+                track_id TEXT NOT NULL,
+                title TEXT,
+                clip_type TEXT NOT NULL,
+                start_ms BIGINT NOT NULL DEFAULT 0,
+                duration_ms BIGINT,
+                volume DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+                fade_in_ms BIGINT NOT NULL DEFAULT 0,
+                fade_out_ms BIGINT NOT NULL DEFAULT 0,
+                muted BOOLEAN NOT NULL DEFAULT FALSE,
+                artifact_id TEXT,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_clips_project_clip
+                ON audio_studio_clips(project_row_id, clip_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_artifacts (
+                id BIGSERIAL PRIMARY KEY,
+                project_row_id BIGINT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                artifact_type TEXT NOT NULL,
+                provider TEXT,
+                output_id BIGINT,
+                storage_path TEXT,
+                mime_type TEXT,
+                size_bytes BIGINT,
+                source_resource_kind TEXT,
+                source_resource_id TEXT,
+                source_revision_id TEXT,
+                content_hash TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_artifacts_project_artifact
+                ON audio_studio_artifacts(project_row_id, artifact_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_generation_jobs (
+                id BIGSERIAL PRIMARY KEY,
+                project_row_id BIGINT NOT NULL,
+                job_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                target_resource_kind TEXT NOT NULL,
+                target_resource_id TEXT NOT NULL,
+                target_revision_id TEXT NOT NULL,
+                idempotency_key TEXT,
+                status TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                result_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_generation_jobs_project_job
+                ON audio_studio_generation_jobs(project_row_id, job_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_generation_jobs_project_status
+                ON audio_studio_generation_jobs(project_row_id, status);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_idempotency_keys (
+                namespace TEXT NOT NULL,
+                key TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                project_row_id BIGINT,
+                request_hash TEXT NOT NULL,
+                response_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (namespace, key, user_id)
+            );
+            """
+
+    @staticmethod
+    def _audio_studio_ddl_sqlite() -> str:
+        """Audio Studio DDL tail, appended verbatim to the schema DDL."""
+        return """CREATE TABLE IF NOT EXISTS audio_studio_projects (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                status TEXT NOT NULL,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT,
+                retention_until TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_projects_user_project_id
+                ON audio_studio_projects(user_id, project_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_projects_user_updated
+                ON audio_studio_projects(user_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_project_revisions (
+                id INTEGER PRIMARY KEY,
+                revision_id TEXT NOT NULL,
+                project_row_id INTEGER NOT NULL,
+                user_id TEXT NOT NULL,
+                parent_revision_id TEXT,
+                mutation_kind TEXT NOT NULL,
+                resource_kind TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_revisions_user_revision_id
+                ON audio_studio_project_revisions(user_id, revision_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_revisions_project
+                ON audio_studio_project_revisions(project_row_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_sections (
+                id INTEGER PRIMARY KEY,
+                project_row_id INTEGER NOT NULL,
+                section_id TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                title TEXT,
+                body_text TEXT,
+                speaker_id TEXT,
+                order_index INTEGER NOT NULL,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_sections_project_section
+                ON audio_studio_sections(project_row_id, section_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_tracks (
+                id INTEGER PRIMARY KEY,
+                project_row_id INTEGER NOT NULL,
+                track_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                order_index INTEGER NOT NULL,
+                muted INTEGER NOT NULL DEFAULT 0,
+                solo INTEGER NOT NULL DEFAULT 0,
+                volume REAL NOT NULL DEFAULT 1.0,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_tracks_project_track
+                ON audio_studio_tracks(project_row_id, track_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_clips (
+                id INTEGER PRIMARY KEY,
+                project_row_id INTEGER NOT NULL,
+                clip_id TEXT NOT NULL,
+                section_id TEXT,
+                track_id TEXT NOT NULL,
+                title TEXT,
+                clip_type TEXT NOT NULL,
+                start_ms INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER,
+                volume REAL NOT NULL DEFAULT 1.0,
+                fade_in_ms INTEGER NOT NULL DEFAULT 0,
+                fade_out_ms INTEGER NOT NULL DEFAULT 0,
+                muted INTEGER NOT NULL DEFAULT 0,
+                artifact_id TEXT,
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                current_revision_id TEXT,
+                archived_at TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_clips_project_clip
+                ON audio_studio_clips(project_row_id, clip_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_artifacts (
+                id INTEGER PRIMARY KEY,
+                project_row_id INTEGER NOT NULL,
+                artifact_id TEXT NOT NULL,
+                artifact_type TEXT NOT NULL,
+                provider TEXT,
+                output_id INTEGER,
+                storage_path TEXT,
+                mime_type TEXT,
+                size_bytes INTEGER,
+                source_resource_kind TEXT,
+                source_resource_id TEXT,
+                source_revision_id TEXT,
+                content_hash TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_artifacts_project_artifact
+                ON audio_studio_artifacts(project_row_id, artifact_id);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_generation_jobs (
+                id INTEGER PRIMARY KEY,
+                project_row_id INTEGER NOT NULL,
+                job_id TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                target_resource_kind TEXT NOT NULL,
+                target_resource_id TEXT NOT NULL,
+                target_revision_id TEXT NOT NULL,
+                idempotency_key TEXT,
+                status TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                result_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_generation_jobs_project_job
+                ON audio_studio_generation_jobs(project_row_id, job_id);
+            CREATE INDEX IF NOT EXISTS idx_audio_studio_generation_jobs_project_status
+                ON audio_studio_generation_jobs(project_row_id, status);
+
+            CREATE TABLE IF NOT EXISTS audio_studio_idempotency_keys (
+                namespace TEXT NOT NULL,
+                key TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                project_row_id INTEGER,
+                request_hash TEXT NOT NULL,
+                response_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (namespace, key, user_id)
+            );
+            """
+
     def _create_schema_tables(self) -> None:
         if self.backend.backend_type == BackendType.POSTGRESQL:
             ddl = """
@@ -2757,162 +3077,7 @@ class CollectionsDatabase:
                 updated_at TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS audio_studio_projects (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                workflow TEXT NOT NULL,
-                status TEXT NOT NULL,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                archived_at TEXT,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT,
-                retention_until TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_projects_user_project_id
-                ON audio_studio_projects(user_id, project_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_projects_user_updated
-                ON audio_studio_projects(user_id, updated_at DESC);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_project_revisions (
-                id BIGSERIAL PRIMARY KEY,
-                revision_id TEXT NOT NULL,
-                project_row_id BIGINT NOT NULL,
-                user_id TEXT NOT NULL,
-                parent_revision_id TEXT,
-                mutation_kind TEXT NOT NULL,
-                resource_kind TEXT NOT NULL,
-                resource_id TEXT NOT NULL,
-                content_hash TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_revisions_user_revision_id
-                ON audio_studio_project_revisions(user_id, revision_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_revisions_project
-                ON audio_studio_project_revisions(project_row_id, created_at DESC);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_sections (
-                id BIGSERIAL PRIMARY KEY,
-                project_row_id BIGINT NOT NULL,
-                section_id TEXT NOT NULL,
-                workflow TEXT NOT NULL,
-                title TEXT,
-                body_text TEXT,
-                speaker_id TEXT,
-                order_index INTEGER NOT NULL,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_sections_project_section
-                ON audio_studio_sections(project_row_id, section_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_tracks (
-                id BIGSERIAL PRIMARY KEY,
-                project_row_id BIGINT NOT NULL,
-                track_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                order_index INTEGER NOT NULL,
-                muted BOOLEAN NOT NULL DEFAULT FALSE,
-                solo BOOLEAN NOT NULL DEFAULT FALSE,
-                volume DOUBLE PRECISION NOT NULL DEFAULT 1.0,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_tracks_project_track
-                ON audio_studio_tracks(project_row_id, track_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_clips (
-                id BIGSERIAL PRIMARY KEY,
-                project_row_id BIGINT NOT NULL,
-                clip_id TEXT NOT NULL,
-                section_id TEXT,
-                track_id TEXT NOT NULL,
-                title TEXT,
-                clip_type TEXT NOT NULL,
-                start_ms BIGINT NOT NULL DEFAULT 0,
-                duration_ms BIGINT,
-                volume DOUBLE PRECISION NOT NULL DEFAULT 1.0,
-                fade_in_ms BIGINT NOT NULL DEFAULT 0,
-                fade_out_ms BIGINT NOT NULL DEFAULT 0,
-                muted BOOLEAN NOT NULL DEFAULT FALSE,
-                artifact_id TEXT,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_clips_project_clip
-                ON audio_studio_clips(project_row_id, clip_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_artifacts (
-                id BIGSERIAL PRIMARY KEY,
-                project_row_id BIGINT NOT NULL,
-                artifact_id TEXT NOT NULL,
-                artifact_type TEXT NOT NULL,
-                provider TEXT,
-                output_id BIGINT,
-                storage_path TEXT,
-                mime_type TEXT,
-                size_bytes BIGINT,
-                source_resource_kind TEXT,
-                source_resource_id TEXT,
-                source_revision_id TEXT,
-                content_hash TEXT NOT NULL,
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at TEXT NOT NULL,
-                archived_at TEXT,
-                deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_artifacts_project_artifact
-                ON audio_studio_artifacts(project_row_id, artifact_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_generation_jobs (
-                id BIGSERIAL PRIMARY KEY,
-                project_row_id BIGINT NOT NULL,
-                job_id TEXT NOT NULL,
-                provider TEXT NOT NULL,
-                operation TEXT NOT NULL,
-                target_resource_kind TEXT NOT NULL,
-                target_resource_id TEXT NOT NULL,
-                target_revision_id TEXT NOT NULL,
-                idempotency_key TEXT,
-                status TEXT NOT NULL,
-                request_json TEXT NOT NULL,
-                result_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_generation_jobs_project_job
-                ON audio_studio_generation_jobs(project_row_id, job_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_generation_jobs_project_status
-                ON audio_studio_generation_jobs(project_row_id, status);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_idempotency_keys (
-                namespace TEXT NOT NULL,
-                key TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                project_row_id BIGINT,
-                request_hash TEXT NOT NULL,
-                response_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (namespace, key, user_id)
-            );
-            """
+            """ + self._audio_studio_ddl_postgres()
         else:
             ddl = """
             CREATE TABLE IF NOT EXISTS output_templates (
@@ -3163,162 +3328,7 @@ class CollectionsDatabase:
                 updated_at TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS audio_studio_projects (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                workflow TEXT NOT NULL,
-                status TEXT NOT NULL,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                archived_at TEXT,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT,
-                retention_until TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_projects_user_project_id
-                ON audio_studio_projects(user_id, project_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_projects_user_updated
-                ON audio_studio_projects(user_id, updated_at DESC);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_project_revisions (
-                id INTEGER PRIMARY KEY,
-                revision_id TEXT NOT NULL,
-                project_row_id INTEGER NOT NULL,
-                user_id TEXT NOT NULL,
-                parent_revision_id TEXT,
-                mutation_kind TEXT NOT NULL,
-                resource_kind TEXT NOT NULL,
-                resource_id TEXT NOT NULL,
-                content_hash TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_revisions_user_revision_id
-                ON audio_studio_project_revisions(user_id, revision_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_revisions_project
-                ON audio_studio_project_revisions(project_row_id, created_at DESC);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_sections (
-                id INTEGER PRIMARY KEY,
-                project_row_id INTEGER NOT NULL,
-                section_id TEXT NOT NULL,
-                workflow TEXT NOT NULL,
-                title TEXT,
-                body_text TEXT,
-                speaker_id TEXT,
-                order_index INTEGER NOT NULL,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_sections_project_section
-                ON audio_studio_sections(project_row_id, section_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_tracks (
-                id INTEGER PRIMARY KEY,
-                project_row_id INTEGER NOT NULL,
-                track_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                order_index INTEGER NOT NULL,
-                muted INTEGER NOT NULL DEFAULT 0,
-                solo INTEGER NOT NULL DEFAULT 0,
-                volume REAL NOT NULL DEFAULT 1.0,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_tracks_project_track
-                ON audio_studio_tracks(project_row_id, track_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_clips (
-                id INTEGER PRIMARY KEY,
-                project_row_id INTEGER NOT NULL,
-                clip_id TEXT NOT NULL,
-                section_id TEXT,
-                track_id TEXT NOT NULL,
-                title TEXT,
-                clip_type TEXT NOT NULL,
-                start_ms INTEGER NOT NULL DEFAULT 0,
-                duration_ms INTEGER,
-                volume REAL NOT NULL DEFAULT 1.0,
-                fade_in_ms INTEGER NOT NULL DEFAULT 0,
-                fade_out_ms INTEGER NOT NULL DEFAULT 0,
-                muted INTEGER NOT NULL DEFAULT 0,
-                artifact_id TEXT,
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                current_revision_id TEXT,
-                archived_at TEXT,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_clips_project_clip
-                ON audio_studio_clips(project_row_id, clip_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_artifacts (
-                id INTEGER PRIMARY KEY,
-                project_row_id INTEGER NOT NULL,
-                artifact_id TEXT NOT NULL,
-                artifact_type TEXT NOT NULL,
-                provider TEXT,
-                output_id INTEGER,
-                storage_path TEXT,
-                mime_type TEXT,
-                size_bytes INTEGER,
-                source_resource_kind TEXT,
-                source_resource_id TEXT,
-                source_revision_id TEXT,
-                content_hash TEXT NOT NULL,
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at TEXT NOT NULL,
-                archived_at TEXT,
-                deleted INTEGER NOT NULL DEFAULT 0,
-                deleted_at TEXT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_artifacts_project_artifact
-                ON audio_studio_artifacts(project_row_id, artifact_id);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_generation_jobs (
-                id INTEGER PRIMARY KEY,
-                project_row_id INTEGER NOT NULL,
-                job_id TEXT NOT NULL,
-                provider TEXT NOT NULL,
-                operation TEXT NOT NULL,
-                target_resource_kind TEXT NOT NULL,
-                target_resource_id TEXT NOT NULL,
-                target_revision_id TEXT NOT NULL,
-                idempotency_key TEXT,
-                status TEXT NOT NULL,
-                request_json TEXT NOT NULL,
-                result_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_audio_studio_generation_jobs_project_job
-                ON audio_studio_generation_jobs(project_row_id, job_id);
-            CREATE INDEX IF NOT EXISTS idx_audio_studio_generation_jobs_project_status
-                ON audio_studio_generation_jobs(project_row_id, status);
-
-            CREATE TABLE IF NOT EXISTS audio_studio_idempotency_keys (
-                namespace TEXT NOT NULL,
-                key TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                project_row_id INTEGER,
-                request_hash TEXT NOT NULL,
-                response_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (namespace, key, user_id)
-            );
-            """
+            """ + self._audio_studio_ddl_sqlite()
         try:
             backend = self.backend
             if backend.backend_type == BackendType.POSTGRESQL:
@@ -5041,6 +5051,21 @@ class CollectionsDatabase:
         )
         return True
 
+    def _lock_media_collection_ordinals(self, collection_id: int, connection: Any) -> None:
+        """Serialize position choices before reading the maximum, including for an empty collection."""
+        postgres = self.backend.backend_type == BackendType.POSTGRESQL
+        # SQLite already holds the writer reservation from BEGIN IMMEDIATE.
+        query = "SELECT id FROM media_collections WHERE id = ? AND user_id = ? AND deleted = ?"
+        if postgres:
+            query += " FOR UPDATE"
+        row = self.backend.execute(
+            query,
+            (int(collection_id), self.user_id, self._coerce_bool_flag(False, postgres=postgres)),
+            connection=connection,
+        ).first
+        if not row:
+            raise KeyError("media_collection_not_found")
+
     def _next_media_collection_ordinal(self, collection_id: int, connection: Any = None) -> int:
         row = self.backend.execute(
             """
@@ -5055,36 +5080,30 @@ class CollectionsDatabase:
             return 1
         return int(row.get("next_ordinal") or 1)
 
-    def _ensure_media_collection_ordinal_available(
+    def _check_media_collection_move(
         self,
-        *,
-        collection_id: int,
+        item: MediaCollectionItemRow,
         ordinal: int,
-        exclude_item_id: int | None = None,
-        connection: Any = None,
+        connection: Any,
     ) -> None:
-        if exclude_item_id is None:
-            row = self.backend.execute(
-                """
-                SELECT id
-                FROM media_collection_items
-                WHERE collection_id = ? AND user_id = ? AND ordinal = ?
-                LIMIT 1
-                """,
-                (int(collection_id), self.user_id, int(ordinal)),
+        """Coordinate explicit moves with appends under the same collection lock."""
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            # Quick Ingest patches also take the item lock before touching the parent.
+            self.backend.execute(
+                "SELECT id FROM media_collection_items WHERE user_id=? AND id=? FOR UPDATE",
+                (self.user_id, item.id),
                 connection=connection,
-            ).first
-        else:
-            row = self.backend.execute(
-                """
-                SELECT id
-                FROM media_collection_items
-                WHERE collection_id = ? AND user_id = ? AND ordinal = ? AND id != ?
-                LIMIT 1
-                """,
-                (int(collection_id), self.user_id, int(ordinal), int(exclude_item_id)),
-                connection=connection,
-            ).first
+            )
+        self._lock_media_collection_ordinals(item.collection_id, connection)
+        row = self.backend.execute(
+            """
+            SELECT id
+            FROM media_collection_items
+            WHERE collection_id = ? AND user_id = ? AND ordinal = ? AND id != ?
+            """,
+            (item.collection_id, self.user_id, ordinal, item.id),
+            connection=connection,
+        ).first
         if row:
             raise ValueError("media_collection_item_ordinal_duplicate")
 
@@ -5115,69 +5134,66 @@ class CollectionsDatabase:
         connection: Any = None,
     ) -> MediaCollectionItemRow:
         """Add an unresolved planned/source item to a media collection."""
-        self.get_media_collection(collection_id, connection=connection, include_items=False)
-        source_url_value = str(source_url or "").strip()
-        if not source_url_value:
-            raise ValueError("media_collection_item_source_url_required")
-        if metadata is not None and not isinstance(metadata, dict):
-            raise ValueError("media_collection_item_metadata_must_be_object")
-        status_value = self._normalize_collection_status(status)
-        ordinal_value = int(ordinal) if ordinal is not None else self._next_media_collection_ordinal(collection_id, connection)
-        if ordinal_value < 1:
-            raise ValueError("media_collection_item_ordinal_invalid")
-        self._ensure_media_collection_ordinal_available(
-            collection_id=collection_id,
-            ordinal=ordinal_value, connection=connection,
-        )
+        with (self.transaction() if connection is None else contextlib.nullcontext(connection)) as conn:
+            self._lock_media_collection_ordinals(collection_id, conn)
+            source_url_value = str(source_url or "").strip()
+            if not source_url_value:
+                raise ValueError("media_collection_item_source_url_required")
+            if metadata is not None and not isinstance(metadata, dict):
+                raise ValueError("media_collection_item_metadata_must_be_object")
+            status_value = self._normalize_collection_status(status)
+            ordinal_value = int(ordinal) if ordinal is not None else self._next_media_collection_ordinal(collection_id, conn)
+            if ordinal_value < 1:
+                raise ValueError("media_collection_item_ordinal_invalid")
 
-        now = _utcnow_iso()
-        result = self._execute_insert(
-            """
-            INSERT INTO media_collection_items (
-                user_id, collection_id, ordinal, source_url, normalized_source_id,
-                source_kind, title, speaker, published_at, track, duplicate_status,
-                status, media_id, content_item_id, latest_job_id, latest_run_id,
-                idempotency_key, retry_count, error_summary, warnings_json,
-                metadata_json, tags_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                self.user_id,
-                int(collection_id),
-                ordinal_value,
-                source_url_value,
-                normalized_source_id.strip() if isinstance(normalized_source_id, str) and normalized_source_id.strip() else None,
-                source_kind.strip() if isinstance(source_kind, str) and source_kind.strip() else None,
-                title.strip() if isinstance(title, str) and title.strip() else None,
-                speaker.strip() if isinstance(speaker, str) and speaker.strip() else None,
-                published_at.strip() if isinstance(published_at, str) and published_at.strip() else None,
-                track.strip() if isinstance(track, str) and track.strip() else None,
-                str(duplicate_status or "unknown").strip() or "unknown",
-                status_value,
-                int(media_id) if media_id is not None else None,
-                int(content_item_id) if content_item_id is not None else None,
-                latest_job_id.strip() if isinstance(latest_job_id, str) and latest_job_id.strip() else None,
-                int(latest_run_id) if latest_run_id is not None else None,
-                idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None,
-                max(0, int(retry_count or 0)),
-                error_summary.strip() if isinstance(error_summary, str) and error_summary.strip() else None,
-                self._json_dumps_or_none(self._normalize_string_list(warnings)),
-                self._json_dumps_or_none(metadata or {}),
-                self._json_dumps_or_none(self._normalize_string_list(tags)),
-                now,
-                now,
-            ),
-            connection=connection,
-        )
-        item_id = self._extract_lastrowid(result)
-        if not item_id:
-            raise DatabaseError("Failed to insert media collection item")
-        self.backend.execute(
-            "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
-            (now, int(collection_id), self.user_id),
-            connection=connection,
-        )
-        return self.get_media_collection_item(item_id, connection=connection)
+            now = _utcnow_iso()
+            inserted = self.backend.execute(
+                """
+                INSERT INTO media_collection_items (
+                    user_id, collection_id, ordinal, source_url, normalized_source_id,
+                    source_kind, title, speaker, published_at, track, duplicate_status,
+                    status, media_id, content_item_id, latest_job_id, latest_run_id,
+                    idempotency_key, retry_count, error_summary, warnings_json,
+                    metadata_json, tags_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (user_id, collection_id, ordinal) DO NOTHING RETURNING id
+                """,
+                (
+                    self.user_id,
+                    int(collection_id),
+                    ordinal_value,
+                    source_url_value,
+                    normalized_source_id.strip() if isinstance(normalized_source_id, str) and normalized_source_id.strip() else None,
+                    source_kind.strip() if isinstance(source_kind, str) and source_kind.strip() else None,
+                    title.strip() if isinstance(title, str) and title.strip() else None,
+                    speaker.strip() if isinstance(speaker, str) and speaker.strip() else None,
+                    published_at.strip() if isinstance(published_at, str) and published_at.strip() else None,
+                    track.strip() if isinstance(track, str) and track.strip() else None,
+                    str(duplicate_status or "unknown").strip() or "unknown",
+                    status_value,
+                    int(media_id) if media_id is not None else None,
+                    int(content_item_id) if content_item_id is not None else None,
+                    latest_job_id.strip() if isinstance(latest_job_id, str) and latest_job_id.strip() else None,
+                    int(latest_run_id) if latest_run_id is not None else None,
+                    idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None,
+                    max(0, int(retry_count or 0)),
+                    error_summary.strip() if isinstance(error_summary, str) and error_summary.strip() else None,
+                    self._json_dumps_or_none(self._normalize_string_list(warnings)),
+                    self._json_dumps_or_none(metadata or {}),
+                    self._json_dumps_or_none(self._normalize_string_list(tags)),
+                    now,
+                    now,
+                ),
+                connection=conn,
+            ).first
+            if not inserted:
+                raise ValueError("media_collection_item_ordinal_duplicate")
+            self.backend.execute(
+                "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, int(collection_id), self.user_id),
+                connection=conn,
+            )
+            return self.get_media_collection_item(int(inserted["id"]), connection=conn)
 
     def get_media_collection_item(self, item_id: int, *, connection: Any = None) -> MediaCollectionItemRow:
         row = self.backend.execute(
@@ -5260,16 +5276,10 @@ class CollectionsDatabase:
             fields.append(f"{field} = ?")
             params.append(value)
 
-        if ordinal is not None:
-            ordinal_value = int(ordinal)
+        ordinal_value = int(ordinal) if ordinal is not None else None
+        if ordinal_value is not None:
             if ordinal_value < 1:
                 raise ValueError("media_collection_item_ordinal_invalid")
-            self._ensure_media_collection_ordinal_available(
-                collection_id=existing.collection_id,
-                ordinal=ordinal_value,
-                exclude_item_id=existing.id,
-                connection=connection,
-            )
             add_field("ordinal", ordinal_value)
         if title is not None:
             add_field("title", title.strip() if title.strip() else None)
@@ -5307,17 +5317,25 @@ class CollectionsDatabase:
             add_field("tags_json", self._json_dumps_or_none(self._normalize_string_list(tags)))
         if not fields:
             return existing
-        now = _utcnow_iso()
-        add_field("updated_at", now)
-        self.backend.execute(
-            f"UPDATE media_collection_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
-            (*params, int(item_id), self.user_id), connection=connection,
+        transaction = (
+            self.transaction()
+            if ordinal_value is not None and connection is None
+            else contextlib.nullcontext(connection)
         )
-        self.backend.execute(
-            "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
-            (now, existing.collection_id, self.user_id), connection=connection,
-        )
-        return self.get_media_collection_item(item_id, connection=connection)
+        with transaction as conn:
+            if ordinal_value is not None:
+                self._check_media_collection_move(existing, ordinal_value, conn)
+            now = _utcnow_iso()
+            add_field("updated_at", now)
+            self.backend.execute(
+                f"UPDATE media_collection_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
+                (*params, int(item_id), self.user_id), connection=conn,
+            )
+            self.backend.execute(
+                "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, existing.collection_id, self.user_id), connection=conn,
+            )
+            return self.get_media_collection_item(item_id, connection=conn)
 
     def update_media_collection_item_status(
         self,
@@ -6144,6 +6162,7 @@ class CollectionsDatabase:
         context_after: str | None = None,
         state: str = "active",
     ) -> HighlightRow:
+        self.get_content_item(item_id)
         now = _utcnow_iso()
         q = (
             "INSERT INTO reading_highlights (user_id, item_id, quote, start_offset, end_offset, color, note, created_at, "
@@ -6190,15 +6209,31 @@ class CollectionsDatabase:
             source += " AND COALESCE(NULLIF(h.color, ''), 'yellow') = ?"
             params.append(color)
         term = (q or "").strip().lower()
-        if term:
-            if self.backend_type == BackendType.SQLITE:
-                source += " AND INSTR(tldw_unicode_lower(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
-            else:
-                source += " AND STRPOS(LOWER(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
-            params.append(term)
-
         offset = (page - 1) * size
         with self._read_snapshot() as connection:
+            if term:
+                if self.backend_type == BackendType.SQLITE:
+                    source += " AND INSTR(tldw_unicode_lower(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
+                else:
+                    # PostgreSQL's C locale only lowers ASCII. Prefer the ICU root
+                    # locale, then a UTF-8 libc locale on builds without ICU.
+                    collations = self.backend.execute(
+                        """SELECT to_regcollation('pg_catalog."und-x-icu"') IS NOT NULL AS icu,
+                                  to_regcollation('pg_catalog."C.UTF-8"') IS NOT NULL AS c_utf8,
+                                  to_regcollation('pg_catalog."C.utf8"') IS NOT NULL AS c_utf8_linux""",
+                        connection=connection,
+                    ).first
+                    if collations is None:
+                        raise DatabaseError("Could not determine PostgreSQL highlight search collation")
+                    collation = ""
+                    if collations["icu"]:
+                        collation = ' COLLATE pg_catalog."und-x-icu"'
+                    elif collations["c_utf8"]:
+                        collation = ' COLLATE pg_catalog."C.UTF-8"'
+                    elif collations["c_utf8_linux"]:
+                        collation = ' COLLATE pg_catalog."C.utf8"'
+                    source += f" AND STRPOS(LOWER((h.quote || ' ' || COALESCE(h.note, '')){collation}), ?) > 0"
+                params.append(term)
             total = int(self.backend.execute("SELECT COUNT(*) " + source, tuple(params), connection=connection).scalar)
             if offset >= total:
                 return [], total
@@ -6623,6 +6658,34 @@ class CollectionsDatabase:
         if ok and should_decrement and size_bytes:
             self.update_audiobook_output_usage(-size_bytes, connection=connection)
         return ok
+
+    def restore_output_artifact(self, output_id: int) -> bool:
+        with self.transaction() as conn:
+            candidate = self.backend.execute(
+                "SELECT id, type, metadata_json, storage_path, deleted FROM outputs WHERE id = ? AND user_id = ? AND purge_state IS NULL",
+                (output_id, self.user_id),
+                connection=conn,
+            ).first
+            if not candidate or int(candidate["deleted"] or 0) == 0:
+                return False
+            output_type = candidate["type"]
+            should_increment = _is_audiobook_output_type(output_type)
+            if should_increment:
+                self.lock_audiobook_usage(conn)
+            size_bytes = None
+            if should_increment:
+                size_bytes = _extract_output_byte_size(candidate["metadata_json"])
+                if size_bytes is None:
+                    size_bytes = _resolve_output_size_bytes(self.user_id, candidate["storage_path"])
+            res = self.backend.execute(
+                "UPDATE outputs SET deleted = 0, deleted_at = NULL WHERE id = ? AND user_id = ? AND deleted = 1 AND purge_state IS NULL",
+                (output_id, self.user_id),
+                connection=conn,
+            )
+            ok = res.rowcount > 0
+            if ok and should_increment and size_bytes:
+                self.update_audiobook_output_usage(size_bytes, connection=conn)
+            return ok
 
     def get_output_artifact_by_title(self, title: str, format_: str | None = None, include_deleted: bool = False, *, connection: Any | None = None) -> CollectionsDatabase.OutputArtifactRow:
         where = ["user_id = ?", "title = ?"]
@@ -9642,7 +9705,7 @@ class CollectionsDatabase:
         last_status: str | None,
         disallow_statuses: tuple[str, ...] | None = None,
     ) -> bool:
-        """Attempt to claim a schedule run by updating run timestamps/status.
+        """Claim a run only if the schedule is still enabled and its slot matches.
 
         Params:
             schedule_id: Schedule identifier to claim.
@@ -9659,7 +9722,8 @@ class CollectionsDatabase:
             DatabaseError: Update failure.
         """
         fields = ["next_run_at = ?", "last_run_at = ?", "last_status = ?"]
-        params: list[Any] = [next_run_at, last_run_at, last_status, schedule_id, self.user_id]
+        enabled = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+        params: list[Any] = [next_run_at, last_run_at, last_status, schedule_id, self.user_id, enabled]
         status_clause = ""
         status_params: list[Any] = []
         if disallow_statuses:
@@ -9669,13 +9733,13 @@ class CollectionsDatabase:
         if expected_next_run_at is None:
             q = (
                 f"UPDATE reading_digest_schedules SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND user_id = ? AND next_run_at IS NULL"
+                "WHERE id = ? AND user_id = ? AND enabled = ? AND next_run_at IS NULL"
                 f"{status_clause}"
             )
         else:
             q = (
                 f"UPDATE reading_digest_schedules SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND user_id = ? AND next_run_at = ?"
+                "WHERE id = ? AND user_id = ? AND enabled = ? AND next_run_at = ?"
                 f"{status_clause}"
             )
             params.append(expected_next_run_at)
@@ -9944,7 +10008,10 @@ class CollectionsDatabase:
             "INSERT INTO reminder_task_runs ("
             "task_id, user_id, scheduled_for, job_id, run_slot_utc, run_slot_key, status, error, "
             "created_at, started_at, completed_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
+            # Deleted tasks deliberately retain skipped runs. A foreign task must
+            # never reserve the (task_id, run_slot_key) slot of its real owner.
+            "WHERE NOT EXISTS (SELECT 1 FROM reminder_tasks WHERE id = ? AND user_id <> ?) "
             "ON CONFLICT(task_id, run_slot_key) DO NOTHING"
         )
         params = (
@@ -9959,6 +10026,8 @@ class CollectionsDatabase:
             now,
             started_at,
             completed_at,
+            task_id,
+            self.user_id,
         )
         self.backend.execute(q, params, connection=connection)
         return self.get_reminder_task_run_by_slot(task_id=task_id, run_slot_key=run_slot_key, connection=connection)

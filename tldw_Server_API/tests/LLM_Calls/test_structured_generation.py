@@ -2,10 +2,12 @@ import pytest
 
 from tldw_Server_API.app.core.LLM_Calls import capability_registry
 from tldw_Server_API.app.core.LLM_Calls.structured_generation import (
+    StructuredGenerationCapabilityError,
     StructuredGenerationParseError,
     StructuredGenerationSchemaError,
     negotiate_structured_response_mode,
     parse_and_validate_structured_output,
+    resolve_structured_response_format,
     validate_structured_payload,
 )
 
@@ -116,4 +118,118 @@ def test_negotiation_propagates_unexpected_allowed_fields_errors(
                     "schema": {"type": "object"},
                 },
             },
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "caps",
+    [
+        {"response_format_types": []},
+        {"supports_json_object": False, "supports_json_schema": False},
+    ],
+)
+def test_explicitly_disabled_formats_do_not_acquire_object_fallback(caps: dict) -> None:
+    with pytest.raises(StructuredGenerationCapabilityError):
+        negotiate_structured_response_mode(
+            provider="openai",
+            requested={
+                "type": "json_schema",
+                "json_schema": {"name": "answer", "schema": {"type": "object"}},
+            },
+            provider_capabilities=caps,
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("provider", "model", "expected"),
+    [
+        (" oai ", "gpt-4o-mini", "json_schema"),
+        ("openai", "gpt-6-luna", "json_schema"),
+        ("openai", "gpt-4o-2024-08-06", "json_schema"),
+        ("openai", "gpt-4o-mini-2024-07-18", "json_schema"),
+        ("openai", "gpt-4o-2024-05-13", "json_object"),
+        ("openai", "gpt-3.5-turbo", "json_object"),
+        ("openrouter", "gpt-4o-mini", "json_object"),
+        ("openai", None, "json_object"),
+    ],
+)
+def test_schema_support_belongs_to_the_exact_provider_model(provider: str, model: str | None, expected: str) -> None:
+    result = resolve_structured_response_format(
+        provider, model=model, schema_name="answer", json_schema={"type": "object"}
+    )
+    assert result is not None and result["type"] == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("caps", "expected"),
+    [
+        ({"supports_json_object": True}, "json_schema"),
+        ({"supports_json_schema": False}, "json_object"),
+        ({"response_format_types": ["json_object"]}, "json_object"),
+    ],
+)
+def test_partial_adapter_flags_only_constrain_declared_modes(caps: dict[str, bool | list[str]], expected: str) -> None:
+    result = resolve_structured_response_format(
+        "openai",
+        model="gpt-4o-mini",
+        schema_name="answer",
+        json_schema={"type": "object"},
+        provider_capabilities=caps,
+    )
+    assert result is not None and result["type"] == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [
+        ("google", "gemini-2.5-pro"),
+        ("mistral", "mistral-large-latest"),
+        ("groq", "llama-3.3-70b-versatile"),
+        ("ollama", "llama3.2"),
+    ],
+)
+def test_catalog_placeholder_json_mode_false_does_not_block_json_capable_providers(
+    provider: str, model: str
+) -> None:
+    object_decision = negotiate_structured_response_mode(
+        provider=provider,
+        model=model,
+        requested={"type": "json_object"},
+        allowed_fields={"response_format"},
+    )
+    assert object_decision.mode_used == "json_object"
+    assert object_decision.fallback_used is False
+
+    schema_decision = negotiate_structured_response_mode(
+        provider=provider,
+        model=model,
+        requested={"type": "json_schema", "json_schema": {"name": "answer", "schema": {"type": "object"}}},
+        allowed_fields={"response_format"},
+    )
+    assert schema_decision.mode_used == "json_object"
+    assert schema_decision.fallback_used is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("model", ["claude-sonnet-4-5", "claude-sonnet-4-6", None])
+@pytest.mark.parametrize(
+    "requested",
+    [
+        {"type": "json_object"},
+        {"type": "json_schema", "json_schema": {"name": "answer", "schema": {"type": "object"}}},
+    ],
+)
+def test_anthropic_rejects_structured_modes_for_all_models(
+    model: str | None, requested: dict
+) -> None:
+    with pytest.raises(StructuredGenerationCapabilityError):
+        negotiate_structured_response_mode(
+            provider="anthropic",
+            model=model,
+            requested=requested,
+            allowed_fields={"response_format"},
         )

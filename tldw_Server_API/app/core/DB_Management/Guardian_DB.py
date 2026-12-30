@@ -21,7 +21,7 @@ import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -190,6 +190,7 @@ class SupervisedPolicy:
     metadata: dict[str, Any] | None = None
     created_at: str = ""
     updated_at: str = ""
+    guardian_user_id: str | None = None  # populated by the active relationship join
 
 
 @dataclass
@@ -264,6 +265,61 @@ class SelfMonitoringRule:
     deactivation_requested_at: str | None = None  # ISO timestamp of deactivation request
     created_at: str = ""
     updated_at: str = ""
+
+    def validate_protection(self, **changes: Any) -> None:
+        mode = changes.get("bypass_protection", self.bypass_protection)
+        if mode not in ("none", "cooldown", "confirmation", "partner_approval"):
+            raise ValueError("Invalid bypass protection")
+        if mode == "partner_approval":
+            partner = changes.get("bypass_partner_user_id", self.bypass_partner_user_id)
+            if not partner or partner != partner.strip() or partner == self.user_id:
+                raise ValueError("Choose another user as the designated partner")
+
+    def can_disable(self) -> bool:
+        """Check direct deactivation against the current request, never rule age."""
+        if not self.enabled or self.bypass_protection == "none":
+            return True
+        if self.bypass_protection != "cooldown":
+            return False
+        if self.cooldown_minutes <= 0:
+            return True
+        try:
+            if self.pending_deactivation_at:
+                deadline = datetime.fromisoformat(self.pending_deactivation_at)
+            elif self.deactivation_requested_at:
+                deadline = datetime.fromisoformat(self.deactivation_requested_at) + timedelta(
+                    minutes=self.cooldown_minutes
+                )
+            else:
+                return False
+            return datetime.now(timezone.utc) >= deadline
+        except (TypeError, ValueError, OverflowError):
+            return False
+
+    def check_lifecycle_change(self, updates: dict[str, Any] | None = None) -> None:
+        """Guard deletion or effective changes to activation, matching or protection."""
+        if updates is not None:
+            lifecycle = {
+                "enabled", "cooldown_minutes", "bypass_protection", "bypass_partner_user_id",
+                "patterns", "pattern_type", "except_patterns", "rule_type", "action", "phase",
+                "governance_policy_id", "min_context_length", "escalation_session_threshold",
+                "escalation_session_action", "escalation_window_days", "escalation_window_threshold",
+                "escalation_window_action", "notification_frequency", "display_mode",
+                "notification_channels", "webhook_url", "trusted_contact_email",
+                "crisis_resources_enabled",
+            }
+            if not any(getattr(self, key) != updates[key] for key in lifecycle.intersection(updates)):
+                return
+        if not self.can_disable():
+            raise ValueError("Complete the rule's deactivation process before changing or deleting it")
+        if updates is not None:
+            self.validate_protection(**updates)
+            # No stale consent may survive reactivation or a change of protection.
+            updates.update(
+                pending_deactivation_at=None,
+                deactivation_confirmation_token=None,
+                deactivation_requested_at=None,
+            )
 
 
 @dataclass
@@ -384,6 +440,12 @@ class ActivationRun:
 # ── Database class ───────────────────────────────────────────
 
 class GuardianDB:
+    """Use short-lived connections for each operation.
+
+    A ":memory:" instance owns a private, named SQLite database. Call close()
+    or use contextlib.closing to release it when the instance is no longer used.
+    """
+
     def __init__(self, db_path: str) -> None:
         if db_path == ":memory:":
             self.db_path = db_path
@@ -395,11 +457,35 @@ class GuardianDB:
             self.db_path = str(resolved_db_path)
         self._lock = threading.RLock()
         self._invite_conn: sqlite3.Connection | None = None
-        self._ensure_schema()
-        self._migrate_schema()
+        self._memory_uri = None
+        self._keeper: sqlite3.Connection | None = None
+        if db_path == ":memory:":
+            # The database lives until the last connection closes. Only the
+            # keeper can cross threads, and it never executes queries.
+            self._memory_uri = f"file:guardian-{uuid4().hex}?mode=memory&cache=shared"
+            self._keeper = sqlite3.connect(self._memory_uri, uri=True, check_same_thread=False)
+        try:
+            self._ensure_schema()
+            self._migrate_schema()
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Release this instance's in-memory database. File stores hold no connection."""
+        with self._lock:
+            if self._keeper is not None:
+                self._keeper.close()
+                self._keeper = None
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
+        if self._memory_uri is None:
+            conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
+        else:
+            with self._lock:
+                if self._keeper is None:
+                    raise sqlite3.ProgrammingError("Guardian database is closed")
+                conn = sqlite3.connect(self._memory_uri, uri=True, timeout=10, isolation_level=None)
         conn.row_factory = sqlite3.Row
         try:
             configure_sqlite_connection(conn)
@@ -1131,6 +1217,8 @@ class GuardianDB:
         enabled: bool = True,
         metadata: dict[str, Any] | None = None,
         governance_policy_id: str | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> SupervisedPolicy:
         if action not in ("block", "redact", "warn", "notify"):
             raise ValueError(f"Invalid action: {action}")
@@ -1163,7 +1251,7 @@ class GuardianDB:
             updated_at=now,
         )
         with self._lock:
-            with self._wizard_connection() as conn:
+            with nullcontext(connection) if connection is not None else self._wizard_connection() as conn:
                 conn.execute(
                     """INSERT INTO supervised_policies
                     (id, relationship_id, governance_policy_id, policy_type,
@@ -1232,7 +1320,7 @@ class GuardianDB:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    """SELECT sp.* FROM supervised_policies sp
+                    """SELECT sp.*, gr.guardian_user_id FROM supervised_policies sp
                        JOIN guardian_relationships gr ON sp.relationship_id = gr.id
                        WHERE gr.dependent_user_id = ?
                        AND gr.status = 'active'
@@ -1240,7 +1328,7 @@ class GuardianDB:
                        ORDER BY sp.created_at""",
                     (str(dependent_user_id),),
                 ).fetchall()
-                return [self._row_to_policy(r) for r in rows]
+                return [self._row_to_policy(r, guardian_user_id=r["guardian_user_id"]) for r in rows]
             finally:
                 conn.close()
 
@@ -1306,7 +1394,7 @@ class GuardianDB:
                 conn.close()
 
     @staticmethod
-    def _row_to_policy(row: sqlite3.Row) -> SupervisedPolicy:
+    def _row_to_policy(row: sqlite3.Row, *, guardian_user_id: str | None = None) -> SupervisedPolicy:
         meta = None
         raw_meta = row["metadata"]
         if raw_meta:
@@ -1321,6 +1409,7 @@ class GuardianDB:
         return SupervisedPolicy(
             id=row["id"],
             relationship_id=row["relationship_id"],
+            guardian_user_id=guardian_user_id,
             governance_policy_id=governance_policy_id,
             policy_type=row["policy_type"],
             category=row["category"],
@@ -1349,11 +1438,13 @@ class GuardianDB:
         policy_id: str | None = None,
         detail: str = "",
         metadata: dict[str, Any] | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> str:
         entry_id = _new_id()
         now = _utcnow_iso()
         with self._lock:
-            with self._wizard_connection() as conn:
+            with nullcontext(connection) if connection is not None else self._wizard_connection() as conn:
                 conn.execute(
                     """INSERT INTO supervision_audit_log
                     (id, relationship_id, actor_user_id, action,
@@ -1494,6 +1585,28 @@ class GuardianDB:
                 return self._row_to_governance_policy(row)
             finally:
                 conn.close()
+
+    def get_governance_policies_by_id(
+        self, policy_ids: Iterable[str | None]
+    ) -> dict[str, GovernancePolicy]:
+        """Load only the groups linked by the caller's rules in this database."""
+        ids = list(dict.fromkeys(key for key in policy_ids if key))
+        if not ids:
+            return {}
+
+        groups: dict[str, GovernancePolicy] = {}
+        batch_size = 500
+        with self._lock, closing(self._connect()) as conn:
+            for start in range(0, len(ids), batch_size):
+                rows = conn.execute(
+                    """SELECT * FROM governance_policies
+                       WHERE id IN (SELECT value FROM json_each(?))""",
+                    (json.dumps(ids[start : start + batch_size]),),
+                )
+                for row in rows:
+                    group = self._row_to_governance_policy(row)
+                    groups[group.id] = group
+        return groups
 
     def list_governance_policies(
         self,
@@ -1640,6 +1753,7 @@ class GuardianDB:
             created_at=now,
             updated_at=now,
         )
+        rule.validate_protection()
         with self._lock:
             conn = self._connect()
             try:
@@ -1722,9 +1836,44 @@ class GuardianDB:
             finally:
                 conn.close()
 
+    @contextmanager
+    def _rule_write(self, rule_id: str) -> Iterator[tuple[sqlite3.Connection, SelfMonitoringRule | None]]:
+        """Serialize decisions across request-local handles before reading state."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            begin_immediate_if_needed(conn)
+            row = conn.execute("SELECT * FROM self_monitoring_rules WHERE id = ?", (rule_id,)).fetchone()
+            yield conn, self._row_to_self_monitoring_rule(row) if row else None
+
+    def consume_rule_deactivation(
+        self, rule_id: str, actor_id: str, token: str, *, partner: bool, owner_user_id: str | None = None,
+    ) -> str:
+        """Consume exactly the current pending confirmation and return its owner."""
+        with self._rule_write(rule_id) as (conn, rule):
+            if rule is None or (owner_user_id is not None and rule.user_id != owner_user_id):
+                raise ValueError("Rule not found")
+            mode = "partner_approval" if partner else "confirmation"
+            if rule.bypass_protection != mode or not rule.enabled or not rule.deactivation_requested_at:
+                raise ValueError("No pending deactivation request")
+            if partner:
+                if actor_id != rule.bypass_partner_user_id or actor_id == rule.user_id:
+                    raise ValueError("Not the designated partner")
+            elif actor_id != rule.user_id:
+                raise ValueError("Not your rule")
+            if not token or token != rule.deactivation_confirmation_token:
+                raise ValueError("Invalid confirmation token")
+            conn.execute(
+                """UPDATE self_monitoring_rules SET enabled = 0, pending_deactivation_at = NULL,
+                   deactivation_confirmation_token = NULL, deactivation_requested_at = NULL,
+                   updated_at = ? WHERE id = ?""",
+                (_utcnow_iso(), rule_id),
+            )
+            return rule.user_id
+
     def update_self_monitoring_rule(
         self,
         rule_id: str,
+        *,
+        expected_rule: SelfMonitoringRule | None = None,
         **kwargs: Any,
     ) -> bool:
         allowed_fields = {
@@ -1749,6 +1898,15 @@ class GuardianDB:
             raise ValueError(f"Invalid phase: {updates['phase']}")
         if "severity" in updates and updates["severity"] not in ("info", "warning", "critical"):
             raise ValueError(f"Invalid severity: {updates['severity']}")
+        with self._rule_write(rule_id) as (conn, rule):
+            if rule is None or (expected_rule is not None and rule != expected_rule):
+                return False
+            rule.check_lifecycle_change(updates)
+            return self._apply_rule_updates(conn, rule_id, updates)
+
+    @staticmethod
+    def _apply_rule_updates(conn: sqlite3.Connection, rule_id: str, updates: dict[str, Any]) -> bool:
+        """Write the allowlisted fields on the transaction that checked the rule."""
         now = _utcnow_iso()
         set_clauses = []
         params: list[Any] = []
@@ -1766,31 +1924,23 @@ class GuardianDB:
         params.append(now)
         params.append(rule_id)
         set_clause_sql = ", ".join(set_clauses)
-        with self._lock:
-            conn = self._connect()
-            try:
-                result = conn.execute(
-                    f"UPDATE self_monitoring_rules SET {set_clause_sql} WHERE id = ?",  # nosec B608
-                    params,
-                )
-                return (result.rowcount or 0) > 0
-            finally:
-                conn.close()
+        result = conn.execute(
+            f"UPDATE self_monitoring_rules SET {set_clause_sql} WHERE id = ?",  # nosec B608 -- allowlisted fields, bound values
+            params,
+        )
+        return (result.rowcount or 0) > 0
 
-    def delete_self_monitoring_rule(self, rule_id: str) -> bool:
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Also clean up alerts and escalation state
-                conn.execute("DELETE FROM self_monitoring_alerts WHERE rule_id = ?", (rule_id,))
-                conn.execute("DELETE FROM escalation_state WHERE rule_id = ?", (rule_id,))
-                result = conn.execute(
-                    "DELETE FROM self_monitoring_rules WHERE id = ?",
-                    (rule_id,),
-                )
-                return (result.rowcount or 0) > 0
-            finally:
-                conn.close()
+    def delete_self_monitoring_rule(
+        self, rule_id: str, *, expected_rule: SelfMonitoringRule | None = None,
+    ) -> bool:
+        with self._rule_write(rule_id) as (conn, rule):
+            if rule is None or (expected_rule is not None and rule != expected_rule):
+                return False
+            rule.check_lifecycle_change()
+            conn.execute("DELETE FROM self_monitoring_alerts WHERE rule_id = ?", (rule_id,))
+            conn.execute("DELETE FROM escalation_state WHERE rule_id = ?", (rule_id,))
+            conn.execute("DELETE FROM self_monitoring_rules WHERE id = ?", (rule_id,))
+            return True
 
     @staticmethod
     def _row_to_self_monitoring_rule(row: sqlite3.Row) -> SelfMonitoringRule:
@@ -3440,17 +3590,48 @@ class GuardianDB:
                     for row in rows
                 ]
 
+    @contextmanager
+    def queued_guardrail_plan(
+        self, relationship_id: str, plan_draft_id: str
+    ) -> Iterator[tuple[sqlite3.Connection, dict[str, Any]] | None]:
+        """Recheck the queue under SQLite's writer lock and commit one plan at a time."""
+        with self.household_invite_transaction() as conn:
+            row = conn.execute(
+                """SELECT p.id, p.household_draft_id, p.dependent_user_id, p.template_id, p.overrides
+                   FROM guardian_guardrail_plan_drafts p
+                   JOIN guardian_relationship_drafts r ON r.id = p.relationship_draft_id
+                   WHERE p.id = ? AND p.status = 'queued' AND r.relationship_id = ?""",
+                (plan_draft_id, relationship_id),
+            ).fetchone()
+            if row is None:
+                yield None
+                return
+            plan = dict(row)
+            plan["overrides"] = self._loads_json_or_default(row["overrides"], {})
+            # The caller may record failure before returning to an outer invite
+            # transaction. Undo every partial policy write before that readback.
+            conn.execute("SAVEPOINT activate_guardrail_plan")
+            try:
+                yield conn, plan
+            except BaseException:
+                conn.execute("ROLLBACK TO activate_guardrail_plan")
+                raise
+            finally:
+                conn.execute("RELEASE activate_guardrail_plan")
+
     def update_guardrail_plan_draft_status(
         self,
         plan_draft_id: str,
         status: str,
         materialized_policy_id: str | None = None,
         failure_reason: str | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> bool:
         if status not in ("queued", "active", "failed"):
             raise ValueError(f"Invalid plan status: {status}")
         with self._lock:
-            with self._wizard_connection() as conn:
+            with nullcontext(connection) if connection is not None else self._wizard_connection() as conn:
                 result = conn.execute(
                     """UPDATE guardian_guardrail_plan_drafts
                        SET status = ?,
@@ -3477,12 +3658,14 @@ class GuardianDB:
         status: str,
         detail: str = "",
         metadata: dict[str, Any] | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> str:
         if status not in ("queued", "active", "failed"):
             raise ValueError(f"Invalid activation status: {status}")
         run_id = _new_id()
         with self._lock:
-            with self._wizard_connection() as conn:
+            with nullcontext(connection) if connection is not None else self._wizard_connection() as conn:
                 conn.execute(
                     """INSERT INTO guardian_activation_runs
                     (id, household_draft_id, relationship_id, dependent_user_id, plan_draft_id,

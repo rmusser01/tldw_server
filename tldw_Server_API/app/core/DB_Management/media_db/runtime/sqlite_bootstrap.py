@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlparse
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
@@ -33,6 +34,16 @@ def _unicode_json_or_null(document: str) -> str | None:
     return document
 
 
+def _media_hostname(url: str | None) -> str | None:
+    """Match legacy item hostname parsing, excluding missing or malformed URLs."""
+    if not isinstance(url, str):
+        return None
+    try:
+        return urlparse(url).hostname
+    except ValueError:
+        return None
+
+
 def apply_sqlite_connection_pragmas(db: Any, conn: Any) -> None:
     """Apply SQLite PRAGMAs through the native runtime seam."""
 
@@ -47,6 +58,7 @@ def apply_sqlite_connection_pragmas(db: Any, conn: Any) -> None:
             deterministic=True,
         )
         conn.create_function("media_unicode_json", 1, _unicode_json_or_null, deterministic=True)
+        conn.create_function("media_hostname", 1, _media_hostname, deterministic=True)
         cfg = getattr(db.backend, "config", None)
         wal_mode = True
         foreign_keys = True

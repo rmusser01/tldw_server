@@ -118,7 +118,7 @@ describe("Evaluation definition and dataset catalogs", () => {
     fireEvent.click(screen.getByRole("button", { name: "View" }))
     const detail = await screen.findByRole("dialog")
     await waitFor(() => expect(detail).toHaveTextContent("Sample 1"))
-    fireEvent.click(within(detail).getByTitle("2"))
+    fireEvent.click(within(detail).getByRole("button", { name: "Page 2" }))
     await waitFor(() => expect(detail).toHaveTextContent("Sample 6"))
     expect(paths().filter((path) => path.startsWith(dsPath + "?"))).toEqual([
       dsPath + "?limit=50&offset=0",
