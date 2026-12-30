@@ -75,13 +75,14 @@ async def _shutdown_llm_provider_override_recovery() -> None:
 
 async def shutdown_owned_ocr() -> None:
     """Reap local OCR children after all consumers stop and before executor shutdown."""
-    from starlette.concurrency import run_in_threadpool
+    from anyio.to_thread import run_sync
 
     from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.managed_processes import shutdown_managed_processes
 
     # The default asyncio executor may itself be occupied by OCR requests.
     try:
         async with asyncio.timeout(6.0):
-            await run_in_threadpool(shutdown_managed_processes)
+            # From AnyIO 4.17 a cancelled call waits for its thread unless told to abandon it.
+            await run_sync(shutdown_managed_processes, abandon_on_cancel=True)
     except TimeoutError:
         logger.warning("Timed out waiting for managed OCR shutdown")

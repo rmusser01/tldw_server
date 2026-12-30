@@ -215,7 +215,8 @@ async def stop_registered_job_pollers(
             )
             task.cancel()
             try:
-                await asyncio_module.wait_for(task, timeout=1.0)
+                # The shield keeps this limit when the cancelled task is still waiting for a thread.
+                await asyncio_module.wait_for(asyncio_module.shield(task), timeout=1.0)
             except asyncio.CancelledError:
                 pass
             except asyncio.TimeoutError:

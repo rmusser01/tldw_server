@@ -284,6 +284,14 @@ async def test_partial_worker_startup_cancellation_releases_the_start_gate(monke
     assert not entered.is_set() and events == []
 
 
+async def _let_cancellation_settle(task):
+    """AnyIO before 4.17 ends the cancelled task here; later versions keep it until its thread returns.
+
+    So only an older AnyIO exercises the service's separate wait for a thread that outlives its task.
+    """
+    await asyncio.wait({task}, timeout=0.2)
+
+
 @pytest.mark.asyncio
 async def test_cancelled_manual_route_write_is_owned_even_without_a_periodic_worker(held_consolidation):
     from tldw_Server_API.app.api.v1.endpoints.admin.admin_personalization import trigger_personalization_consolidation
@@ -299,8 +307,7 @@ async def test_cancelled_manual_route_write_is_owned_even_without_a_periodic_wor
     try:
         await asyncio.wait_for(entered.wait(), timeout=3)
         trigger.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(trigger, timeout=3)
+        await _let_cancellation_settle(trigger)
         owner.close()
         stop = asyncio.create_task(owner.drain_manual())
         await asyncio.sleep(0)
@@ -311,6 +318,7 @@ async def test_cancelled_manual_route_write_is_owned_even_without_a_periodic_wor
         await asyncio.gather(trigger, return_exceptions=True)
         if stop is not None:
             await asyncio.wait_for(stop, timeout=3)
+    assert trigger.cancelled()
     assert events == ["write finished"]
 
 
@@ -323,8 +331,7 @@ async def test_stop_joins_admitted_work_even_if_its_periodic_task_is_cancelled(h
     try:
         await asyncio.wait_for(entered.wait(), timeout=3)
         periodic.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(periodic, timeout=3)
+        await _let_cancellation_settle(periodic)
         stop = asyncio.create_task(service.stop())
         await asyncio.wait_for(service._shutdown.wait(), timeout=3)
         assert not stop.done()
@@ -334,6 +341,7 @@ async def test_stop_joins_admitted_work_even_if_its_periodic_task_is_cancelled(h
         release.set()
         if stop is not None:
             await asyncio.wait_for(stop, timeout=3)
+    assert periodic.cancelled()
     assert events == ["write finished"]
 
 

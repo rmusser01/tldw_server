@@ -736,3 +736,62 @@ async def test_stop_registered_workers_cancels_timeout_without_blocking_cooperat
         "cooperative_worker",
         "stubborn_worker",
     ]
+
+
+async def _stop_registered_worker(task: asyncio.Task[None]) -> None:
+    from tldw_Server_API.app.services import lifecycle_workers
+
+    worker = lifecycle_workers.ManagedWorker(
+        name="stuck", task=task, stop_event=None, category="jobs", timeout_sec=0.01,
+        shutdown_phase=lifecycle_workers.ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+    )
+    await lifecycle_workers.stop_registered_workers(
+        FastAPI(), [worker], stopped_names_attr="stopped", log_label="worker",
+    )
+
+
+async def _stop_job_poller(task: asyncio.Task[None]) -> None:
+    from tldw_Server_API.app.services import shutdown_owned_job_pollers
+
+    poller = shutdown_owned_job_pollers.ManagedJobPoller(name="stuck", task=task, stop_event=None, timeout_sec=0.01)
+    await shutdown_owned_job_pollers.stop_registered_job_pollers(FastAPI(), [poller])
+
+
+async def _roll_back_maintenance_task(task: asyncio.Task[None]) -> None:
+    from tldw_Server_API.app.services import startup_maintenance_schedulers
+
+    await startup_maintenance_schedulers._cancel_unregistered_task(task, timeout=0.01)
+
+
+async def _roll_back_auxiliary_task(task: asyncio.Task[None]) -> None:
+    from tldw_Server_API.app.services import startup_auxiliary_services
+
+    await startup_auxiliary_services._cancel_unregistered_task(task, timeout=0.01)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stop",
+    [_stop_registered_worker, _stop_job_poller, _roll_back_maintenance_task, _roll_back_auxiliary_task],
+)
+async def test_stop_limit_holds_while_a_cancelled_task_waits_for_its_thread(stop) -> None:
+    release = asyncio.Event()
+
+    async def wait_despite_cancellation() -> None:
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+
+    task = asyncio.create_task(wait_despite_cancellation())
+    await asyncio.sleep(0)
+    stopping = asyncio.create_task(stop(task))
+    try:
+        done, _ = await asyncio.wait({stopping}, timeout=5)
+        assert stopping in done
+        assert not task.done()
+    finally:
+        release.set()
+        await asyncio.gather(stopping, task)

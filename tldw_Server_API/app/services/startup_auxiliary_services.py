@@ -269,7 +269,8 @@ async def _cancel_unregistered_task(task: Any, *, timeout: float = 1.0) -> None:
         logger.debug(f"Auxiliary scheduler startup rollback cancel failed: {exc}")
         return
     try:
-        await asyncio.wait_for(task, timeout=timeout)
+        # The shield keeps this limit when the cancelled task is still waiting for a thread.
+        await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
     except asyncio.CancelledError:
         pass
     except asyncio.TimeoutError:

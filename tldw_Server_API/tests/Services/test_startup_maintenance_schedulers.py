@@ -478,6 +478,7 @@ async def test_cancel_unregistered_task_bounds_rollback_wait(
         waits.append((task, timeout))
         raise asyncio.TimeoutError
 
+    monkeypatch.setattr(startup_maintenance.asyncio, "shield", lambda task: task)
     monkeypatch.setattr(startup_maintenance.asyncio, "wait_for", _timeout_wait)
     monkeypatch.setattr(
         startup_maintenance.logger,

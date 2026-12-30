@@ -1697,7 +1697,8 @@ async def test_timeout_is_bounded_and_closes_response(
     captured_logs: Callable[[], str],
 ) -> None:
     target = _target("openai_official_chat_v1")
-    config = _config(target, overall_timeout=0.01)
+    # The limit covers opening the response too, so leave a slow runner time to reach the stream.
+    config = _config(target, overall_timeout=1.0)
     stream = _CountingStream(block=True)
     response, _ = _response(b"", stream=stream)
 
