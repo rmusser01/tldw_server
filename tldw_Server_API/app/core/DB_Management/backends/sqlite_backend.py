@@ -155,10 +155,13 @@ class SQLiteConnectionPool(ConnectionPool):
         connection: sqlite3.Connection = self._local.connection
         return connection
 
-    def _file_identity(self) -> tuple[str, int, int] | None:
+    def _resolved_file_path(self) -> Path | None:
         if self._is_memory:
             return None
-        path = _sqlite_file_path_from_uri(self.db_path) if self._use_uri else Path(self.db_path)
+        return _sqlite_file_path_from_uri(self.db_path) if self._use_uri else Path(self.db_path)
+
+    def _file_identity(self) -> tuple[str, int, int] | None:
+        path = self._resolved_file_path()
         if path is None:
             return None
         try:
@@ -170,7 +173,7 @@ class SQLiteConnectionPool(ConnectionPool):
 
     def verify_file_identity(self) -> tuple[str, int, int] | None:
         """Return the current file identity, retiring a replaced handle before schema checks."""
-        if self._is_memory:
+        if self._resolved_file_path() is None:
             return None
         connection = self.get_connection()
         current = self._file_identity()
@@ -298,6 +301,7 @@ class SQLiteConnectionPool(ConnectionPool):
                 self._connections.pop(thread_id, None)
                 self._thread_refs.pop(thread_id, None)
                 self._local.connection = None
+                self._local.opened_file = None
 
     @contextmanager
     def connection(self) -> Generator[sqlite3.Connection, None, None]:

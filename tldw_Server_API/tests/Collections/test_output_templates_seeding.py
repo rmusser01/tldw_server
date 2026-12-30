@@ -338,3 +338,30 @@ def test_warm_owner_detects_indexed_only_template_overwrite_even_with_static_dir
     with patch.object(template_store, "_file_stamp", side_effect=freeze_dir):
         with CollectionsDatabase.for_user(918) as db:
             assert db.get_output_template_by_name("indexed_only").body == "Version two"
+
+
+def test_warm_owner_keeps_cache_after_delete_with_static_dir_stamp(seeded_db):
+    """Deleting a template in the same directory tick must refresh _legacy_seed_files via epoch."""
+    template_store.save_template("ephemeral_tmpl", "md", "Temp body", overwrite=True)
+    with CollectionsDatabase.for_user(919) as db:
+        assert db.get_output_template_by_name("ephemeral_tmpl").body == "Temp body"
+    original_stamp = template_store._file_stamp
+    dir_path = seeded_db.resolve()
+    frozen_dir_stamp = original_stamp(dir_path)
+
+    def freeze_dir(path: Path):
+        if path.resolve() == dir_path:
+            return frozen_dir_stamp
+        return original_stamp(path)
+
+    with patch.object(template_store, "_file_stamp", side_effect=freeze_dir):
+        assert template_store.seed_catalog_version()
+        template_store.delete_template("ephemeral_tmpl")
+        version = template_store.seed_catalog_version()
+        assert version
+        with CollectionsDatabase.for_user(919) as db:
+            assert db.get_output_template_by_name("seeded").body
+        with patch.object(template_store, "list_templates", wraps=template_store.list_templates) as discover:
+            with CollectionsDatabase.for_user(919) as db:
+                assert db.get_output_template_by_name("seeded").body
+            discover.assert_not_called()

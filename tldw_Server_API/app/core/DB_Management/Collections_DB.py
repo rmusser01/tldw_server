@@ -3944,9 +3944,9 @@ class CollectionsDatabase:
                 if result.rowcount:
                     revisions[name] = updated_at
                 else:
-                    revisions.pop(name)
+                    revisions.pop(name, None)
             except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                revisions.pop(name)
+                revisions.pop(name, None)
                 logger.debug("collections: failed to refresh watchlists template {}: {}", name, type(exc).__name__)
 
         return revisions if len(revisions) == len(seen) else None
@@ -4421,7 +4421,8 @@ class CollectionsDatabase:
         grouped: dict[int, list[MediaCollectionItemRow]] = {key: [] for key in collection_ids}
         if not grouped:
             return grouped
-        placeholders = ", ".join("?" for _ in collection_ids)
+        unique_ids = list(grouped)
+        placeholders = ", ".join("?" for _ in unique_ids)
         rows = self.backend.execute(
             f"""
             SELECT id, user_id, collection_id, ordinal, source_url, normalized_source_id,
@@ -4433,7 +4434,7 @@ class CollectionsDatabase:
             WHERE user_id = ? AND collection_id IN ({placeholders})
             ORDER BY collection_id, ordinal, id
             """,  # nosec B608
-            (self.user_id, *collection_ids),
+            (self.user_id, *unique_ids),
             connection=connection,
         ).rows
         for row in rows:

@@ -121,10 +121,23 @@ def test_replaced_file_does_not_interrupt_transaction(tmp_path: Path) -> None:
         backend.get_pool().close_all()
 
 
-@pytest.mark.parametrize("target", [":memory:", "file:ephemeral?mode=memory&cache=shared"])
+@pytest.mark.parametrize("target", [":memory:", "file:ephemeral?mode=memory&cache=shared", "file:?mode=rwc"])
 def test_private_and_named_memory_have_no_file_identity(target: str) -> None:
     backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=target))
     try:
         assert sqlite_file_identity(backend) is None
     finally:
         backend.get_pool().close_all()
+
+
+def test_clear_thread_local_connection_clears_opened_file_identity(tmp_path: Path) -> None:
+    path = tmp_path / "clear-opened.db"
+    backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)))
+    pool = backend.get_pool()
+    try:
+        assert sqlite_file_identity(backend) is not None
+        assert getattr(pool._local, "opened_file", None) is not None
+        pool.clear_thread_local_connection()
+        assert getattr(pool._local, "opened_file", None) is None
+    finally:
+        pool.close_all()

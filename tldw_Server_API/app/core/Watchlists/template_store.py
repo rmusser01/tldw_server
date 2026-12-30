@@ -803,27 +803,24 @@ def _file_stamp(path: Path) -> tuple[int, int, int, int, int]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-_SEED_CATALOG_EPOCH = 0
+_SEED_CATALOG_EPOCH = [0]
 _SEED_CATALOG_EPOCH_LOCK = threading.Lock()
 
 
 def _bump_seed_catalog_epoch() -> None:
-    global _SEED_CATALOG_EPOCH
     with _SEED_CATALOG_EPOCH_LOCK:
-        _SEED_CATALOG_EPOCH += 1
+        _SEED_CATALOG_EPOCH[0] += 1
 
 
 @functools.lru_cache(maxsize=16)
-def _legacy_seed_files(directory: Path, directory_stamp: tuple[int, ...]) -> tuple[Path, ...]:
-    """Discover legacy inputs and indexed .meta.json files only when the directory changes."""
-    files = set()
-    for path in directory.iterdir():
-        if (path.suffix.lower() in _SUPPORTED_SUFFIXES or path.name.endswith(".meta.json")) and path.is_file():
-            files.add(path)
-            if path.suffix.lower() in _SUPPORTED_SUFFIXES:
-                metadata = path.with_suffix(".meta.json")
-                if metadata.is_file():
-                    files.add(metadata)
+def _legacy_seed_files(directory: Path, directory_stamp: tuple[int, ...], epoch: int) -> tuple[Path, ...]:
+    """Discover legacy inputs and indexed .meta.json files only when the directory or epoch changes."""
+    _ = (directory_stamp, epoch)
+    files = {
+        path
+        for path in directory.iterdir()
+        if (path.suffix.lower() in _SUPPORTED_SUFFIXES or path.name.endswith(".meta.json")) and path.is_file()
+    }
     return tuple(sorted(files))
 
 
@@ -838,8 +835,8 @@ def seed_catalog_version() -> tuple[Any, ...]:
     directory = _resolved_dir().resolve()
     stamp = _file_stamp(directory)
     with _SEED_CATALOG_EPOCH_LOCK:
-        epoch = _SEED_CATALOG_EPOCH
-    return directory, stamp, epoch, tuple(_file_stamp(path) for path in _legacy_seed_files(directory, stamp))
+        epoch = _SEED_CATALOG_EPOCH[0]
+    return directory, stamp, epoch, tuple(_file_stamp(path) for path in _legacy_seed_files(directory, stamp, epoch))
 
 
 def list_templates(*, owner_id: int | None = None) -> list[TemplateRecord]:
