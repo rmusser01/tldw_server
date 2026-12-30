@@ -9,6 +9,8 @@ import os
 from collections.abc import Iterator
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import ensure_retry_admission_index
 from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import pg_migration_lock
 from tldw_Server_API.app.core.testing import is_truthy as _is_truthy
@@ -1709,8 +1711,9 @@ def ensure_jobs_tables_pg(db_url: str, *, once: bool = False) -> str:
     _dsn = negotiate_pg_dsn(db_url)
     try:
         key = _jobs_schema_key(_dsn)
+        installed_before = once and key in _INSTALLED_JOBS_SCHEMAS
         try:
-            if once and key in _INSTALLED_JOBS_SCHEMAS:
+            if installed_before:
                 # Checked without the bootstrap lock, so another process's install cannot stall this one.
                 with psycopg.connect(_dsn, autocommit=True) as conn:
                     if _jobs_schema_installed(conn, key):
@@ -1719,7 +1722,9 @@ def ensure_jobs_tables_pg(db_url: str, *, once: bool = False) -> str:
             return db_url
         except psycopg.OperationalError as e:
             db_name = _missing_database_name(_dsn, e)
-            if db_name is None:
+            # A database that this process already used was removed on purpose, for example to restore
+            # a backup. An empty replacement would silently take new jobs.
+            if db_name is None or installed_before:
                 raise
             missing = e
         _create_jobs_database(_dsn, db_name, missing)
@@ -1752,8 +1757,11 @@ def _create_jobs_database(dsn: str, db_name: str, missing: Exception) -> None:
         with psycopg.connect(make_conninfo(dsn, dbname="postgres"), autocommit=True) as conn, conn.cursor() as cur:
             _configure_pg_archive_migration_session(cur, local=False)
             # Another process may create it first; which error that gives depends on the timing.
-            with contextlib.suppress(psycopg.errors.DuplicateDatabase, psycopg.errors.UniqueViolation):
+            try:
                 cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(db_name)))
+            except (psycopg.errors.DuplicateDatabase, psycopg.errors.UniqueViolation):
+                return
+            logger.warning("Created the PostgreSQL Jobs database {!r} because it did not exist", db_name)
     except psycopg.Error as create_error:
         raise missing from create_error
 
