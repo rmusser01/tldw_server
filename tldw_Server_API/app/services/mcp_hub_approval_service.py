@@ -326,9 +326,10 @@ class McpHubApprovalService:
 
         if approval_policy_id is not None:
             policy_row = await self.repo.get_approval_policy(int(approval_policy_id))
-            if policy_row and bool(policy_row.get("is_active", True)):
-                approval_mode = str(policy_row.get("mode") or approval_mode or "").strip() or approval_mode
-                rules = dict(policy_row.get("rules") or {})
+            if not policy_row or not bool(policy_row.get("is_active", True)):
+                return {"status": "deny", "reason": "approval_policy_unavailable"}
+            approval_mode = str(policy_row.get("mode") or approval_mode or "").strip() or approval_mode
+            rules = dict(policy_row.get("rules") or {})
 
         if not approval_mode or approval_mode == "allow_silently":
             return {"status": "allow" if within_effective_policy else "deny", "reason": "no_approval_policy"}
@@ -407,5 +408,5 @@ async def get_mcp_hub_approval_service() -> McpHubApprovalService:
     """Create an approval service backed by the current AuthNZ database."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     return McpHubApprovalService(repo=repo)

@@ -14,7 +14,7 @@ from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptSt
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_strategies import (
     IterativeRefinementOptimizer,
 )
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import TestRunner
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import TestRunner as StudioTestRunner
 
 
 @pytest.fixture
@@ -69,7 +69,7 @@ async def test_iterative_refinement_optimizer_smoke(temp_ps_db, monkeypatch):
             "scores": {"aggregate_score": 0.6},
         }
 
-    monkeypatch.setattr(TestRunner, "run_single_test", _fake_run_single_test)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", _fake_run_single_test)
 
     # Patch LLM helper to return refinement text
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio import prompt_executor as _pe
@@ -85,7 +85,7 @@ async def test_iterative_refinement_optimizer_smoke(temp_ps_db, monkeypatch):
 
     monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
 
-    runner = TestRunner(temp_ps_db)
+    runner = StudioTestRunner(temp_ps_db)
     it = IterativeRefinementOptimizer(temp_ps_db, runner)
     result = await it.optimize(
         prompt_id=prompt_id,

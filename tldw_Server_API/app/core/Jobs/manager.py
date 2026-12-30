@@ -172,6 +172,7 @@ from .pg_migrations import (
     slides_archive_indexes_ready_pg,
     slides_archive_projection_ready_pg,
 )
+from .poller_claims import current_poller_claims
 from .resource_contracts import RESOURCE_METADATA_FIELDS, ResourceAdmission, ResourceAdmissionRequest, ResourceAttempt
 from .resource_policy import reject_resource_required, validate_resource_command
 from .tracing import job_span
@@ -6223,6 +6224,12 @@ class JobManager:
             created_before is None or sort_col != "created_at" or sort_ord != "DESC"
         ):
             raise BadRequestError("before_id requires created_before with created_at DESC ordering")  # noqa: TRY003
+        if offset < 0:
+            raise BadRequestError("offset must be non-negative")
+        # The reading API accepts arbitrary non-negative Python integers.
+        # Both databases require a signed 64-bit SQL offset.
+        if offset > 2**63 - 1:
+            return []
         conn = self._connect()
         try:
             if self.backend == "postgres":
@@ -7278,7 +7285,13 @@ class JobManager:
         conn = self._connect()
         acquired: dict[str, Any] | None = None
         cooperative_option = {"cooperative": True} if cooperative else {}
+        poller = current_poller_claims.get()
+        if poller is not None:
+            poller.begin()
         try:
+            # The gate may have closed during the earlier queue maintenance.
+            if JobManager._ACQUIRE_GATE_ENABLED:
+                return None
             if self.backend == "postgres":
                 result = _postgres_acquire_job(
                     conn,
@@ -7389,6 +7402,8 @@ class JobManager:
                         pass
             return acquired
         finally:
+            if poller is not None:
+                poller.finish(self, worker_id, acquired)
             conn.close()
 
     def renew_job_lease(
@@ -8900,7 +8915,7 @@ class JobManager:
                                             "request_id": d.get("request_id"),
                                         },
                                         s,
-                                        datetime.utcnow(),
+                                        datetime.now(_tz.utc).replace(tzinfo=None),
                                     ),
                                     {},
                                 )

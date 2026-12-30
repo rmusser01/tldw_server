@@ -22,6 +22,7 @@ vi.mock('@/lib/api-client', () => ({
     debugGetKeyTarget: vi.fn(),
     getUser: vi.fn(),
     debugResolvePermissions: vi.fn(),
+    debugSimulateRateLimit: vi.fn(),
     debugValidateToken: vi.fn(),
   },
 }));
@@ -77,7 +78,11 @@ describe('DebugPage', () => {
 
     await user.type(resolveInput, '42xyz{enter}');
 
-    expect(screen.getAllByText('Enter a valid positive user ID')).toHaveLength(2);
+    await user.type(screen.getByLabelText('User ID', { selector: '#rl-user-id' }), '12abc');
+    await user.click(screen.getByRole('button', { name: 'Simulate' }));
+
+    expect(screen.getAllByText('Enter a valid positive user ID')).toHaveLength(3);
+    expect(api.debugSimulateRateLimit).not.toHaveBeenCalled();
     expect(api.getUser).not.toHaveBeenCalled();
     expect(api.debugResolvePermissions).not.toHaveBeenCalled();
   });
