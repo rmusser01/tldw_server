@@ -6,14 +6,17 @@ import asyncio
 import base64
 import binascii
 import importlib.util
+import io
 import math
 import os
 import shutil
 import subprocess  # nosec B404
 import tempfile
+import wave
 from collections.abc import Iterator
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypedDict
 
 #
 # Third-party Imports
@@ -37,6 +40,15 @@ _AUDIO_INT_PARSE_EXCEPTIONS = (OverflowError, TypeError, ValueError)
 #
 # Audio Processing Utilities for Voice Cloning
 
+class _ReferenceRequirements(TypedDict):
+    """Voice reference bounds and target format for one provider."""
+
+    min_duration: float
+    max_duration: float
+    preferred_sample_rate: int
+    formats: set[str]
+
+
 class AudioProcessor:
     """Process and validate audio for voice cloning/reference"""
 
@@ -44,7 +56,7 @@ class AudioProcessor:
     SUPPORTED_FORMATS = {'.wav', '.mp3', '.flac', '.ogg', '.m4a'}
 
     # Provider-specific requirements
-    PROVIDER_REQUIREMENTS = {
+    PROVIDER_REQUIREMENTS: dict[str, _ReferenceRequirements] = {
         'higgs': {
             'min_duration': 3.0,
             'max_duration': 10.0,
@@ -178,62 +190,49 @@ class AudioProcessor:
         Returns:
             Tuple of (is_valid, error_message, audio_info)
         """
-        info = {}
-
-        if provider.lower() not in self.PROVIDER_REQUIREMENTS:
-            return True, None, info  # No specific requirements
-
-        requirements = self.PROVIDER_REQUIREMENTS[provider.lower()]
-
-        if not self.librosa_available:
-            logger.warning("Cannot validate audio without librosa")
-            return True, None, info
-
+        if provider.lower() not in self.PROVIDER_REQUIREMENTS or not self.librosa_available:
+            return True, None, {}
         try:
-            import librosa
+            data, rate = _decode_reference(audio_bytes)
+            return self._validate_waveform(data, rate, provider, check_duration, check_quality)
+        except _AUDIO_PROCESS_EXCEPTIONS as exc:
+            logger.error("Audio validation error ({})", type(exc).__name__)
+            return False, f"Failed to validate audio: {exc}", {}
 
-            # Write to temporary file for processing
-            with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as tmp_file:
-                tmp_file.write(audio_bytes)
-                tmp_path = tmp_file.name
+    def _validate_waveform(
+        self, audio_data: np.ndarray, sample_rate: int, provider: str,
+        check_duration: bool, check_quality: bool,
+    ) -> tuple[bool, str | None, dict[str, Any]]:
+        """Apply provider limits to an already decoded mono signal."""
+        info: dict[str, Any] = {}
+        requirements = self.PROVIDER_REQUIREMENTS[provider.lower()]
+        if not len(audio_data) or sample_rate <= 0 or not np.isfinite(audio_data).all():
+            return False, "Invalid audio samples", info
+        # Get audio info
+        info['sample_rate'] = sample_rate
+        info['duration'] = len(audio_data) / sample_rate
+        info['channels'] = 1 if audio_data.ndim == 1 else audio_data.shape[0]
 
-            try:
-                # Load audio
-                audio_data, sample_rate = librosa.load(tmp_path, sr=None)
+        # Check duration
+        if check_duration:
+            if info['duration'] < requirements['min_duration']:
+                return False, f"Audio too short: {info['duration']:.1f}s (minimum {requirements['min_duration']}s)", info
+            if info['duration'] > requirements['max_duration']:
+                return False, f"Audio too long: {info['duration']:.1f}s (maximum {requirements['max_duration']}s)", info
 
-                # Get audio info
-                info['sample_rate'] = sample_rate
-                info['duration'] = len(audio_data) / sample_rate
-                info['channels'] = 1 if audio_data.ndim == 1 else audio_data.shape[0]
+        # Check quality (optional)
+        if check_quality:
+            # Check for silence
+            rms = np.sqrt(np.mean(audio_data**2))
+            if rms < 0.001:
+                return False, "Audio appears to be silent", info
 
-                # Check duration
-                if check_duration:
-                    if info['duration'] < requirements['min_duration']:
-                        return False, f"Audio too short: {info['duration']:.1f}s (minimum {requirements['min_duration']}s)", info
-                    if info['duration'] > requirements['max_duration']:
-                        return False, f"Audio too long: {info['duration']:.1f}s (maximum {requirements['max_duration']}s)", info
+            # Check for clipping
+            if np.any(np.abs(audio_data) > 0.99):
+                info['has_clipping'] = True
+                logger.warning("Audio may have clipping")
 
-                # Check quality (optional)
-                if check_quality:
-                    # Check for silence
-                    rms = np.sqrt(np.mean(audio_data**2))
-                    if rms < 0.001:
-                        return False, "Audio appears to be silent", info
-
-                    # Check for clipping
-                    if np.any(np.abs(audio_data) > 0.99):
-                        info['has_clipping'] = True
-                        logger.warning("Audio may have clipping")
-
-                return True, None, info
-
-            finally:
-                # Clean up temp file
-                Path(tmp_path).unlink(missing_ok=True)
-
-        except _AUDIO_PROCESS_EXCEPTIONS as e:
-            logger.error("Audio validation error ({})", type(e).__name__)
-            return False, f"Failed to validate audio: {e}", info
+        return True, None, info
 
     def convert_audio(
         self,
@@ -269,7 +268,7 @@ class AudioProcessor:
                     or not math.isfinite(timeout_seconds)
                     or timeout_seconds <= 0
                 )
-            except (TypeError, ValueError):
+            except (OverflowError, TypeError, ValueError):
                 invalid_timeout = True
             if invalid_timeout:
                 raise ValueError("timeout_seconds must be a finite positive number")
@@ -355,20 +354,18 @@ class AudioProcessor:
                 if target_sample_rate:
                     cmd.extend(['-ar', str(target_sample_rate)])
 
+                if provider and provider.lower() in self.PROVIDER_REQUIREMENTS and target_format == "wav":
+                    cmd.extend(["-ac", "1", "-c:a", "pcm_s16le"])
                 if max_output_bytes is not None:
                     cmd.extend(['-fs', str(max_output_bytes + 1)])
                 cmd.append(output_path)
-                run_options: dict[str, Any] = {
-                    'capture_output': True,
-                    'text': True,
-                    'check': False,
-                }
-                if timeout_seconds is not None:
-                    run_options['timeout'] = timeout_seconds
-
-                result = subprocess.run(cmd, **run_options)  # nosec B603
+                result = subprocess.run(  # nosec B603
+                    cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=timeout_seconds if timeout_seconds is not None else 60.0,
+                    check=False,
+                )
                 if result.returncode != 0:
-                    raise RuntimeError(f"ffmpeg conversion failed: {result.stderr}")
+                    raise RuntimeError("ffmpeg conversion failed")
 
             with open(output_path, 'rb') as f:
                 converted = (
@@ -482,109 +479,144 @@ class AudioProcessor:
             return audio_bytes
 
 
+def _decode_reference(data: bytes) -> tuple[np.ndarray, int]:
+    """Keep file-based decoder support for formats not readable from a buffer."""
+    import librosa
+
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "reference.wav"
+        source.write_bytes(data)
+        waveform, sample_rate = librosa.load(str(source), sr=None)
+        return waveform, sample_rate
+
+
+def _reference_pcm(data: bytes, rate: int) -> bytes | None:
+    """Accept only complete, nonempty 16-bit mono PCM in the requested WAV container."""
+    try:
+        with wave.open(io.BytesIO(data), "rb") as stream:
+            if stream.getframerate() != rate or stream.getnchannels() != 1 or stream.getsampwidth() != 2:
+                return None
+            frames = stream.getnframes()
+            samples = stream.readframes(frames)
+            return samples if frames and len(samples) == frames * 2 else None
+    except (EOFError, OSError, wave.Error):
+        return None
+
+
+def _reference_wav(samples: bytes, rate: int) -> bytes:
+    """Package mono 16-bit samples without a temporary output file."""
+    output = io.BytesIO()
+    with wave.open(output, "wb") as stream:
+        stream.setparams((1, 2, rate, 0, "NONE", ""))
+        stream.writeframes(samples)
+    return output.getvalue()
+
+
+def _convert_reference(
+    processor: AudioProcessor, raw: bytes, provider: str, rate: int,
+    decoded: tuple[np.ndarray, int] | None,
+) -> tuple[bytes, bytes]:
+    """Reuse validated samples or run the pinned transcoder, then verify its output."""
+    if decoded is not None:
+        data, original_rate = decoded
+        try:
+            if rate != original_rate:
+                import librosa
+
+                data = librosa.resample(data, orig_sr=original_rate, target_sr=rate)
+            samples = np.clip(data * 32768, -32768, 32767).astype("<i2").tobytes()
+            if not samples or not np.isfinite(data).all():
+                raise ValueError("Invalid resampled voice reference")
+            return _reference_wav(samples, rate), samples
+        except _AUDIO_PROCESS_EXCEPTIONS as exc:
+            logger.warning("Voice resampling failed ({})", type(exc).__name__)
+
+    converted = processor.convert_audio(
+        raw, target_format="wav", target_sample_rate=rate, provider=provider, strict=True, timeout_seconds=30,
+    )
+    pcm = _reference_pcm(converted, rate)
+    if pcm is None:
+        raise RuntimeError("Audio conversion failed: invalid output WAV")
+    return converted, pcm
+
+
+@lru_cache(maxsize=1)
+def _reference_processor(processor_type: type[AudioProcessor]) -> AudioProcessor:
+    """Pin the processor's read-only codec capabilities across requests. Audio stays local."""
+    return processor_type()
+
+
+def _process_voice_reference(
+    source: str | bytes, provider: str, validate: bool, convert: bool, *,
+    check_quality: bool = True, target_sample_rate: int | None = None,
+    trim_seconds: int | None = None, async_call: bool = False,
+) -> tuple[bytes | None, str | None]:
+    """Prepare a single reference on the caller's worker, retaining no shared audio state."""
+    try:
+        processor = _reference_processor(AudioProcessor)
+        raw = source if isinstance(source, bytes) else processor.decode_base64_audio(source)
+        requirements = processor.PROVIDER_REQUIREMENTS.get(provider.lower())
+        if not requirements or not (convert or validate):
+            return raw, None
+
+        rate = target_sample_rate or requirements["preferred_sample_rate"]
+        pcm = _reference_pcm(raw, rate)
+        decoded = None
+        if processor.librosa_available and (validate or (convert and pcm is None)):
+            try:
+                decoded = _decode_reference(raw)
+            except _AUDIO_PROCESS_EXCEPTIONS as exc:
+                logger.warning("Voice reference decode failed ({})", type(exc).__name__)
+                if validate and not convert:
+                    return None, "Failed to validate audio"
+        if validate and decoded is not None:
+            valid, error, _ = processor._validate_waveform(*decoded, provider, True, check_quality)
+            if not valid:
+                return None, error
+
+        if convert and pcm is None:
+            raw, pcm = _convert_reference(processor, raw, provider, rate, decoded)
+
+        if validate and decoded is None and pcm is not None:
+            samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+            valid, error, _ = processor._validate_waveform(samples, rate, provider, True, check_quality)
+            if not valid:
+                return None, error
+        if convert and trim_seconds and pcm and len(pcm) > trim_seconds * rate * 2:
+            raw = _reference_wav(pcm[:trim_seconds * rate * 2], rate)
+        return raw, None
+    except _AUDIO_PROCESS_EXCEPTIONS as exc:
+        suffix = " (async)" if async_call else ""
+        logger.error("Failed to process voice reference{} ({})", suffix, type(exc).__name__)
+        return None, str(exc)
+
+
 def process_voice_reference(
-    base64_audio: str,
+    base64_audio: str | bytes,
     provider: str,
     validate: bool = True,
-    convert: bool = True
-) -> tuple[Optional[bytes], Optional[str]]:
-    """
-    Process voice reference audio for a specific provider.
-
-    Args:
-        base64_audio: Base64-encoded audio data
-        provider: TTS provider name
-        validate: Whether to validate audio
-        convert: Whether to convert to optimal format
-
-    Returns:
-        Tuple of (processed_audio_bytes, error_message)
-    """
-    processor = AudioProcessor()
-
-    try:
-        # Decode base64
-        audio_bytes = processor.decode_base64_audio(base64_audio)
-
-        # Validate if requested
-        if validate:
-            is_valid, error_msg, info = processor.validate_audio(
-                audio_bytes,
-                provider,
-                check_duration=True,
-                check_quality=True
-            )
-
-            if not is_valid:
-                return None, error_msg
-
-            logger.info(f"Voice reference validated: {info}")
-
-        # Convert if requested
-        if convert and provider.lower() in processor.PROVIDER_REQUIREMENTS:
-            processor.PROVIDER_REQUIREMENTS[provider.lower()]
-            audio_bytes = processor.convert_audio(
-                audio_bytes,
-                target_format='wav',
-                provider=provider,
-                strict=True,
-            )
-            logger.info(f"Voice reference converted for {provider}")
-
-        return audio_bytes, None
-
-    except _AUDIO_PROCESS_EXCEPTIONS as e:
-        logger.error("Failed to process voice reference ({})", type(e).__name__)
-        return None, str(e)
+    convert: bool = True,
+) -> tuple[bytes | None, str | None]:
+    """Prepare a base64 string or the already decoded bytes supplied by TTS adapters."""
+    return _process_voice_reference(base64_audio, provider, validate, convert)
 
 
 async def process_voice_reference_async(
-    base64_audio: str,
+    base64_audio: str | bytes,
     provider: str,
     validate: bool = True,
-    convert: bool = True
-) -> tuple[Optional[bytes], Optional[str]]:
-    """
-    Async-friendly variant of process_voice_reference for use in adapters.
-
-    Uses the same validation logic but offloads heavy conversion work to a
-    background thread so it does not block the event loop.
-    """
-    processor = AudioProcessor()
-
-    try:
-        # Decode base64
-        audio_bytes = processor.decode_base64_audio(base64_audio)
-
-        # Validate if requested
-        if validate:
-            is_valid, error_msg, info = processor.validate_audio(
-                audio_bytes,
-                provider,
-                check_duration=True,
-                check_quality=True
-            )
-
-            if not is_valid:
-                return None, error_msg
-
-            logger.info(f"Voice reference validated: {info}")
-
-        # Convert if requested
-        if convert and provider.lower() in processor.PROVIDER_REQUIREMENTS:
-            audio_bytes = await processor.convert_audio_async(
-                audio_bytes,
-                target_format='wav',
-                provider=provider,
-                strict=True,
-            )
-            logger.info(f"Voice reference converted for {provider}")
-
-        return audio_bytes, None
-
-    except _AUDIO_PROCESS_EXCEPTIONS as e:
-        logger.error("Failed to process voice reference (async) ({})", type(e).__name__)
-        return None, str(e)
+    convert: bool = True,
+    *,
+    check_quality: bool = True,
+    target_sample_rate: int | None = None,
+    trim_seconds: int | None = None,
+) -> tuple[bytes | None, str | None]:
+    """Run discovery, decoding, validation and conversion on one bounded pool worker."""
+    return await asyncio.to_thread(
+        _process_voice_reference, base64_audio, provider, validate, convert,
+        check_quality=check_quality, target_sample_rate=target_sample_rate,
+        trim_seconds=trim_seconds, async_call=True,
+    )
 
 
 def _split_sentences(text: str) -> Iterator[str]:

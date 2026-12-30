@@ -32,6 +32,7 @@ from ..tts_exceptions import (
 from ..tts_resource_manager import get_resource_manager
 from ..tts_validation import TTSInputValidator, validate_tts_request
 from ..utils import hold_tts_engine, parse_bool, tts_model_load_lock
+from ..waveform_streamer import stream_audio_chunks
 
 #
 # Local Imports
@@ -747,7 +748,7 @@ class EchoTTSAdapter(TTSAdapter):
         speaker_kv_max_layers = self._coerce_optional_int(extras.get("speaker_kv_max_layers"))
         num_steps = extras["num_steps"]
 
-        async def stream():
+        async def encode():
             init_scale = 0.999
             device = self._model.device
             dtype = self._model.dtype
@@ -852,15 +853,20 @@ class EchoTTSAdapter(TTSAdapter):
                 audio_chunk = inference.ae_decode(self._fish_ae, self._pca_state, x_t)
                 audio_np = audio_chunk[0].detach().cpu().numpy().astype(np.float32)
                 audio_i16 = audio_normalizer.normalize(audio_np, target_dtype=np.int16)
-                data = writer.write_chunk(audio_i16)
-                if data:
+                async for data in stream_audio_chunks(writer, audio_i16):
                     yield data
 
                 start_pos += current_block_size
 
-            final_bytes = writer.write_chunk(finalize=True)
-            if final_bytes:
+            async for final_bytes in stream_audio_chunks(writer, finalize=True):
                 yield final_bytes
+
+        async def stream():
+            try:
+                async for chunk in encode():
+                    yield chunk
+            finally:
+                writer.close()
 
         return stream()
 
@@ -960,16 +966,13 @@ class EchoTTSAdapter(TTSAdapter):
                     )
                     if audio_np.size > 0:
                         audio_i16 = audio_normalizer.normalize(audio_np, target_dtype=np.int16)
-                        data = writer.write_chunk(audio_i16)
-                        if data:
+                        async for data in stream_audio_chunks(writer, audio_i16):
                             yield data
                     if silence_i16 is not None and idx < len(text_chunks) - 1:
-                        data = writer.write_chunk(silence_i16)
-                        if data:
+                        async for data in stream_audio_chunks(writer, silence_i16):
                             yield data
 
-                final_bytes = writer.write_chunk(finalize=True)
-                if final_bytes:
+                async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
             finally:
                 writer.close()
@@ -1004,31 +1007,17 @@ class EchoTTSAdapter(TTSAdapter):
         validate_ref = self._coerce_bool(extras.get("validate_reference"), True)
         convert_ref = self._coerce_bool(extras.get("convert_reference"), True)
 
-        from tldw_Server_API.app.core.TTS.audio_utils import AudioProcessor
+        from tldw_Server_API.app.core.TTS.audio_utils import process_voice_reference_async
 
-        processor = AudioProcessor()
-        if validate_ref:
-            is_valid, error_msg, _ = processor.validate_audio(
-                voice_bytes,
-                provider=self.PROVIDER_KEY,
-                check_duration=True,
-                check_quality=False,
+        prepared, error = await process_voice_reference_async(
+            voice_bytes, self.PROVIDER_KEY, validate=validate_ref, convert=convert_ref,
+            check_quality=False, target_sample_rate=self.sample_rate,
+        )
+        if error or prepared is None:
+            raise TTSInvalidVoiceReferenceError(
+                error or "Voice reference preparation failed", provider=self.PROVIDER_KEY,
             )
-            if not is_valid:
-                raise TTSInvalidVoiceReferenceError(
-                    error_msg or "Echo-TTS voice reference validation failed",
-                    provider=self.PROVIDER_KEY,
-                )
-
-        if convert_ref:
-            voice_bytes = await processor.convert_audio_async(
-                voice_bytes,
-                target_format="wav",
-                target_sample_rate=self.sample_rate,
-                provider=self.PROVIDER_KEY,
-            )
-
-        return voice_bytes
+        return prepared
 
     def _write_temp_audio(self, audio_bytes: bytes) -> str:
         try:

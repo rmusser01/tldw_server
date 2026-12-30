@@ -172,7 +172,7 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
             has_targets = self._validate_targets(
                 targets, validation["corpus_scope"], errors, index=index, run_config=run_config
             )
-            if has_targets and not errors and self._has_explicit_review_grades(targets):
+            if has_targets and not errors and isinstance(targets, dict) and self._has_explicit_review_grades(targets):
                 judgments[sample_id] = {
                     "action_id": action_id,
                     "query": payload["query"],
@@ -300,11 +300,11 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
         candidate_results: list[dict[str, Any]],
     ) -> dict[str, Any]:
         reviewed_run = dataset_mode == "unlabeled" and "judgments" in review_sample
-        candidate_summaries = [
+        summaries = [
             self._summarize_candidate(candidate_result, reviewed_run=reviewed_run)
             for candidate_result in candidate_results
         ]
-        candidate_summaries = [summary for summary in candidate_summaries if summary is not None]
+        candidate_summaries = [summary for summary in summaries if summary is not None]
         quality_available = not reviewed_run or review_sample["status"] == "reviewed"
         if quality_available:
             candidate_summaries.sort(
@@ -462,7 +462,7 @@ class RAGRetrievalTuningRecipe(RecipeDefinition):
 
         pre_rerank = float(pre_rerank)
         post_rerank = float(post_rerank)
-        retrieval_quality_score = (0.6 * pre_rerank) + (0.4 * post_rerank)
+        retrieval_quality_score: float | None = (0.6 * pre_rerank) + (0.4 * post_rerank)
         sample_count = len(query_results)
         if not reviewed_run and not sample_count:
             sample_count = int(candidate_result.get("sample_count") or 0)

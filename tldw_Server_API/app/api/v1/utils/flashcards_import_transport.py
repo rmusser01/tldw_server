@@ -1,6 +1,7 @@
 """Limit flashcard text imports before FastAPI buffers JSON or spools multipart."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
+from typing import Any
 
 from fastapi import Request
 from fastapi.routing import APIRoute
@@ -17,7 +18,7 @@ from tldw_Server_API.app.core.config_sections.flashcards import (
 class FlashcardsTextImportRoute(APIRoute):
     """Count incoming bytes even for chunked requests without a declared length."""
 
-    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handler = super().get_route_handler()
 
         async def bounded_handler(request: Request) -> Response:

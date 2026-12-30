@@ -1452,8 +1452,7 @@ def test_notes_only_profile_does_not_activate_native_chat_history_capture(tmp_pa
 
     service = _active_profile(SyncDatabase(sqlite_path=tmp_path / "notes-only.db"), chacha_db,
                               requested_domains=["notes.note"])
-    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda user_id: True)
-    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda user_id: service)
+    monkeypatch.setattr(factory, "existing_sync_v2_service_for_user", lambda user_id: service)
     assert get_active_chat_server_origin_sync_service_for_user(USER) is None
     _enable_personal_chat(service)
     assert get_active_chat_server_origin_sync_service_for_user(USER) is service

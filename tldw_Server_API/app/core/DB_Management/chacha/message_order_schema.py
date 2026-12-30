@@ -129,7 +129,7 @@ def migrate_sqlite_chat_catalog(
         "UPDATE db_schema_version SET version = 86 WHERE schema_name = ? AND version = 85", (schema_name,)
     )
     if get_version(conn) != 86:
-        raise SchemaError("Chat/provenance catalog SQLite migration failed version verification.")  # noqa: TRY003
+        raise SchemaError("Chat/provenance catalog SQLite migration failed version verification.")
 
 
 def ensure_postgres_chat_catalog(
@@ -184,7 +184,7 @@ def migrate_postgres_chat_catalog(
         (92, schema_name), connection=conn,
     )
     if get_version(conn) != 92:
-        raise SchemaError("Chat/provenance catalog PostgreSQL migration failed version verification.")  # noqa: TRY003
+        raise SchemaError("Chat/provenance catalog PostgreSQL migration failed version verification.")
 
 
 def verify_postgres_message_order_privileges(backend: DatabaseBackend, conn: Any) -> None:
@@ -213,7 +213,7 @@ def verify_postgres_message_order_privileges(backend: DatabaseBackend, conn: Any
         connection=conn,
     ).scalar
     if not allowed:
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Ask the PostgreSQL schema owner to grant runtime access to message insertion order "
             "before enabling Chat reads or writes."
         )

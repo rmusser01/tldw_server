@@ -111,11 +111,11 @@ def test_notification_queue_is_bounded(tmp_path: Path):
 
     client = LspJsonRpcClient(argv=[sys.executable, str(FAKE_SERVER)], workspace_root=tmp_path)
     for index in range(_MAX_QUEUED_NOTIFICATIONS + 25):
-        client._handle_notification({"jsonrpc": "2.0", "method": "window/logMessage", "params": {"seq": index}})  # noqa: SLF001
+        client._handle_notification({"jsonrpc": "2.0", "method": "window/logMessage", "params": {"seq": index}})
 
-    assert len(client._notifications) == _MAX_QUEUED_NOTIFICATIONS  # noqa: SLF001
-    assert client._notifications[0]["params"]["seq"] == 25  # noqa: SLF001
-    assert client._notifications[-1]["params"]["seq"] == _MAX_QUEUED_NOTIFICATIONS + 24  # noqa: SLF001
+    assert len(client._notifications) == _MAX_QUEUED_NOTIFICATIONS
+    assert client._notifications[0]["params"]["seq"] == 25
+    assert client._notifications[-1]["params"]["seq"] == _MAX_QUEUED_NOTIFICATIONS + 24
 
 
 async def test_request_cancellation_cleans_up_pending_future(tmp_path: Path):
@@ -124,13 +124,13 @@ async def test_request_cancellation_cleans_up_pending_future(tmp_path: Path):
     try:
         task = asyncio.create_task(client.request("test/sleep", {"seconds": 2.0}))
         for _ in range(50):
-            if client._pending:  # noqa: SLF001
+            if client._pending:
                 break
             await asyncio.sleep(0.01)
-        assert len(client._pending) == 1  # noqa: SLF001
+        assert len(client._pending) == 1
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert client._pending == {}  # noqa: SLF001
+        assert client._pending == {}
     finally:
         await client.close()

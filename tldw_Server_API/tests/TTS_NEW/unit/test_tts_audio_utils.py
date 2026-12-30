@@ -571,7 +571,8 @@ def test_process_voice_reference_uses_strict_conversion(monkeypatch):
     class FailingConversionProcessor:
         """AudioProcessor stub that records strict conversion options."""
 
-        PROVIDER_REQUIREMENTS = {"higgs": {"sample_rate": 24000}}
+        PROVIDER_REQUIREMENTS = {"higgs": {"preferred_sample_rate": 24000}}
+        librosa_available = False
 
         def decode_base64_audio(self, _base64_audio):
             """Return decoded reference bytes for the conversion path."""

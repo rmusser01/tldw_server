@@ -173,9 +173,7 @@ def _build_release_smoke_app(
     migration_077_create_sharing_tables(conn)
     migration_087_expand_share_tokens_resource_type_for_prototypes(conn)
     migration_086_create_prototype_workspace_tables(conn)
-    conn.execute(
-        "INSERT INTO users (id, username, email, password_hash) VALUES (1, 'owner', 'owner@test.com', 'hash')"
-    )
+    conn.execute("INSERT INTO users (id, username, email, password_hash) VALUES (1, 'owner', 'owner@test.com', 'hash')")
     conn.commit()
 
     pool = _FakePool(conn)
@@ -199,8 +197,6 @@ def _build_release_smoke_app(
         jobs_manager=JobManager(db_path=str(jobs_db_path)),
     )
 
-    PrototypePreviewBroker._records.clear()
-    PrototypePreviewBroker._active_scope_handles.clear()
     monkeypatch.setattr(prototype_endpoints, "_get_repo", lambda: prototype_repo)
     monkeypatch.setattr(prototype_endpoints, "_get_service", lambda: service)
     monkeypatch.setattr(prototype_endpoints, "_get_jobs_service", lambda: jobs_service)

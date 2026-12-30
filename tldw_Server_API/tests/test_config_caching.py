@@ -55,7 +55,7 @@ def test_load_and_log_configs_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two default-env calls return the same object with one build."""
     builds: list[int] = []
 
-    def fake_build(*, environment=None):  # noqa: ARG001
+    def fake_build(*, environment=None):
         builds.append(1)
         return {"marker": "snapshot"}
 
@@ -72,7 +72,7 @@ def test_refresh_config_cache_invalidates(monkeypatch: pytest.MonkeyPatch) -> No
     """A refresh forces the next call to rebuild the snapshot."""
     builds: list[int] = []
 
-    def fake_build(*, environment=None):  # noqa: ARG001
+    def fake_build(*, environment=None):
         builds.append(1)
         return {"build": len(builds)}
 
@@ -136,7 +136,7 @@ class _MutationDetector(dict):
             return cls(value)
         return value
 
-    def _blocked(self, *args, **kwargs):  # noqa: ANN002, ANN003, ARG002
+    def _blocked(self, *args, **kwargs):
         raise AssertionError("hot caller mutated the shared config snapshot")
 
     __setitem__ = _blocked
@@ -187,7 +187,7 @@ def test_env_var_mutation_invalidates_snapshot(monkeypatch: pytest.MonkeyPatch) 
     """Mutating or deleting an env var must invalidate the cached snapshot."""
     builds: list[str | None] = []
 
-    def fake_build(*, environment=None):  # noqa: ARG001
+    def fake_build(*, environment=None):
         import os
 
         val = os.getenv("OPENAI_API_KEY")
@@ -212,7 +212,7 @@ def test_monkeypatched_loader_invalidates_snapshot(monkeypatch: pytest.MonkeyPat
     """Replacing load_comprehensive_config must invalidate any prior snapshot."""
     builds: list[int] = []
 
-    def fake_build(*, environment=None):  # noqa: ARG001
+    def fake_build(*, environment=None):
         builds.append(1)
         return {"build": len(builds)}
 
@@ -237,7 +237,7 @@ def test_refresh_during_inflight_build_does_not_cache_stale_snapshot(
     allow_finish = threading.Event()
     builds: list[int] = []
 
-    def slow_then_fast_build(*, environment=None):  # noqa: ARG001
+    def slow_then_fast_build(*, environment=None):
         builds.append(1)
         idx = len(builds)
         if idx == 1:

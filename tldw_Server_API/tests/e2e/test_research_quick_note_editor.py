@@ -31,6 +31,48 @@ def workspace_client(home, monkeypatch):
     return client, db
 
 
+def test_direct_edit_rolls_back_body_tags_and_receipt_on_finalizer_conflict(home, monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.chacha import research_quick_note_tags
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+    from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+
+    server, authority, *_ = home
+    client, db = workspace_client(home, monkeypatch)
+    saved = client.post(
+        "/api/v1/notes/",
+        json={"title": "Initial", "content": "Original", "research_workspace_id": "desk"},
+        headers={"Idempotency-Key": str(uuid4())},
+    ).raise_for_status().json()
+    (row,) = db.workspace_store.list_workspace_notes("desk")
+    current = db.get_note_by_id(saved["id"])
+    owner = authority["owner_id"]
+    other = CharactersRAGDB(tmp_path / "other.db", "202")
+    try:
+        with pytest.raises(SyncStoreError, match="notes_first_link_owner_mismatch"):
+            server.service.prepare_note_edit(owner, other, current)
+    finally:
+        other.close_all_connections()
+
+    observed = []
+
+    def reject(conn, user_id, note_id, **kwargs):
+        observed.append((user_id, note_id, conn.execute("SELECT content FROM notes WHERE id=?", (note_id,)).fetchone()["content"]))
+        raise ConflictError("Competing sibling tag edit")
+
+    monkeypatch.setattr(research_quick_note_tags, "propagate", reject)
+    with pytest.raises(ConflictError):
+        db.workspace_store.update_workspace_note(
+            "desk", row["id"], {"content": "Uncommitted", "keywords_json": '["new"]'}, expected_version=row["version"],
+        )
+    assert observed == [(owner, saved["id"], "Uncommitted")]
+    assert db.get_note_by_id(saved["id"]) == current
+    assert db.workspace_store.list_workspace_notes("desk") == [row]
+    assert not db.execute_query(
+        "SELECT 1 FROM research_quick_note_browser_receipts WHERE owner_id=? AND note_id=? AND operation_id LIKE 'native:%'",
+        (owner, saved["id"]),
+    ).fetchone()
+
+
 def test_web_save_scope_and_versioned_unlink_while_core_notes_sync_is_active(home, monkeypatch):
     server, authority, *_ = home
     client, db = workspace_client(home, monkeypatch)
